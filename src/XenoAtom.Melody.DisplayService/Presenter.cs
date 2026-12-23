@@ -12,8 +12,12 @@ namespace XenoAtom.Melody.DisplayService;
 /// <summary>Shows the surface in front on the screen of the card, one picture after the other. Without something new, it only waits.</summary>
 internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> stack)
 {
+    /// <summary>How long to wait after a picture that the card did not show, the first time and at most.</summary>
+    private static readonly TimeSpan s_firstPause = TimeSpan.FromMilliseconds(100), s_lastPause = TimeSpan.FromSeconds(1.6);
+
     private readonly Signal _changed = new();
     private bool _isOld = true;
+    private bool _isShowing;
     private bool _wantsNoCard;
     private DisplayCard? _next;
     private string? _error;
@@ -31,8 +35,11 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
     /// <summary>Gets what is called when <see cref="Card"/> or its screen can be another one.</summary>
     internal required Action OnCardChanged { get; init; }
 
-    /// <summary>Gets for how long nothing new was shown. It is zero while something waits to be shown.</summary>
-    internal TimeSpan QuietTime => Card?.Screen is not null && (_isOld || stack.Front?.HasNewImage == true) ? TimeSpan.Zero : context.Time.GetElapsedTime(_lastChange);
+    /// <summary>Gets what is called when the screen shows a surface, or none. The surface can have ended while its picture was on the way.</summary>
+    internal required Action<Surface?> OnShown { get; init; }
+
+    /// <summary>Gets for how long nothing new was shown. It is zero while something waits to be shown, or is on its way to the screen.</summary>
+    internal TimeSpan QuietTime => Card?.Screen is not null && (_isOld || _isShowing || stack.Front?.HasNewImage == true) ? TimeSpan.Zero : context.Time.GetElapsedTime(_lastChange);
 
     /// <summary>Tells that the surface in front has a new image.</summary>
     internal void OnImage() => _changed.Set();
@@ -57,44 +64,54 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
 
     internal async Task RunAsync(CancellationToken stopping)
     {
+        TimeSpan pause = s_firstPause;
         while (true)
         {
             if (_next is not null || _wantsNoCard) ChangeCard();
-            if (!await TryShowAsync(stopping)) await _changed.WaitAsync(stopping);
+            if (!HasNewPicture)
+            {
+                await _changed.WaitAsync(stopping);
+            }
+            else if (await ShowAsync(Card!, stopping))
+            {
+                pause = s_firstPause;
+            }
+            else
+            {
+                // It also holds back an app that draws all the time, because the refresh of the screen does not do it now.
+                await Task.Delay(pause, context.Time, stopping);
+                if (pause < s_lastPause) pause *= 2;
+            }
         }
     }
 
-    /// <summary>Shows the next picture, if there is something new.</summary>
-    private async Task<bool> TryShowAsync(CancellationToken stopping)
+    /// <summary>Gets whether the screen has to show something else than now. While the app that was in front before a crash is not back, its old picture stays.</summary>
+    private bool HasNewPicture => Card?.Screen is not null && !stack.IsWaiting && (_isOld || stack.Front?.HasNewImage == true);
+
+    /// <summary>Shows the next picture.</summary>
+    /// <returns><see langword="false"/> if the card has failed. Then the picture is still to be shown.</returns>
+    private async Task<bool> ShowAsync(DisplayCard card, CancellationToken stopping)
     {
-        if (Card is not { Screen: { } screen } card) return false;
+        ScreenInfo screen = card.Screen!;
         Surface? front = stack.Front;
-
-        // The app that was in front before a crash is not back yet. Its old picture is still there.
-        if (stack.IsWaiting) return false;
-
-        AppImage? previous = null;
-        bool isNew = front?.HasNewImage == true;
-        if (!isNew && !_isOld) return false;
-        _isOld = false;
-        if (isNew) previous = front!.Images.TakeNext();
-        AppImage? image = front?.Images.Current;
+        AppImage? previous = front?.HasNewImage == true ? front.Images.TakeNext() : null, image = front?.Images.Current;
+        (_isOld, _isShowing) = (false, true);
         image?.Use();
         try
         {
             FramePlan plan = await card.ShowAsync(image, card.DrawsPointer ? GetPointer() : null);
+            if (plan.Way == FrameWay.None) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, plan.Reason);
             if (plan != _plan) context.Log.Info($"The way to the screen: {plan.Way}. {plan.Reason}");
             _plan = plan;
             _error = null;
-            TimeSpan? time = null;
-            if (plan.Way != FrameWay.None)
-            {
-                time = await card.WaitUntilShownAsync(stopping);
-                if (time is null) context.Log.Warn("The card did not say that the screen shows the picture.");
-                (_shown, image) = (image, _shown);
-            }
+            TimeSpan? time = await card.WaitUntilShownAsync(stopping);
+            if (time is null) context.Log.Warn("The card did not say that the screen shows the picture.");
+            (_shown, image) = (image, _shown);
             _lastChange = context.Time.GetTimestamp();
-            if (isNew && plan.Way != FrameWay.None) front!.Notify(new SurfaceEvent(Shown: new ShownImage(_shown!.Number, time ?? TimeSpan.Zero, GetRefreshTime(screen))));
+            OnShown(front);
+            if (front is null || front.Images.IsCurrentKnown) return true;
+            front.Images.IsCurrentKnown = true;
+            front.Notify(new SurfaceEvent(Shown: new ShownImage(_shown!.Number, time ?? TimeSpan.Zero, GetRefreshTime(screen))));
         }
         catch (JsonRpcException exception)
         {
@@ -103,12 +120,15 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
         }
         catch (Exception exception) when (exception is InvalidOperationException or LinuxException)
         {
-            // The next picture tries it again. Without one, only another monitor or card helps.
             if (_error != exception.Message) context.Log.Error(exception, "The card does not show the picture.");
             _error = exception.Message;
+            _isOld = true;
+            return false;
         }
         finally
         {
+            _isShowing = false;
+
             // Either the picture of before, which is not on the screen anymore, or this one, which never was.
             image?.EndUse();
             previous?.EndUse();
@@ -129,6 +149,7 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
             _shown = null;
         }
         Card?.UpdateScreen();
+        if (previous != Card || Card?.Screen is null) OnShown(null);
         OnCardChanged();
 
         // The images that only this card knows have ended now, so nothing of them stays in it.

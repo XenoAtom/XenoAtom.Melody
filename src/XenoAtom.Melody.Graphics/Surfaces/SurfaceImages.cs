@@ -33,6 +33,9 @@ public sealed class SurfaceImages : IDisposable
     /// <summary>Gets the image that is on the screen, or was the last one there. It is <see langword="null"/> before the first one.</summary>
     public AppImage? Current { get; private set; }
 
+    /// <summary>Gets or sets whether the app knows that <see cref="Current"/> was on the screen. A card that fails shows it later.</summary>
+    public bool IsCurrentKnown { get; set; }
+
     /// <summary>Gets the image that is to be shown after <see cref="Current"/>, or <see langword="null"/> when there is none or when its GPU has not finished it.</summary>
     public AppImage? Next => _waiting is [{ IsReady: true } first, ..] ? first.Image : null;
 
@@ -90,6 +93,7 @@ public sealed class SurfaceImages : IDisposable
         next.Use();
         AppImage? previous = Current;
         Current = next;
+        IsCurrentKnown = false;
         return previous;
     }
 

@@ -493,18 +493,85 @@ public sealed class DisplayServiceTests
     }
 
     [TestMethod]
-    public async Task CardThatFails_IsInTheLogOnce_AndTheNextPictureTriesAgain()
+    public async Task CardThatFails_IsAskedAgain_AndIsInTheLogOnce()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await using TestSurface app = await display.CreateSurfaceAsync(1);
+        await app.AttachAsync(count: 2);
+        await app.Surface.PresentAsync(1, null);
+        await app.WaitForAsync(static item => item.Shown?.Image == 1);
+        display.Card!.OnShow = static _ => throw new InvalidOperationException("The card has no memory.");
+        await app.Surface.PresentAsync(2, null);
+        await display.AdvanceAsync(TimeSpan.FromMilliseconds(100));
+        await TestDisplay.WaitUntilAsync(() => display.Clock.IsWaiting(TimeSpan.FromMilliseconds(200)));
+
+        // The app has no other image, so nothing but the display itself can try it again.
+        display.Card.OnShow = null;
+        await display.AdvanceAsync(TimeSpan.FromMilliseconds(200));
+        Assert.AreEqual(2, (await app.NextAsync()).Shown!.Image);
+        Assert.AreEqual(new SurfaceEvent(FreeImage: 1), await app.NextAsync());
+        Assert.HasCount(1, display.Log.Where(static line => line.Contains("The card does not show the picture.")));
+    }
+
+    [TestMethod]
+    public async Task ImageThatHasNoWayAnymore_EndsItsSurface()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await display.Card!.NextAsync();
+        await using TestSurface good = await display.ShowSurfaceAsync(1), bad = await display.ShowSurfaceAsync(2);
+        await display.Card.NextAsync();
+        await display.Card.NextAsync();
+        display.Card.WhyNoWay = "The card has refused the image.";
+        await bad.Surface.PresentAsync(2, null);
+        JsonRpcException reason = await bad.WaitForEndAsync();
+        Assert.AreEqual((JsonRpcErrorCodes.InvalidParams, "The card has refused the image."), (reason.Code, reason.Message));
+    }
+
+    [TestMethod]
+    public async Task Keys_GoToWhatTheScreenShows()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        TestSurface one = await display.ShowSurfaceAsync(1);
+        await using TestSurface two = await display.CreateSurfaceAsync(2);
+        await two.AttachAsync();
+        display.Card!.OnShow = static image =>
+        {
+            if (image?.User == 2) throw new InvalidOperationException("The card has no memory.");
+        };
+        await two.Surface.PresentAsync(1, null);
+        await TestDisplay.WaitUntilAsync(() => display.Clock.IsWaiting(TimeSpan.FromMilliseconds(100)));
+
+        // The screen still shows the first app, and nobody sees that another one is in front of it.
+        InputEvent down = Key("A", KeyA, isDown: true, text: "a"), up = Key("A", KeyA, isDown: false);
+        await display.Input.SendAsync(down, up);
+        Assert.AreEqual(down.Key, (await one.NextAsync()).Key);
+        Assert.AreEqual(up.Key, (await one.NextAsync()).Key);
+
+        // When it ends, the keys go to nobody.
+        await one.DisposeAsync();
+        await TestDisplay.WaitUntilAsync(async () => (await display.OpenForCapture().ListSurfacesAsync()).Length == 1);
+        await display.Input.SendAsync(down, up, new InputEvent(1, Pointer: new PointerEvent(0, 0)));
+        await TestDisplay.WaitUntilAsync(() => display.Card.Pointers.Contains((0, 0)));
+        display.Card.OnShow = null;
+        await display.AdvanceAsync(TimeSpan.FromMilliseconds(100));
+        Assert.AreEqual(new SurfaceEvent(Resized: new SurfaceSize(640, 480)), await two.NextAsync());
+        Assert.AreEqual(new SurfaceEvent(HasFocus: false), await two.NextAsync());
+        Assert.AreEqual(new SurfaceEvent(HasFocus: true), await two.NextAsync());
+        Assert.AreEqual(new SurfaceEvent(Pointer: new PointerEvent(0, 0)), await two.NextAsync(), "It has to know where the pointer is.");
+        Assert.AreEqual(1, (await two.NextAsync()).Shown!.Image);
+    }
+
+    [TestMethod]
+    public async Task ScreenThatIsGone_TakesTheKeysAway()
     {
         await using TestDisplay display = await TestDisplay.StartAsync();
         await using TestSurface app = await display.ShowSurfaceAsync(1);
-        display.Card!.OnShow = static _ => throw new InvalidOperationException("The card has no memory.");
-        await app.Surface.PresentAsync(2, null);
-        await app.Surface.PresentAsync(3, null);
-        await app.WaitForAsync(static item => item.FreeImage == 2);
-        display.Card.OnShow = null;
-        await app.Surface.PresentAsync(1, null);
-        await app.WaitForAsync(static item => item.Shown?.Image == 1);
-        Assert.HasCount(1, display.Log.Where(static line => line.Contains("The card does not show the picture.")));
+        display.Card!.Monitor = null;
+        display.Devices.Change();
+        Assert.AreEqual(new SurfaceEvent(HasFocus: false), await app.NextAsync());
+        display.Card.Monitor = TestDisplay.Screen;
+        display.Devices.Change();
+        Assert.AreEqual(new SurfaceEvent(HasFocus: true), await app.WaitForAsync(static item => item.HasFocus is not null));
     }
 
     [TestMethod]
@@ -533,6 +600,16 @@ public sealed class DisplayServiceTests
         Assert.IsFalse(await all.WaitUntilQuietAsync(TimeSpan.FromSeconds(1), TimeSpan.Zero));
         display.Time.Advance(TimeSpan.FromSeconds(1));
         Assert.IsTrue(await all.WaitUntilQuietAsync(TimeSpan.FromSeconds(1), TimeSpan.Zero));
+
+        // It is not quiet anymore while the next picture is on its way to the screen.
+        display.Card!.IsSlow = true;
+        while (display.Card.HasNext) await display.Card.NextAsync();
+        await app.Surface.PresentAsync(3, null);
+        await display.Card.NextAsync();
+        Assert.IsFalse(await all.WaitUntilQuietAsync(TimeSpan.FromSeconds(1), TimeSpan.Zero));
+        display.Card.IsSlow = false;
+        display.Card.Refresh();
+        await app.WaitForAsync(static item => item.Shown?.Image == 3);
 
         // A new picture begins the time again, and the call waits for the rest of it.
         await app.Surface.PresentAsync(2, null);

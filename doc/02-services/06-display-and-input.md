@@ -10,7 +10,7 @@ The service `melody.display` (`XenoAtom.Melody.DisplayService`) shows the surfac
 
 - **The display waits until an image is finished**, before it takes it: for the fence that comes with `PresentAsync`, and for those that the kernel keeps for the buffer. Until then the picture before stays. So an app that hangs stops nobody else.
 - **The images of a surface are shown in their order, each for one refresh at least**, and only while it is in front. An app that draws all the time gets the speed of the screen. One that is behind another one soon has no free image, and waits.
-- **Nothing happens when nothing changes.** The display has no timer and no loop that draws.
+- **Nothing happens when nothing changes.** The display has no timer and no loop that draws. Only when the card has failed, it tries the same picture again after a pause.
 
 For each image it takes the first way that is possible, and the log says why when the way changes:
 
@@ -28,7 +28,7 @@ The display loads the driver of a GPU when an app first creates a surface, and o
 
 - The display asks the kernel for the size and the kind of each buffer, and compares it with what the app says. It never maps shared memory of an app: a page that does not exist would be created and counted for the display.
 - Each app has limits for its surfaces, its images and their memory. A surface with 1,000 events that its app does not read ends with `Exhausted`.
-- An app gets keys only while it is in front, and has no other way to them. Pictures of other apps need the right `melody.display/capture`.
+- An app gets keys only while the screen shows it, and has no other way to them. When the card cannot show the surface that comes to the front, the keys stay with the one that everybody sees. Pictures of other apps need the right `melody.display/capture`.
 - Every commit brings a fence that is signaled already. The kernel then ignores fences that an app puts on its buffer afterwards.
 
 ### A Crash Is Only a Pause

@@ -10,7 +10,7 @@ using XenoAtom.Melody.Graphics.Surfaces;
 namespace XenoAtom.Melody.DisplayService;
 
 /// <summary>
-/// Shows the surfaces of the apps. One surface fills the screen and has the focus. It gets the keys and the pointer, and no other app sees them.
+/// Shows the surfaces of the apps. One surface fills the screen and has the focus. It gets the keys and the pointer as soon as the screen shows it, and no other app sees them.
 /// </summary>
 /// <remarks>
 /// <para>Everything that comes from an app can be wrong on purpose. <see cref="SurfaceTable"/> checks and counts it, and what an app does wrong only ends its own surface.</para>
@@ -59,7 +59,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         using (OwnedFd? order = context.TakeDescriptor(OrderName)) _order = new Watched<string>(order is null ? "" : _machine.ReadFile(order));
         _stack = new SurfaceStack<Surface>(_order.Value.Split('\n', StringSplitOptions.RemoveEmptyEntries));
         _router = new InputRouter { OnNextSurface = ShowNextSurface, OnPointerMoved = OnPointerMoved };
-        _presenter = new Presenter(context, _stack) { GetPointer = () => _router.Pointer, OnCardChanged = OnCardChanged };
+        _presenter = new Presenter(context, _stack) { GetPointer = () => _router.Pointer, OnCardChanged = OnCardChanged, OnShown = OnShown };
     }
 
     internal Logger Log => _context.Log;
@@ -199,6 +199,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     internal void Remove(Surface surface)
     {
         _surfaces.Remove(surface);
+        _router.Remove(surface);
         if (_stack.Remove(surface)) OnOrderChanged();
     }
 
@@ -210,10 +211,12 @@ internal sealed class DisplayService : IDisplay, IServiceStart
 
     private void OnOrderChanged()
     {
-        _router.Focus(_stack.Front);
         _presenter.Refresh();
         _order.Value = string.Join('\n', _stack.Apps);
     }
+
+    /// <summary>From the presenter: the keys go to what somebody sees in front of the screen. A surface that the card cannot show does not get them.</summary>
+    private void OnShown(Surface? surface) => _router.Focus(surface is { HasEnded: false } ? surface : null);
 
     private void OnPointerMoved()
     {

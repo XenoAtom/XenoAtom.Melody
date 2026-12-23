@@ -27,6 +27,8 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
 
     internal SurfaceImages Images => images;
 
+    internal bool HasEnded => _hasEnded;
+
     /// <summary>Gets whether an image is on its way that the screen has not shown yet.</summary>
     internal bool HasNewImage => images.Next is not null;
 

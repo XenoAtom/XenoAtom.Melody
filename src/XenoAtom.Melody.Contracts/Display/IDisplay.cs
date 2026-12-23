@@ -162,7 +162,7 @@ public sealed record CapturedImage(int Width, int Height, int Stride, uint Forma
 /// <param name="Resized">The surface has this size now. The app attaches images of this size.</param>
 /// <param name="Shown">An image is on the screen.</param>
 /// <param name="FreeImage">The number of an image into which the app can draw again.</param>
-/// <param name="HasFocus">Whether the keys go to this surface from now on. Without the focus, all keys that were down count as released.</param>
+/// <param name="HasFocus">Whether the keys go to this surface from now on. It gets them when the screen shows it. Without the focus, all keys that were down count as released.</param>
 /// <param name="CloseRequested">The user wants the app to end.</param>
 /// <param name="Key">A key went down or up, or repeats.</param>
 /// <param name="Pointer">The pointer is at this position, in pixels of the surface: it has moved, or the surface has just got the keys.</param>

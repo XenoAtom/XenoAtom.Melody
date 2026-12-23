@@ -29,7 +29,7 @@ internal sealed class InputRouter
     internal (int X, int Y)? Pointer { get; private set; }
 
     /// <summary>Gives the focus to a surface, and tells it where the pointer is.</summary>
-    /// <param name="next">The surface, or <see langword="null"/> when none is in front.</param>
+    /// <param name="next">The surface, or <see langword="null"/> when the screen shows none.</param>
     internal void Focus(Surface? next)
     {
         if (next == _focus) return;
@@ -40,6 +40,12 @@ internal sealed class InputRouter
         previous?.Notify(new SurfaceEvent(HasFocus: false));
         next?.Notify(new SurfaceEvent(HasFocus: true));
         if (Pointer is not null) next?.Notify(new SurfaceEvent(Pointer: new PointerEvent(_x, _y)));
+    }
+
+    /// <summary>Takes the focus away from a surface that has ended.</summary>
+    internal void Remove(Surface surface)
+    {
+        if (surface == _focus) Focus(null);
     }
 
     /// <summary>Tells how large the screen is.</summary>

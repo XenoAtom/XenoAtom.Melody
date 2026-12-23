@@ -152,7 +152,7 @@ An app gets the contract `melody.display` and nothing else of the [display and t
 | `melody.input/read` | Each key and each movement, whichever app is in front | `melody.display` |
 | `melody.input/inject` | Pressing keys and moving the pointer, as a person does | Nobody |
 
-- **Only the app in front gets keys.** When another one comes to the front, the one before gets nothing more, not even the end of a key that is down: it is told that it has lost the keys. The new one gets nothing of a key that was pressed earlier.
+- **Only the app that the screen shows gets keys.** When the screen shows another one, the one before gets nothing more, not even the end of a key that is down: it is told that it has lost the keys. The new one gets nothing of a key that was pressed earlier.
 - **`Alt+Tab` changes who is in front, and so does a new surface.** An app can therefore show itself at any time and get what is typed from then on, but not without being seen. A desktop [has to decide](07-open-questions.md#q7-graphics-scope-and-host-acceleration) who may do that.
 - **A PC with the development channel** has all permissions, the three above included.
 
