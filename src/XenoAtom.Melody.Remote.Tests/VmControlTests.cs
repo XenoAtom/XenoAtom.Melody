@@ -21,6 +21,7 @@ public sealed class VmControlTests
     private readonly ConcurrentQueue<string> _commands = new();
     private bool _writesPng = true;
     private Action? _onPowerButton;
+    private Task _untilResetAnswer = Task.CompletedTask;
 
     public required TestContext TestContext { get; init; }
 
@@ -288,15 +289,18 @@ public sealed class VmControlTests
         Assert.IsNull(await device.SendKeysAsync(["ctrl"], KeyAction.Up));
         AssertCalls("keys LeftCtrl True", "keys LeftCtrl False", "keys LeftCtrl True", "keys LeftCtrl False");
 
-        // After a reset, nothing is pressed.
+        // After a reset, nothing is pressed, also when nobody waits for its answer.
         Assert.IsNull(await device.SendKeysAsync(["ctrl"], KeyAction.Down));
         await machine.Server.StopAsync(new CancellationToken(canceled: true));
         using (var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken))
         {
+            var answer = new TaskCompletionSource();
+            _untilResetAnswer = answer.Task;
             Task reset = device.ResetVmAsync(stop.Token);
             while (_commands.IsEmpty) await Task.Delay(20, TestContext.CancellationToken);
             await stop.CancelAsync();
             await Assert.ThrowsAsync<Exception>(() => reset);
+            answer.SetResult();
         }
         Assert.AreEqual("test-vm does not answer.", await device.SendKeysAsync(["ctrl"], KeyAction.Up));
         AssertCommands("system_reset", "key ctrl False");
@@ -543,6 +547,7 @@ public sealed class VmControlTests
                 _commands.Enqueue(command);
                 if (command == "quit") process!.Kill();
                 if (command == "system_powerdown") _onPowerButton?.Invoke();
+                if (command == "system_reset") await _untilResetAnswer;
                 break;
         }
         await connection.SendReturnAsync(id, "{}", token);

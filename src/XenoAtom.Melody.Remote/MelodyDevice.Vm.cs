@@ -122,10 +122,28 @@ public sealed partial class MelodyDevice
     {
         GetVm();
         LogPosition? before = await TryClaimAsync(cancellationToken).ConfigureAwait(false) ? await GetLogPositionAsync(cancellationToken).ConfigureAwait(false) : null;
-        await ControlAsync(static (qmp, token) => qmp.SystemResetAsync(token), cancellationToken).ConfigureAwait(false);
         await _holding.WaitAsync(cancellationToken).ConfigureAwait(false);
-        _held.Clear();
-        _holding.Release();
+        try
+        {
+            await ControlAsync(async (qmp, token) =>
+            {
+                try
+                {
+                    await qmp.SystemResetAsync(token).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not QmpCommandException)
+                {
+                    // Without an answer, QEMU can have done it too.
+                    _held.Clear();
+                    throw;
+                }
+                _held.Clear();
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _holding.Release();
+        }
         return await WaitForStartAsync(before, cancellationToken).ConfigureAwait(false);
     }
 
