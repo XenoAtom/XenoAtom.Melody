@@ -136,6 +136,48 @@ public sealed class InputSandboxTests
     }
 
     [TestMethod]
+    public async Task EventsThatTheKernelDrops_DoNotMoveThePointer_AndTheFingersAreKnown()
+    {
+        using var machine = new SandboxMachine();
+        using var touchpad = new UinputTouchpad("melody touchpad");
+        Announce("melody touchpad");
+        await using SandboxedService service = await StartAsync(machine);
+        IInput input = await OpenAsync(service);
+        Assert.AreEqual("touchpad", (await WaitForDevicesAsync(input, 1)).Single().Kind);
+        await service.WaitForMessageAsync("100 x 60 mm, 5 slots, the pad is the button.");
+        await using EventReader reader = await EventReader.OpenAsync(input);
+
+        // The kernel keeps few events for a service that does not read. If it kept these, the pointer would move.
+        SandboxMachine.Shell($"kill -STOP {service.Supervised.Pid}");
+        await WaitUntilAsync(() => service.ReadStat()[0] == "T");
+        touchpad.Begin();
+        touchpad.Touch(0, 10, 10);
+        touchpad.Slide(0.05, 0, 1500, milliseconds: 1);
+        touchpad.Touch(1, 70, 10);
+        touchpad.Press();
+        SandboxMachine.Shell($"kill -CONT {service.Supervised.Pid}");
+
+        // It is the right button, because the slots say that there are two fingers.
+        Assert.AreEqual(new InputEvent(1, Button: new ButtonEvent(PointerButton.Right, true)), await reader.NextAsync());
+        touchpad.Release();
+        Assert.AreEqual(new InputEvent(1, Button: new ButtonEvent(PointerButton.Right, false)), await reader.NextAsync());
+
+        // They have pressed the pad, so their first 2 mm move nothing. A place that nobody has read would be 10 mm away.
+        touchpad.Wait(200);
+        touchpad.Slide(0, 0.5, 14);
+        touchpad.Lift(1);
+        touchpad.Lift(0);
+        touchpad.Touch(0, 90, 10);
+        touchpad.Lift(0);
+        double scrolled = 0;
+        InputEvent value;
+        while ((value = await reader.NextAsync()).Scroll is { } scroll) scrolled += scroll.Y;
+        Assert.AreEqual(-1, scrolled, 1e-6);
+        Assert.AreEqual(new ButtonEvent(PointerButton.Left, true), value.Button);
+        Assert.AreEqual(new ButtonEvent(PointerButton.Left, false), (await reader.NextAsync()).Button);
+    }
+
+    [TestMethod]
     public async Task PowerButton_SwitchesTheMachineOff_AlsoWhenNobodyReads()
     {
         using var machine = new SandboxMachine();
@@ -260,11 +302,8 @@ public sealed class InputSandboxTests
     /// <returns>The file in <c>/dev</c>.</returns>
     private string Announce(string name)
     {
-        string path = SandboxMachine.Shell($"for d in /sys/class/input/event*; do [ \"$(cat $d/device/name)\" = '{name}' ] && readlink -f $d; done; true");
-        Assert.IsFalse(path.Contains('\n'), path);
-        string file = $"input/{Path.GetFileName(path)}";
-        SandboxMachine.Shell($"chown 0:97 /dev/{file} && chmod 660 /dev/{file}");
-        _devices.Set([.. _devices.State.Where(device => device.File != file), new DeviceEntry(path["/sys".Length..], "input", name, null, null, file)]);
+        (string path, string file) = UinputDevice.GiveToInput(name);
+        _devices.Set([.. _devices.State.Where(device => device.File != file), new DeviceEntry(path, "input", name, null, null, file)]);
         return file;
     }
 

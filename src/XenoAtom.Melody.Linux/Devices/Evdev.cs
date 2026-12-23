@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.Linux.Devices;
 
@@ -99,6 +100,9 @@ public static unsafe class Evdev
     /// <summary><c>EVIOCGRAB</c> (<c>_IOW('E', 0x90, int)</c> = <c>0x40044590</c>).</summary>
     public static readonly uint EviocGrab = LinuxIoctl.IoW<int>(EvdevMagic, 0x90);
 
+    /// <summary><c>EVIOCSCLOCKID</c> (<c>_IOW('E', 0xa0, int)</c> = <c>0x400445A0</c>).</summary>
+    public static readonly uint EviocSClockId = LinuxIoctl.IoW<int>(EvdevMagic, 0xA0);
+
     /// <summary>Computes <c>EVIOCGNAME(len)</c>.</summary>
     public static uint EviocGName(int bufferLength) => LinuxIoctl.IoR(EvdevMagic, 0x06, checked((uint)bufferLength));
 
@@ -111,6 +115,10 @@ public static unsafe class Evdev
     /// <summary>Computes <c>EVIOCGPROP(len)</c> for querying what kind of pointer the device is (<c>INPUT_PROP_*</c>).</summary>
     /// <exception cref="OverflowException">The buffer length is negative.</exception>
     public static uint EviocGProp(int bufferLength) => LinuxIoctl.IoR(EvdevMagic, 0x09, checked((uint)bufferLength));
+
+    /// <summary>Computes <c>EVIOCGMTSLOTS(len)</c> for querying one value of each slot of a multitouch device.</summary>
+    /// <exception cref="OverflowException">The buffer length is negative.</exception>
+    public static uint EviocGMtSlots(int bufferLength) => LinuxIoctl.IoR(EvdevMagic, 0x0A, checked((uint)bufferLength));
 
     /// <summary>Computes <c>EVIOCGKEY(len)</c> for querying the keys and buttons that are down.</summary>
     /// <exception cref="OverflowException">The buffer length is negative.</exception>
@@ -179,6 +187,32 @@ public static unsafe class Evdev
         var r = LinuxIoctl.InvokeRead(fd, EviocGAbs(axis), out EvdevAbsInfo info);
         return r.IsError ? r.Error : LinuxResult<EvdevAbsInfo>.Success(info);
     }
+
+    /// <summary>
+    /// Queries the value of <paramref name="axis"/> in each slot of a multitouch device (<c>EVIOCGMTSLOTS</c>). A slot that the device does not have keeps its element of <paramref name="values"/>.
+    /// </summary>
+    /// <param name="fd">The device.</param>
+    /// <param name="axis">One of <c>ABS_MT_*</c>, except <c>ABS_MT_SLOT</c>, which <see cref="GetAbsInfo"/> gives.</param>
+    /// <param name="values">Gets the values. The first one is that of slot 0.</param>
+    /// <exception cref="ArgumentOutOfRangeException">There are more values than one request can have.</exception>
+    public static LinuxResult GetSlots(BorrowedFd fd, byte axis, Span<int> values)
+    {
+        // struct input_mt_request_layout: the axis, and then the values.
+        int[] request = new int[values.Length + 1];
+        request[0] = axis;
+        values.CopyTo(request.AsSpan(1));
+        fixed (int* p = request)
+        {
+            LinuxResult<int> r = LinuxIoctl.Invoke(fd, EviocGMtSlots(request.Length * sizeof(int)), (nint)p);
+            if (r.IsError) return r.Error;
+        }
+
+        request.AsSpan(1).CopyTo(values);
+        return LinuxResult.Success;
+    }
+
+    /// <summary>Chooses the clock of the time in the events that <paramref name="fd"/> reads from now on (<c>EVIOCSCLOCKID</c>). Without this it is <see cref="ClockId.Realtime"/>.</summary>
+    public static LinuxResult SetClock(BorrowedFd fd, ClockId clock) => LinuxIoctl.InvokeWrite(fd, EviocSClockId, (int)clock);
 
     /// <summary>Grabs or releases exclusive access to the evdev device (<c>EVIOCGRAB</c>).</summary>
     public static LinuxResult Grab(BorrowedFd fd, bool grab)

@@ -12,14 +12,12 @@ namespace XenoAtom.Melody.InputService;
 /// <param name="Properties">What kind of pointer it is.</param>
 internal sealed record DeviceAbilities(byte[] Keys, byte[] Movements, byte[] Axes, byte[] Lights, byte[] Properties)
 {
-    /// <summary>
-    /// Gets whether the device is a touchpad. It gives the place of a finger on itself, which is no place on the screen, and a touch is no click. Nothing here makes movements of it yet.
-    /// </summary>
+    /// <summary>Gets whether the device is a touchpad. It gives the place of a finger on itself, which is no place on the screen: <see cref="Touchpad"/> makes movements of it.</summary>
     internal bool IsTouchpad => HasAxes && HasKey(Codes.ToolFinger) && !HasKey(Codes.ToolPen) && !Codes.Has(Properties, Codes.PropertyDirect);
 
     /// <summary>Gets <see cref="Contracts.InputDevice.Kind"/>, or <see langword="null"/> for a device that the service does not read, such as a game controller.</summary>
     internal string? Kind =>
-        IsTouchpad ? null
+        IsTouchpad ? "touchpad"
         : HasPosition ? "tablet"
         : HasMovement(Codes.RelX) && HasMovement(Codes.RelY) ? "mouse"
         : HasKey(Codes.KeyA) || HasKey(Codes.KeyEnter) ? "keyboard"
@@ -30,6 +28,12 @@ internal sealed record DeviceAbilities(byte[] Keys, byte[] Movements, byte[] Axe
     /// <summary>Gets whether the device gives a place on the screen. A game controller and a sensor have the same axes for something else.</summary>
     internal bool HasPosition => HasAxes && !IsTouchpad && !Codes.Has(Properties, Codes.PropertyAccelerometer)
         && (HasKey(Codes.ButtonLeft) || HasKey(Codes.Touch) || HasKey(Codes.ToolPen) || Codes.Has(Properties, Codes.PropertyDirect));
+
+    /// <summary>Gets whether the device tells the place of each finger, in a slot of its own.</summary>
+    internal bool HasSlots => Codes.Has(Axes, Codes.Slot) && Codes.Has(Axes, Codes.SlotTouch) && Codes.Has(Axes, Codes.SlotX) && Codes.Has(Axes, Codes.SlotY);
+
+    /// <summary>Gets whether the only button of a touchpad is the pad itself, so that nobody can press a right one.</summary>
+    internal bool IsButtonPad => Codes.Has(Properties, Codes.PropertyButtonPad) || !HasKey(Codes.ButtonRight);
 
     internal bool HasLights => Codes.Has(Lights, Codes.LightCapsLock) || Codes.Has(Lights, Codes.LightNumLock);
 
@@ -50,5 +54,5 @@ internal sealed record DeviceAbilities(byte[] Keys, byte[] Movements, byte[] Axe
         }
     }
 
-    private bool HasKey(int code) => Codes.Has(Keys, code);
+    internal bool HasKey(int code) => Codes.Has(Keys, code);
 }

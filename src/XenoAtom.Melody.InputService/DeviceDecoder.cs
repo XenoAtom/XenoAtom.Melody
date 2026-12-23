@@ -20,15 +20,22 @@ internal sealed class DeviceDecoder
     /// <summary>The size of one read: 64 events.</summary>
     internal const int BufferSize = 64 * 24;
 
+    /// <summary>How often the state of a touchpad is read when new events come meanwhile.</summary>
+    private const int MaxAttempts = 4;
+
     private readonly int _device;
     private readonly IInputFile _file;
     private readonly Keyboard _keyboard;
     private readonly EventStream _events;
     private readonly bool _hasPosition;
     private readonly bool _hasFineWheel, _hasFineHWheel;
+    private readonly Touchpad? _touchpad;
 
-    /// <summary>The buttons that are down, also those without a meaning here.</summary>
+    /// <summary>The buttons that are down, also those without a meaning here. What touches a touchpad is not one of them.</summary>
     private readonly HashSet<int> _buttons = [];
+
+    /// <summary>What <see cref="Codes.ButtonLeft"/> has meant when it went down. The pad of a touchpad is also the right button.</summary>
+    private PointerButton _leftButton = PointerButton.Left;
 
     private Axis _x, _y;
 
@@ -50,14 +57,18 @@ internal sealed class DeviceDecoder
         if (_hasPosition) ReadPosition();
 
         Span<byte> down = stackalloc byte[Codes.KeyCount / 8];
-        ReadKeys(down);
+        if (file.Abilities.IsTouchpad) _touchpad = new Touchpad(device, file, events);
+        ReadState(down);
         for (int code = 0; code < Codes.KeyCount; code++)
         {
-            if (!Codes.Has(down, code)) continue;
+            if (!Codes.Has(down, code) || IsTool(code)) continue;
             if (Codes.IsButton(code)) _buttons.Add(code);
             else _keyboard.Adopt(device, code);
         }
     }
+
+    /// <summary>Gets what a touchpad says of itself, for the log.</summary>
+    internal string? Description => _touchpad?.Description;
 
     private record struct Axis(int Minimum, int Maximum, int Value)
     {
@@ -73,18 +84,24 @@ internal sealed class DeviceDecoder
         {
             switch (value.Type)
             {
-                case EvdevEventType.Syn when value.Code == Codes.SynDropped:
+                case EvdevEventType.Syn when value.Code == Codes.SynDropped || (value.Code == Codes.SynReport && _touchpad?.CheckState() == false):
                     // The rest is older than the state that is read now.
-                    ReadStateAgain();
+                    ReadStateAgain(GetMicroseconds(value));
                     return;
                 case EvdevEventType.Syn when value.Code == Codes.SynReport:
-                    EndPacket();
+                    EndPacket(GetMicroseconds(value));
+                    break;
+                case EvdevEventType.Key when IsTool(value.Code):
+                    _touchpad!.ChangeTool(value.Code, value.Value);
                     break;
                 case EvdevEventType.Key:
                     _changes.Add((value.Code, value.Value));
                     break;
                 case EvdevEventType.Rel:
                     AddMovement(value.Code, value.Value);
+                    break;
+                case EvdevEventType.Abs when _touchpad is not null:
+                    _touchpad.ChangeAxis(value.Code, value.Value);
                     break;
                 case EvdevEventType.Abs when _hasPosition && value.Code == Codes.AbsX:
                     _x.Value = value.Value;
@@ -104,6 +121,11 @@ internal sealed class DeviceDecoder
         _keyboard.ReleaseAll(_device);
         foreach (int code in _buttons.ToArray()) ChangeButton(code, 0);
     }
+
+    private static long GetMicroseconds(in KernelEvent value) => (value.Seconds * 1_000_000) + value.Microseconds;
+
+    /// <summary>Gets whether a code only tells what is on the touchpad. On other devices, a touch is a button.</summary>
+    private bool IsTool(int code) => _touchpad is not null && Codes.IsTool(code);
 
     private void AddMovement(int code, int value)
     {
@@ -132,8 +154,10 @@ internal sealed class DeviceDecoder
         }
     }
 
-    private void EndPacket()
+    private void EndPacket(long microseconds)
     {
+        _touchpad?.EndPacket(microseconds, isPress: _changes.Exists(static change => change.Value == 1 && Codes.IsButton(change.Code)), wasButtonDown: _buttons.Count > 0);
+
         // The kernel is silent about a place that is the same as the last one of this device, also when another one has moved the pointer since then.
         if (_hasPosition && (_isAtNewPosition || _changes.Exists(static change => change.Value == 1 && FindButton(change.Code) is not null)))
             _events.Send(new InputEvent(_device, Pointer: new PointerEvent(_x.Position, _y.Position)));
@@ -158,18 +182,14 @@ internal sealed class DeviceDecoder
     }
 
     /// <summary>The kernel has dropped events. What has changed meanwhile becomes one packet, so no key stays down.</summary>
-    private void ReadStateAgain()
+    private void ReadStateAgain(long microseconds)
     {
         ClearPacket();
 
         // An old event that is read after the state would bring a key back that is up.
-        Span<byte> old = stackalloc byte[BufferSize];
-        while (_file.Read(old) is { IsSuccess: true } read && read.Value == old.Length)
-        {
-        }
-
+        SkipEvents();
         Span<byte> down = stackalloc byte[Codes.KeyCount / 8];
-        ReadKeys(down);
+        ReadState(down);
         AddChanges(down, isDown: false);
         AddChanges(down, isDown: true);
         if (_hasPosition)
@@ -179,16 +199,43 @@ internal sealed class DeviceDecoder
             _isAtNewPosition = (x, y) != (_x, _y);
         }
 
-        EndPacket();
+        EndPacket(microseconds);
+    }
+
+    /// <summary>Reads what waits, and forgets it.</summary>
+    /// <returns><see langword="false"/> when nothing did.</returns>
+    private bool SkipEvents()
+    {
+        Span<byte> old = stackalloc byte[BufferSize];
+        bool hasRead = false;
+        while (_file.Read(old) is { IsSuccess: true } read)
+        {
+            hasRead |= read.Value > 0;
+            if (read.Value < old.Length) break;
+        }
+
+        return hasRead;
     }
 
     private void AddChanges(ReadOnlySpan<byte> down, bool isDown)
     {
         for (int code = 0; code < Codes.KeyCount; code++)
         {
+            if (IsTool(code)) continue;
             bool wasDown = Codes.IsButton(code) ? _buttons.Contains(code) : _keyboard.IsDown(_device, code);
             if (wasDown != isDown && Codes.Has(down, code) == isDown) _changes.Add((code, isDown ? 1 : 0));
         }
+    }
+
+    /// <summary>Reads what is down, and which fingers are on a touchpad. An event that came meanwhile can belong to another slot than the one that the state tells, so the state is then read again.</summary>
+    private void ReadState(Span<byte> down)
+    {
+        int attempts = 0;
+        do
+        {
+            ReadKeys(down);
+            _touchpad?.ReadState(down);
+        } while (_touchpad is not null && ++attempts < MaxAttempts && SkipEvents());
     }
 
     /// <summary>Reads what is down. Without an answer it is nothing: a key that goes up too early is better than one that stays down.</summary>
@@ -206,7 +253,8 @@ internal sealed class DeviceDecoder
 
     private void ChangeButton(int code, int value)
     {
-        PointerButton? button = FindButton(code);
+        if (code == Codes.ButtonLeft && value == 1 && _touchpad is not null && !_buttons.Contains(code)) _leftButton = _touchpad.PadButton;
+        PointerButton? button = GetButton(code);
         bool wasDown = IsDown(button);
         if (value == 0) _buttons.Remove(code);
         else if (value == 1) _buttons.Add(code);
@@ -220,11 +268,13 @@ internal sealed class DeviceDecoder
     {
         foreach (int code in _buttons)
         {
-            if (FindButton(code) == button) return true;
+            if (GetButton(code) == button) return true;
         }
 
         return false;
     }
+
+    private PointerButton? GetButton(int code) => code == Codes.ButtonLeft ? _leftButton : FindButton(code);
 
     private static PointerButton? FindButton(int code) => code switch
     {

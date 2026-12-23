@@ -236,7 +236,9 @@ public sealed class UapiLayoutTests
         Assert.AreEqual(0x80044501u, Evdev.EviocGVersion);
         Assert.AreEqual(0x80084502u, Evdev.EviocGId);
         Assert.AreEqual(0x40044590u, Evdev.EviocGrab);
+        Assert.AreEqual(0x400445A0u, Evdev.EviocSClockId);
         Assert.AreEqual(0x80044509u, Evdev.EviocGProp(4));
+        Assert.AreEqual(0x8018450Au, Evdev.EviocGMtSlots(24));
         Assert.AreEqual(0x80604518u, Evdev.EviocGKey(96));
         Assert.AreEqual(0x80084519u, Evdev.EviocGLed(8));
 

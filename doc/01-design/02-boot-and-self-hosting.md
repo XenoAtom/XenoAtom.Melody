@@ -61,7 +61,7 @@ The kernel modules of an image are chosen by declarative `mkinitfs`-style hardwa
 | `console` (USB keyboards, and the screen that the firmware has set up) | Initramfs and system image: for the [console of PID 1](#setup-and-rescue-mode) when there is no system image |
 | `virtio-devices` (GPU, input, network, memory balloon, `virtiofs`), `hid` (also the driver of the power button), `drm`, `network` | Only the system image |
 | `nvme-vmd` (disks behind a controller of Intel) | Only with [`--hardware`](#real-machines): initramfs and system image |
-| `drm-hw` (graphics cards), `network-hw` (network cards, also at USB), `machine` (temperature, fans, battery, input at I2C) | Only with `--hardware`: the system image |
+| `drm-hw` (graphics cards), `network-hw` (network cards, also at USB), `machine` (temperature, fans, battery, touchpads at I2C and SMBus) | Only with `--hardware`: the system image |
 | `btrfs`, `xfs` | Optional, only the system image |
 
 PID 1 only loads drivers of the initramfs, and mounts the system image as its root. All others are loaded by the [devices service](#devices-service).
@@ -80,7 +80,7 @@ PID 1 only loads drivers of the initramfs, and mounts the system image as its ro
 
 | Part | Where | Size |
 | :--- | :--- | ---: |
-| The features `nvme-vmd`, `drm-hw`, `network-hw` and `machine` | See the table above | 79 modules |
+| The features `nvme-vmd`, `drm-hw`, `network-hw` and `machine` | See the table above | 80 modules |
 | The firmware of graphics and network cards: the groups `gpu-firmware` and `hardware` of `substrate.lock.json` | `/lib/firmware` of the system image | 245 MiB more than for a VM, with the modules and the Vulkan drivers |
 | The updates for processors (`intel-ucode`, `amd-ucode`) | Only in the initramfs | 16 MiB |
 

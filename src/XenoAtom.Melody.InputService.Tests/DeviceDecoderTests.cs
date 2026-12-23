@@ -355,9 +355,7 @@ public sealed class DeviceDecoderTests
         Assert.AreEqual("tablet", new FakeInputFile(keys: [Codes.ToolPen, Codes.ToolFinger, Codes.Touch], axes: [0, 1]).Abilities.Kind);
         Assert.AreEqual("mouse", new FakeInputFile(movements: [Codes.RelWheel]).Abilities.Kind);
 
-        var touchpad = new FakeInputFile(keys: [Codes.ButtonLeft, Codes.Touch, Codes.ToolFinger], axes: [0, 1]).Abilities;
-        Assert.IsTrue(touchpad.IsTouchpad);
-        Assert.IsNull(touchpad.Kind);
+        Assert.AreEqual("touchpad", new FakeInputFile(keys: [Codes.ButtonLeft, Codes.Touch, Codes.ToolFinger], axes: [0, 1]).Abilities.Kind);
         Assert.IsNull(new FakeInputFile(keys: [0x130, 0x131, 0x220, 0x2c0], axes: [0, 1]).Abilities.Kind, "A game controller.");
         Assert.IsNull(new FakeInputFile(axes: [0, 1], properties: [Codes.PropertyAccelerometer]).Abilities.Kind);
         Assert.IsNull(new FakeInputFile().Abilities.Kind, "A switch, such as the one of a lid.");
