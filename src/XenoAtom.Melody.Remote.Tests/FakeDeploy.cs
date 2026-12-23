@@ -17,7 +17,7 @@ internal sealed class FakeDeploy : IDeploy
 
     internal List<string> Removed { get; } = [];
 
-    internal List<(string Service, int Seconds)> RemovedLater { get; } = [];
+    internal List<(int Deployment, int Seconds)> RemovedLater { get; } = [];
 
     internal List<string> Restarted { get; } = [];
 
@@ -76,10 +76,10 @@ internal sealed class FakeDeploy : IDeploy
         return Task.CompletedTask;
     }
 
-    public Task RemoveLaterAsync(string service, int seconds, CancellationToken cancellationToken)
+    public Task RemoveLaterAsync(int deployment, int seconds, CancellationToken cancellationToken)
     {
         OnRemoveLater();
-        RemovedLater.Add((service, seconds));
+        RemovedLater.Add((deployment, seconds));
         return Task.CompletedTask;
     }
 

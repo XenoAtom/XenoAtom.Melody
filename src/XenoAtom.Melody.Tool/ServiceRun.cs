@@ -36,6 +36,9 @@ internal sealed class ServiceRun
     private readonly bool _isApp;
     private readonly DotnetWatch? _watch;
 
+    /// <summary>The number of the deployment, once it has begun.</summary>
+    private volatile int _deployment;
+
     /// <summary>The messages that a person has seen before the end of the deployment, or <see langword="null"/> after it.</summary>
     private volatile HashSet<long>? _shown = [];
 
@@ -157,6 +160,7 @@ internal sealed class ServiceRun
             {
                 return await _device.DeployAsync(_folder, options, state =>
                 {
+                    _deployment = state.Id;
                     begun.TrySetResult();
                     tell(state);
                 });
@@ -228,12 +232,12 @@ internal sealed class ServiceRun
         using var timeout = new CancellationTokenSource(s_maxLeave);
         try
         {
-            await _device.UndeployLaterAsync(_service, time, timeout.Token);
+            await _device.UndeployLaterAsync(_deployment, time, timeout.Token);
             _run.Tell($"The installed version of {_service} is back in {(time.TotalMinutes >= 1 ? $"{time.TotalMinutes:0} minutes" : $"{time.TotalSeconds:0} seconds")}, unless another one is deployed.");
         }
         catch (Exception exception) when (exception is JsonRpcException or OperationCanceledException)
         {
-            // It is the installed version when nothing was deployed.
+            // Then it is the installed version already, or one that somebody else has deployed meanwhile.
             if (exception is not JsonRpcException { Code: JsonRpcErrorCodes.NotFound }) _run.Tell($"{_service} stays as it is: {ToolText.Clean(exception.Message)} 'melody undeploy {_service}' brings the installed version back.");
         }
         try

@@ -74,15 +74,16 @@ public interface IDeploy
 
     /// <summary>
     /// Brings the installed version of a service back after a time, as <see cref="RemoveAsync"/> does, unless another version is deployed before. It is for a tool that does not know whether another
-    /// one comes: <c>dotnet watch</c> ends <c>melody run</c> for each new version, and also at its own end. A version that is just being deployed counts too. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when no version of this
-    /// service is deployed, and with <see cref="JsonRpcErrorCodes.WrongState"/> for a service without which no PC reaches the machine: its removal needs a confirmation at once.
+    /// one comes: <c>dotnet watch</c> ends <c>melody run</c> for each new version, and also at its own end. A deployment that still runs counts too. When it has failed, this is about the version before it.
+    /// The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when no version of the service is deployed or a later deployment of it has begun, so nobody removes the version of somebody else, and with
+    /// <see cref="JsonRpcErrorCodes.WrongState"/> for a service without which no PC reaches the machine: its removal needs a confirmation at once.
     /// </summary>
-    /// <param name="service">The id of the service.</param>
+    /// <param name="deployment">The number of the latest deployment of the service.</param>
     /// <param name="seconds">The time, from 1 second to 1 hour. It replaces the one of an earlier call.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>A task that ends at once.</returns>
     [RequiresPermission("deploy", PermissionLevel.Development)]
-    Task RemoveLaterAsync(string service, int seconds, CancellationToken cancellationToken = default);
+    Task RemoveLaterAsync(int deployment, int seconds, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Opens a connection into the process of a service that runs for development. System opens it, so nobody else needs a right to look into other processes. A descriptor cannot leave the machine:

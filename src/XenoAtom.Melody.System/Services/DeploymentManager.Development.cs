@@ -22,10 +22,13 @@ internal sealed partial class DeploymentManager
     private readonly Dictionary<string, CancellationTokenSource> _removals = new(StringComparer.Ordinal);
 
     /// <inheritdoc />
-    public Task RemoveLaterAsync(string service, int seconds, CancellationToken cancellationToken = default)
+    public Task RemoveLaterAsync(int deployment, int seconds, CancellationToken cancellationToken = default)
     {
         if (seconds is < 1 or > MaxRemovalSeconds) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"A deployed version is removed after 1 to {MaxRemovalSeconds} seconds.");
-        if (_running?.Target != service) ThrowIfNotDeployed(service); // The one that is just deployed counts too: nobody has to wait for its end.
+        Deployment last = Find(deployment);
+        string service = last.Target;
+        if (_running != last || last.Kind != DeploymentKind.Service) ThrowIfNotDeployed(service); // The one that is just deployed counts too: nobody has to wait for its end.
+        if (_deployments.FindLast(other => other.Target == service) != last) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"Another deployment of {service} has begun after deployment {deployment}, so its version is not there any more.");
         if (s_doors.Contains(service)) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} cannot be removed later: the PC has to confirm at once that it still reaches the machine. Remove it now.");
         KeepDeployed(service);
         var stopped = new CancellationTokenSource();
@@ -75,7 +78,7 @@ internal sealed partial class DeploymentManager
             throw new JsonRpcException(JsonRpcErrorCodes.NotFound, ServiceName.IsValid(service) ? $"No version of {service} is deployed, so there is nothing to remove." : $"This is not the id of a service. It needs {ServiceName.Rule}.");
     }
 
-    /// <summary>Forgets what <see cref="RemoveLaterAsync(string, int, CancellationToken)"/> has asked for.</summary>
+    /// <summary>Forgets what <see cref="RemoveLaterAsync(int, int, CancellationToken)"/> has asked for.</summary>
     private void KeepDeployed(string service)
     {
         if (_removals.Remove(service, out CancellationTokenSource? removal)) removal.Cancel();

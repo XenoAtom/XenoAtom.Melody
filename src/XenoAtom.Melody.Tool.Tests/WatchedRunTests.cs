@@ -65,7 +65,7 @@ public sealed class WatchedRunTests
         await session.Stop.CancelAsync();
         (int exitCode, _, string error) = await session.Run.WaitAsync(s_timeout);
         Assert.AreEqual(0, exitCode);
-        Assert.AreEqual(("test.sample", 15), session.Home.Deploy.RemovedLater.Single());
+        Assert.AreEqual((1, 15), session.Home.Deploy.RemovedLater.Single());
         Assert.IsEmpty(session.Home.Deploy.Removed);
         Assert.EndsWith("The installed version of test.sample is back in 15 seconds, unless another one is deployed.", error);
         Assert.IsNull((await session.Home.Machine.Device.Open<IDevlink>().GetDeviceAsync()).Claim);
@@ -82,7 +82,7 @@ public sealed class WatchedRunTests
         (int exitCode, _, string error) = await session.Run.WaitAsync(s_timeout);
         Assert.AreEqual(1, exitCode);
         Assert.Contains("The process of test.sample has ended.", error);
-        Assert.AreEqual(("test.sample", 600), session.Home.Deploy.RemovedLater.Single());
+        Assert.AreEqual((1, 600), session.Home.Deploy.RemovedLater.Single());
         await using var stream = new NetworkStream(session.Watcher!);
         Assert.AreEqual("the last words", await new StreamReader(stream).ReadToEndAsync().WaitAsync(s_timeout));
     }
@@ -103,7 +103,7 @@ public sealed class WatchedRunTests
         Assert.AreEqual(failure is null ? 0 : 1, exitCode);
         Assert.EndsWith("test.sample  Goodbye", output);
         Assert.Contains(text, error);
-        Assert.AreEqual(("test.sample", 600), session.Home.Deploy.RemovedLater.Single());
+        Assert.AreEqual((1, 600), session.Home.Deploy.RemovedLater.Single());
     }
 
     /// <summary>System starts an app of the target again after a failure.</summary>
@@ -147,7 +147,7 @@ public sealed class WatchedRunTests
         (int exitCode, _, string error) = await session.Run.WaitAsync(s_timeout);
         Assert.AreEqual(1, exitCode);
         Assert.Contains("test.sample runs without Hot Reload: its agent has not connected in time.", error);
-        Assert.AreEqual(("test.sample", 600), session.Home.Deploy.RemovedLater.Single());
+        Assert.AreEqual((1, 600), session.Home.Deploy.RemovedLater.Single());
     }
 
     [TestMethod]
@@ -173,7 +173,7 @@ public sealed class WatchedRunTests
         await session.Stop.CancelAsync();
         (int exitCode, _, _) = await session.Run.WaitAsync(s_timeout);
         Assert.AreEqual(0, exitCode);
-        Assert.AreEqual(("test.sample", 15), session.Home.Deploy.RemovedLater.Single());
+        Assert.AreEqual((1, 15), session.Home.Deploy.RemovedLater.Single());
 
         async IAsyncEnumerable<DeploymentState> WatchAsync([EnumeratorCancellation] CancellationToken cancellationToken)
         {
@@ -207,7 +207,7 @@ public sealed class WatchedRunTests
         Assert.AreEqual(1, exitCode);
         Assert.HasCount(2, output.Split("It is shown before the end."));
         Assert.HasCount(2, output.Split("It comes with the end."));
-        Assert.AreEqual(("test.sample", 600), session.Home.Deploy.RemovedLater.Single(), "The version before can be from the PC too.");
+        Assert.AreEqual((1, 600), session.Home.Deploy.RemovedLater.Single(), "The version before can be from the PC too.");
 
         static async IAsyncEnumerable<DeploymentState> WatchAsync(Session session)
         {

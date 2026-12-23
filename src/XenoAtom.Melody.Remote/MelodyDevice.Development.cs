@@ -42,12 +42,12 @@ public sealed partial class MelodyDevice
     }
 
     /// <summary>Removes the deployed version of a service after a time, unless another one is deployed before. The machine does it by itself, so the PC can go away.</summary>
-    /// <param name="service">The id of the service.</param>
+    /// <param name="deployment">The <see cref="DeploymentState.Id"/> of the latest deployment of the service.</param>
     /// <param name="time">The time, from one second to one hour.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>A task that ends when the machine knows it.</returns>
-    /// <exception cref="JsonRpcException">No version of this service is deployed, or the machine does not answer.</exception>
-    public Task UndeployLaterAsync(string service, TimeSpan time, CancellationToken cancellationToken = default) => Open<IDeploy>().RemoveLaterAsync(service, (int)Math.Ceiling(time.TotalSeconds), cancellationToken);
+    /// <exception cref="JsonRpcException">No version of this service is deployed, a later deployment of it has begun, or the machine does not answer.</exception>
+    public Task UndeployLaterAsync(int deployment, TimeSpan time, CancellationToken cancellationToken = default) => Open<IDeploy>().RemoveLaterAsync(deployment, (int)Math.Ceiling(time.TotalSeconds), cancellationToken);
 
     /// <summary>Adds the agent to the files of a service.</summary>
     /// <returns>The files, and how the service starts with them.</returns>

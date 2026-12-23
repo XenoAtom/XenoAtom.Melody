@@ -74,7 +74,7 @@ public sealed class DeploymentReplacementTests
         await machine.GetResultAsync(number);
 
         // It carries the connection over which these things would come.
-        failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.RemoveLaterAsync(service, 5));
+        failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.RemoveLaterAsync(number, 5));
         Assert.AreEqual(JsonRpcErrorCodes.WrongState, failure.Code);
         var launch = new DevelopmentLaunch(HotReload: new HotReloadSettings("Test.dll", "MIIB"));
         failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.StartAsync(machine.CreateRequest(service) with { Launch = launch }));
@@ -87,11 +87,11 @@ public sealed class DeploymentReplacementTests
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
         int number = await machine.DeployAsync(Clock);
-        await machine.Developer.RemoveLaterAsync(Clock, 5);
+        await machine.Developer.RemoveLaterAsync(number, 5);
 
         // A later call replaces the time.
         await machine.Harness.AdvanceAsync(4);
-        await machine.Developer.RemoveLaterAsync(Clock, 15);
+        await machine.Developer.RemoveLaterAsync(number, 15);
         await machine.Harness.AdvanceAsync(14);
         Assert.HasCount(1, await machine.Developer.ListAsync());
         Assert.AreEqual("2.0.0", await GetVersionAsync(machine));
@@ -110,15 +110,15 @@ public sealed class DeploymentReplacementTests
     public async Task InstalledVersion_StaysAway_WhenAnotherVersionComes()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
-        await machine.DeployAsync(Clock);
-        await machine.Developer.RemoveLaterAsync(Clock, 15);
-        await machine.DeployAsync(Clock, change: static manifest => manifest with { Version = "3.0.0" });
+        int first = await machine.DeployAsync(Clock);
+        await machine.Developer.RemoveLaterAsync(first, 15);
+        int second = await machine.DeployAsync(Clock, change: static manifest => manifest with { Version = "3.0.0" });
         await machine.Harness.AdvanceAsync(60);
         Assert.HasCount(2, await machine.Developer.ListAsync());
         Assert.AreEqual("3.0.0", await GetVersionAsync(machine));
 
         // Nothing is left of it when somebody removes the version by hand.
-        await machine.Developer.RemoveLaterAsync(Clock, 15);
+        await machine.Developer.RemoveLaterAsync(second, 15);
         int removal = await machine.Developer.RemoveAsync(Clock);
         await machine.UntilAsync(removal, "watching");
         await machine.Harness.AdvanceAsync(60);
@@ -126,13 +126,41 @@ public sealed class DeploymentReplacementTests
         Assert.HasCount(3, await machine.Developer.ListAsync());
     }
 
+    /// <summary>A tool can see late that its version is gone, because another one has deployed the next.</summary>
+    [TestMethod]
+    [DataRow("starting")]
+    [DataRow(null)]
+    public async Task RemoveLater_DoesNotTouchTheVersionOfALaterDeployment(string? step)
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        int first = await machine.DeployAsync(Clock);
+        var start = new TaskCompletionSource();
+        machine.Harness.Launcher.Prepare = process => process.OnStart = () => start.Task;
+        if (step is null) start.SetResult();
+        int second = await machine.DeployAsync(Clock, step, static manifest => manifest with { Version = "3.0.0" });
+        JsonRpcException failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.RemoveLaterAsync(first, 1));
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, failure.Code);
+        StringAssert.Contains(failure.Message, $"after deployment {first}");
+        if (step is not null)
+        {
+            await machine.Harness.RunAsync(_ => start.SetResult());
+            await machine.UntilAsync(second, "watching");
+            await machine.Harness.AdvanceAsync(3);
+            await machine.GetResultAsync(second);
+        }
+
+        await machine.Harness.AdvanceAsync(60);
+        Assert.HasCount(2, await machine.Developer.ListAsync());
+        Assert.AreEqual("3.0.0", await GetVersionAsync(machine));
+    }
+
     [TestMethod]
     public async Task InstalledVersion_WaitsForAnotherDeployment()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
-        await machine.DeployAsync(Clock);
+        int number = await machine.DeployAsync(Clock);
         machine.Harness.Launcher.Prepare = static process => process.OnStart = process.Id == LogId ? FakeProcess.Never : process.OnStart;
-        await machine.Developer.RemoveLaterAsync(Clock, 1);
+        await machine.Developer.RemoveLaterAsync(number, 1);
         int other = await machine.DeployAsync(LogId, "starting");
         await machine.Harness.AdvanceAsync(3);
         Assert.AreEqual(DeploymentResult.Running, (await machine.GetStateAsync(other)).Result);
@@ -157,7 +185,7 @@ public sealed class DeploymentReplacementTests
         var start = new TaskCompletionSource();
         machine.Harness.Launcher.Prepare = process => process.OnStart = () => start.Task;
         int number = await machine.DeployAsync(Clock, "starting");
-        await machine.Developer.RemoveLaterAsync(Clock, 1);
+        await machine.Developer.RemoveLaterAsync(number, 1);
         machine.Harness.Launcher.Prepare = null;
         if (!isReady)
         {
@@ -183,12 +211,12 @@ public sealed class DeploymentReplacementTests
     public async Task RemoveLater_ChecksItsArguments()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
-        foreach (string service in new[] { Clock, Hello, "No Name" }) await AssertFailsAsync(service, 15, JsonRpcErrorCodes.NotFound);
-        await machine.DeployAsync(Clock);
-        foreach (int seconds in new[] { int.MinValue, -1, 0, 3601, int.MaxValue }) await AssertFailsAsync(Clock, seconds, JsonRpcErrorCodes.InvalidParams);
+        int number = await machine.DeployAsync(Clock);
+        foreach (int deployment in new[] { int.MinValue, 0, number + 1, int.MaxValue }) await AssertFailsAsync(deployment, 15, JsonRpcErrorCodes.NotFound);
+        foreach (int seconds in new[] { int.MinValue, -1, 0, 3601, int.MaxValue }) await AssertFailsAsync(number, seconds, JsonRpcErrorCodes.InvalidParams);
 
-        async Task AssertFailsAsync(string service, int seconds, int code) =>
-            Assert.AreEqual(code, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.RemoveLaterAsync(service, seconds))).Code, $"{service} {seconds}");
+        async Task AssertFailsAsync(int deployment, int seconds, int code) =>
+            Assert.AreEqual(code, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.RemoveLaterAsync(deployment, seconds))).Code, $"{deployment} {seconds}");
     }
 
     private static Task<string> GetVersionAsync(DeploymentMachine machine) => machine.Harness.RunAsync(static manager => manager.Plan.Services.Single(static service => service.Id == Clock).Manifest.Version);
