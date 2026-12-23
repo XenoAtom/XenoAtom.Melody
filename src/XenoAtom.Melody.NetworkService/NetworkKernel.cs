@@ -57,14 +57,14 @@ internal sealed class NetworkKernel(ServiceLoop loop) : INetworkKernel, IDisposa
 
     public IDhcpSocket OpenDhcpSocket(string cardName)
     {
-        var socket = new DhcpSocket(cardName);
+        var socket = new DhcpSocket(this, cardName);
         _sockets.Add(socket);
         return socket;
     }
 
     public void Dispose()
     {
-        foreach (DhcpSocket socket in _sockets) socket.Dispose();
+        foreach (DhcpSocket socket in _sockets.ToArray()) socket.Dispose();
         _watch?.Dispose();
         _events?.Dispose();
         _connection?.Dispose();
@@ -79,10 +79,12 @@ internal sealed class NetworkKernel(ServiceLoop loop) : INetworkKernel, IDisposa
 
         private static readonly IPEndPoint s_anyServer = new(IPAddress.Any, 0);
 
+        private readonly NetworkKernel _kernel;
         private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
 
-        public DhcpSocket(string cardName)
+        public DhcpSocket(NetworkKernel kernel, string cardName)
         {
+            _kernel = kernel;
             try
             {
                 _socket.EnableBroadcast = true;
@@ -106,6 +108,10 @@ internal sealed class NetworkKernel(ServiceLoop loop) : INetworkKernel, IDisposa
             return result.RemoteEndPoint is IPEndPoint { Port: ServerPort } ? result.ReceivedBytes : 0;
         }
 
-        public void Dispose() => _socket.Dispose();
+        public void Dispose()
+        {
+            _socket.Dispose();
+            _kernel._sockets.Remove(this);
+        }
     }
 }

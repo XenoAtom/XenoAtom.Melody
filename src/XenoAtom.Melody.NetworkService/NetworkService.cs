@@ -30,10 +30,11 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
     /// <summary>The file in <see cref="RunDirectory"/> with the name servers.</summary>
     internal const string ResolverFileName = "resolv.conf";
 
+    private static readonly TimeSpan s_afterError = TimeSpan.FromSeconds(1);
+
     // These delays are only against a flood: of events by a loose cable or many routers, and of packets by a stranger. So they are not measured with the clock of a test.
     private static readonly TimeSpan s_afterEvent = TimeSpan.FromMilliseconds(50);
     private static readonly TimeSpan s_afterFlood = TimeSpan.FromMilliseconds(10);
-    private static readonly TimeSpan s_afterError = TimeSpan.FromSeconds(1);
     private const int FloodLength = 32;
 
     // The longest time that a timer is set to. It then looks again.
@@ -48,6 +49,7 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
     private LeaseFile _leases = null!;
     private ITimer _timer = null!;
     private KernelNetwork _network = KernelNetwork.Empty;
+    private bool _isNetworkOld;
     private string? _resolver;
 
     /// <summary>Gets the access to the kernel. A test replaces it.</summary>
@@ -90,9 +92,9 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
         while (true)
         {
             await Kernel.WaitForChangeAsync(stopping);
-            bool isRead = TryReadKernel();
-            if (isRead) Update();
-            await Task.Delay(isRead ? s_afterEvent : s_afterError, stopping);
+            _isNetworkOld = true;
+            Update();
+            await Task.Delay(s_afterEvent, stopping);
         }
     }
 
@@ -111,6 +113,7 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
     {
         LinuxResult<KernelNetwork> network = Kernel.Read();
         if (network.IsSuccess) _network = network.Value;
+        _isNetworkOld = network.IsError;
         Report("kernel", network.IsSuccess ? null : $"The network cards cannot be read: {network.Error}.");
         return network.IsSuccess;
     }
@@ -119,6 +122,7 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
     private void Update()
     {
         TimeSpan now = Now;
+        if (_isNetworkOld) TryReadKernel();
         for (int i = 0; i < 3; i++)
         {
             UpdateCards(now);
@@ -315,6 +319,9 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
     private void Schedule()
     {
         TimeSpan? next = _cards.Min(static card => card.NextStep);
+
+        // The events went with the read that failed, so perhaps no other one comes.
+        if (_isNetworkOld && !(next < Now + s_afterError)) next = Now + s_afterError;
         if (next is null)
         {
             _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);

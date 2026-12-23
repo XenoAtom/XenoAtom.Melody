@@ -404,6 +404,25 @@ public sealed class NetworkServiceTests : IDisposable
     }
 
     [TestMethod]
+    public async Task A_change_is_not_lost_when_the_kernel_cannot_be_read()
+    {
+        _kernel.AddCard(2);
+        await using TestMachine machine = await StartAsync();
+        await machine.WaitForConditionAsync("network.address");
+        await Task.Delay(200, TestContext.CancellationToken); // The events of the start
+
+        // The event is gone with the read that fails, and no other one comes.
+        _kernel.ReadError = LinuxError.NoBufferSpace;
+        _kernel.SetCable("eth0", false);
+        await WaitUntilAsync(() => _kernel.FailedReadCount > 0);
+        await Task.Delay(200, TestContext.CancellationToken);
+        AssertLog("The network cards cannot be read");
+        _kernel.ReadError = default;
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await WaitAsync(machine.Open<INetwork>(), static state => !state.Cards[0].HasCable);
+    }
+
+    [TestMethod]
     public async Task IPv6_alone_is_a_network_too()
     {
         _server.IsSilent = true;

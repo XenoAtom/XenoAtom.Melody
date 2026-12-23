@@ -36,6 +36,12 @@ internal sealed class FakeKernel(TimeProvider time) : INetworkKernel
     /// <summary>Gets or sets what happens while the service sends a message, on its thread.</summary>
     public Action? Sending { get; set; }
 
+    /// <summary>Gets or sets what the kernel answers to the service that reads the network. It takes the events all the same.</summary>
+    public LinuxError ReadError { get; set; }
+
+    /// <summary>Gets how often the service could not read the network.</summary>
+    public int FailedReadCount { get; private set; }
+
     /// <summary>Gets or sets what the kernel answers to each change, instead of doing it.</summary>
     public LinuxError Refusal { get; set; }
 
@@ -115,6 +121,17 @@ internal sealed class FakeKernel(TimeProvider time) : INetworkKernel
 
     public RtRoute[] GetRoutes(int index) => [.. Read().Value.Routes.Where(route => route.LinkIndex == index && route.Destination.AddressFamily == AddressFamily.InterNetwork)];
 
+    LinuxResult<KernelNetwork> INetworkKernel.Read()
+    {
+        lock (_gate)
+        {
+            if (_changed.Task.IsCompleted) _changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (ReadError == default) return Read();
+            FailedReadCount++;
+            return ReadError;
+        }
+    }
+
     public LinuxResult<KernelNetwork> Read()
     {
         lock (_gate)
@@ -137,10 +154,6 @@ internal sealed class FakeKernel(TimeProvider time) : INetworkKernel
         Task changed;
         lock (_gate) changed = _changed.Task;
         await changed.WaitAsync(cancellationToken);
-        lock (_gate)
-        {
-            if (_changed.Task.IsCompleted) _changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        }
     }
 
     public LinuxResult SetUp(int linkIndex) => TryChange($"up {linkIndex}", () =>
