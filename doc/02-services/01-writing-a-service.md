@@ -253,6 +253,8 @@ _hashes.Add(name, hash);   // On the thread of the service again
 
 ## What a Service Asks For
 
+The service needs exactly one constructor that is `public`, `internal` or `protected internal`, so the generated code can create it. Other constructors are ignored.
+
 A constructor parameter can be:
 
 | Parameter | What it is |

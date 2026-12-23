@@ -40,7 +40,7 @@ internal static class ServiceParser
             { IsAbstract: true } => "is abstract.",
             _ when IsGeneric(type) => "is generic.",
             _ when !IsAccessible(type) => "is private. The generated code has to create it.",
-            _ when FindConstructor(type) is null => "needs exactly one constructor that is not private.",
+            _ when FindConstructor(type) is null => "needs exactly one constructor that is public, internal or protected internal.",
             _ => null,
         };
         if (problem is not null) Report(Diagnostics.NotAService, location, type.Name, problem);
@@ -77,7 +77,7 @@ internal static class ServiceParser
     /// <summary>Gets the constructor that creates the service, or <see langword="null"/> if it is not clear which one.</summary>
     internal static IMethodSymbol? FindConstructor(INamedTypeSymbol type)
     {
-        IMethodSymbol[] constructors = [.. type.InstanceConstructors.Where(static constructor => constructor.DeclaredAccessibility is not (Accessibility.Private or Accessibility.Protected))];
+        IMethodSymbol[] constructors = [.. type.InstanceConstructors.Where(static constructor => constructor.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal)];
         return constructors.Length == 1 ? constructors[0] : null;
     }
 

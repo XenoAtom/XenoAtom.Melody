@@ -274,6 +274,19 @@ public sealed class ManifestReaderTests
     }
 
     [TestMethod]
+    public void PrivateProtectedConstructor_IsNotUsed()
+    {
+        ServiceManifest manifest = Read("""
+            [MelodyService("a.b")] class S
+            {
+                public S(INames names) { }
+                private protected S(INetwork network) { }
+            }
+            """);
+        Assert.AreEqual("sample.names", Assert.ContainsSingle(manifest.Use.Contracts).Contract);
+    }
+
+    [TestMethod]
     [DataRow("MEL101", "class S;", "The project has the output type MelodyService, and no class with a [MelodyService].")]
     [DataRow("MEL001", "[MelodyService(\"a.b\")] class S; [MelodyService(\"a.c\")] class T;", "The project has more than one class with a [MelodyService].")]
     [DataRow("MEL103", "[MelodyService(\"a.b\")] class S(ISilent silent) { public object M() => silent; }", "The contract sample.silent in Contracts has no description.")]

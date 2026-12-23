@@ -134,7 +134,7 @@ internal sealed class ManifestReader : IDisposable
     {
         MetadataReader reader = service.File.Reader;
         MethodDefinition constructor = service.Type.GetMethods().Select(reader.GetMethodDefinition)
-            .Single(method => reader.StringComparer.Equals(method.Name, ".ctor") && (method.Attributes & MethodAttributes.MemberAccessMask) is not (MethodAttributes.Private or MethodAttributes.Family or MethodAttributes.PrivateScope));
+            .Single(method => reader.StringComparer.Equals(method.Name, ".ctor") && (method.Attributes & MethodAttributes.MemberAccessMask) is MethodAttributes.Public or MethodAttributes.Assembly or MethodAttributes.FamORAssem);
         ImmutableArray<EntityHandle> types = constructor.DecodeSignature(ParameterTypes.Instance, null).ParameterTypes;
         ILookup<int, Parameter> parameters = constructor.GetParameters().Select(reader.GetParameter).ToLookup(static parameter => parameter.SequenceNumber);
 

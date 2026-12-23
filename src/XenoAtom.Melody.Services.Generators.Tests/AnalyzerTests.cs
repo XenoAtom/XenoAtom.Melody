@@ -121,8 +121,9 @@ public sealed class AnalyzerTests
     [DataRow("abstract class S;", "is abstract.")]
     [DataRow("static class S;", "is static.")]
     [DataRow("class S<T>;", "is generic.")]
-    [DataRow("class S { private S() { } }", "needs exactly one constructor that is not private.")]
-    [DataRow("class S { public S() { } public S(ServiceContext context) { } }", "needs exactly one constructor that is not private.")]
+    [DataRow("class S { private S() { } }", "needs exactly one constructor that is public, internal or protected internal.")]
+    [DataRow("class S { private protected S() { } }", "needs exactly one constructor that is public, internal or protected internal.")]
+    [DataRow("class S { public S() { } public S(ServiceContext context) { } }", "needs exactly one constructor that is public, internal or protected internal.")]
     [DataRow("file class S;", "is private. The generated code has to create it.")]
     public async Task MEL007_NotAService(string declaration, string reason)
     {
