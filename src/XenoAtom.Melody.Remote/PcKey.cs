@@ -37,15 +37,12 @@ public sealed class PcKey : IDisposable
         {
             if (!File.Exists(path))
             {
-                using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-                using X509Certificate2 certificate = PairingFile.CreateCertificate(Environment.MachineName, key);
-                try
+                using IDisposable @lock = MelodyHome.Lock(Path.GetDirectoryName(path)!);
+                if (!File.Exists(path)) // Another program can have created it at the same moment.
                 {
-                    MelodyHome.WritePrivateFile(path, certificate.Export(X509ContentType.Pkcs12), overwrite: false);
-                }
-                catch (IOException) when (File.Exists(path))
-                {
-                    // Another program has created it at the same moment.
+                    using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                    using X509Certificate2 certificate = PairingFile.CreateCertificate(Environment.MachineName, key);
+                    MelodyHome.WritePrivateFile(path, certificate.Export(X509ContentType.Pkcs12));
                 }
             }
             return new PcKey(X509CertificateLoader.LoadPkcs12(MelodyHome.ReadPrivateFile(path), password: null));

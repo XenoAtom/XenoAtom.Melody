@@ -155,7 +155,10 @@ public sealed class VmControlTests
                 Vm = new VirtualMachine { ProcessId = int.MaxValue, Started = default, Folder = folder, Program = program, Arguments = arguments },
             };
             store.Save(ended);
-            KnownDevice started = await MelodyDevice.StartVmAsync(store, cancellationToken: TestContext.CancellationToken);
+            KnownDevice[] all = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => MelodyDevice.StartVmAsync(new DeviceStore(folder), cancellationToken: TestContext.CancellationToken)));
+            KnownDevice started = store.Find("vm")!;
+            foreach (KnownDevice other in all.Where(device => device.Vm!.ProcessId != started.Vm!.ProcessId)) Process.GetProcessById(other.Vm!.ProcessId).Kill();
+            foreach (KnownDevice device in all) Assert.AreEqual(started, device, "Several programs start it at the same moment, and it starts once.");
             using Process process = Process.GetProcessById(started.Vm!.ProcessId);
             try
             {

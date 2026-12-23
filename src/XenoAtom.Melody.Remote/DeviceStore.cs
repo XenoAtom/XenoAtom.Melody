@@ -139,19 +139,35 @@ public sealed class DeviceStore(string? folder = null)
     /// <summary>Adds a machine, or replaces the one with its name.</summary>
     /// <param name="device">The machine.</param>
     /// <exception cref="ArgumentException">Its name or its key is not possible.</exception>
+    /// <exception cref="MelodyDeviceException">Another program does not finish with the machines.</exception>
     public void Save(KnownDevice device)
+    {
+        using IDisposable @lock = Lock();
+        SaveLocked(device);
+    }
+
+    /// <summary>Keeps the other programs from changing a machine.</summary>
+    /// <returns>What ends it. Until then <see cref="SaveLocked"/> saves, and the other members that change something would wait for ever.</returns>
+    /// <exception cref="MelodyDeviceException">Another program does not finish with the machines.</exception>
+    internal IDisposable Lock() => MelodyHome.Lock(_folder);
+
+    /// <summary>As <see cref="Save"/>, for the one who has <see cref="Lock"/>.</summary>
+    internal void SaveLocked(KnownDevice device)
     {
         ArgumentNullException.ThrowIfNull(device);
         if (!PairingFile.IsValidName(device.Name)) throw new ArgumentException($"'{device.Name}' is not the name of a machine.", nameof(device));
         if (!PublicKeyHash.IsValid(device.MachineKey)) throw new ArgumentException("The key of the machine is not a SHA-256.", nameof(device));
-        MelodyHome.WritePrivateFile(GetPath(device.Name), JsonSerializer.SerializeToUtf8Bytes(device, DeviceStoreJson.Default.KnownDevice), overwrite: true);
+        MelodyHome.WritePrivateFile(GetPath(device.Name), JsonSerializer.SerializeToUtf8Bytes(device, DeviceStoreJson.Default.KnownDevice));
     }
 
     /// <summary>Forgets a machine.</summary>
     /// <param name="name">Its name.</param>
     /// <returns>Whether it was known.</returns>
+    /// <exception cref="MelodyDeviceException">Another program does not finish with the machines.</exception>
     public bool Remove(string name)
     {
+        if (Find(name) is null) return false;
+        using IDisposable @lock = Lock();
         if (Find(name) is null) return false;
         File.Delete(GetPath(name));
         return true;
@@ -161,7 +177,7 @@ public sealed class DeviceStore(string? folder = null)
     {
         try
         {
-            KnownDevice? device = JsonSerializer.Deserialize(File.ReadAllBytes(path), DeviceStoreJson.Default.KnownDevice);
+            KnownDevice? device = JsonSerializer.Deserialize(MelodyHome.ReadFile(path), DeviceStoreJson.Default.KnownDevice);
             return device is not null && device.Name == Path.GetFileNameWithoutExtension(path) && PublicKeyHash.IsValid(device.MachineKey) ? device : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)

@@ -21,17 +21,22 @@ public sealed class MelodyHomeTests
     [TestMethod]
     public async Task TheKey_IsCreatedOnce_AndOnlyItsUserCanReadIt()
     {
-        string home = Path.Combine(_folder, "home");
-        PcKey[] keys = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => PcKey.LoadOrCreate(home))));
-        foreach (PcKey key in keys)
+        string home = string.Empty;
+        for (int i = 0; i < 20; i++)
         {
-            Assert.AreEqual(keys[0].Hash, key.Hash);
-            Assert.IsTrue(key.Certificate.HasPrivateKey);
-            key.Dispose();
+            home = Path.Combine(_folder, $"home{i}");
+            PcKey[] keys = await RunAtOnceAsync(_ => PcKey.LoadOrCreate(home));
+            using PcKey stored = PcKey.LoadOrCreate(home);
+            foreach (PcKey key in keys)
+            {
+                Assert.AreEqual(stored.Hash, key.Hash);
+                Assert.IsTrue(key.Certificate.HasPrivateKey);
+                key.Dispose();
+            }
         }
 
         string path = Path.Combine(home, PcKey.FileName);
-        Assert.AreSequenceEqual([path], Directory.GetFiles(home));
+        Assert.IsEmpty(Directory.GetFiles(home, "*.tmp"));
         AssertPrivate(path);
         if (!OperatingSystem.IsWindows()) Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(home));
     }
@@ -108,6 +113,39 @@ public sealed class MelodyHomeTests
     }
 
     [TestMethod]
+    public async Task AVirtualMachine_HasOneKey_AlsoWhenTwoProgramsPrepareIt()
+    {
+        using PcKey key = PcKey.LoadOrCreate(_folder);
+        for (int i = 0; i < 20; i++)
+        {
+            string path = Path.Combine(_folder, $"vm{i}", PairingFile.FileName);
+            PairingFile[] pairings = await RunAtOnceAsync(_ => VmPairing.Prepare(path, "melody-vm", key));
+            string stored = PairingFile.Parse(File.ReadAllBytes(path)).GetMachineKeyHash();
+            foreach (PairingFile pairing in pairings) Assert.AreEqual(stored, pairing.GetMachineKeyHash());
+        }
+    }
+
+    [TestMethod]
+    public async Task Machines_AreReadWhileOtherProgramsChangeThem()
+    {
+        var store = new DeviceStore(_folder);
+        store.Save(Create("melody-vm"));
+        await RunAtOnceAsync(number =>
+        {
+            var own = new DeviceStore(_folder);
+            for (int i = 0; i < 25; i++)
+            {
+                if (number % 2 == 0) own.Save(Create("melody-vm") with { Port = 50000 + i });
+                else Assert.IsNotNull(own.Find("melody-vm"));
+                own.Save(Create($"vm-{number}"));
+                Assert.IsTrue(own.Remove($"vm-{number}"));
+            }
+            return true;
+        });
+        Assert.AreEqual("melody-vm", store.List().Single().Name);
+    }
+
+    [TestMethod]
     public void Machines_AreFoundByTheirName()
     {
         var store = new DeviceStore(_folder);
@@ -139,6 +177,17 @@ public sealed class MelodyHomeTests
 
         File.WriteAllText(Path.Combine(_folder, "devices", "broken.json"), "{");
         Assert.HasCount(2, store.List());
+    }
+
+    /// <summary>Does something in eight programs that begin at the same moment.</summary>
+    private static async Task<T[]> RunAtOnceAsync<T>(Func<int, T> action)
+    {
+        using var start = new Barrier(8);
+        return await Task.WhenAll(Enumerable.Range(0, start.ParticipantCount).Select(number => Task.Factory.StartNew(() =>
+        {
+            start.SignalAndWait();
+            return action(number);
+        }, TaskCreationOptions.LongRunning)));
     }
 
     private static KnownDevice Create(string name) => new() { Name = name, Address = "127.0.0.1", Port = 50000, MachineKey = PairingFile.Create("x", new string('0', 64)).GetMachineKeyHash() };

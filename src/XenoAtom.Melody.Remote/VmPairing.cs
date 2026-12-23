@@ -15,9 +15,12 @@ public static class VmPairing
     /// <param name="key">The key of this PC.</param>
     /// <returns>The content of the file.</returns>
     /// <exception cref="ArgumentException">The name is not possible.</exception>
+    /// <exception cref="MelodyDeviceException">Another program does not finish with this folder.</exception>
     public static PairingFile Prepare(string path, string name, PcKey key)
     {
+        ArgumentException.ThrowIfNullOrEmpty(path);
         ArgumentNullException.ThrowIfNull(key);
+        using IDisposable @lock = MelodyHome.Lock(Path.GetDirectoryName(Path.GetFullPath(path))!);
         try
         {
             if (File.Exists(path) && PairingFile.Parse(MelodyHome.ReadPrivateFile(path)) is { } existing && existing.Name == name && existing.PcKey == key.Hash) return existing;
@@ -27,7 +30,7 @@ public static class VmPairing
             // Of another version, or damaged.
         }
         PairingFile pairing = PairingFile.Create(name, key.Hash);
-        MelodyHome.WritePrivateFile(path, pairing.ToJson(), overwrite: true);
+        MelodyHome.WritePrivateFile(path, pairing.ToJson());
         return pairing;
     }
 }

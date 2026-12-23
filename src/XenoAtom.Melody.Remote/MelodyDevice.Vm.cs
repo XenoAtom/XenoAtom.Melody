@@ -105,7 +105,7 @@ public sealed partial class MelodyDevice
     /// <summary>The size of the last picture, in which the caller has found the places.</summary>
     private volatile ScreenSize? _screenSize;
 
-    /// <summary>Starts a virtual machine of this PC again, with the disk that it had. It goes on when this program ends.</summary>
+    /// <summary>Starts a virtual machine of this PC again, with the disk that it had. It goes on when this program ends. When several programs do this at the same moment, it starts once.</summary>
     /// <param name="store">The machines.</param>
     /// <param name="name">Its name, or <see langword="null"/> when there is only one.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
@@ -122,6 +122,10 @@ public sealed partial class MelodyDevice
             0 => throw new MelodyDeviceException("This PC knows no virtual machine.", Build),
             _ => throw new MelodyDeviceException($"There is more than one virtual machine: {string.Join(", ", machines.Select(static device => device.Name))}.", $"Name the one that you mean, for example with '--device {machines[0].Name}'."),
         };
+
+        // Until QEMU runs and is known. Another program could have started it meanwhile.
+        using IDisposable @lock = await Task.Run(store.Lock, cancellationToken).ConfigureAwait(false);
+        device = store.Choose(device.Name);
         if (device.Vm is not { } vm) throw new MelodyDeviceException($"{device.Name} is not a virtual machine.", "Switch it on by hand.");
         if (vm.IsRunning) return device;
         if (vm.Program is null || !File.Exists(vm.Program) || !Directory.Exists(vm.Folder)) throw new MelodyDeviceException($"{device.Name} cannot be started again: its program or its folder {vm.Folder} does not exist.", Build);
@@ -138,7 +142,7 @@ public sealed partial class MelodyDevice
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            store.Save(started);
+            store.SaveLocked(started);
             return started;
         }
         string reason = string.Join(' ', (await File.ReadAllLinesAsync(log, cancellationToken).ConfigureAwait(false)).Select(static line => line.Trim()).Where(static line => line.Length > 0).TakeLast(3));
