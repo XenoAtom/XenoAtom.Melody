@@ -123,7 +123,9 @@ public sealed partial class MelodyDevice
         GetVm();
         LogPosition? before = await TryClaimAsync(cancellationToken).ConfigureAwait(false) ? await GetLogPositionAsync(cancellationToken).ConfigureAwait(false) : null;
         await ControlAsync(static (qmp, token) => qmp.SystemResetAsync(token), cancellationToken).ConfigureAwait(false);
-        lock (_held) _held.Clear();
+        await _holding.WaitAsync(cancellationToken).ConfigureAwait(false);
+        _held.Clear();
+        _holding.Release();
         return await WaitForStartAsync(before, cancellationToken).ConfigureAwait(false);
     }
 

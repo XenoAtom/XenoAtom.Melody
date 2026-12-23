@@ -95,6 +95,9 @@ public sealed partial class MelodyDevice
     /// <summary>The keys and buttons that are down, and whether QEMU or Melody has pressed them. Each of both has a keyboard and a pointer of its own.</summary>
     private readonly HashSet<(string Name, bool IsQemu)> _held = [];
 
+    /// <summary>One call at a time presses or releases, so that <see cref="_held"/> has the same order as the keyboards.</summary>
+    private readonly SemaphoreSlim _holding = new(1);
+
     /// <summary>Takes a picture of the screen, or of the surface of one app.</summary>
     /// <param name="surface">The <see cref="SurfaceInfo.Id"/> of a surface, also when it is behind another one, or <see langword="null"/> for the screen.</param>
     /// <param name="quiet">How long the screen must not have changed before, 10 seconds at most. When it does not come to rest in 10 seconds, the picture is taken anyway.</param>
@@ -344,49 +347,61 @@ public sealed partial class MelodyDevice
     /// <param name="cancellationToken">Cancels the call.</param>
     private async Task<string?> HoldAsync(string[] names, bool isDown, Func<IInput, CancellationToken, Task> useMelody, Func<QmpClient, CancellationToken, Task> useQemu, CancellationToken cancellationToken)
     {
-        IInput input = Open<IInput>();
-        string? whyQemu = await ClaimInputAsync(input, cancellationToken).ConfigureAwait(false);
-        bool usesMelody = whyQemu is null, usesQemu = !usesMelody;
-        string[] heldByMelody = [];
-        lock (_held)
+        await _holding.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
+            IInput input = Open<IInput>();
+            string? whyQemu = await ClaimInputAsync(input, cancellationToken).ConfigureAwait(false);
             if (isDown)
             {
-                // Before the call, which can fail after it has pressed something.
-                foreach (string name in names) _held.Add((name, usesQemu));
+                if (whyQemu is null) await PressAsync(isQemu: false, () => useMelody(input, cancellationToken)).ConfigureAwait(false);
+                else await ControlAsync((qmp, token) => PressAsync(isQemu: true, () => useQemu(qmp, token)), cancellationToken).ConfigureAwait(false);
+                return whyQemu;
             }
-            else
+
+            // Another program can have pressed what is not known here. The first choice releases it.
+            string[] heldByMelody = [.. names.Where(name => _held.Contains((name, false)))], heldByQemu = [.. names.Where(name => _held.Contains((name, true)))];
+            bool hasOther = names.Except(heldByMelody).Except(heldByQemu).Any();
+            bool usesQemu = heldByQemu.Length > 0 || (hasOther && whyQemu is not null);
+            if (usesQemu)
             {
-                // Another program can have pressed what is not known here. The first choice releases it.
-                heldByMelody = [.. names.Where(name => _held.Contains((name, false)))];
-                string[] heldByQemu = [.. names.Where(name => _held.Contains((name, true)))];
-                bool hasOther = names.Except(heldByMelody).Except(heldByQemu).Any();
-                (usesMelody, usesQemu) = (heldByMelody.Length > 0 || (hasOther && usesMelody), heldByQemu.Length > 0 || (hasOther && usesQemu));
+                await ControlAsync(useQemu, cancellationToken).ConfigureAwait(false);
+                Forget(heldByQemu, isQemu: true);
+            }
+            if (heldByMelody.Length > 0 || (hasOther && whyQemu is null))
+            {
+                if (whyQemu is not null)
+                {
+                    throw new MelodyDeviceException($"Melody has pressed {string.Join('+', heldByMelody)}, so QEMU cannot release it. {whyQemu}", "Release it again when the machine answers. A restart of the machine releases it too.");
+                }
+                await useMelody(input, cancellationToken).ConfigureAwait(false);
+                Forget(heldByMelody, isQemu: false);
+            }
+            return usesQemu ? whyQemu ?? "QEMU has pressed it." : null;
+        }
+        finally
+        {
+            _holding.Release();
+        }
+
+        // Remembers it before the call, which can fail after it has pressed something. Only an answer that refuses the call tells that nothing is pressed.
+        async Task PressAsync(bool isQemu, Func<Task> press)
+        {
+            string[] added = [.. names.Where(name => _held.Add((name, isQemu)))];
+            try
+            {
+                await press().ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is QmpCommandException or JsonRpcException { MayHaveRun: false })
+            {
+                Forget(added, isQemu);
+                throw;
             }
         }
 
-        if (usesQemu)
+        void Forget(string[] released, bool isQemu)
         {
-            await ControlAsync(useQemu, cancellationToken).ConfigureAwait(false);
-            if (!isDown) Forget(isQemu: true);
-        }
-        if (usesMelody)
-        {
-            if (whyQemu is not null)
-            {
-                throw new MelodyDeviceException($"Melody has pressed {string.Join('+', heldByMelody)}, so QEMU cannot release it. {whyQemu}", "Release it again when the machine answers. A restart of the machine releases it too.");
-            }
-            await useMelody(input, cancellationToken).ConfigureAwait(false);
-            if (!isDown) Forget(isQemu: false);
-        }
-        return usesQemu ? whyQemu ?? "QEMU has pressed it." : null;
-
-        void Forget(bool isQemu)
-        {
-            lock (_held)
-            {
-                foreach (string name in names) _held.Remove((name, isQemu));
-            }
+            foreach (string name in released) _held.Remove((name, isQemu));
         }
     }
 

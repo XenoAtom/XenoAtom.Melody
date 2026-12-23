@@ -263,6 +263,31 @@ public sealed class VmControlTests
         AssertCalls("keys LeftCtrl True", "keys LeftCtrl+LeftShift False");
         AssertCommands("key shift True", "key ctrl False, key shift False");
 
+        // What the service has refused is not pressed.
+        input.Failing = "keys LeftAlt";
+        await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.SendKeysAsync(["alt"], KeyAction.Down));
+        (input.Failing, input.Answers) = (null, false);
+        Assert.IsNotNull(await device.SendKeysAsync(["alt"], KeyAction.Up));
+        input.Answers = true;
+        AssertCalls("keys LeftAlt True");
+        AssertCommands("key alt False");
+
+        // A key is pressed again while its release is not done yet. Melody holds it afterwards.
+        await device.SendKeysAsync(["ctrl"], KeyAction.Down);
+        var gate = new TaskCompletionSource();
+        input.Gate = gate.Task;
+        Task<string?> release = device.SendKeysAsync(["ctrl"], KeyAction.Up);
+        while (input.Calls.Count < 2) await Task.Delay(10, TestContext.CancellationToken);
+        Task<string?> press = device.SendKeysAsync(["ctrl"], KeyAction.Down);
+        await Task.Delay(200, TestContext.CancellationToken); // Time for a wrong one. The right one does not depend on it.
+        gate.SetResult();
+        await Task.WhenAll(release, press);
+        input.Answers = false;
+        await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.SendKeysAsync(["ctrl"], KeyAction.Up));
+        input.Answers = true;
+        Assert.IsNull(await device.SendKeysAsync(["ctrl"], KeyAction.Up));
+        AssertCalls("keys LeftCtrl True", "keys LeftCtrl False", "keys LeftCtrl True", "keys LeftCtrl False");
+
         // After a reset, nothing is pressed.
         Assert.IsNull(await device.SendKeysAsync(["ctrl"], KeyAction.Down));
         await machine.Server.StopAsync(new CancellationToken(canceled: true));

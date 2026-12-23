@@ -72,6 +72,9 @@ internal sealed class FakeInput : IInput
     /// <summary>Gets or sets a call that fails, by the begin of its text.</summary>
     internal string? Failing { get; set; }
 
+    /// <summary>Gets or sets what the end of each call waits for.</summary>
+    internal Task Gate { get; set; } = Task.CompletedTask;
+
     public Task<InputDevice[]> ListDevicesAsync(CancellationToken cancellationToken) =>
         Answers ? Task.FromResult<InputDevice[]>([]) : throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The input is gone.");
 
@@ -94,6 +97,6 @@ internal sealed class FakeInput : IInput
     private Task Add(string call)
     {
         Calls.Enqueue(call);
-        return Failing is not null && call.StartsWith(Failing, StringComparison.Ordinal) ? throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The input has failed.") : Task.CompletedTask;
+        return Failing is not null && call.StartsWith(Failing, StringComparison.Ordinal) ? throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The input has failed.") : Gate;
     }
 }
