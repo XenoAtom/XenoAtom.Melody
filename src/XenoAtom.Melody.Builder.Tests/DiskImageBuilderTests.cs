@@ -156,7 +156,7 @@ public sealed class DiskImageBuilderTests
         Assert.AreEqual(options.ImageInfo, SystemImageInfo.Parse(ReadFile(fat, @"melody\a\image.json")));
         CollectionAssert.AreEqual(options.KernelBytes, ReadFile(fat, @"melody\a\vmlinuz"));
         CollectionAssert.AreEqual(options.InitramfsBytes, ReadFile(fat, @"melody\a\initramfs.cpio.zst"));
-        Assert.IsFalse(fat.DirectoryExists(@"melody\b"), "Copy B does not exist yet.");
+        Assert.IsEmpty(fat.GetFileSystemEntries(@"melody\b"), "Copy B does not exist yet, but its directory does.");
     }
 
     [TestMethod]

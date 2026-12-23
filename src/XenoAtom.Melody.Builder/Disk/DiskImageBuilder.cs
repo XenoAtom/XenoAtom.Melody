@@ -487,6 +487,9 @@ public static class DiskImageBuilder
                     WriteFatFile(fat, ConfigPath, configBytes);
                     WriteFatFile(fat, DefaultPath, defaultBytes);
 
+                    // An update only writes files in it. A directory that a power cut damages could not be deleted.
+                    fat.CreateDirectory(SystemDiskLayout.GetCopyFolder(SystemDiskLayout.GetOtherCopy(NewCopy)).Replace('/', '\\'));
+
                     foreach (var (path, content) in options.ExtraEspFiles)
                     {
                         WriteFatFile(fat, path, content);

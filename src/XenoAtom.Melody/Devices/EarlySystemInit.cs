@@ -274,7 +274,7 @@ public sealed class EarlySystemInit
         MountAttrFlags attrFlags = MountAttrFlags.NoSuid | MountAttrFlags.NoDev)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
-        LinuxResult<OwnedFd> opened = OpenBlockDevice(devicePath, fsType, attrFlags);
+        LinuxResult<OwnedFd> opened = OpenBlockDevice(devicePath, fsType, attrFlags, option: null);
         if (!opened.TryGetValue(out OwnedFd? mount)) return new MountStepResult(targetPath, fsType, false, opened.Error);
         using (mount)
         {
@@ -303,9 +303,10 @@ public sealed class EarlySystemInit
     /// <param name="devicePath">The device, such as <c>/dev/vda1</c>.</param>
     /// <param name="fsType">The name of the filesystem. Its driver is already loaded.</param>
     /// <param name="attrFlags">The attributes of the mount.</param>
+    /// <param name="option">An option of the filesystem, as <c>name=value</c>, or <see langword="null"/>.</param>
     /// <returns>The descriptor of the mount, or the error of the kernel.</returns>
     /// <exception cref="ArgumentException">An argument is empty.</exception>
-    public static LinuxResult<OwnedFd> OpenBlockDevice(string devicePath, string fsType, MountAttrFlags attrFlags)
+    public static LinuxResult<OwnedFd> OpenBlockDevice(string devicePath, string fsType, MountAttrFlags attrFlags, string? option)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(devicePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(fsType);
@@ -317,6 +318,8 @@ public sealed class EarlySystemInit
         {
             using FdLease lease = filesystem.Borrow();
             LinuxResult result = LinuxFs.FsConfig(lease.Fd, FsConfigCommand.SetString, "source"u8, Encoding.UTF8.GetBytes(devicePath));
+            if (result.IsSuccess && option?.Split('=', 2) is [var name, var value])
+                result = LinuxFs.FsConfig(lease.Fd, FsConfigCommand.SetString, Encoding.UTF8.GetBytes(name), Encoding.UTF8.GetBytes(value));
             if (result.IsSuccess && (attrFlags & MountAttrFlags.ReadOnly) != 0) result = LinuxFs.FsConfig(lease.Fd, FsConfigCommand.SetFlag, "ro"u8, []);
             if (result.IsSuccess) result = LinuxFs.FsConfig(lease.Fd, FsConfigCommand.CmdCreate, []);
             return result.IsSuccess ? LinuxFs.FsMount(lease.Fd, FsMountFlags.CloExec, attrFlags) : result.Error;

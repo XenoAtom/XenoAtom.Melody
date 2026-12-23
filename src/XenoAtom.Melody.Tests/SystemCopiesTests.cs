@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Runtime.InteropServices;
 using XenoAtom.Linux;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Storage;
@@ -24,7 +25,8 @@ public sealed class SystemCopiesTests
     public void Initialize()
     {
         _root = Directory.CreateTempSubdirectory("melody-system-copies-").FullName;
-        foreach (string folder in (string[])["esp/melody/a", "esp/melody/b", "trial"]) Directory.CreateDirectory(Path.Combine(_root, folder));
+        foreach (string folder in (string[])["esp/melody/a", "esp/melody/b", "trial", "image/gen-os-1"]) Directory.CreateDirectory(Path.Combine(_root, folder));
+        foreach (string partition in (string[])["os-a", "os-b"]) File.WriteAllBytes(Path.Combine(_root, partition), new byte[PartitionSize]);
         WriteCopy('A', "os-1");
         File.WriteAllBytes(Path.Combine(_root, "esp", SystemDiskLayout.DefaultFile), SystemDiskLayout.CreateDefaultFile('A'));
     }
@@ -38,7 +40,7 @@ public sealed class SystemCopiesTests
         using (SystemCopies copies = Open('A'))
         {
             Assert.AreEqual('A', copies.Default);
-            Assert.AreEqual(new SystemCopy('B', "os-b", CanStart: false, Image: null), copies.Other);
+            Assert.AreEqual(new SystemCopy('B', Path.Combine(_root, "os-b"), CanStart: false, Image: null), copies.Other);
             Assert.AreEqual("os-1", copies.Current.Image?.Generation);
             Assert.IsTrue(copies.Current.CanStart);
         }
@@ -137,17 +139,249 @@ public sealed class SystemCopiesTests
         Assert.IsNull(SystemTrial.Load(Trial));
     }
 
-    private SystemCopies Open(char current, Action<char, Guid>? writeOrder = null) =>
-        new(new EspVolume(Path.Combine(_root, "esp")), new BootCopy(current, BootCopyReason.Default, Esp), static copy => $"os-{char.ToLowerInvariant(copy)}", Trial)
+    [TestMethod]
+    public async Task An_update_replaces_the_other_copy()
+    {
+        var steps = new List<SystemCopyStep>();
+        using (SystemCopies copies = Open('A'))
+        {
+            await copies.WriteOtherAsync(new TestImage("os-2"), step => { steps.Add(step); return Task.CompletedTask; });
+            Assert.IsTrue(copies.Other.CanStart);
+            Assert.AreEqual("os-2", copies.Other.Image?.Generation);
+            copies.StartOtherOnce();
+        }
+
+        CollectionAssert.AreEqual(Enum.GetValues<SystemCopyStep>(), steps);
+        AssertComplete('B', "os-2");
+        Assert.AreEqual("quiet of-os-2", SystemDiskLayout.ReadCommandLine(File.ReadAllBytes(GetPath('B', SystemDiskLayout.BootConfigFileName))));
+        CollectionAssert.AreEquivalent(
+            new[] { "boot.cfg", "image.json", "initramfs.cpio.zst", "vmlinuz" },
+            Directory.GetFiles(GetPath('B', "")).Select(Path.GetFileName).ToArray());
+
+        // Only the order starts it, and only once.
+        Assert.AreEqual('A', StartLikeTheBootLoader());
+        Assert.AreEqual('B', StartLikeTheBootLoader(order: 'B'));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task A_power_cut_at_any_moment_leaves_a_copy_that_starts(bool afterAnother)
+    {
+        int stop = 0;
+        for (bool complete = false; !complete; stop++)
+        {
+            // Either the version before is complete, or the disk has what the last power cut has left.
+            if (!afterAnother) WriteCopy('B', "os-0");
+            int change = 0;
+            using (SystemCopies copies = Open('A', afterChange: () => { if (change++ == stop) throw new PowerCutException(); }))
+            {
+                try
+                {
+                    await copies.WriteOtherAsync(new TestImage("os-2"), onStep: null);
+                    complete = true;
+                }
+                catch (PowerCutException)
+                {
+                    // The machine starts again.
+                }
+            }
+
+            Assert.AreEqual('A', StartLikeTheBootLoader(), $"Stop {stop}");
+            AssertComplete('A', "os-1");
+
+            // An order that was left over starts a complete copy too.
+            if (StartLikeTheBootLoader(order: 'B') == 'B') AssertComplete('B', "os-2");
+            else Assert.IsFalse(complete);
+        }
+
+        Assert.IsGreaterThan(12, stop);
+    }
+
+    [TestMethod]
+    [DataRow("os", false)]
+    [DataRow("kernel", false)]
+    [DataRow("initramfs", false)]
+    [DataRow("os", true)]
+    [DataRow("kernel", true)]
+    [DataRow("initramfs", true)]
+    public async Task A_damaged_version_never_starts(string part, bool isShort)
+    {
+        WriteCopy('B', "os-0");
+        using SystemCopies copies = Open('A');
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => copies.WriteOtherAsync(new TestImage("os-2") { Damaged = part, IsShort = isShort }, onStep: null));
+
+        Assert.IsFalse(copies.Other.CanStart);
+        Assert.ThrowsExactly<InvalidOperationException>(copies.StartOtherOnce);
+        Assert.AreEqual('A', StartLikeTheBootLoader(order: 'B'));
+    }
+
+    [TestMethod]
+    [DataRow("architecture")]
+    [DataRow("size")]
+    [DataRow("command line")]
+    public async Task Nothing_changes_when_a_version_does_not_fit(string problem)
+    {
+        WriteCopy('B', "os-0");
+        var image = new TestImage("os-2");
+        if (problem == "architecture") image.Image = image.Image with { Architecture = image.Image.Architecture == "x64" ? "arm64" : "x64" };
+        if (problem == "size") image.Image = image.Image with { Os = image.Image.Os with { Length = PartitionSize + 1 } };
+        if (problem == "command line") image.CommandLine = "quiet\nkernel=/other";
+
+        using (SystemCopies copies = Open('A', afterChange: () => Assert.Fail("Something was written.")))
+        {
+            Exception exception = await Assert.ThrowsAsync<Exception>(() => copies.WriteOtherAsync(image, onStep: null));
+            Assert.IsTrue(exception is InvalidDataException or ArgumentException, exception.ToString());
+        }
+
+        AssertComplete('B', "os-0");
+        Assert.AreEqual('B', StartLikeTheBootLoader(order: 'B'));
+    }
+
+    [TestMethod]
+    public async Task A_copy_that_is_not_the_default_one_replaces_nothing()
+    {
+        // B is on trial, so the machine still needs A.
+        WriteCopy('B', "os-2");
+        using (SystemCopies copies = Open('B'))
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => copies.WriteOtherAsync(new TestImage("os-3"), onStep: null));
+        AssertComplete('A', "os-1");
+    }
+
+    [TestMethod]
+    public async Task An_image_that_is_written_again_gets_all_its_attempts()
+    {
+        // It failed as the default copy, and somebody went back to A.
+        string image = Path.Combine(_root, "image-2");
+        Directory.CreateDirectory(Path.Combine(image, "gen-os-2"));
+        var ofB = new GenerationStore(Trial);
+        ofB.UseImage(image);
+        for (int i = 0; i < ofB.MaxAttempts; i++) ofB.RecordLaunchFailure("os-2", "crashed");
+        Assert.IsTrue(ofB.SelectGenerationToLaunch().EnterRecovery);
+        GenerationStore ofA = OpenGenerations();
+        ofA.RecordLaunchFailure("os-1", "crashed");
+
+        using (SystemCopies copies = Open('A')) await copies.WriteOtherAsync(new TestImage("os-2"), onStep: null);
+
+        Assert.IsFalse(ofB.SelectGenerationToLaunch().EnterRecovery);
+        Assert.AreEqual(1, ofA.LoadBootRecord(out _).ConfirmedFailures, "The image that runs keeps its record.");
+    }
+
+    [TestMethod]
+    public void The_default_copy_of_another_disk_is_a_source()
+    {
+        WriteCopy('B', "os-2");
+        File.WriteAllBytes(Path.Combine(_root, "esp", SystemDiskLayout.DefaultFile), SystemDiskLayout.CreateDefaultFile('B'));
+        using (SystemDiskSource source = OpenSource("melody.recovery=1"))
+        {
+            Assert.AreEqual("os-2", source.Image.Generation);
+            Assert.AreEqual("quiet of-os-2 melody.recovery=1", source.CommandLine);
+            using Stream os = source.OpenOs(), kernel = source.OpenKernel(), initramfs = source.OpenInitramfs();
+            Assert.AreEqual(source.Image.Kernel, SystemImageFile.FromStream(kernel));
+            Assert.AreEqual(source.Image.Initramfs, SystemImageFile.FromStream(initramfs));
+            Assert.AreEqual(PartitionSize, os.Length);
+        }
+
+        using (SystemDiskSource source = OpenSource(null)) Assert.AreEqual("quiet of-os-2", source.CommandLine);
+        File.WriteAllText(GetPath('B', SystemDiskLayout.ImageInfoFileName), "{");
+        Assert.ThrowsExactly<InvalidDataException>(() => OpenSource(null));
+
+        SystemDiskSource OpenSource(string? extraArguments) => new(new EspVolume(Path.Combine(_root, "esp")), GetOsPath, extraArguments);
+    }
+
+    private const int PartitionSize = 4 << 20;
+
+    private SystemCopies Open(char current, Action<char, Guid>? writeOrder = null, Action? afterChange = null) =>
+        new(new EspVolume(Path.Combine(_root, "esp")), new BootCopy(current, BootCopyReason.Default, Esp), GetOsPath, OpenGenerations())
         {
             WriteOrder = writeOrder ?? ((copy, esp) => _events.Add($"order {copy} on {esp}, trial of {SystemTrial.Load(Trial)?.Copy}")),
+            AfterChange = afterChange,
         };
+
+    private GenerationStore OpenGenerations()
+    {
+        var generations = new GenerationStore(Trial);
+        generations.UseImage(Path.Combine(_root, "image"));
+        return generations;
+    }
+
+    private string GetOsPath(char copy) => Path.Combine(_root, $"os-{char.ToLowerInvariant(copy)}");
+
+    private string GetPath(char copy, string name) => Path.Combine(_root, "esp", SystemDiskLayout.GetCopyFolder(copy), name);
 
     private void WriteCopy(char copy, string generation)
     {
-        SystemImageFile file = SystemImageFile.FromBytes("content"u8);
-        string folder = Path.Combine(_root, "esp", SystemDiskLayout.GetCopyFolder(copy));
-        File.WriteAllBytes(Path.Combine(folder, SystemDiskLayout.ImageInfoFileName), new SystemImageInfo(1, "1.0", generation, "x64", file, file, file).ToJson());
-        File.WriteAllBytes(Path.Combine(folder, SystemDiskLayout.BootConfigFileName), SystemDiskLayout.CreateBootConfig(copy, "quiet"));
+        var image = new TestImage(generation);
+        Directory.CreateDirectory(GetPath(copy, ""));
+        using (var partition = File.OpenWrite(GetOsPath(copy))) image.OpenOs().CopyTo(partition);
+        using (var kernel = File.Create(GetPath(copy, SystemDiskLayout.KernelFileName))) image.OpenKernel().CopyTo(kernel);
+        using (var initramfs = File.Create(GetPath(copy, SystemDiskLayout.InitramfsFileName))) image.OpenInitramfs().CopyTo(initramfs);
+        File.WriteAllBytes(GetPath(copy, SystemDiskLayout.ImageInfoFileName), image.Image.ToJson());
+        File.WriteAllBytes(GetPath(copy, SystemDiskLayout.BootConfigFileName), SystemDiskLayout.CreateBootConfig(copy, image.CommandLine));
+    }
+
+    // The rules of melody_boot.c: the ordered copy, the default one, then the other one. It takes the first one whose files are there.
+    private char StartLikeTheBootLoader(char? order = null)
+    {
+        char first = File.ReadAllText(Path.Combine(_root, "esp", SystemDiskLayout.DefaultFile))[0];
+        foreach (char copy in new[] { order ?? first, first, SystemDiskLayout.GetOtherCopy(first) })
+        {
+            if (new[] { SystemDiskLayout.BootConfigFileName, SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName }.All(name => File.Exists(GetPath(copy, name)))) return copy;
+        }
+
+        throw new AssertFailedException("The machine does not start.");
+    }
+
+    private void AssertComplete(char copy, string generation)
+    {
+        SystemImageInfo image = SystemImageInfo.Parse(File.ReadAllBytes(GetPath(copy, SystemDiskLayout.ImageInfoFileName)));
+        Assert.AreEqual(generation, image.Generation);
+        Assert.AreEqual(image.Os, SystemImageFile.FromBytes(File.ReadAllBytes(GetOsPath(copy)).AsSpan(0, (int)image.Os.Length)));
+        Assert.AreEqual(image.Kernel, SystemImageFile.FromBytes(File.ReadAllBytes(GetPath(copy, SystemDiskLayout.KernelFileName))));
+        Assert.AreEqual(image.Initramfs, SystemImageFile.FromBytes(File.ReadAllBytes(GetPath(copy, SystemDiskLayout.InitramfsFileName))));
+    }
+
+    private sealed class PowerCutException : Exception;
+
+    /// <summary>A version of the system whose files are larger than one part of a copy, and differ from those of other versions.</summary>
+    private sealed class TestImage : ISystemImageSource
+    {
+        private readonly byte[] _os;
+        private readonly byte[] _kernel;
+        private readonly byte[] _initramfs;
+
+        public TestImage(string generation)
+        {
+            var random = new Random(generation[^1]);
+            _os = new byte[(3 << 20) + 4096];
+            _kernel = new byte[(1 << 20) + 100 + generation[^1]];
+            _initramfs = new byte[5000 - generation[^1]];
+            foreach (byte[] content in new[] { _os, _kernel, _initramfs }) random.NextBytes(content);
+            CommandLine = $"quiet of-{generation}";
+            string architecture = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+            Image = new SystemImageInfo(1, "1.0", generation, architecture, SystemImageFile.FromBytes(_os), SystemImageFile.FromBytes(_kernel), SystemImageFile.FromBytes(_initramfs));
+        }
+
+        public string? Damaged { get; init; }
+
+        public bool IsShort { get; init; }
+
+        public SystemImageInfo Image { get; set; }
+
+        public string CommandLine { get; set; }
+
+        public Stream OpenOs() => Open("os", _os);
+
+        public Stream OpenKernel() => Open("kernel", _kernel);
+
+        public Stream OpenInitramfs() => Open("initramfs", _initramfs);
+
+        private MemoryStream Open(string part, byte[] content)
+        {
+            if (part != Damaged) return new MemoryStream(content);
+            byte[] damaged = IsShort ? content[..^1] : [.. content];
+            damaged[^1] ^= 1;
+            return new MemoryStream(damaged);
+        }
     }
 }

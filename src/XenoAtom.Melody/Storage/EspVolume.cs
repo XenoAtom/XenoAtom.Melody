@@ -37,7 +37,10 @@ internal sealed class EspVolume : IDisposable
     public static EspVolume Open(string devicePath, bool readOnly)
     {
         MountAttrFlags flags = MountAttrFlags.NoSuid | MountAttrFlags.NoDev | MountAttrFlags.NoExec | (readOnly ? MountAttrFlags.ReadOnly : 0);
-        OwnedFd mount = EarlySystemInit.OpenBlockDevice(devicePath, "vfat", flags).ThrowIfError($"mount {devicePath}");
+
+        // A power cut in the middle of an update can leave files whose space is still free. By default, Linux makes the partition
+        // read-only when it finds one, so the next update could not even delete them.
+        OwnedFd mount = EarlySystemInit.OpenBlockDevice(devicePath, "vfat", flags, "errors=continue").ThrowIfError($"mount {devicePath}");
         try
         {
             using FdLease lease = mount.Borrow();
@@ -109,13 +112,41 @@ internal sealed class EspVolume : IDisposable
         }
     }
 
-    /// <summary>Waits until everything that was written is on the disk, the directories and the allocation table included.</summary>
+    /// <summary>Gets how many bytes a copy can use: what is free, and the files that it already has.</summary>
+    public long GetAvailableBytes(char copy)
+    {
+        long used = 0;
+        foreach (string name in (ReadOnlySpan<string>)[SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName])
+        {
+            var file = new FileInfo(GetPath(copy, name));
+            if (file.Exists) used += file.Length;
+        }
+
+        return new DriveInfo(Path.GetFullPath(_path)).AvailableFreeSpace + used;
+    }
+
+    /// <summary>Deletes a file of a copy, if it exists.</summary>
+    public void Delete(char copy, string name)
+    {
+        string path = GetPath(copy, name);
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    /// <summary>Creates a file of a copy. The folders of both copies exist since the disk was made.</summary>
+    public FileStream Create(char copy, string name) => new(GetPath(copy, name), FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0);
+
+    /// <summary>
+    /// Waits until everything that was written is on the disk, the directories and the allocation table included.
+    /// </summary>
     /// <exception cref="LinuxException">The disk did not take all of it.</exception>
     public void Flush()
     {
         if (_root is null) return;
         using FdLease lease = _root.Borrow();
         LinuxFs.SyncFs(lease.Fd).ThrowIfError("write the EFI system partition to the disk");
+
+        // For FAT, only this one also empties the cache of the disk itself.
+        LinuxFs.Fsync(lease.Fd).ThrowIfError("write the EFI system partition to the disk");
     }
 
     /// <inheritdoc />

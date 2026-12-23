@@ -27,6 +27,9 @@ public static class SystemDiskLayout
     /// <summary>The settings of a copy for the boot loader. A copy without this file does not exist.</summary>
     public const string BootConfigFileName = "boot.cfg";
 
+    /// <summary>The name of <see cref="BootConfigFileName"/> while an update writes it. The boot loader does not know it.</summary>
+    public const string NewBootConfigFileName = "boot.cfg.new";
+
     /// <summary>The description of a copy, see <see cref="SystemImageInfo"/>.</summary>
     public const string ImageInfoFileName = "image.json";
 
@@ -110,6 +113,22 @@ public static class SystemDiskLayout
 
         var folder = GetCopyFolder(copy);
         return Encoding.ASCII.GetBytes($"kernel=/{folder}/{KernelFileName}\ninitrd=/{folder}/{InitramfsFileName}\ncmdline={commandLine}\n");
+    }
+
+    /// <summary>
+    /// Reads the kernel command line from the content of the file <see cref="BootConfigFileName"/>.
+    /// </summary>
+    /// <param name="bootConfig">The content of the file.</param>
+    /// <exception cref="InvalidDataException">It has no command line.</exception>
+    public static string ReadCommandLine(ReadOnlySpan<byte> bootConfig)
+    {
+        const string key = "cmdline=";
+        foreach (string line in Encoding.ASCII.GetString(bootConfig).Split('\n'))
+        {
+            if (line.StartsWith(key, StringComparison.Ordinal)) return line[key.Length..].Trim();
+        }
+
+        throw new InvalidDataException($"{BootConfigFileName} has no kernel command line.");
     }
 
     private static char Validate(char copy)

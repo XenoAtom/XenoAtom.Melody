@@ -153,7 +153,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         // The default copy changes nothing.
         if (copy.Reason is BootCopyReason.Default or BootCopyReason.Fallback) return;
-        using SystemCopies copies = SystemCopies.Open(copy, disks, _generationStore.RootDirectory);
+        using SystemCopies copies = SystemCopies.Open(copy, disks, _generationStore);
         copies.ConfirmCurrent();
         BootstrapLog.Info($"Copy {copy.Letter} of the system is the default one from now on.");
         if (!copies.Other.CanStart) _generationStore.ForgetOtherImages([]);
@@ -178,7 +178,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         else
         {
             LoadFatDrivers();
-            using SystemCopies copies = SystemCopies.Open(copy, disks, _generationStore.RootDirectory);
+            using SystemCopies copies = SystemCopies.Open(copy, disks, _generationStore);
             if (!copies.Other.CanStart) return (false, $"There is no copy {other} of the system.");
             copies.StartOtherOnce();
         }
