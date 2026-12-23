@@ -35,7 +35,7 @@ public static class EnvironmentAllowlist
             "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_NOLOGO" or "DOTNET_EnableWriteXorExecute" or
             "DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER" or "MSBUILDDISABLENODEREUSE" or
             "DOTNET_EnableCrashReportOnly" or "DOTNET_CrashReportRootPath" or "DOTNET_CrashReportTimeoutSeconds" or
-            "MELODY_GENERATION" or "MELODY_COMPONENT" or SystemLink.EnvironmentVariable or LogServiceWriter.SocketEnvironmentVariable or "MELODY_BOOT_MODE" or
+            "MELODY_GENERATION" or "MELODY_COMPONENT" or SystemLink.EnvironmentVariable or LogServiceWriter.SocketEnvironmentVariable or
             BootTarget.TargetVariable or BootTarget.DiskVariable or BootTarget.ReasonVariable or
             "MELODY_BOOT_ID"); // A component sees no /proc/sys, where the id of the boot is.
     }
@@ -451,7 +451,7 @@ public sealed class CgroupManager
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cgroupName);
         string[] names = cgroupName.Split('/');
-        if (names.Length > 2 || !Array.TrueForAll(names, ComponentManifest.IsValidLogicalName)) throw new ArgumentException($"Invalid cgroup name '{cgroupName}'.", nameof(cgroupName));
+        if (names.Length > 2 || !Array.TrueForAll(names, CapabilityGrant.IsValidComponentId)) throw new ArgumentException($"Invalid cgroup name '{cgroupName}'.", nameof(cgroupName));
         return Path.Combine([_rootPath, .. names]);
     }
 
@@ -675,7 +675,7 @@ public sealed class ComponentLaunchSpec
     /// see. Files are readable and, outside procfs, sysfs and device paths, executable. <c>/dev/null</c> is also writable, <c>/proc</c> is
     /// an instance with only the processes of the component, and <c>/sys/fs/cgroup</c> is its own cgroup.
     /// The last two paths are reserved: specify them here, not as directory grants. At the same path rights add up,
-    /// but a grant with <see cref="ResolvedDirectoryGrant.NoCrossMount"/> excludes submounts.
+    /// but a grant with <see cref="DirectoryGrant.NoCrossMount"/> excludes submounts.
     /// </summary>
     public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } = ["/usr/dotnet", MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, .. RuntimeDependencies];
 

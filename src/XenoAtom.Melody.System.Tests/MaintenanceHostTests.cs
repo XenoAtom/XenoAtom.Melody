@@ -47,34 +47,6 @@ public sealed class MaintenanceHostTests
         Assert.AreEqual(SystemEnd.Stop, await run.WaitAsync(Timeout));
     }
 
-    [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task PowerButton_SwitchesOff(bool isPreparing)
-    {
-        var pressed = new TaskCompletionSource<bool>();
-        BootTarget target = isPreparing ? BootTarget.Setup("/dev/vda") : BootTarget.Rescue("test");
-        using var host = new MaintenanceHost(target, _console, static async (_, cancellationToken) =>
-        {
-            await Task.Delay(global::System.Threading.Timeout.Infinite, cancellationToken);
-            return null;
-        }, cancellationToken => pressed.Task.WaitAsync(cancellationToken));
-        Task<SystemEnd> run = host.RunAsync();
-        pressed.SetResult(true);
-        Assert.AreEqual(SystemEnd.PowerOff, await run.WaitAsync(Timeout));
-    }
-
-    [TestMethod]
-    public async Task PowerButtonThatDoesNotWork_IsNoReasonToEnd()
-    {
-        using var host = new MaintenanceHost(BootTarget.Rescue("test"), _console, static (_, _) => Task.FromResult<string?>(null), static _ => throw new IOException("There is no input."));
-        Task<SystemEnd> run = host.RunAsync();
-        Assert.IsTrue(SpinWait.SpinUntil(() => _console.ToString().Contains("RESCUE MODE", StringComparison.Ordinal), Timeout));
-        Assert.IsFalse(run.IsCompleted);
-        host.RequestShutdown(SystemEnd.Reboot);
-        Assert.AreEqual(SystemEnd.Reboot, await run.WaitAsync(Timeout));
-    }
-
     // PID 1 counts it, and opens its console in the end.
     [TestMethod]
     public async Task Exception_IsAFailure()
@@ -89,9 +61,5 @@ public sealed class MaintenanceHostTests
     {
         await Task.Yield();
         return prepareDisk(disk);
-    }, static async cancellationToken =>
-    {
-        await Task.Delay(global::System.Threading.Timeout.Infinite, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        return false;
     });
 }

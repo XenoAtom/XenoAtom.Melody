@@ -13,7 +13,7 @@ using XenoAtom.Melody.Services.Generated;
 namespace XenoAtom.Melody.Services.Testing;
 
 /// <summary>
-/// Runs a service in a test, on any system. The test plays the clients and the other services, with the real calls, permissions and JSON. Only the sockets are replaced by memory.
+/// Runs a service or an app in a test, on any system. The test plays the clients and the other services, with the real calls, permissions and JSON. Only the sockets are replaced by memory.
 /// </summary>
 /// <remarks>
 /// The service has its own thread, as on a machine. The objects that the test provides run on another one, one call at a time. What takes longer than 10 seconds fails, except in a debugger.
@@ -44,6 +44,7 @@ public sealed class TestMachine : IAsyncDisposable
     // Any thread can use these, under the lock.
     private readonly Lock _gate = new();
     private readonly List<ContractConnection> _clients = [];
+    private readonly List<TestApp> _apps = [];
     private readonly HashSet<string> _conditions = [];
     private readonly List<Waiter> _waiters = [];
     private readonly Dictionary<string, OwnedFd> _kept = [];
@@ -75,6 +76,17 @@ public sealed class TestMachine : IAsyncDisposable
     private sealed record Provided(JsonRpcContractInfo Contract, object Service);
 
     private sealed record Waiter(string Condition, bool Value, TaskCompletionSource Changed);
+
+    /// <summary>Starts a machine without a service, to test an app with <see cref="ConnectAppAsync()"/>.</summary>
+    /// <param name="provide">The services that the app calls: objects that implement their contracts.</param>
+    /// <returns>The machine. Dispose it at the end of the test.</returns>
+    /// <exception cref="ArgumentException">An object implements no contract, or two implement the same one.</exception>
+    public static Task<TestMachine> StartAsync(params object[] provide)
+    {
+        ArgumentNullException.ThrowIfNull(provide);
+        MelodyServiceInfo<NoService>.Register(NoServiceInfo.Instance);
+        return StartAsync<NoService>(new TestMachineOptions { Provide = provide });
+    }
 
     /// <summary>Starts a service, and waits until it is ready.</summary>
     /// <typeparam name="T">The class with the <see cref="MelodyServiceAttribute"/>.</typeparam>
@@ -119,11 +131,12 @@ public sealed class TestMachine : IAsyncDisposable
         }
     }
 
-    /// <summary>Gets a client that has all permissions of the contract. It also works after <see cref="RestartAsync"/>.</summary>
+    /// <summary>Gets a client that has all permissions of the contract and of its objects. It also works after <see cref="RestartAsync"/>.</summary>
     /// <typeparam name="T">The interface with the <see cref="MelodyContractAttribute"/>.</typeparam>
     /// <returns>The client.</returns>
     /// <exception cref="ArgumentException">The service does not offer the contract.</exception>
-    public T Open<T>() where T : class => Open<T>(GetPermissions(JsonRpcContract<T>.Info));
+    public T Open<T>() where T : class =>
+        Open<T>(FindPermissions(JsonRpcContract<T>.Info));
 
     /// <summary>Gets a client that has only the given permissions.</summary>
     /// <typeparam name="T">The interface with the <see cref="MelodyContractAttribute"/>.</typeparam>
@@ -144,13 +157,39 @@ public sealed class TestMachine : IAsyncDisposable
         if (!_service.Provides.Contains(contract))
             throw new ArgumentException($"The service '{_service.Id}' does not offer {typeof(T).Name}. It offers: {string.Join(", ", _service.Provides.Select(static provided => provided.Name))}.", nameof(T));
 
-        var connection = new ContractConnection(contract, (contract, other) => AcceptAsync(contract, caller, other), new JsonRpcOptions { IsTracingEnabled = false }, _platform, _loop, GetFailure);
+        var options = new JsonRpcOptions { IsTracingEnabled = false, OpenObject = end => _platform.OpenObject(_loop, end) };
+        var connection = new ContractConnection(contract, (contract, other) => AcceptAsync(contract, caller, other), options, _platform, _loop, GetFailure);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
             _clients.Add(connection);
         }
         return contract.CreateClient(connection);
+    }
+
+    /// <summary>
+    /// Gets what <see cref="MelodyClient.ConnectAsync"/> gives to an app on a machine. The app can open the contracts of the service and those that the test provides, with all their permissions.
+    /// </summary>
+    /// <returns>The client. <see cref="StopAsync"/> cancels its <see cref="MelodyClient.Stopping"/>.</returns>
+    public Task<MelodyClient> ConnectAppAsync()
+    {
+        string[] permissions = [.. _service.Provides.Concat(_provided.Values.Select(static provided => provided.Contract)).SelectMany(FindPermissions)];
+        return ConnectAppAsync(new ServiceCaller("test.app", 1000, permissions));
+    }
+
+    /// <summary>Gets a client as <see cref="ConnectAppAsync()"/> does, for an app that the services see as the given caller.</summary>
+    /// <param name="caller">What <see cref="ServiceCaller.Current"/> is in the methods of the services.</param>
+    /// <returns>The client.</returns>
+    public async Task<MelodyClient> ConnectAppAsync(ServiceCaller caller)
+    {
+        ArgumentNullException.ThrowIfNull(caller);
+        var app = new TestApp(new TestPlatform(_descriptors, _output, time: null), _descriptors, _output, _loop, new AppSystem(this, caller), caller.Component);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
+            _apps.Add(app);
+        }
+        return await app.StartAsync(caller.Component, [.. _provided.Keys, .. _service.Provides.Select(static contract => MelodyClient.GetWireName(contract))]).ConfigureAwait(false);
     }
 
     /// <summary>Gets whether the service has set a condition.</summary>
@@ -230,13 +269,15 @@ public sealed class TestMachine : IAsyncDisposable
         await StartProcessAsync(next).ConfigureAwait(false);
     }
 
-    /// <summary>Stops the service as a machine does.</summary>
+    /// <summary>Tells the apps to stop, and stops the service as a machine does.</summary>
     /// <returns>A task that ends when the service has stopped.</returns>
     /// <exception cref="InvalidOperationException">The service failed while it stopped.</exception>
     public async Task StopAsync()
     {
         TestProcess process;
-        lock (_gate) process = _process;
+        TestApp[] apps;
+        lock (_gate) (process, apps) = (_process, [.. _apps]);
+        foreach (TestApp app in apps) await app.StopAsync().ConfigureAwait(false);
         await process.StopAsync().ConfigureAwait(false);
     }
 
@@ -259,6 +300,7 @@ public sealed class TestMachine : IAsyncDisposable
             // It is in the output. An exception here would hide the one that has ended the test.
         }
 
+        foreach (TestApp app in _apps) await app.EndAsync().ConfigureAwait(false);
         foreach (ContractConnection client in _clients) await client.CloseAsync().ConfigureAwait(false);
         await _platform.CrashAsync().ConfigureAwait(false);
         _loop.Stop();
@@ -269,7 +311,22 @@ public sealed class TestMachine : IAsyncDisposable
 
     private static string Format(bool value) => value ? "true" : "false";
 
-    private static string[] GetPermissions(JsonRpcContractInfo contract) => [.. contract.Methods.Select(static method => method.Permission).OfType<string>().Distinct()];
+    /// <summary>Finds the permissions of a contract, also those for the methods of the objects that it returns.</summary>
+    private static string[] FindPermissions(JsonRpcContractInfo contract)
+    {
+        // The generated class derives from JsonRpcContractInfo<T>.
+        var names = new HashSet<string>();
+        var types = new List<Type> { contract.GetType().BaseType!.GenericTypeArguments[0] };
+        for (int i = 0; i < types.Count; i++)
+        {
+            foreach (MethodInfo method in types[i].GetMethods())
+            {
+                if (method.GetCustomAttribute<JsonRpcPermissionAttribute>() is { } permission) names.Add($"{contract.Name}/{permission.Name}");
+                if (method.ReturnType is { IsGenericType: true, GenericTypeArguments: [var result] } && result.IsDefined(typeof(JsonRpcObjectAttribute), inherit: false) && !types.Contains(result)) types.Add(result);
+            }
+        }
+        return [.. names];
+    }
 
     private TestProcess CreateProcess() => new(_service, new TestPlatform(_descriptors, _output, _options.Time, _create), _descriptors, _output, _loop, new MachineSystem(this), ResetConditions);
 
@@ -339,21 +396,23 @@ public sealed class TestMachine : IAsyncDisposable
         }
     }
 
-    private async Task ServeAsync(string contract, int version, OwnedFd connection)
+    /// <summary>Connects a client with an object of the test.</summary>
+    private async Task ServeAsync(string contract, int version, ServiceCaller caller, OwnedFd connection)
     {
         if (_service.Provides.FirstOrDefault(own => own.Name == contract && own.Version == version) is { } own)
         {
             // Its own contract, which only a service with all contracts can open.
-            await AcceptAsync(own, new ServiceCaller(_service.Id, 900, GetPermissions(own)), connection).ConfigureAwait(false);
+            await AcceptAsync(own, new ServiceCaller(_service.Id, 900, FindPermissions(own)), connection).ConfigureAwait(false);
             return;
         }
 
         var options = new JsonRpcOptions
         {
             Context = _loop,
-            State = new ServiceCaller(_service.Id, 900, []),
+            State = caller,
             IsTracingEnabled = false,
             OnFailure = failure => _platform.Report("test machine", LogLevel.Error, $"{failure.Method} of the test failed.", failure.Exception),
+            CreateObjectPair = () => _platform.CreateObjectPair(_loop),
         };
         Provided? provided = _provided.GetValueOrDefault(MelodyClient.GetWireName(contract, version));
         var client = new JsonRpcConnection(_platform.CreateTransport(_loop, connection, provided is null ? 0 : ServicePlatform.GetMaxAttachments(provided.Contract)), options);
@@ -397,7 +456,8 @@ public sealed class TestMachine : IAsyncDisposable
     /// <summary>What System does for the service. It runs on the loop of the machine.</summary>
     private sealed class MachineSystem(TestMachine machine) : IMelodySystem
     {
-        public Task OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken) => machine.ServeAsync(contract, version, connection);
+        public Task OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken) =>
+            machine.ServeAsync(contract, version, new ServiceCaller(machine._service.Id, 900, []), connection);
 
         public Task SetConditionAsync(string name, bool value, CancellationToken cancellationToken)
         {
@@ -410,5 +470,49 @@ public sealed class TestMachine : IAsyncDisposable
             machine.Keep(name, descriptor);
             return Task.CompletedTask;
         }
+    }
+
+    /// <summary>What System does for an app. It runs on the loop of the machine.</summary>
+    private sealed class AppSystem(TestMachine machine, ServiceCaller caller) : IMelodySystem
+    {
+        public async Task OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken)
+        {
+            if (machine._service.Provides.FirstOrDefault(provided => provided.Name == contract && provided.Version == version) is not { } own)
+            {
+                await machine.ServeAsync(contract, version, caller, connection);
+            }
+            else if (machine.GetFailure() is { } failure)
+            {
+                await new JsonRpcConnection(machine._platform.CreateTransport(machine._loop, connection, maxAttachments: 0)).CloseAsync(failure);
+            }
+            else
+            {
+                using (connection) await machine.AcceptAsync(own, caller, connection);
+            }
+        }
+
+        public Task SetConditionAsync(string name, bool value, CancellationToken cancellationToken) => throw new JsonRpcException(JsonRpcErrorCodes.Denied, "An app sets no condition.");
+
+        public Task KeepAsync(string name, OwnedFd descriptor, CancellationToken cancellationToken)
+        {
+            descriptor.Dispose();
+            throw new JsonRpcException(JsonRpcErrorCodes.Denied, "An app keeps nothing.");
+        }
+    }
+
+    /// <summary>The service of a machine that only has an app.</summary>
+    private sealed class NoService;
+
+    private sealed class NoServiceInfo : MelodyServiceInfo<NoService>
+    {
+        internal static NoServiceInfo Instance { get; } = new();
+
+        public override string Id => "test.machine";
+
+        public override IReadOnlyList<JsonRpcContractInfo> Provides => [];
+
+        public override NoService Create(ServiceContext context) => new();
+
+        public override bool Serve(JsonRpcConnection connection, NoService service, string contract, int version) => false;
     }
 }

@@ -24,16 +24,17 @@ public sealed class ImageProjectTests
     {
         WriteService("one");
         WriteService("two");
+        WriteService("app");
         Write("library", isImage: false, references: ["missing"]);
         Write("base", services: ["one"], references: ["library"]);
         Write("left", services: ["two"], references: ["base"]);
-        Write("right", services: ["one"], references: ["base"]);
+        Write("right", services: ["one"], references: ["base"], apps: ["app"]);
         string product = Write("product", references: ["left", "right", "base"]);
 
         ImageProject[] images = await ImageProject.ReadAsync(product, artifactsDirectory: null, TestContext.CancellationToken);
 
         CollectionAssert.AreEqual(new[] { "base", "left", "right", "product" }, images.Select(static image => Path.GetFileNameWithoutExtension(image.Path)).ToArray());
-        CollectionAssert.AreEqual(new[] { GetPath("one"), GetPath("two") }, ImageProject.GetServices(images));
+        CollectionAssert.AreEqual(new[] { GetPath("one"), GetPath("two"), GetPath("app") }, ImageProject.GetServices(images));
         Assert.AreEqual(Path.Combine(_root, "Release", "base.dll"), images[0].AssemblyPath);
     }
 
@@ -142,7 +143,7 @@ public sealed class ImageProjectTests
     private void WriteService(string name) => File.WriteAllText(GetPath(name), "<Project />");
 
     // Without the SDK of .NET, which only costs time here.
-    private string Write(string name, bool isImage = true, string[]? services = null, string[]? references = null)
+    private string Write(string name, bool isImage = true, string[]? services = null, string[]? references = null, string[]? apps = null)
     {
         File.WriteAllText(GetPath(name), $"""
             <Project>
@@ -153,6 +154,7 @@ public sealed class ImageProjectTests
               </PropertyGroup>
               <ItemGroup>
                 {string.Concat((services ?? []).Select(static service => $"<MelodyService Include=\"./{service}.proj\" />"))}
+                {string.Concat((apps ?? []).Select(static app => $"<MelodyApp Include=\"./{app}.proj\" />"))}
                 {string.Concat((references ?? []).Select(static reference => $"<ProjectReference Include=\"{reference}.proj\" />"))}
               </ItemGroup>
             </Project>

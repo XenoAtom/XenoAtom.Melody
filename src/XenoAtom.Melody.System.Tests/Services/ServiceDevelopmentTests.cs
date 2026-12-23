@@ -26,7 +26,7 @@ public sealed class ServiceDevelopmentTests
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
         string[] services = [.. machine.Harness.Manager.Plan.Services.Select(static service => service.Id)];
-        Assert.HasCount(4, services);
+        CollectionAssert.AreEquivalent(new[] { Clock, LogId, Network, Devlink, Viewer }, services);
 
         // By the target or by hand, again by hand, after a failure, and while the same machine has services from the PC.
         foreach (string service in services) await machine.Harness.RunAsync(manager => manager.StartAsync(service, "test"));
@@ -37,6 +37,7 @@ public sealed class ServiceDevelopmentTests
             await machine.Harness.ProcessAsync(service, static process => process.End(signal: 11));
             await machine.Harness.AdvanceAsync(1);
         }
+        await machine.Harness.RunAsync(static manager => manager.StartAsync(Viewer, "test")); // An app comes back only when a person wants it.
 
         foreach (string service in services)
         {
@@ -63,20 +64,22 @@ public sealed class ServiceDevelopmentTests
     }
 
     [TestMethod]
-    public async Task SettingsOfADeployment_AreForItsFirstStart()
+    [DataRow(Clock, true)]
+    [DataRow(Viewer, false)]
+    public async Task SettingsOfADeployment_AreForItsFirstStart(string service, bool runsBefore)
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
         var launch = new DevelopmentLaunch(HotReload: s_hotReload);
-        int number = await machine.Developer.StartAsync(machine.CreateRequest(Clock) with { Launch = launch });
+        int number = await machine.Developer.StartAsync(machine.CreateRequest(service) with { Launch = launch });
         await machine.UntilAsync(number, "watching");
         await machine.Harness.AdvanceAsync(3);
         await machine.GetResultAsync(number);
-        await machine.Harness.RunAsync(static manager => manager.RestartAsync(Clock, "test"));
-        AssertLaunches(machine, Clock, null, launch, new DevelopmentLaunch());
+        await machine.Harness.RunAsync(manager => manager.RestartAsync(service, "test"));
+        AssertLaunches(machine, service, [.. runsBefore ? [null] : Array.Empty<DevelopmentLaunch?>(), launch, new DevelopmentLaunch()]);
 
         // The next version without settings has none.
-        await machine.DeployAsync(Clock);
-        Assert.AreEqual(new DevelopmentLaunch(), machine.Harness.Launcher.Last(Clock).Settings);
+        await machine.DeployAsync(service);
+        Assert.AreEqual(new DevelopmentLaunch(), machine.Harness.Launcher.Last(service).Settings);
     }
 
     [TestMethod]
@@ -104,10 +107,13 @@ public sealed class ServiceDevelopmentTests
         await machine.Harness.AdvanceAsync(1);
         AssertLaunches(machine, Clock, null, new DevelopmentLaunch(), null);
 
-        // One that did not run starts too.
-        await machine.Developer.RestartForDiagnosticsAsync(LogId);
-        await machine.Harness.RunAsync(static manager => manager.RestartAsync(LogId, "test"));
-        AssertLaunches(machine, LogId, new DevelopmentLaunch(), null);
+        // One that did not run starts too, also an app.
+        foreach (string service in new[] { LogId, Viewer })
+        {
+            await machine.Developer.RestartForDiagnosticsAsync(service);
+            await machine.Harness.RunAsync(manager => manager.RestartAsync(service, "test"));
+            AssertLaunches(machine, service, new DevelopmentLaunch(), null);
+        }
     }
 
     [TestMethod]

@@ -601,7 +601,7 @@ public static class Program
                 { "version=", "Recorded semantic version for MinVerSkip=true when packing guest sources {VERSION}", v => recordedVersion = v },
                 { "zig=", "Explicit path to zig executable {PATH}", v => zigPath = v },
                 { "hw-gpu", "Include bare-metal GPU kernel modules (drm-hw) and pinned GPU firmware blobs", v => includeHwGpu = v is not null },
-                { "with-managed-os", "Also publish and pack prebuilt .NET 11 runtime, XenoAtom.Melody.App shared framework, Stage 2 host generation with the services of the image, and /melody/apps/melody.demo", v => withManagedOs = v is not null },
+                { "with-managed-os", "Also publish and pack prebuilt .NET 11 runtime, XenoAtom.Melody.App shared framework, and Stage 2 host generation with the services and apps of the image", v => withManagedOs = v is not null },
                 new HelpOption(),
                 async (ctx, _) =>
                 {
@@ -752,7 +752,6 @@ public static class Program
                             sdkArtifact.Version,
                             sdkRid,
                             stage2.SystemDirectory,
-                            stage2.DemoAppDirectory,
                             await ImageServices.ReadAsync(images, stage2.ServiceDirectories, logger, cancellationToken).ConfigureAwait(false),
                             "os",
                             logger);

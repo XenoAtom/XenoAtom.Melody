@@ -98,8 +98,13 @@ public sealed partial class MelodyDevice
         }
     }
 
-    private static ServiceManifest ReadManifest(string folder)
+    /// <summary>Reads what a service or an app says about itself in the output of its build.</summary>
+    /// <param name="folder">The output of the build, with its <c>service.json</c>.</param>
+    /// <returns>Its manifest.</returns>
+    /// <exception cref="MelodyDeviceException">The folder has no service.</exception>
+    public static ServiceManifest ReadManifest(string folder)
     {
+        ArgumentException.ThrowIfNullOrEmpty(folder);
         string path = Path.Combine(folder, ServiceManifest.FileName);
         try
         {

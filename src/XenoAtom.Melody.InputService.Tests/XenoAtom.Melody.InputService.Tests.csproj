@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UsesContracts>true</UsesContracts>
+    <IsPackable>false</IsPackable>
+    <ThreadPoolMinThreads>128</ThreadPoolMinThreads>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="MSTest" />
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+    <Using Include="XenoAtom.JsonRpc;XenoAtom.Linux;XenoAtom.Melody.Contracts;XenoAtom.Melody.Services" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.Melody.InputService\XenoAtom.Melody.InputService.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
+    <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\XenoAtom.Melody.Tests\TestLog.cs" Link="TestLog.cs" />
+    <Compile Include="..\XenoAtom.Melody.TimeService.Tests\ServiceClock.cs" Link="ServiceClock.cs" />
+    <Compile Include="..\XenoAtom.Melody.Services.Tests\LoadedModules.cs" Link="LoadedModules.cs" />
+    <Compile Include="..\XenoAtom.Melody.Services.Tests\SandboxMachine.cs" Link="SandboxMachine.cs" />
+    <Compile Include="..\XenoAtom.Melody.Services.Tests\TestSystem.cs" Link="TestSystem.cs" />
+    <Compile Include="..\XenoAtom.Melody.Services.Tests\UinputDevice.cs" Link="UinputDevice.cs" />
+  </ItemGroup>
+
+  <!-- The sandbox tests start the service with what it really asks for. -->
+  <Target Name="CopyServiceManifest" AfterTargets="CopyFilesToOutputDirectory">
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\XenoAtom.Melody.InputService\bin\$(Configuration)\$(TargetFramework)\service.json" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

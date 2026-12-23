@@ -94,9 +94,19 @@ public sealed record VmOptions
     public bool HasUsb { get; init; }
 
     /// <summary>
+    /// Gets whether the machine has a graphics card, and so a screen.
+    /// </summary>
+    public bool HasGraphicsCard { get; init; } = true;
+
+    /// <summary>
     /// Gets whether the machine has a VGA card instead of <c>virtio-gpu</c>. With UEFI, the firmware sets up its screen, as on a real PC.
     /// </summary>
     public bool HasVgaCard { get; init; }
+
+    /// <summary>
+    /// Gets whether the tools on the PC know the machine as a virtual one, as they know that of <c>dev</c>. They then have a control port of QEMU of their own, because each one has only one user.
+    /// </summary>
+    public bool IsVirtualForTools { get; init; }
 
     /// <summary>
     /// Gets whether the test makes the kernel panic, or reads about a panic. Otherwise the text of one ends each wait for the console with a failure.

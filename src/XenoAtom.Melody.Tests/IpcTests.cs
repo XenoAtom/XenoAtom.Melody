@@ -2,10 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Buffers.Binary;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Net;
 using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Ipc;
 
@@ -59,148 +56,6 @@ public sealed class IpcTests
             producer.MarkClosed();
             Assert.AreEqual(SharedRingStatus.PeerClosed, producer.TryWrite("no"u8));
         }
-    }
-
-    [TestMethod]
-    public void SeqPacketRawReceive_TransfersDescriptorsOnlyOnce()
-    {
-        int closes = 0;
-        using var raw = new SeqPacketRawReceive(1, [OwnedFd.CreateForTesting(12, _ => { closes++; return 0; })], MsgFlags.None);
-        var fds = raw.TakeFds();
-        Assert.ThrowsExactly<ObjectDisposedException>(() => raw.TakeFds());
-        raw.Dispose();
-        Assert.AreEqual(0, closes);
-        fds[0].Dispose();
-        Assert.AreEqual(1, closes);
-    }
-
-    [TestMethod]
-    public void SeqPacketHeader_RoundTripAndRejectInvalid()
-    {
-        var original = new SeqPacketHeader(
-            version: SeqPacketHeader.CurrentVersion,
-            messageType: 42,
-            flags: 0x0000A55Au,
-            payloadLength: 1024,
-            correlationId: 0x1122334455667788UL,
-            expectedFdCount: 3);
-
-        byte[] bytes = new byte[SeqPacketHeader.SerializedSize];
-        original.Write(bytes);
-
-        // Verify explicit little-endian wire layout.
-        Assert.AreEqual(SeqPacketHeader.WireMagic, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0, 4)));
-        Assert.AreEqual((ushort)1, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(4, 2)));
-        Assert.AreEqual((ushort)42, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(6, 2)));
-        Assert.AreEqual(0x1122334455667788UL, BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(16, 8)));
-
-        Assert.IsTrue(SeqPacketHeader.TryRead(bytes, maxPayloadBytes: 4096, maxFds: 8, out SeqPacketHeader decoded));
-        Assert.AreEqual(original, decoded);
-
-        // Reject oversized payload.
-        Assert.IsFalse(SeqPacketHeader.TryRead(bytes, maxPayloadBytes: 512, maxFds: 8, out _));
-
-        // Reject too many FDs.
-        Assert.IsFalse(SeqPacketHeader.TryRead(bytes, maxPayloadBytes: 4096, maxFds: 2, out _));
-
-        // Reject bad magic.
-        bytes[0] ^= 0xFF;
-        Assert.IsFalse(SeqPacketHeader.TryRead(bytes, maxPayloadBytes: 4096, maxFds: 8, out _));
-        bytes[0] ^= 0xFF;
-
-        // Reject unsupported version.
-        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(4, 2), 99);
-        Assert.IsFalse(SeqPacketHeader.TryRead(bytes, maxPayloadBytes: 4096, maxFds: 8, out _));
-        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(4, 2), 1);
-
-        // Reject non-zero reserved bytes.
-        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(26, 2), 1);
-        Assert.IsFalse(SeqPacketHeader.TryRead(bytes, maxPayloadBytes: 4096, maxFds: 8, out _));
-    }
-
-    [TestMethod]
-    public void SeqPacketChannel_RoundTrip_Backpressure_AndCredentials()
-    {
-        var transport = new FakeSeqPacketTransport(new UCred(1234, 1000, 1000));
-        using var channel = new SeqPacketChannel(transport, maxPayloadBytes: 256, maxFdsPerMessage: 4);
-
-        byte[] payload = Encoding.UTF8.GetBytes("hello-melody-ipc");
-        Assert.AreEqual(SeqPacketStatus.Ok, channel.TrySend(7, 99UL, payload, ReadOnlySpan<BorrowedFd>.Empty, 0, out _));
-        Assert.AreEqual(SeqPacketStatus.Ok, channel.TryReceive(out SeqPacketMessage? msg, out _));
-        Assert.IsNotNull(msg);
-        using (msg)
-        {
-            Assert.AreEqual((ushort)7, msg.Header.MessageType);
-            Assert.AreEqual(99UL, msg.Header.CorrelationId);
-            CollectionAssert.AreEqual(payload, msg.Payload);
-            Assert.AreEqual(0, msg.ReceivedFds.Count);
-        }
-
-        // Nonblocking empty receive returns WouldBlock (EAGAIN).
-        Assert.AreEqual(SeqPacketStatus.WouldBlock, channel.TryReceive(out _, out LinuxError eagain));
-        Assert.AreEqual(LinuxError.TryAgain, eagain);
-
-        // Oversized payload is rejected before touching transport.
-        Assert.AreEqual(SeqPacketStatus.InvalidMessage, channel.TrySend(1, 1, new byte[257], ReadOnlySpan<BorrowedFd>.Empty, 0, out _));
-
-        // Credential verification helper.
-        Assert.IsTrue(channel.VerifyPeerCredentials(1000, 1000, 1234, out UCred cred));
-        Assert.AreEqual(1234, cred.Pid);
-        Assert.IsFalse(channel.VerifyPeerCredentials(0, 0, 1234, out _));
-    }
-
-    [TestMethod]
-    [DataRow("trunc")]
-    [DataRow("ctrunc")]
-    [DataRow("fd-mismatch")]
-    [DataRow("bad-magic")]
-    [DataRow("canceled")]
-    public void SeqPacketChannel_ClosesAllReceivedFds_OnEveryRejectionOrCancellation(string scenario)
-    {
-        var closedFds = new List<int>();
-        OwnedFd fd1 = OwnedFd.CreateForTesting(101, fd => { closedFds.Add(fd); return 0; });
-        OwnedFd fd2 = OwnedFd.CreateForTesting(102, fd => { closedFds.Add(fd); return 0; });
-
-        var header = new SeqPacketHeader(
-            SeqPacketHeader.CurrentVersion,
-            messageType: 1,
-            flags: 0,
-            payloadLength: 4,
-            correlationId: 55,
-            expectedFdCount: scenario == "fd-mismatch" ? (ushort)1 : (ushort)2);
-
-        byte[] frame = new byte[SeqPacketHeader.SerializedSize + 4];
-        header.Write(frame);
-        if (scenario == "bad-magic")
-        {
-            frame[0] = 0;
-        }
-
-        MsgFlags recvFlags = scenario switch
-        {
-            "trunc" => MsgFlags.Trunc,
-            "ctrunc" => MsgFlags.ControlTrunc,
-            _ => MsgFlags.None,
-        };
-
-        var transport = new FakeSeqPacketTransport(new UCred(1, 0, 0));
-        transport.EnqueueRaw(frame, [fd1, fd2], recvFlags);
-
-        using var channel = new SeqPacketChannel(transport, maxPayloadBytes: 256, maxFdsPerMessage: 4);
-        using var cts = new CancellationTokenSource();
-
-        if (scenario == "canceled")
-        {
-            // Simulate cancellation arriving during Receive.
-            transport.OnReceiveHook = () => cts.Cancel();
-        }
-
-        SeqPacketStatus status = channel.TryReceive(out SeqPacketMessage? msg, out _, cts.Token);
-        Assert.IsNull(msg);
-        Assert.AreEqual(scenario == "canceled" ? SeqPacketStatus.Canceled : SeqPacketStatus.InvalidMessage, status);
-
-        // Both synthetic FDs MUST have been deterministically closed.
-        CollectionAssert.AreEquivalent(new[] { 101, 102 }, closedFds);
     }
 
     [TestMethod]
@@ -287,56 +142,6 @@ public sealed class IpcTests
             // Corrupt tail ahead of producer's local head -> producer detects Corrupted.
             producer.InjectCorruptedRemoteIndexForTesting(corruptHead: false, value: 500);
             Assert.AreEqual(SharedRingStatus.Corrupted, producer.TryWrite("abc"u8));
-        }
-    }
-
-    private sealed class FakeSeqPacketTransport : ISeqPacketTransport
-    {
-        private readonly Queue<(byte[] Bytes, OwnedFd[] Fds, MsgFlags Flags)> _queue = new();
-        private readonly UCred _cred;
-
-        public FakeSeqPacketTransport(UCred cred)
-        {
-            _cred = cred;
-        }
-
-        public Action? OnReceiveHook { get; set; }
-
-        public void EnqueueRaw(byte[] bytes, OwnedFd[] fds, MsgFlags flags) =>
-            _queue.Enqueue((bytes, fds, flags));
-
-        public LinuxResult<int> Send(ReadOnlySpan<byte> packet, ReadOnlySpan<BorrowedFd> fds, MsgFlags flags)
-        {
-            _queue.Enqueue((packet.ToArray(), [], MsgFlags.None));
-            return LinuxResult<int>.Success(packet.Length);
-        }
-
-        public LinuxResult<SeqPacketRawReceive> Receive(Span<byte> packetBuffer, int maxFds, MsgFlags flags)
-        {
-            OnReceiveHook?.Invoke();
-            if (_queue.Count == 0)
-            {
-                return LinuxError.TryAgain;
-            }
-
-            var (bytes, fds, msgFlags) = _queue.Dequeue();
-            int copy = Math.Min(bytes.Length, packetBuffer.Length);
-            bytes.AsSpan(0, copy).CopyTo(packetBuffer);
-            return LinuxResult<SeqPacketRawReceive>.Success(new SeqPacketRawReceive(copy, fds, msgFlags));
-        }
-
-        public LinuxResult<UCred> GetPeerCredentials() => LinuxResult<UCred>.Success(_cred);
-
-        public void Dispose()
-        {
-            while (_queue.Count > 0)
-            {
-                var (_, fds, _) = _queue.Dequeue();
-                foreach (OwnedFd fd in fds)
-                {
-                    fd.Dispose();
-                }
-            }
         }
     }
 }

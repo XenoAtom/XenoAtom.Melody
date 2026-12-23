@@ -37,7 +37,14 @@ public sealed record DrmConnectorSnapshot(
     uint CurrentEncoderId,
     IReadOnlyList<uint> EncoderIds,
     IReadOnlyList<DrmModeSnapshot> Modes,
-    IReadOnlyDictionary<string, uint> Properties);
+    IReadOnlyDictionary<string, uint> Properties)
+{
+    /// <summary>Gets the number of the connector among those of its type.</summary>
+    public uint TypeNumber { get; init; } = 1;
+
+    /// <summary>Gets the name that people know, such as <c>HDMI-A-1</c>.</summary>
+    public string Name => $"{ConnectorTypeName}-{TypeNumber}";
+}
 
 /// <summary>
 /// Snapshot of a DRM encoder (<c>drmModeEncoder</c>).
@@ -84,7 +91,6 @@ public sealed record DrmPlaneSnapshot(
 /// <param name="ConnectorCrtcId">Connector <c>CRTC_ID</c> property ID.</param>
 /// <param name="CrtcActive">CRTC <c>ACTIVE</c> property ID.</param>
 /// <param name="CrtcModeId">CRTC <c>MODE_ID</c> property ID.</param>
-/// <param name="CrtcOutFencePtr">Optional CRTC <c>OUT_FENCE_PTR</c> property ID (0 if unavailable).</param>
 /// <param name="PlaneFbId">Plane <c>FB_ID</c> property ID.</param>
 /// <param name="PlaneCrtcId">Plane <c>CRTC_ID</c> property ID.</param>
 /// <param name="PlaneSrcX">Plane <c>SRC_X</c> property ID.</param>
@@ -100,7 +106,6 @@ public sealed record KmsAtomicPropertyIds(
     uint ConnectorCrtcId,
     uint CrtcActive,
     uint CrtcModeId,
-    uint CrtcOutFencePtr,
     uint PlaneFbId,
     uint PlaneCrtcId,
     uint PlaneSrcX,
@@ -131,9 +136,6 @@ public sealed record KmsAtomicPropertyIds(
 
     /// <summary>Gets whether explicit fence submission via <c>IN_FENCE_FD</c> is available on the primary plane.</summary>
     public bool SupportsInFence => PlaneInFenceFd != 0;
-
-    /// <summary>Gets whether explicit fence export via <c>OUT_FENCE_PTR</c> is available on the CRTC.</summary>
-    public bool SupportsOutFence => CrtcOutFencePtr != 0;
 }
 
 /// <summary>
@@ -142,16 +144,14 @@ public sealed record KmsAtomicPropertyIds(
 /// <param name="Connector">Selected connected connector.</param>
 /// <param name="Mode">Selected display mode.</param>
 /// <param name="Crtc">Selected CRTC.</param>
-/// <param name="PrimaryPlane">Selected primary plane (may be <see langword="null"/> only on legacy KMS without universal planes).</param>
-/// <param name="AtomicProperties">Resolved atomic property IDs (may be incomplete on legacy KMS).</param>
-/// <param name="CanUseAtomic">Whether atomic modesetting has all required properties and client capability.</param>
+/// <param name="PrimaryPlane">Selected primary plane.</param>
+/// <param name="AtomicProperties">Resolved atomic property IDs, with all mandatory ones.</param>
 public sealed record KmsSelectionResult(
     DrmConnectorSnapshot Connector,
     DrmModeSnapshot Mode,
     DrmCrtcSnapshot Crtc,
-    DrmPlaneSnapshot? PrimaryPlane,
-    KmsAtomicPropertyIds? AtomicProperties,
-    bool CanUseAtomic);
+    DrmPlaneSnapshot PrimaryPlane,
+    KmsAtomicPropertyIds AtomicProperties);
 
 /// <summary>
 /// Pure, testable KMS connector/mode/CRTC/plane selection and <c>IN_FORMATS</c> blob parser.
@@ -165,18 +165,12 @@ public static class DrmModeSelector
     /// <param name="encoders">Available DRM encoders.</param>
     /// <param name="crtcs">Available DRM CRTCs.</param>
     /// <param name="planes">Available DRM planes.</param>
-    /// <param name="atomicCapEnabled">Whether <c>DRM_CLIENT_CAP_ATOMIC</c> succeeded on the DRM FD.</param>
-    /// <param name="preferredWidth">Optional target width hint (0 to prefer the connector's preferred mode).</param>
-    /// <param name="preferredHeight">Optional target height hint (0 to prefer the connector's preferred mode).</param>
-    /// <returns>The selected <see cref="KmsSelectionResult"/>, or <see langword="null"/> if no usable display output exists.</returns>
+    /// <returns>The selected <see cref="KmsSelectionResult"/>, or <see langword="null"/> if no display output exists that can be changed in one step (atomic KMS).</returns>
     public static KmsSelectionResult? SelectOutput(
         IReadOnlyList<DrmConnectorSnapshot> connectors,
         IReadOnlyList<DrmEncoderSnapshot> encoders,
         IReadOnlyList<DrmCrtcSnapshot> crtcs,
-        IReadOnlyList<DrmPlaneSnapshot> planes,
-        bool atomicCapEnabled,
-        int preferredWidth = 0,
-        int preferredHeight = 0)
+        IReadOnlyList<DrmPlaneSnapshot> planes)
     {
         ArgumentNullException.ThrowIfNull(connectors);
         ArgumentNullException.ThrowIfNull(encoders);
@@ -190,56 +184,18 @@ public static class DrmModeSelector
         }
 
         // First try DRM_MODE_CONNECTED connectors; fall back to DRM_MODE_UNKNOWNCONNECTION per libdrm contract.
-        var result = TrySelectForConnectionState(
-            connectors, encoderById, crtcs, planes, atomicCapEnabled,
-            libdrm.DRM_MODE_CONNECTED, preferredWidth, preferredHeight);
-
-        return result ?? TrySelectForConnectionState(
-            connectors, encoderById, crtcs, planes, atomicCapEnabled,
-            libdrm.DRM_MODE_UNKNOWNCONNECTION, preferredWidth, preferredHeight);
+        return TrySelectForConnectionState(connectors, encoderById, crtcs, planes, libdrm.DRM_MODE_CONNECTED) ??
+               TrySelectForConnectionState(connectors, encoderById, crtcs, planes, libdrm.DRM_MODE_UNKNOWNCONNECTION);
     }
 
     /// <summary>
-    /// Selects the best display mode from a connector's mode list.
-    /// Prefers an exact match to <paramref name="preferredWidth"/>/<paramref name="preferredHeight"/> if requested and available;
-    /// otherwise selects the mode marked <c>DRM_MODE_TYPE_PREFERRED</c>, or the highest-resolution mode.
+    /// Selects the best display mode from a connector's mode list: the one marked <c>DRM_MODE_TYPE_PREFERRED</c>, or the one with the highest resolution.
     /// </summary>
     /// <param name="modes">Available display modes on the connector.</param>
-    /// <param name="preferredWidth">Optional requested width (0 for connector default).</param>
-    /// <param name="preferredHeight">Optional requested height (0 for connector default).</param>
-    /// <returns>The selected <see cref="DrmModeSnapshot"/>, or <see langword="null"/> if <paramref name="modes"/> is empty.</returns>
-    public static DrmModeSnapshot? SelectMode(
-        IReadOnlyList<DrmModeSnapshot> modes,
-        int preferredWidth = 0,
-        int preferredHeight = 0)
+    /// <returns>The selected <see cref="DrmModeSnapshot"/>, or <see langword="null"/> if <paramref name="modes"/> has no valid one.</returns>
+    public static DrmModeSnapshot? SelectMode(IReadOnlyList<DrmModeSnapshot> modes)
     {
         ArgumentNullException.ThrowIfNull(modes);
-        if (modes.Count == 0)
-        {
-            return null;
-        }
-
-        if (preferredWidth > 0 && preferredHeight > 0)
-        {
-            DrmModeSnapshot? exactBest = null;
-            foreach (var mode in modes)
-            {
-                if (mode.Width == preferredWidth && mode.Height == preferredHeight)
-                {
-                    if (exactBest is null ||
-                        (mode.IsPreferred && !exactBest.IsPreferred) ||
-                        (mode.IsPreferred == exactBest.IsPreferred && mode.RefreshHz > exactBest.RefreshHz))
-                    {
-                        exactBest = mode;
-                    }
-                }
-            }
-
-            if (exactBest is not null)
-            {
-                return exactBest;
-            }
-        }
 
         DrmModeSnapshot? preferred = null;
         DrmModeSnapshot? largest = null;
@@ -354,10 +310,7 @@ public static class DrmModeSelector
         Dictionary<uint, DrmEncoderSnapshot> encoderById,
         IReadOnlyList<DrmCrtcSnapshot> crtcs,
         IReadOnlyList<DrmPlaneSnapshot> planes,
-        bool atomicCapEnabled,
-        libdrm.drmModeConnection targetState,
-        int preferredWidth,
-        int preferredHeight)
+        libdrm.drmModeConnection targetState)
     {
         foreach (var connector in connectors)
         {
@@ -366,7 +319,7 @@ public static class DrmModeSelector
                 continue;
             }
 
-            var mode = SelectMode(connector.Modes, preferredWidth, preferredHeight);
+            var mode = SelectMode(connector.Modes);
             if (mode is null)
             {
                 continue;
@@ -379,12 +332,16 @@ public static class DrmModeSelector
             }
 
             var primaryPlane = SelectPrimaryPlaneForCrtc(planes, crtc);
-            var atomicProps = primaryPlane is not null
-                ? ResolveAtomicProperties(connector.Properties, crtc.Properties, primaryPlane.Properties)
-                : null;
+            if (primaryPlane is null)
+            {
+                continue;
+            }
 
-            bool canUseAtomic = atomicCapEnabled && atomicProps is not null && atomicProps.IsComplete;
-            return new KmsSelectionResult(connector, mode, crtc, primaryPlane, atomicProps, canUseAtomic);
+            var atomicProps = ResolveAtomicProperties(connector.Properties, crtc.Properties, primaryPlane.Properties);
+            if (atomicProps.IsComplete)
+            {
+                return new KmsSelectionResult(connector, mode, crtc, primaryPlane, atomicProps);
+            }
         }
 
         return null;
@@ -464,7 +421,6 @@ public static class DrmModeSelector
             ConnectorCrtcId: Get(connectorProps, "CRTC_ID"),
             CrtcActive: Get(crtcProps, "ACTIVE"),
             CrtcModeId: Get(crtcProps, "MODE_ID"),
-            CrtcOutFencePtr: Get(crtcProps, "OUT_FENCE_PTR"),
             PlaneFbId: Get(planeProps, "FB_ID"),
             PlaneCrtcId: Get(planeProps, "CRTC_ID"),
             PlaneSrcX: Get(planeProps, "SRC_X"),

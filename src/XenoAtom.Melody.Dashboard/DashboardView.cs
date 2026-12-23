@@ -1,0 +1,186 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Drawing;
+using System.Globalization;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Contracts;
+
+namespace XenoAtom.Melody.Dashboard;
+
+/// <summary>The picture of a <see cref="DashboardState"/>: the services at the top, the button below them, and the messages in the rest.</summary>
+internal static class DashboardView
+{
+    private const uint Background = 0x0A101C;
+    private const uint PanelBackground = 0x121C2E;
+    private const uint Border = 0x28405F;
+    private const uint Accent = 0x38DCFF;
+    private const uint Text = 0xE6F0FA;
+    private const uint MutedText = 0x8CA0B9;
+    private const uint Good = 0x5AE69B;
+    private const uint Busy = 0xFFC85A;
+    private const uint Bad = 0xFF6B6B;
+    private const uint ButtonBackground = 0x1C3452;
+    private const uint HoveredButtonBackground = 0x2A5684;
+
+    private const string ButtonText = "Start the demo";
+
+    /// <summary>Gets the place of the button in an image of this size.</summary>
+    internal static Rectangle GetButton(int width, int height) => new Layout(width, height).Button;
+
+    internal static void Draw(Canvas canvas, DashboardState state)
+    {
+        var layout = new Layout(canvas.Width, canvas.Height);
+        canvas.Fill(new Rectangle(0, 0, canvas.Width, canvas.Height), Background);
+        DrawHeader(canvas, layout, state);
+        DrawServices(canvas, layout, state);
+        DrawButton(canvas, layout, state);
+        DrawMessages(canvas, layout, state);
+    }
+
+    private static void DrawHeader(Canvas canvas, Layout layout, DashboardState state)
+    {
+        canvas.DrawText("XenoAtom.Melody", layout.Header, Accent, layout.Scale * 2);
+        DrawAtRight(canvas, layout, state.Time, layout.Header, Text);
+        DrawAtRight(canvas, layout, state.Address, layout.Header with { Y = layout.Header.Y + layout.LineHeight }, MutedText);
+    }
+
+    private static void DrawAtRight(Canvas canvas, Layout layout, string text, Rectangle line, uint color)
+    {
+        int width = BitmapFont8x8.MeasureWidth(text, layout.Scale);
+        canvas.DrawText(text, new Rectangle(line.Right - width, line.Y, width, line.Height), color, layout.Scale);
+    }
+
+    private static void DrawServices(Canvas canvas, Layout layout, DashboardState state)
+    {
+        Rectangle line = DrawPanel(canvas, layout, layout.Services, "Services", state.ServicesFault, out int count);
+
+        // The last line says how many have no place.
+        int shown = state.Services.Length <= count ? state.Services.Length : Math.Max(count - 1, 0);
+        foreach (ServiceStatus service in state.Services.AsSpan(0, shown))
+        {
+            canvas.DrawText(Describe(service), line, Text, layout.Scale);
+            canvas.DrawText(service.State.ToString(), layout.SkipCharacters(line, 28), GetColor(service.State), layout.Scale);
+            line.Y += layout.LineHeight;
+        }
+        if (shown < state.Services.Length && count > 0) canvas.DrawText($"and {state.Services.Length - shown} more", line, MutedText, layout.Scale);
+    }
+
+    /// <summary>Gets the line of a service, with a gap for its state.</summary>
+    private static string Describe(ServiceStatus service)
+    {
+        string process = service.ProcessId is { } id ? $"process {id}" : "";
+        string restarts = service.Restarts > 0 ? $"{service.Restarts} restarts" : "";
+        return string.Create(CultureInfo.InvariantCulture, $"{Cut(service.Id, 27),-39}{service.Since.UtcDateTime:HH:mm:ss}  {process,-16}{restarts}");
+    }
+
+    private static void DrawButton(Canvas canvas, Layout layout, DashboardState state)
+    {
+        canvas.Fill(layout.Button, state.IsButtonHovered && !state.IsDemoStarting ? HoveredButtonBackground : ButtonBackground);
+        canvas.DrawBorder(layout.Button, state.IsDemoStarting ? Border : Accent, layout.Scale);
+        Rectangle text = layout.GetContent(layout.Button);
+        canvas.DrawText(state.IsDemoStarting ? "Starting" : ButtonText, text, state.IsDemoStarting ? MutedText : Text, layout.Scale);
+
+        Rectangle hint = Rectangle.FromLTRB(layout.Button.Right + layout.Margin, text.Top, layout.Header.Right, text.Bottom);
+        if (state.DemoFault is null) canvas.DrawText("or press Enter", hint, MutedText, layout.Scale);
+        else canvas.DrawText(ToLine(state.DemoFault), hint, Bad, layout.Scale);
+    }
+
+    private static void DrawMessages(Canvas canvas, Layout layout, DashboardState state)
+    {
+        Rectangle line = DrawPanel(canvas, layout, layout.Messages, "Messages", state.MessagesFault, out int count);
+        foreach (LogEntry message in state.Messages.AsSpan(Math.Max(state.Messages.Length - count, 0)))
+        {
+            canvas.DrawText(string.Create(CultureInfo.InvariantCulture, $"{message.Time.UtcDateTime:HH:mm:ss} {Cut(message.Component, 18)}"), line, MutedText, layout.Scale);
+            canvas.DrawText(ToLine(message.Text), layout.SkipCharacters(line, 28), GetColor(message.Level), layout.Scale);
+            line.Y += layout.LineHeight;
+        }
+    }
+
+    /// <summary>Draws an empty panel with its title, and with a fault instead of the first line.</summary>
+    /// <param name="count">How many lines have a place.</param>
+    /// <returns>The first line of the content.</returns>
+    private static Rectangle DrawPanel(Canvas canvas, Layout layout, Rectangle panel, string title, string? fault, out int count)
+    {
+        canvas.Fill(panel, PanelBackground);
+        canvas.DrawBorder(panel, Border, layout.Scale);
+        Rectangle content = layout.GetContent(panel);
+        Rectangle line = content with { Height = layout.LineHeight };
+        canvas.DrawText(title, line, Accent, layout.Scale);
+        line.Y += layout.LineHeight;
+        count = Math.Max(content.Height / layout.LineHeight - 1, 0);
+        if (fault is null) return line;
+
+        canvas.DrawText(ToLine(fault), line, Bad, layout.Scale);
+        count = 0;
+        return line;
+    }
+
+    private static uint GetColor(ServiceState state) => state switch
+    {
+        ServiceState.Ready => Good,
+        ServiceState.Stopped => MutedText,
+        ServiceState.Backoff or ServiceState.Failed => Bad,
+        _ => Busy,
+    };
+
+    private static uint GetColor(LogLevel level) => level switch
+    {
+        >= LogLevel.Error => Bad,
+        LogLevel.Warn => Busy,
+        _ => Text,
+    };
+
+    /// <summary>Gets the first line of a text.</summary>
+    private static ReadOnlySpan<char> ToLine(string text)
+    {
+        ReadOnlySpan<char> line = text;
+        int end = line.IndexOfAny('\r', '\n');
+        return end < 0 ? line : line[..end];
+    }
+
+    private static string Cut(string text, int length) => text.Length <= length ? text : text[..length];
+
+    /// <summary>The places of the parts in an image. In a very small one, some are outside of it.</summary>
+    private readonly struct Layout
+    {
+        internal Layout(int width, int height)
+        {
+            // 100 to 200 characters in a line, whatever the screen is.
+            Scale = Math.Clamp(width / 800, 1, 8);
+            Margin = 8 * Scale;
+            int lineWidth = Math.Max(width - 2 * Margin, 0);
+            Header = new Rectangle(Margin, Margin, lineWidth, 2 * LineHeight);
+
+            int top = Header.Bottom + Margin;
+            int buttonHeight = LineHeight + 2 * Margin;
+            int left = Math.Max(height - top - buttonHeight - 3 * Margin, 0);
+            Services = new Rectangle(Margin, top, lineWidth, left / 2);
+            Button = new Rectangle(Margin, Services.Bottom + Margin, BitmapFont8x8.MeasureWidth(ButtonText, Scale) + 2 * Margin, buttonHeight);
+            Messages = new Rectangle(Margin, Button.Bottom + Margin, lineWidth, left - left / 2);
+        }
+
+        internal int Scale { get; }
+
+        internal int Margin { get; }
+
+        internal int LineHeight => (BitmapFont8x8.GlyphHeight + 2) * Scale;
+
+        internal Rectangle Header { get; }
+
+        internal Rectangle Services { get; }
+
+        internal Rectangle Button { get; }
+
+        internal Rectangle Messages { get; }
+
+        internal Rectangle GetContent(Rectangle area) => Rectangle.Inflate(area, -Margin, -Margin);
+
+        internal Rectangle SkipCharacters(Rectangle line, int count)
+        {
+            int width = count * BitmapFont8x8.GlyphWidth * Scale;
+            return line with { X = line.X + width, Width = line.Width - width };
+        }
+    }
+}

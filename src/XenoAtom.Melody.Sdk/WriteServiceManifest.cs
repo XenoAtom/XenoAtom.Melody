@@ -10,7 +10,7 @@ using Microsoft.Build.Utilities;
 
 namespace XenoAtom.Melody.Services.Build;
 
-/// <summary>The MSBuild task of <c>Sdk.targets</c>: writes the <c>service.json</c> of a service.</summary>
+/// <summary>The MSBuild task of <c>Sdk.targets</c>: writes the <c>service.json</c> of a service or of an app.</summary>
 public sealed class WriteServiceManifest : Task
 {
     /// <summary>Gets or sets the compiled assembly of the service.</summary>

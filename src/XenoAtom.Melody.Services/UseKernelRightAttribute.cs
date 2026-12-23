@@ -6,7 +6,7 @@ namespace XenoAtom.Melody.Services;
 
 /// <summary>Asks for one privilege of the kernel.</summary>
 /// <param name="right">The privilege.</param>
-[AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Assembly, AllowMultiple = true, Inherited = false)]
 public sealed class UseKernelRightAttribute(KernelRight right) : Attribute
 {
     /// <summary>Gets the privilege.</summary>

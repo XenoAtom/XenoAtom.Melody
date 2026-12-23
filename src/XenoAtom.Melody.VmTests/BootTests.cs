@@ -35,14 +35,12 @@ public sealed partial class BootTests : VmTest
 
         if ((await VmImage.Default).GenerationId is { } built) Assert.AreEqual(built, generation);
         Assert.AreEqual(generation, (await vm.Open<IDevlink>().GetDeviceAsync()).Generation);
-        var screenshot = await vm.ScreenshotAsync();
-        Assert.IsGreaterThan(1, screenshot.ColorCount, "The screen shows nothing.");
-        AssertNameAndSetting(await vm.LogsAsync());
-        await RetryAsync("the demo app", async _ =>
+        await RetryAsync("a picture on the screen", async _ =>
         {
-            string[] lines = [.. (await vm.LogsAsync()).Split('\n').Where(static line => line.Contains("demo", StringComparison.OrdinalIgnoreCase))];
-            return (lines.Any(static line => line.Contains("DemoApp verification completed: PASS", StringComparison.Ordinal)), string.Join('\n', lines));
+            VmScreenshot screenshot = await vm.ScreenshotAsync();
+            return (screenshot.ColorCount > 1, screenshot);
         });
+        AssertNameAndSetting(await vm.LogsAsync());
 
         await vm.ResetAsync();
         Assert.AreEqual(generation, (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value);
@@ -85,7 +83,7 @@ public sealed partial class BootTests : VmTest
             TestContext.WriteLine($"The machine was off {Stopwatch.GetElapsedTime(pressed).TotalSeconds:0.0} s after the key.\n{string.Join('\n', lines)}");
             Assert.AreEqual(0, exitCode);
             string text = string.Join('\n', lines);
-            foreach (string expected in (string[])[pressAt, "The VM switches itself off.", "The power button was pressed.", "All services stop."]) Assert.Contains(expected, text);
+            foreach (string expected in (string[])[pressAt, "The VM switches itself off.", "melody.input has asked for: poweroff.", "All services stop."]) Assert.Contains(expected, text);
             Assert.DoesNotContain("The power of the VM is cut.", text);
         }
         finally
@@ -132,6 +130,8 @@ public sealed partial class BootTests : VmTest
         ISelfHost selfHost = vm.Open<ISelfHost>();
         RebuildResult result = await selfHost.RebuildAsync();
         Assert.AreEqual((false, null, "The machine has no sources."), (result.Succeeded, result.Generation, result.Output));
+        SdkTestResult sdk = await selfHost.TestSdkAsync();
+        Assert.AreEqual((false, "There is no .NET SDK in '/usr/dotnet'."), (sdk.Succeeded, sdk.Output));
 
         var folder = Directory.CreateDirectory(Path.Combine(vm.Folder, "sources", "XenoAtom.Melody.System")).Parent!.FullName;
         await File.WriteAllTextAsync(Path.Combine(folder, "XenoAtom.Melody.System", "XenoAtom.Melody.System.csproj"), "<Project />");

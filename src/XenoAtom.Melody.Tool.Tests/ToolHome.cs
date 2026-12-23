@@ -12,7 +12,8 @@ internal sealed class ToolHome : IAsyncDisposable
 {
     private readonly string? _previous = Environment.GetEnvironmentVariable(MelodyHome.Variable);
 
-    private ToolHome(PairedMachine machine, FakeLog log, FakeServices services, FakeDeploy deploy) => (Machine, Log, Services, Deploy) = (machine, log, services, deploy);
+    private ToolHome(PairedMachine machine, FakeLog log, FakeServices services, FakeDeploy deploy, FakeDisplay display, FakeInput input) =>
+        (Machine, Log, Services, Deploy, Display, Input) = (machine, log, services, deploy, display, input);
 
     internal PairedMachine Machine { get; }
 
@@ -22,13 +23,19 @@ internal sealed class ToolHome : IAsyncDisposable
 
     internal FakeDeploy Deploy { get; }
 
+    internal FakeDisplay Display { get; }
+
+    internal FakeInput Input { get; }
+
     internal static async Task<ToolHome> StartAsync(string name = "test-vm")
     {
         var log = new FakeLog();
         var services = new FakeServices(log);
         var deploy = new FakeDeploy();
-        PairedMachine machine = await PairedMachine.StartAsync(name, log, services, deploy, new FakeCrashes());
-        var home = new ToolHome(machine, log, services, deploy);
+        var display = new FakeDisplay();
+        var input = new FakeInput();
+        PairedMachine machine = await PairedMachine.StartAsync(name, log, services, deploy, display, input, new FakeCrashes());
+        var home = new ToolHome(machine, log, services, deploy, display, input);
         Environment.SetEnvironmentVariable(MelodyHome.Variable, machine.Folder);
         new DeviceStore().Save(machine.Known);
         return home;

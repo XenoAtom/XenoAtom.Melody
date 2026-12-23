@@ -206,6 +206,31 @@ public sealed class GenerationTests
     }
 
     [TestMethod]
+    public void LibraryThatOnlyOneServiceHas_StaysWithIt()
+    {
+        File.WriteAllText(Path.Combine(_clock, "Private.dll"), "a library");
+        File.WriteAllText(Path.Combine(_clock, "Private.xml"), "<doc />");
+        File.WriteAllText(Path.Combine(_clock, "Clock.deps.json"), """
+            {
+              "targets": { "net": {
+                "Clock/1.0.0": { "dependencies": { "XenoAtom.Melody.Services": "1.0.0", "Private": "2.0.0" }, "runtime": { "Clock.dll": {} } },
+                "XenoAtom.Melody.Services/1.0.0": { "runtime": { "XenoAtom.Melody.Services.dll": {} } },
+                "Private/2.0.0": { "runtime": { "lib/net11.0/Private.dll": { "localPath": "Private.dll" } } } } },
+              "libraries": {}
+            }
+            """);
+
+        (string id, InitramfsBuilder image) = Pack();
+
+        string[] files = [.. ReadManifest(image, id).Files.Keys];
+        CollectionAssert.Contains(files, "services/test.clock/Private.dll");
+        CollectionAssert.DoesNotContain(files, "services/test.clock/Private.xml");
+        string dependencies = Encoding.UTF8.GetString(Read(image, id, "services/test.clock/Clock.deps.json"));
+        Assert.Contains("Private.dll", dependencies);
+        Assert.DoesNotContain("XenoAtom.Melody.Services.dll", dependencies);
+    }
+
+    [TestMethod]
     public void ImageProject_CannotChangeAnExistingImage()
     {
         var options = new MelodyDevOptions { LockPath = "", CacheDirectory = _root, OutputDirectory = _root, NoBuild = true, ImageProjectPath = "Product.csproj" };

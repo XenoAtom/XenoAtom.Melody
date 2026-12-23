@@ -19,7 +19,7 @@ flowchart LR
 
 ## The Services of an Image
 
-An image is a C# project with `<IsMelodyImage>true</IsMelodyImage>`. It has a reference to the project of each service, and attributes that say what starts and what each service can get. `src/XenoAtom.Melody.Image` is the image of Melody, and this is an image with one more service:
+An image is a C# project with `<IsMelodyImage>true</IsMelodyImage>`. It names the project of each service with an item `<MelodyService Include="…" />`, the one of each app with `<MelodyApp Include="…" />`, and has attributes that say what starts and what each service can get. `src/XenoAtom.Melody.Image` is the image of Melody, and this is an image with one more service:
 
 ```csharp
 using XenoAtom.Melody.Services;
@@ -37,6 +37,7 @@ A target is a list of services with a name. The kernel parameter `melody.target=
 - `Includes` takes the services of other targets. Several projects can add services to one target.
 - `Required` names the services without which this system is not usable. The [copy of the system](../01-design/02-boot-and-self-hosting.md#a-copy-on-trial) is confirmed only when they work. When one of them has failed for good, System ends, and PID 1 decides what starts next.
 - A service with `ServiceStart.Demand` needs no target: the first call starts it.
+- An app of a target starts with it. Another one starts when somebody asks for it with `IServices.StartAsync`.
 
 ### Grants
 
@@ -134,9 +135,10 @@ A stop also ends `Waiting` and `Backoff`.
 | Failures | After five in 60 seconds, or five in a row without an answer to "Do you still work?" between them, the service is `Failed`, and only a start by hand helps. A service that works between its failures is not given up |
 | Stop | 4.5 seconds for `StopAsync` until its token is cancelled, and it is killed after 5 seconds |
 
-A start costs little. Measured in a VM with two processors: System needs about 5 ms to start a process, and `melody.log` is ready 100 to 200 ms after its start. At the boot it takes 250 to 650 ms, because System, the display and all services start at the same time.
+A start costs little. Measured in a VM with two processors: System needs about 5 ms to start a process, and `melody.log` is ready 100 to 200 ms after its start. At the boot it takes 250 to 650 ms, because all services start at the same time.
 
-- **The end of a process on its own is a failure**, also with the exit code 0.
+- **The end of a process on its own is a failure**, also with the exit code 0. Only an [app](01-writing-a-service.md#apps) may end like this, and is `Stopped` then.
+- **An app that fails starts again only when the target has it.** An app that a person has started is `Stopped`, and `ExplainAsync` tells the reason.
 - **A process that the kernel cannot end**, for example one that waits for a broken disk, makes its service `Failed` with the reason `Hangs in the kernel`. A second process beside it would write the same files.
 - **A condition that becomes false** does not stop a service. It only holds back the next start. The condition of a service is false as soon as this service ends.
 - **A service that waits for a condition waits as long as it takes**, for example without a network cable. Each call to it ends with its own deadline, and `ExplainAsync` names the condition.
@@ -183,7 +185,7 @@ The connections of a client end with its process.
 
 The operating system ends when somebody presses the power button or calls `PowerOffAsync` or `RebootAsync` of `IServices`, and after an update.
 
-1. System stops the display and the input, for at most 4 seconds.
+1. System ends what it does itself, such as an answer to the PC, within 4 seconds.
 2. It stops the services, for at most 10 seconds: a client always before the services that it uses, and at the same time what does not depend on each other. When clients form a circle, the one with the fewest users goes first.
 3. `melody.crash` stops after all of them, when it has got everything: what the others have left when they crashed at their end, and that this boot works.
 4. `melody.log` is the last one. It has 2 of the 10 seconds for itself, so that it stores what the others said at their end.

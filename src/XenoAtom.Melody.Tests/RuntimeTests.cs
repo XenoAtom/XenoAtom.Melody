@@ -22,9 +22,7 @@ public sealed class RuntimeTests
     {
         var spec = new ComponentLaunchSpec
         {
-            Grant = new CapabilityGrant("system", "gen", "System.dll", IsolationProfile.System,
-                NetworkIsolationMode.None, ResourceQuota.DefaultSystem, false,
-                new Dictionary<string, ResolvedDirectoryGrant>(), new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+            Grant = new CapabilityGrant("system", "gen", IsolationProfile.System, ResourceQuota.DefaultSystem, requireLandlock: false),
             ExecutablePath = "/usr/dotnet/dotnet", Arguments = ["/usr/dotnet/dotnet"], WorkingDirectory = "/source",
         };
         var supervisor = new ComponentSupervisor();
@@ -365,8 +363,7 @@ public sealed class RuntimeTests
     {
         var spec = new ComponentLaunchSpec
         {
-            Grant = new CapabilityGrant("melody.log", "os", "melody-log", IsolationProfile.System, NetworkIsolationMode.None, ResourceQuota.DefaultApp, false,
-                new Dictionary<string, ResolvedDirectoryGrant>(), new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+            Grant = new CapabilityGrant("melody.log", "os", IsolationProfile.System, ResourceQuota.DefaultApp, requireLandlock: false),
             ExecutablePath = "/usr/lib/melody/melody-log",
             Arguments = ["melody-log"],
             OutlivesParent = true,
@@ -543,43 +540,6 @@ public sealed class RuntimeTests
         BootConfig config = BootConfig.Parse(commandLine);
         Assert.AreEqual(grace, config.GraceSeconds);
         Assert.AreEqual(TimeSpan.FromSeconds(confirm), config.ConfirmPeriod);
-    }
-
-    [TestMethod]
-    public void MelodyAppManifest_RoundTripAndRejectsTraversal()
-    {
-        var manifest = new MelodyAppManifest
-        {
-            Id = "melody.demo",
-            Version = "0.1.0",
-            EntryAssembly = "XenoAtom.Melody.DemoApp.dll",
-            Description = "Confined demo app",
-        };
-
-        string json = manifest.ToJson();
-        MelodyAppManifest parsed = MelodyAppManifest.Parse(json);
-        Assert.AreEqual("melody.demo", parsed.Id);
-        Assert.AreEqual("XenoAtom.Melody.DemoApp.dll", parsed.EntryAssembly);
-        Assert.AreEqual(MelodySharedFrameworkInfo.DefaultFrameworkName, parsed.FrameworkName);
-        Assert.AreEqual(MelodySharedFrameworkInfo.DefaultFrameworkVersion, parsed.FrameworkVersion);
-
-        string tempDir = Directory.CreateTempSubdirectory("melody-app-manifest-").FullName;
-        try
-        {
-            File.WriteAllText(Path.Combine(tempDir, MelodySharedFrameworkInfo.ManifestFileName), json);
-            Assert.IsTrue(MelodyAppManifest.TryLoadFromDirectory(tempDir, out MelodyAppManifest? loaded));
-            Assert.IsNotNull(loaded);
-            Assert.AreEqual(Path.Combine(tempDir, "XenoAtom.Melody.DemoApp.dll"), loaded.ResolveEntryAssemblyPath(tempDir));
-        }
-        finally
-        {
-            Directory.Delete(tempDir, recursive: true);
-        }
-
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(
-            """{"schemaVersion":1,"id":"melody.bad","version":"1.0.0","entryAssembly":"../escape.dll"}"""));
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(
-            """{"schemaVersion":1,"id":"../bad","version":"1.0.0","entryAssembly":"App.dll"}"""));
     }
 
     [TestMethod]
@@ -869,17 +829,7 @@ public sealed class RuntimeTests
         Assert.ThrowsExactly<UnauthorizedAccessException>(() =>
             EnvironmentAllowlist.Build(new Dictionary<string, string> { ["LD_PRELOAD"] = "/tmp/evil.so" }));
 
-        var appGrant = new CapabilityGrant(
-            "melody.demo",
-            "gen-1",
-            "Melody.Demo.dll",
-            IsolationProfile.App,
-            NetworkIsolationMode.None,
-            ResourceQuota.DefaultApp,
-            requireLandlock: true,
-            new Dictionary<string, ResolvedDirectoryGrant>(),
-            new Dictionary<string, ResolvedDeviceGrant>(),
-            new HashSet<string>());
+        var appGrant = new CapabilityGrant("melody.demo", "gen-1", IsolationProfile.App, ResourceQuota.DefaultApp, requireLandlock: true);
 
         var spec = new ComponentLaunchSpec
         {
@@ -1029,8 +979,7 @@ public sealed class RuntimeTests
                 CollectionAssert.Contains(invocation.Arguments.ToList(), "--artifacts-path");
                 var confinement = LinuxConfinedBuildProcessRunner.CreateConfinementSpec(invocation);
                 Assert.IsTrue(confinement.Grant.RequireLandlock);
-                Assert.AreEqual(NetworkIsolationMode.None, confinement.Grant.Network);
-                Assert.IsFalse(confinement.Grant.Directories.Values.Any(d => d.HostPath == srcDir));
+                Assert.IsFalse(confinement.Grant.Directories.Any(d => d.HostPath == srcDir));
                 var inputs = confinement.ReadOnlyRuntimePaths.ToList();
                 CollectionAssert.Contains(inputs, srcDir);
                 CollectionAssert.Contains(inputs, options.DotnetRoot);
@@ -1252,19 +1201,6 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
-    public void MelodyAppManifest_RejectsEmptyNullMalformedAndTraversal()
-    {
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(null));
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(""));
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse("   "));
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse("{bad"));
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(
-            """{"schemaVersion":1,"id":"ok","version":"0.1.0","entryAssembly":"../evil.dll","frameworkName":"XenoAtom.Melody.App","frameworkVersion":"0.1.0"}"""));
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(
-            """{"schemaVersion":1,"id":"ok","version":"0.1.0","entryAssembly":"App.dll","frameworkName":"../evil","frameworkVersion":"0.1.0"}"""));
-    }
-
-    [TestMethod]
     public void MelodyGenerationManifest_VerifiesIntegrityAndDetectsTampering()
     {
         string root = Directory.CreateTempSubdirectory("melody-gen-manifest-").FullName;
@@ -1297,7 +1233,7 @@ public sealed class RuntimeTests
                 },
             };
 
-            string json = System.Text.Json.JsonSerializer.Serialize(manifest, MelodyAppManifestJsonContext.Default.MelodyGenerationManifest);
+            string json = System.Text.Json.JsonSerializer.Serialize(manifest, MelodyGenerationManifestJsonContext.Default.MelodyGenerationManifest);
             var parsed = MelodyGenerationManifest.Parse(json);
             parsed.VerifyIntegrity(genDir, fwRoot);
 

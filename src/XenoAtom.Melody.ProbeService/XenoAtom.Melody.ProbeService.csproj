@@ -1,7 +1,7 @@
 <Project>
   <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
 
-  <!-- A service that does on request what a bad one does. Only the image of the boot tests has it, without any grant. -->
+  <!-- A service that does on request what a bad one does. Only the image of the boot tests has it, and grants it nothing but the display. -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>MelodyService</OutputType>
@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../XenoAtom.Melody.Probe/XenoAtom.Melody.Probe.csproj" />
+    <ProjectReference Include="../XenoAtom.Melody.Surfaces/XenoAtom.Melody.Surfaces.csproj" />
   </ItemGroup>
 
   <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.targets" />

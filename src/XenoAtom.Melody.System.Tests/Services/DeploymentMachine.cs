@@ -17,7 +17,7 @@ namespace XenoAtom.Melody.System.Tests;
 /// </summary>
 internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
 {
-    internal const string Clock = "sample.clock", LogId = "sample.log", Network = "melody.network", Devlink = "melody.devlink", Hello = "sample.hello";
+    internal const string Clock = "sample.clock", LogId = "sample.log", Network = "melody.network", Devlink = "melody.devlink", Hello = "sample.hello", Viewer = "sample.viewer";
 
     /// <summary>Only for a test that fails, as <see cref="ManagerHarness.Timeout"/>.</summary>
     internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
@@ -212,12 +212,28 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
 
     void IDeploymentMachine.Reboot() => RebootCount++;
 
+    /// <summary>Lets a process fail at its start.</summary>
+    internal static void Break(FakeProcess process, string reason) => process.OnStart = () =>
+    {
+        process.End(exitCode: 1);
+        return FakeProcess.Fail(reason);
+    };
+
+    /// <summary>The same for a version that was deployed.</summary>
+    internal static void BreakDeployed(FakeProcess process, string reason)
+    {
+        if (IsDeployed(process)) Break(process, reason);
+    }
+
+    internal static bool IsDeployed(FakeProcess process) => process.Path.Contains("/run/dev/", StringComparison.Ordinal);
+
     private static ServiceEntry[] CreateServices() =>
     [
         ManagerHarness.Service(Clock, uses: [LogId], start: ServiceStart.Boot),
         ManagerHarness.Service(LogId),
         ManagerHarness.Service(Network, start: ServiceStart.Boot),
         ManagerHarness.Service(Devlink, sets: ["melody.reachable"], start: ServiceStart.Boot),
+        ManagerHarness.App(Viewer),
     ];
 
     private static BootPlanResult BuildImage()
@@ -227,7 +243,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         {
             IsDevelopment = true,
             Targets = [new ImageTarget("test", [Clock, Network, Devlink]) { Required = [Network], IsDefault = true }],
-            Grants = [.. services.Select(static (service, i) => new ServiceRule { Id = service.Id, Uid = 990 + i, Contracts = service.Id == Clock ? [LogId] : [] })],
+            Grants = [.. services.Select(static (service, i) => new ServiceRule { Id = service.Id, Uid = service.Id == Viewer ? 980 : 990 + i, Contracts = service.Id == Clock ? [LogId] : [] })],
         };
         BootPlanResult result = BootPlanBuilder.Build(image, services);
         Assert.IsEmpty(result.Errors);

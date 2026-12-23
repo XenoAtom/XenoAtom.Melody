@@ -1,0 +1,73 @@
+# Display and Input
+
+An app draws images and gives them to `melody.display`, which owns the screen. `melody.input` reads the keyboards and the pointers, and the display gives their events to the app in front. Both are normal [services](02-service-manager.md), each in a process and a sandbox of its own. How to write an app is in [Apps on the screen](01-writing-a-service.md#apps-on-the-screen).
+
+## The Display
+
+The service `melody.display` (`XenoAtom.Melody.DisplayService`) shows the surfaces of all apps. A surface fills the screen, the newest one is in front, `Alt+Tab` brings the next one to the front, and `Alt+F4` asks the one in front to end.
+
+### The Way of an Image
+
+- **The display waits until an image is finished**, before it takes it: for the fence that comes with `PresentAsync`, and for those that the kernel keeps for the buffer. Until then the picture before stays. So an app that hangs stops nobody else.
+- **The images of a surface are shown in their order, each for one refresh at least**, and only while it is in front. An app that draws all the time gets the speed of the screen. One that is behind another one soon has no free image, and waits.
+- **Nothing happens when nothing changes.** The display has no timer and no loop that draws. Only when the card has failed, it tries the same picture again after a pause.
+
+For each image it takes the first way that is possible:
+
+| Way | When | Cost |
+| :--- | :--- | :--- |
+| Direct | The image is in the memory of a GPU (dma-buf), covers the screen, and the card says that it can show it | None: the screen reads the memory of the app |
+| Drawn | The GPU of the display can read the image | One draw by the GPU |
+| Copied | The image is in shared memory | One copy by the CPU |
+
+The log says why when the way changes. `ListSurfacesAsync` tells the way and its reason for each surface, and how many images the screen has shown until when: two calls tell how fast an app draws.
+
+The setting `way=copy` of `melody.display` allows only the last one, for a machine whose graphics driver has a fault. Then the display does not load a driver at all. It also copies when the card has no pointer of its own.
+
+The display loads the driver of a GPU when an app first creates a surface, and only if the card has a GPU. The card of a virtual machine says itself whether the host gives it one with Vulkan.
+
+### An App Is Not Trusted
+
+- The display asks the kernel for the size and the kind of each buffer, and compares it with what the app says. It never maps shared memory of an app: a page that does not exist would be created and counted for the display.
+- Each app has limits for its surfaces, its images and their memory. The display can have 8,192 descriptors open, more than one app can bring. A surface with 1,000 events that its app does not read ends with `Exhausted`.
+- An app gets keys only while the screen shows it, and has no other way to them. When the card cannot show the surface that comes to the front, the keys stay with the one that everybody sees. Pictures of other apps need the right `melody.display/capture`.
+- Every commit brings a fence that is signaled already. The kernel then ignores fences that an app puts on its buffer afterwards. A card that cannot make such a fence never shows the image of an app itself.
+- The GPU of the display cannot ignore them. When it has not finished an image after 2 seconds, only this surface ends, and the next image starts the GPU again: a new start does not wait for what the old one still waits for. Until the old one has ended, the GPU draws nothing else for this app.
+
+### A Crash Is Only a Pause
+
+System keeps a descriptor of the card, so the last picture stays on the screen. The next process takes this card, shows its own picture, and then removes the framebuffers and the buffers of the process before. The apps go on and create their surfaces again. The display also keeps the order of the apps: the one that was in front has 2 seconds to come back. In this time nobody gets the keys, and new surfaces stay behind it. A new version of the display that comes [from the PC](04-from-the-pc.md) takes over in the same way.
+
+A machine without a screen is not a fault: the service runs, `WatchScreensAsync` gives an empty list, and a surface gets its size when a monitor is plugged in.
+
+## The Input
+
+The service `melody.input` (`XenoAtom.Melody.InputService`) reads all keyboards and pointers, and gives their events to the display with the contract `IInput`. It is also in the targets `headless` and `rescue`, for the power button.
+
+- **Devices:** `melody.devices` tells which ones exist, also those that are plugged in later. The service takes each one for itself (`EVIOCGRAB`), so the text console of the kernel gets no key. It waits for the kernel and never polls. A device stays open when `melody.devices` starts again: only the kernel says that it is gone.
+- **Kinds:** A relative device gives movements, a tablet and a touch screen give a place from 0 to 1, and a touch is the left button. Touchpads are not supported yet: the log has a warning. The service does not read game controllers.
+- **No key stays down:** A device that is gone releases its keys and buttons. When the kernel has dropped events (`SYN_DROPPED`), the service reads the state of the device and sends only what has changed.
+- **Readers:** Each one gets all events in the same order. Movements that wait become one. When more than 1,000 events wait, the stream of this reader ends with `Exhausted`, and it can begin again. A new reader is not told which keys are down, so a key that somebody holds does not act twice. The modifiers of the next event are still right.
+- **Keyboards:** They work together, so shift on one of them changes what another one types, and an app sees a key go up when nobody holds it anymore on any of them. The locks and their lights are the same on all. The text is that of a US keyboard.
+- **Calls for the PC:** `TypeTextAsync` and the others are a keyboard and a pointer of their own, device 0. What somebody holds on a real keyboard does not change their text. Each call releases its keys before it ends. Only `SetKeysAsync` and `SetButtonAsync` hold them, until they are called again.
+- **Power button and Ctrl+Alt+Del:** The first one asks System to switch the machine off, and the other one to restart it, also when nobody reads the events. If that fails, the log has the error, and the next press tries again. PID 1 gets Ctrl+Alt+Del from the kernel only while the service does not have the keyboard.
+- **What is typed is a secret:** No key, text or name of a key is in the log, at no level.
+
+## What They Cost
+
+Measured in QEMU with 1280 x 720 pixels at 75 Hz, where the display copies each image, for 10 seconds that begin 20 seconds after the kernel or later. "Before" is System when it still drew the dashboard and the demo itself.
+
+| Process | Private memory | Processor while nothing changes |
+| :--- | ---: | ---: |
+| `melody.system`, before | 60 to 69 MiB | It drew all the time |
+| `melody.system` | 21 to 23 MiB | 0.3 to 0.6 % |
+| `melody.display` | 12 to 13 MiB | 0.1 to 0.4 % |
+| `melody.input` | 9 to 10 MiB | 0 to 0.2 % |
+| `melody.dashboard` | 22 to 26 MiB | 0.2 to 0.5 % |
+| `melody.demo`, while it draws a cube with llvmpipe | 93 to 128 MiB | - |
+
+- **Speed:** The demo shows 74 images in a second, each one 20 to 22 ms after it has presented it. A refresh takes 13.3 ms.
+- **Start:** The first picture of an app comes 0.2 s after the display has found the card.
+- **Crash:** The next process of the display shows the picture of the app 50 to 75 ms after it has found the card. The old one stays until then.
+
+The boot tests `DisplayTests` write these figures to their output.

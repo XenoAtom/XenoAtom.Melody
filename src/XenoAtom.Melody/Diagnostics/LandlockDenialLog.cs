@@ -31,7 +31,7 @@ public sealed class LandlockDenialLog : IDisposable
 
     /// <summary>
     /// The time after which one more line can be logged. Logging is synchronous and slow on a serial port: a component that is
-    /// refused something all the time must not hold up the host loop.
+    /// refused something all the time must not hold up the caller.
     /// </summary>
     internal const int MillisecondsPerLine = 500;
 
@@ -88,12 +88,16 @@ public sealed class LandlockDenialLog : IDisposable
         }
     }
 
-    /// <summary>Logs a bounded batch of the pending events, without waiting for new ones. Call from the host loop, never concurrently with disposal.</summary>
-    public void Poll()
+    /// <summary>Gets what can be read when there are events, or <see langword="null"/> after the end.</summary>
+    internal OwnedFd? Pipe => _pipe;
+
+    /// <summary>Logs a bounded batch of the pending events, without waiting for new ones. Never call it concurrently with disposal.</summary>
+    /// <returns>Whether a later call has something to log, also without a new event: a message says then how many events were not shown.</returns>
+    public bool Poll()
     {
         if (_pipe is null)
         {
-            return;
+            return false;
         }
 
         LinuxError error = LinuxError.None;
@@ -119,6 +123,7 @@ public sealed class LandlockDenialLog : IDisposable
             Dispose();
             Log.Warn($"Stopped reading Landlock trace: {error}.");
         }
+        return _suppressed != 0;
     }
 
     /// <inheritdoc />

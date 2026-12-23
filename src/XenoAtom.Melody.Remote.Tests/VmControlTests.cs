@@ -4,9 +4,11 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net.Security;
 using System.Text;
 using System.Text.Json;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Services.Tests;
 using XenoAtom.Qmp.Tests;
 
 namespace XenoAtom.Melody.Remote.Tests;
@@ -31,7 +33,7 @@ public sealed class VmControlTests
         await using PairedMachine machine = await PairedMachine.StartAsync();
         await using MockQmpServer qemu = CreateQemu(null);
         await using MelodyDevice device = CreateVm(machine, qemu, Process.GetCurrentProcess());
-        ScreenCapture capture = await device.CaptureScreenAsync(TestContext.CancellationToken);
+        ScreenCapture capture = await device.CaptureScreenAsync(cancellationToken: TestContext.CancellationToken);
         Assert.AreEqual((4, 2), (capture.Width, capture.Height));
         Assert.AreSequenceEqual(new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G' }, capture.Png[..4]);
         _commands.Clear();
@@ -78,6 +80,252 @@ public sealed class VmControlTests
         await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.TypeAsync("é"));
         await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.SendKeysAsync(["no key!"]));
         await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.SendKeysAsync([]));
+    }
+
+    /// <summary>A real machine has no QEMU, so a virtual one uses the same way. Then an agent finds the same on both.</summary>
+    [TestMethod]
+    public async Task Melody_UsesItsOwnInput_WhenItAnswers()
+    {
+        var input = new FakeInput();
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: input);
+        await using MockQmpServer qemu = CreateQemu(null);
+        await using MelodyDevice device = CreateVm(machine, qemu, Process.GetCurrentProcess());
+        Assert.IsNull(await device.SendKeysAsync(["ctrl", "ret"]));
+        Assert.IsNull(await device.SendKeysAsync(["Shift+Alt"], KeyAction.Down));
+        Assert.IsNull(await device.SendKeysAsync(["Alt"], KeyAction.Up));
+        Assert.IsNull(await device.TypeAsync("a\r\nB"));
+        AssertCalls("press LeftCtrl+Enter", "keys LeftShift+LeftAlt True", "keys LeftAlt False", "type a\nB");
+
+        // Only the size of the screen comes from QEMU, because this machine has no display.
+        Assert.IsNull(await device.SendPointerAsync(new PointerInput(PointerAction.DoubleClick, 0, 0) { Button = PointerButton.Middle }));
+        Assert.AreSequenceEqual(["screendump png"], _commands);
+        AssertCalls("move 0.125 0.25", "click Middle", "click Middle");
+        await device.SendPointerAsync(new PointerInput(PointerAction.Drag, 0, 0) { ToX = 3, ToY = 1 });
+        await device.SendPointerAsync(new PointerInput(PointerAction.Down, 3, 0));
+        await device.SendPointerAsync(new PointerInput(PointerAction.Scroll, 3, 0) { Steps = -2 });
+        AssertCalls("move 0.125 0.25", "button Left True", "move 0.875 0.75", "button Left False", "move 0.875 0.25", "button Left True", "move 0.875 0.25", "scroll 0 -2");
+
+        // The button does not stay down, and nobody tries it again with QEMU.
+        input.Failing = "move 0.875";
+        await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.SendPointerAsync(new PointerInput(PointerAction.Drag, 0, 0) { ToX = 3, ToY = 1 }));
+        AssertCalls("move 0.125 0.25", "button Left True", "move 0.875 0.75", "button Left False");
+        await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.SendPointerAsync(new PointerInput(PointerAction.Drag, 0, 0) { ToX = 4 }));
+        AssertCalls();
+        Assert.AreSequenceEqual(["screendump png"], _commands);
+
+        void AssertCalls(params string[] calls)
+        {
+            CollectionAssert.AreEqual(calls, input.Calls.ToArray());
+            input.Calls.Clear();
+        }
+    }
+
+    [TestMethod]
+    public async Task Qemu_DoesIt_WhenMelodyDoesNotAnswer()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync();
+        await using MockQmpServer qemu = CreateQemu(null);
+        await using MelodyDevice device = CreateVm(machine, qemu, Process.GetCurrentProcess());
+        Assert.Contains("melody.input", await device.TypeAsync("a") ?? "");
+        ScreenCapture capture = await device.CaptureScreenAsync(cancellationToken: TestContext.CancellationToken);
+        Assert.Contains("melody.display", capture.WhyQemu ?? "");
+        Assert.IsNull(capture.IsQuiet);
+
+        // A surface is not on the screen that QEMU sees, or only a part of it.
+        MelodyDeviceException error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.CaptureScreenAsync(surface: 7));
+        Assert.Contains("melody.display", error.Message);
+
+        await machine.Server.StopAsync(new CancellationToken(canceled: true));
+        Assert.AreEqual("test-vm does not answer.", await device.TypeAsync("a"));
+        Assert.AreEqual("test-vm does not answer.", (await device.CaptureScreenAsync(cancellationToken: TestContext.CancellationToken)).WhyQemu);
+        error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.CaptureScreenAsync(surface: 7));
+        Assert.Contains("does not answer", error.Message);
+        Assert.AreEqual(4, _commands.Count);
+
+        // A real machine has nobody else.
+        await using var real = new MelodyDevice(machine.Known, machine.Key, new MelodyDeviceOptions { Deadline = TimeSpan.FromSeconds(0.5) });
+        await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => real.CaptureScreenAsync());
+        await Assert.ThrowsExactlyAsync<JsonRpcException>(() => real.TypeAsync("a"));
+    }
+
+    [TestMethod]
+    public async Task APictureOfMelody_HasThePixelsOfTheDisplay()
+    {
+        LinuxOnly.Require();
+        var display = new FakeDisplay();
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: display);
+        ScreenCapture capture = await machine.Device.CaptureScreenAsync(cancellationToken: TestContext.CancellationToken);
+        AssertPicture(null, capture);
+        Assert.IsNull(capture.WhyQemu);
+        Assert.IsNull(capture.IsQuiet);
+        AssertPicture(7, capture = await machine.Device.CaptureScreenAsync(surface: 7, quiet: TimeSpan.FromMilliseconds(250)));
+        Assert.IsTrue(capture.IsQuiet);
+        display.IsQuiet = false;
+        AssertPicture(null, capture = await machine.Device.CaptureScreenAsync(quiet: TimeSpan.FromSeconds(10)));
+        Assert.IsFalse(capture.IsQuiet);
+        CollectionAssert.AreEqual(new[] { "capture ", "quiet 250 10000", "capture 7", "quiet 10000 10000", "capture " }, display.Calls.ToArray());
+
+        MelodyDeviceException error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.CaptureScreenAsync(surface: 8));
+        Assert.Contains("There is no surface 8.", error.Message);
+
+        // Half a picture is an error and not a file, and the next one is right.
+        display.IsCut = true;
+        error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.CaptureScreenAsync());
+        Assert.Contains("gives no picture", error.Message);
+        display.IsCut = false;
+        AssertPicture(null, await machine.Device.CaptureScreenAsync());
+
+        static void AssertPicture(int? surface, ScreenCapture capture)
+        {
+            Assert.AreEqual((3, 2), (capture.Width, capture.Height));
+            // The signature, the header with 25 bytes, and the length and the type of the data.
+            using var rows = new System.IO.Compression.ZLibStream(new MemoryStream(capture.Png[41..^16]), System.IO.Compression.CompressionMode.Decompress);
+            using var pixels = new MemoryStream();
+            rows.CopyTo(pixels);
+            byte[] expected = [.. Enumerable.Range(0, 2).SelectMany(y => new byte[] { 0 }.Concat(Enumerable.Range(0, 3).SelectMany(x =>
+            {
+                (byte red, byte green, byte blue) = FakeDisplay.GetPixel(surface, x, y);
+                return new[] { red, green, blue };
+            })))];
+            CollectionAssert.AreEqual(expected, pixels.ToArray());
+        }
+    }
+
+    /// <summary>The pictures of all requests together would need more memory than the service has.</summary>
+    [TestMethod]
+    public async Task APicture_WaitsUntilTheOneBeforeIsSent()
+    {
+        LinuxOnly.Require();
+        const int width = 4000, height = 3000; // More than 24 MB in a PNG file, so most of it waits for the reader.
+        var display = new FakeDisplay(width, height);
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: display);
+        await using SslStream slow = await machine.ConnectAsync(machine.Key.Certificate);
+        await slow.WriteAsync("GET /screen.png HTTP/1.1\r\nHost: melody\r\nConnection: close\r\n\r\n"u8.ToArray());
+        byte[] buffer = new byte[64 * 1024];
+        long length = await slow.ReadAsync(buffer);
+        Assert.StartsWith("HTTP/1.1 200 ", Encoding.ASCII.GetString(buffer, 0, 13));
+
+        Task<ScreenCapture> next = machine.Device.CaptureScreenAsync(surface: 7);
+        await Task.Delay(200, TestContext.CancellationToken); // Time for a wrong one. The right one does not depend on it.
+        while (await slow.ReadAsync(buffer) is > 0 and int read)
+        {
+            if (length < width * height) Assert.HasCount(1, display.Calls);
+            length += read;
+        }
+        Assert.IsGreaterThan(width * height * 2, length);
+        ScreenCapture capture = await next;
+        Assert.AreEqual((width, height), (capture.Width, capture.Height));
+
+        // A PC that goes away in the middle does not keep the others waiting.
+        await using (SslStream gone = await machine.ConnectAsync(machine.Key.Certificate))
+        {
+            await gone.WriteAsync("GET /screen.png HTTP/1.1\r\nHost: melody\r\n\r\n"u8.ToArray());
+            await gone.ReadExactlyAsync(buffer);
+        }
+        await machine.Device.CaptureScreenAsync(surface: 7);
+    }
+
+    /// <summary>Melody and QEMU have a keyboard and a pointer each. What one of them holds, the other one cannot release.</summary>
+    [TestMethod]
+    public async Task AKey_IsReleasedByTheOneThatHasPressedIt()
+    {
+        var input = new FakeInput();
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: input);
+        await using MockQmpServer qemu = CreateQemu(null);
+        await using MelodyDevice device = CreateVm(machine, qemu, Process.GetCurrentProcess());
+        await device.CaptureScreenAsync(cancellationToken: TestContext.CancellationToken);
+        _commands.Clear();
+
+        // QEMU has pressed it, and then Melody answers again.
+        input.Answers = false;
+        Assert.Contains("The input is gone.", await device.SendKeysAsync(["shift"], KeyAction.Down) ?? "");
+        Assert.IsNotNull(await device.SendPointerAsync(new PointerInput(PointerAction.Down, 0, 0)));
+        input.Answers = true;
+        Assert.IsNull(await device.TypeAsync("a"));
+        Assert.AreEqual("QEMU has pressed it.", await device.SendKeysAsync(["shift"], KeyAction.Up));
+        Assert.AreEqual("QEMU has pressed it.", await device.SendPointerAsync(new PointerInput(PointerAction.Up, 3, 1)));
+        AssertCalls("type a");
+        AssertCommands("key shift True", "abs x 0, abs y 0", "btn left True", "key shift False", "abs x 32767, abs y 32767", "btn left False");
+
+        // It is released now. Melody releases what another program can have pressed.
+        Assert.IsNull(await device.SendKeysAsync(["shift"], KeyAction.Up));
+        AssertCalls("keys LeftShift False");
+
+        // Melody has pressed it, and does not answer any more. The other key is QEMU's.
+        Assert.IsNull(await device.SendKeysAsync(["ctrl"], KeyAction.Down));
+        input.Answers = false;
+        MelodyDeviceException error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.SendKeysAsync(["ctrl"], KeyAction.Up));
+        Assert.Contains("Melody has pressed LeftCtrl", error.Message);
+        AssertCommands();
+        Assert.IsNotNull(await device.SendKeysAsync(["shift"], KeyAction.Down));
+        input.Answers = true;
+        Assert.AreEqual("QEMU has pressed it.", await device.SendKeysAsync(["ctrl", "shift"], KeyAction.Up));
+        AssertCalls("keys LeftCtrl True", "keys LeftCtrl+LeftShift False");
+        AssertCommands("key shift True", "key ctrl False, key shift False");
+
+        // What the service has refused is not pressed.
+        input.Failing = "keys LeftAlt";
+        await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.SendKeysAsync(["alt"], KeyAction.Down));
+        (input.Failing, input.Answers) = (null, false);
+        Assert.IsNotNull(await device.SendKeysAsync(["alt"], KeyAction.Up));
+        input.Answers = true;
+        AssertCalls("keys LeftAlt True");
+        AssertCommands("key alt False");
+
+        // A key is pressed again while its release is not done yet. Melody holds it afterwards.
+        await device.SendKeysAsync(["ctrl"], KeyAction.Down);
+        var gate = new TaskCompletionSource();
+        input.Gate = gate.Task;
+        Task<string?> release = device.SendKeysAsync(["ctrl"], KeyAction.Up);
+        while (input.Calls.Count < 2) await Task.Delay(10, TestContext.CancellationToken);
+        Task<string?> press = device.SendKeysAsync(["ctrl"], KeyAction.Down);
+        await Task.Delay(200, TestContext.CancellationToken); // Time for a wrong one. The right one does not depend on it.
+        gate.SetResult();
+        await Task.WhenAll(release, press);
+        input.Answers = false;
+        await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.SendKeysAsync(["ctrl"], KeyAction.Up));
+        input.Answers = true;
+        Assert.IsNull(await device.SendKeysAsync(["ctrl"], KeyAction.Up));
+        AssertCalls("keys LeftCtrl True", "keys LeftCtrl False", "keys LeftCtrl True", "keys LeftCtrl False");
+
+        // After a reset, nothing is pressed.
+        Assert.IsNull(await device.SendKeysAsync(["ctrl"], KeyAction.Down));
+        await machine.Server.StopAsync(new CancellationToken(canceled: true));
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken))
+        {
+            Task reset = device.ResetVmAsync(stop.Token);
+            while (_commands.IsEmpty) await Task.Delay(20, TestContext.CancellationToken);
+            await stop.CancelAsync();
+            await Assert.ThrowsAsync<Exception>(() => reset);
+        }
+        Assert.AreEqual("test-vm does not answer.", await device.SendKeysAsync(["ctrl"], KeyAction.Up));
+        AssertCommands("system_reset", "key ctrl False");
+
+        void AssertCalls(params string[] calls)
+        {
+            CollectionAssert.AreEqual(calls, input.Calls.ToArray());
+            input.Calls.Clear();
+        }
+
+        void AssertCommands(params string[] commands)
+        {
+            CollectionAssert.AreEqual(commands, _commands.ToArray());
+            _commands.Clear();
+        }
+    }
+
+    /// <summary>The names of Melody and those of QEMU are two lists of the same keys.</summary>
+    [TestMethod]
+    public void EachKey_HasBothNames()
+    {
+        string[] names = [.. typeof(KeyNames).GetFields().Select(static field => (string)field.GetValue(null)!), "A", "Z", "0", "9", "F1", "F24", "Keypad0", "Keypad9"];
+        ScreenKey[] keys = ScreenKey.Parse(names);
+        CollectionAssert.AreEqual(names, keys.Select(static key => key.Name).ToArray());
+        CollectionAssert.AreEqual(keys, ScreenKey.Parse(keys.Select(static key => key.QemuName)));
+        CollectionAssert.AreEqual(new[] { "LeftCtrl", "T", "LeftMeta" }, ScreenKey.Parse(["ctrl+t", "Meta"]).Select(static key => key.Name).ToArray());
+        MelodyDeviceException error = Assert.ThrowsExactly<MelodyDeviceException>(() => ScreenKey.Parse(["Ctrl+Hyper"]));
+        Assert.Contains("'Hyper'", error.Message);
+        Assert.Contains("Ctrl+Shift+T", error.NextStep);
     }
 
     [TestMethod]
@@ -245,7 +493,7 @@ public sealed class VmControlTests
         await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.StopVmAsync());
         await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.TypeAsync("a"));
         Assert.IsEmpty(_commands);
-        await device.CaptureScreenAsync(TestContext.CancellationToken); // To look changes nothing.
+        await device.CaptureScreenAsync(cancellationToken: TestContext.CancellationToken); // To look changes nothing.
     }
 
     [TestMethod]

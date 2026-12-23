@@ -243,6 +243,11 @@ public sealed class QemuProfileOptions
     public IReadOnlyList<ForwardedPort> ForwardedPorts { get; set; } = [];
 
     /// <summary>
+    /// Gets or sets whether the machine has a graphics card, and so a screen. Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool HasGraphicsCard { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets the requested QEMU GPU mode (defaults to <see cref="QemuGpuMode.Software"/>).
     /// </summary>
     public QemuGpuMode GpuMode { get; set; } = QemuGpuMode.Software;
@@ -552,29 +557,19 @@ public static class QemuProfileBuilder
         }
 
         // Core Melody V1 virtio devices: GPU (2D software or GL+Venus hardware), keyboard, tablet, RNG
-        args.Add("-device");
         if (options.HasVgaCard)
         {
+            args.Add("-device");
             args.Add("VGA");
         }
-        else if (resolvedGpuMode == QemuGpuMode.Venus)
+        else if (options.HasGraphicsCard)
         {
-            var gpuDevice = $"virtio-gpu-gl-pci,blob=on,venus=on,hostmem={options.VenusHostMemMiB}M";
-            if (options.DisplayWidth is int vWidth && options.DisplayHeight is int vHeight && vWidth > 0 && vHeight > 0)
-            {
-                gpuDevice += $",xres={vWidth},yres={vHeight}";
-            }
-
+            var gpuDevice = resolvedGpuMode == QemuGpuMode.Venus ? $"virtio-gpu-gl-pci,blob=on,venus=on,hostmem={options.VenusHostMemMiB}M" : "virtio-gpu-pci";
+            if (options.DisplayWidth is int width && options.DisplayHeight is int height && width > 0 && height > 0) gpuDevice += $",xres={width},yres={height}";
+            args.Add("-device");
             args.Add(gpuDevice);
         }
-        else if (options.DisplayWidth is int width && options.DisplayHeight is int height && width > 0 && height > 0)
-        {
-            args.Add($"virtio-gpu-pci,xres={width},yres={height}");
-        }
-        else
-        {
-            args.Add("virtio-gpu-pci");
-        }
+
         args.Add("-device");
         args.Add("virtio-keyboard-pci");
         args.Add("-device");

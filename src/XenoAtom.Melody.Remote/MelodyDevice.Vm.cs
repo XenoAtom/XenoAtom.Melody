@@ -13,97 +13,18 @@ using XenoAtom.Qmp;
 
 namespace XenoAtom.Melody.Remote;
 
-/// <summary>A picture of the screen.</summary>
-/// <param name="Width">Its width in pixels.</param>
-/// <param name="Height">Its height in pixels.</param>
-/// <param name="Png">The picture as a PNG file.</param>
-public sealed record ScreenCapture(int Width, int Height, byte[] Png);
-
-/// <summary>What happens to keys.</summary>
-public enum KeyAction
-{
-    /// <summary>All are pressed in their order, and released.</summary>
-    Tap,
-
-    /// <summary>All are pressed.</summary>
-    Down,
-
-    /// <summary>All are released.</summary>
-    Up,
-}
-
-/// <summary>What the pointer does.</summary>
-public enum PointerAction
-{
-    /// <summary>It moves.</summary>
-    Move,
-
-    /// <summary>It moves, and clicks once.</summary>
-    Click,
-
-    /// <summary>It moves, and clicks twice.</summary>
-    DoubleClick,
-
-    /// <summary>It moves, and presses the button.</summary>
-    Down,
-
-    /// <summary>It moves, and releases the button.</summary>
-    Up,
-
-    /// <summary>It moves, presses the button, moves to <see cref="PointerInput.ToX"/> and <see cref="PointerInput.ToY"/>, and releases it.</summary>
-    Drag,
-
-    /// <summary>It moves, and turns the wheel by <see cref="PointerInput.Steps"/>.</summary>
-    Scroll,
-}
-
-/// <summary>A button of the pointer.</summary>
-public enum PointerButton
-{
-    /// <summary>The left one.</summary>
-    Left,
-
-    /// <summary>The right one.</summary>
-    Right,
-
-    /// <summary>The middle one.</summary>
-    Middle,
-}
-
-/// <summary>An action of the pointer. Its places are pixels of the last <see cref="ScreenCapture"/>.</summary>
-/// <param name="Action">What it does.</param>
-/// <param name="X">The distance from the left.</param>
-/// <param name="Y">The distance from the top.</param>
-public sealed record PointerInput(PointerAction Action, int X, int Y)
-{
-    /// <summary>Gets the button.</summary>
-    public PointerButton Button { get; init; }
-
-    /// <summary>Gets where <see cref="PointerAction.Drag"/> ends, from the left.</summary>
-    public int ToX { get; init; }
-
-    /// <summary>Gets where <see cref="PointerAction.Drag"/> ends, from the top.</summary>
-    public int ToY { get; init; }
-
-    /// <summary>Gets how far <see cref="PointerAction.Scroll"/> turns the wheel: down with a positive number, up with a negative one, 50 at most.</summary>
-    public int Steps { get; init; }
-}
-
 /// <summary>A part of what a virtual machine has written to its console.</summary>
 /// <param name="Text">The text, with the control characters that the machine has written.</param>
 /// <param name="Cursor">Where the next part begins.</param>
 /// <param name="HasMore">Whether there is more already.</param>
 public sealed record ConsoleText(string Text, long Cursor, bool HasMore);
 
-// What only a virtual machine can do. It goes through QEMU, so it works also when Melody does not answer.
+// What only a virtual machine of this PC can do. It goes through QEMU, so it works also when Melody does not answer.
 public sealed partial class MelodyDevice
 {
-    private const int MaxTypedLength = 4096, MaxInputBatch = 64, MaxScrollSteps = 50, MaxConsoleRead = 64 * 1024;
+    private const int MaxConsoleRead = 64 * 1024;
 
     private static readonly TimeSpan s_maxQuit = TimeSpan.FromSeconds(5), s_timeToFail = TimeSpan.FromMilliseconds(500);
-
-    /// <summary>The size of the last picture, in which the caller has found the places.</summary>
-    private volatile ScreenSize? _screenSize;
 
     /// <summary>Gets how long a virtual machine has to switch itself off. A service has 15 seconds for its end.</summary>
     internal TimeSpan MaxShutdown { get; init; } = TimeSpan.FromSeconds(20);
@@ -202,84 +123,10 @@ public sealed partial class MelodyDevice
         GetVm();
         LogPosition? before = await TryClaimAsync(cancellationToken).ConfigureAwait(false) ? await GetLogPositionAsync(cancellationToken).ConfigureAwait(false) : null;
         await ControlAsync(static (qmp, token) => qmp.SystemResetAsync(token), cancellationToken).ConfigureAwait(false);
+        await _holding.WaitAsync(cancellationToken).ConfigureAwait(false);
+        _held.Clear();
+        _holding.Release();
         return await WaitForStartAsync(before, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>Takes a picture of the screen of a virtual machine.</summary>
-    /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>The picture.</returns>
-    /// <exception cref="MelodyDeviceException">It is not a virtual machine that runs on this PC, or it has no screen.</exception>
-    public Task<ScreenCapture> CaptureScreenAsync(CancellationToken cancellationToken = default) => ControlAsync(CaptureAsync, cancellationToken);
-
-    /// <summary>Uses the keyboard of a virtual machine.</summary>
-    /// <param name="keys">The names of the keys as QEMU has them, such as <c>ctrl</c>, <c>a</c> or <c>f4</c>, or a usual one such as <c>enter</c>.</param>
-    /// <param name="action">What happens to them.</param>
-    /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>A task that ends when the machine has got them.</returns>
-    /// <exception cref="MelodyDeviceException">There is no such key, it is not a virtual machine that runs on this PC, or somebody else has claimed it.</exception>
-    public async Task SendKeysAsync(IReadOnlyList<string> keys, KeyAction action = KeyAction.Tap, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(keys);
-        QmpInputEvent[] events;
-        try
-        {
-            events = action == KeyAction.Tap ? QmpKeyMapper.CreateKeyCombo(keys) : [.. keys.Select(key => QmpKeyEvent.FromQCode(QmpKeyMapper.NormalizeKeyName(key), action == KeyAction.Down))];
-        }
-        catch (ArgumentException exception)
-        {
-            throw new MelodyDeviceException(exception.Message, "Use the names of QEMU, such as ctrl, alt, shift, ret, esc, tab, spc, up, f1 or a.", exception);
-        }
-        await UseInputAsync((qmp, token) => qmp.SendInputEventsAsync(events, cancellationToken: token), cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>Types a text on the keyboard of a virtual machine, with the keys of a US keyboard.</summary>
-    /// <param name="text">The text: ASCII, 4096 characters at most.</param>
-    /// <param name="cancellationToken">Stops to type.</param>
-    /// <returns>A task that ends when the machine has got it.</returns>
-    /// <exception cref="MelodyDeviceException">It has a character that this keyboard does not have, it is not a virtual machine that runs on this PC, or somebody else has claimed it.</exception>
-    public async Task TypeAsync(string text, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(text);
-        QmpInputEvent[] events;
-        try
-        {
-            events = text.Length <= MaxTypedLength ? QmpKeyMapper.FromAsciiText(text) : throw new ArgumentException($"The text has {text.Length} characters.");
-        }
-        catch (ArgumentException exception)
-        {
-            throw new MelodyDeviceException(exception.Message, $"Type only ASCII, at most {MaxTypedLength} characters at a time.", exception);
-        }
-
-        await UseInputAsync(async (qmp, token) =>
-        {
-            for (int offset = 0; offset < events.Length;)
-            {
-                // Each batch ends with all keys released, so nothing stays pressed when it is the last one.
-                int count = 0, pressed = 0;
-                for (int i = 0; i < MaxInputBatch && offset + i < events.Length; i++)
-                {
-                    pressed += ((QmpKeyEvent)events[offset + i]).Down ? 1 : -1;
-                    if (pressed == 0) count = i + 1;
-                }
-                await qmp.SendInputEventsAsync(events.AsMemory(offset, count), cancellationToken: token).ConfigureAwait(false);
-                offset += count;
-            }
-        }, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>Uses the pointer of a virtual machine.</summary>
-    /// <param name="input">What it does.</param>
-    /// <param name="cancellationToken">Cancels the call. No button stays pressed after it.</param>
-    /// <returns>A task that ends when the machine has got it.</returns>
-    /// <exception cref="MelodyDeviceException">A place is outside of the screen, it is not a virtual machine that runs on this PC, or somebody else has claimed it.</exception>
-    public Task SendPointerAsync(PointerInput input, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(input);
-        if (input.Action == PointerAction.Scroll && (input.Steps == 0 || Math.Abs((long)input.Steps) > MaxScrollSteps))
-        {
-            throw new MelodyDeviceException($"{input.Steps} is not a number of steps for the wheel.", $"Use 1 to {MaxScrollSteps} for down, -1 to -{MaxScrollSteps} for up.");
-        }
-        return UseInputAsync((qmp, token) => SendPointerAsync(qmp, input, token), cancellationToken);
     }
 
     /// <summary>Reads what a virtual machine has written to its console, also after it has ended.</summary>
@@ -323,91 +170,20 @@ public sealed partial class MelodyDevice
         return bytes.Length;
     }
 
-    private async Task SendPointerAsync(QmpClient qmp, PointerInput input, CancellationToken cancellationToken)
-    {
-        if (_screenSize is null) await CaptureAsync(qmp, cancellationToken).ConfigureAwait(false);
-        QmpInputButton button = input.Action == PointerAction.Scroll ? (input.Steps < 0 ? QmpInputButton.WheelUp : QmpInputButton.WheelDown) :
-            input.Button switch { PointerButton.Right => QmpInputButton.Right, PointerButton.Middle => QmpInputButton.Middle, _ => QmpInputButton.Left };
-        QmpInputEvent[]? end = input.Action == PointerAction.Drag ? GetPlace(input.ToX, input.ToY) : null;
-
-        await qmp.SendInputEventsAsync(GetPlace(input.X, input.Y), cancellationToken: cancellationToken).ConfigureAwait(false);
-        switch (input.Action)
-        {
-            case PointerAction.Down or PointerAction.Up:
-                await PressAsync(input.Action == PointerAction.Down, cancellationToken).ConfigureAwait(false);
-                break;
-            case not PointerAction.Move:
-                int count = input.Action switch { PointerAction.DoubleClick => 2, PointerAction.Scroll => Math.Abs(input.Steps), _ => 1 };
-                for (int i = 0; i < count; i++)
-                {
-                    try
-                    {
-                        await PressAsync(true, cancellationToken).ConfigureAwait(false);
-                        if (end is not null) await qmp.SendInputEventsAsync(end, cancellationToken: cancellationToken).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        using var time = new CancellationTokenSource(s_maxQuit); // Not the one of the caller: the button must not stay pressed.
-                        await PressAsync(false, time.Token).ConfigureAwait(false);
-                    }
-                }
-                break;
-        }
-
-        Task PressAsync(bool down, CancellationToken token) => qmp.SendInputEventsAsync(new QmpInputEvent[] { new QmpButtonEvent(button, down) }, cancellationToken: token);
-    }
-
-    private QmpInputEvent[] GetPlace(int x, int y)
-    {
-        (int width, int height) = _screenSize!;
-        if (x < 0 || y < 0 || x >= width || y >= height) throw new MelodyDeviceException($"{x},{y} is outside of the screen, which has {width} x {height} pixels.", "Take a picture of the screen, and use the pixels of this picture.");
-        (QmpAbsEvent absoluteX, QmpAbsEvent absoluteY) = QmpAbsEvent.FromPixelCoordinates(x, y, width, height);
-        return [absoluteX, absoluteY];
-    }
-
-    private async Task<ScreenCapture> CaptureAsync(QmpClient qmp, CancellationToken cancellationToken)
-    {
-        // QEMU writes the picture to a file. Only this user can read this folder.
-        string folder = Directory.CreateTempSubdirectory("melody-screen-").FullName, path = Path.Combine(folder, "screen");
-        try
-        {
-            byte[] png;
-            try
-            {
-                await qmp.ScreendumpAsync(path, QmpImageFormat.Png, cancellationToken: cancellationToken).ConfigureAwait(false);
-                png = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-            }
-            catch (QmpCommandException)
-            {
-                // This QEMU was built without PNG.
-                await qmp.ScreendumpAsync(path, cancellationToken: cancellationToken).ConfigureAwait(false);
-                png = PpmToPngConverter.Convert(await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false));
-            }
-            if (!PpmToPngConverter.TryReadPngDimensions(png, out int width, out int height)) throw new InvalidDataException("QEMU has written no picture.");
-            _screenSize = new ScreenSize(width, height);
-            return new ScreenCapture(width, height, png);
-        }
-        finally
-        {
-            Directory.Delete(folder, recursive: true);
-        }
-    }
-
-    private async Task UseInputAsync(Func<QmpClient, CancellationToken, Task> action, CancellationToken cancellationToken)
-    {
-        GetVm();
-        await TryClaimAsync(cancellationToken).ConfigureAwait(false);
-        await ControlAsync(action, cancellationToken).ConfigureAwait(false);
-    }
-
     /// <summary>Claims the machine if it answers. One that does not answer can still be controlled through QEMU.</summary>
     /// <returns>Whether it answers.</returns>
-    private async Task<bool> TryClaimAsync(CancellationToken cancellationToken)
+    private Task<bool> TryClaimAsync(CancellationToken cancellationToken) => TryAskAsync(device => device.ClaimAsync(cancellationToken));
+
+    /// <summary>Looks whether the machine answers.</summary>
+    private Task<bool> AnswersAsync(CancellationToken cancellationToken) => TryAskAsync(device => device.Open<IDevlink>().GetDeviceAsync(cancellationToken));
+
+    /// <summary>Asks the machine something that it answers at once when it answers at all.</summary>
+    private async Task<bool> TryAskAsync(Func<MelodyDevice, Task> ask)
     {
         await using var device = new MelodyDevice(Device, _key, _options with { Deadline = TimeSpan.FromSeconds(1) });
         try
         {
-            await device.ClaimAsync(cancellationToken).ConfigureAwait(false);
+            await ask(device).ConfigureAwait(false);
             return true;
         }
         catch (JsonRpcException)
@@ -440,6 +216,4 @@ public sealed partial class MelodyDevice
     }
 
     private VirtualMachine GetVm() => Device.Vm ?? throw new MelodyDeviceException($"{Name} is not a virtual machine of this PC.", "'melody devices' lists the machines and what they are.");
-
-    private sealed record ScreenSize(int Width, int Height);
 }

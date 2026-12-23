@@ -81,6 +81,9 @@ internal sealed partial class DeploymentManager : IDeploy
         manager.Changed += OnChanged;
     }
 
+    /// <summary>Is raised on the loop when a deployment has its result, and what it has changed stays.</summary>
+    internal event Action? Ended;
+
     /// <summary>Gets why nothing can be deployed, or <see langword="null"/>. What was deployed before is still known then.</summary>
     internal string? Refusal { get; init; }
 
@@ -234,6 +237,7 @@ internal sealed partial class DeploymentManager : IDeploy
         deployment.State.Value = deployment.State.Value with { Result = error is null ? DeploymentResult.Done : DeploymentResult.Undone, NeedsConfirmation = false, Error = error, Messages = messages, CrashReport = crashReport };
         deployment.Finished.TrySetResult();
         CheckDoors();
+        Ended?.Invoke();
     }
 
     private async Task<T> AskAsync<T>(Func<CancellationToken, Task<T>> ask, T none)
@@ -301,8 +305,8 @@ internal sealed partial class DeploymentManager : IDeploy
         /// <summary>The PC has reached the machine since the new version is ready.</summary>
         internal readonly TaskCompletionSource Confirmed = new();
 
-        /// <summary>The new version was ready, and has failed once.</summary>
-        internal readonly TaskCompletionSource<string> Failed = new();
+        /// <summary>The new version was ready, and has failed once: why, or <see langword="null"/> for an app that has ended by itself.</summary>
+        internal readonly TaskCompletionSource<string?> Down = new();
 
         /// <summary>The new version was ready, and is not started again.</summary>
         internal readonly TaskCompletionSource<string> Ended = new();

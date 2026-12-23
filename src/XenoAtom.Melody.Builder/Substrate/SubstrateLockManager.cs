@@ -380,6 +380,9 @@ public static class SubstrateLockManager
                 "scanelf",
                 "musl-utils",
                 "libc-utils",
+
+                // The drivers for OpenGL, 43 MB. Those for Vulkan ask for this package, but load nothing of it.
+                "mesa",
             };
 
             var existingByName = arch.Packages.ToDictionary(p => p.Name, StringComparer.Ordinal);

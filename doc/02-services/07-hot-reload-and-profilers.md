@@ -1,6 +1,6 @@
 # 07 — Hot Reload and Profilers
 
-Hot Reload changes the code of a service while it runs, and a profiler of .NET looks into its process. An installed service lets nobody do this. This page says when a service does, and how to use it.
+Hot Reload changes the code of a service while it runs, and a profiler of .NET looks into its process. An installed service lets nobody do this. This page says when a service does, and how to use it. What it says of a service is also true for an [app](01-writing-a-service.md#apps).
 
 There is no debugger yet: Hot Reload with one more line in [the log](04-from-the-pc.md#4-run-it), and [a trace](#profilers), answer most of its questions.
 
@@ -29,6 +29,7 @@ It builds the service, deploys it and shows its messages, as [`dotnet run`](04-f
 | The body of a method, a new `await`, a new method | The process gets it |
 | What .NET cannot change in a running program, such as a new interface on a class | `dotnet watch` asks, then builds the service and deploys it again. With `DOTNET_WATCH_RESTART_ON_RUDE_EDIT=1` it does not ask |
 | The service ends, by a failure or because somebody else has started it again | `melody` says why. The next change of a file deploys the service again |
+| An app ends, because it has nothing more to do or somebody has closed it | The same: the next change of a file starts it again |
 
 - **A method that runs keeps its old code** until somebody calls it again. So a loop calls a method for its work:
 

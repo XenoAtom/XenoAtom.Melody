@@ -153,9 +153,6 @@ public sealed class UeventMonitor : IDisposable
     /// </summary>
     public event Action<LinuxError>? EventsLost;
 
-    /// <summary>Filters live messages by subsystem, or accepts all when <see langword="null"/>. Does not filter snapshots.</summary>
-    public string? SubsystemFilter { get; init; }
-
     /// <summary>
     /// Gets the time after which a poll stops reading and leaves the other messages for the next one, or <see langword="null"/>
     /// for no limit in time. A poll handles at least one message. The handlers of <see cref="EventsLost"/> are not part of it.
@@ -287,8 +284,8 @@ public sealed class UeventMonitor : IDisposable
                 if (_devices.TryGetValue(device.DevPath, out DeviceNodeInfo? tracked))
                 {
                     info = device with { LastSeqNum = tracked.LastSeqNum };
-                    // A lost remove followed by a delivered add leaves both paths tracked. Removing the old
-                    // path detaches the reader by name, so notify the surviving owner even if it is unchanged.
+                    // A lost remove followed by a delivered add leaves both paths tracked. The removal of the old
+                    // path took the name away, so notify the surviving owner even if it is unchanged.
                     bool reused = info.DevName is { } name && removedNames?.Contains(name) == true;
                     if (info == tracked && !reused) continue;
                 }
@@ -436,8 +433,7 @@ public sealed class UeventMonitor : IDisposable
     public bool ProcessUevent(UeventMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
-        if (string.IsNullOrWhiteSpace(message.DevPath) || string.IsNullOrWhiteSpace(message.Action) ||
-            (SubsystemFilter is not null && SubsystemFilter != message.Subsystem))
+        if (string.IsNullOrWhiteSpace(message.DevPath) || string.IsNullOrWhiteSpace(message.Action))
         {
             return false;
         }

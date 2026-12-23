@@ -74,11 +74,11 @@ internal sealed class ComponentFileView : IDisposable
         {
             // Open a granted directory just once and never through a link. A second name for the same path
             // can add rights but must not extend them to submounts excluded by another grant.
-            foreach (var group in spec.Grant.Directories.Values.GroupBy(static grant => Normalize(grant.HostPath), StringComparer.Ordinal))
+            foreach (var group in spec.Grant.Directories.GroupBy(static grant => Normalize(grant.HostPath), StringComparer.Ordinal))
             {
                 LandlockAccessFs access = LandlockAccessFs.None;
                 bool recursive = true;
-                foreach (ResolvedDirectoryGrant grant in group)
+                foreach (DirectoryGrant grant in group)
                 {
                     access |= ComponentSupervisor.MapDirectoryRightsToLandlock(grant.Rights);
                     recursive &= !grant.NoCrossMount;

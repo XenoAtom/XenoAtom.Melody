@@ -10,17 +10,17 @@ namespace XenoAtom.Melody.SystemHost;
 /// <summary>
 /// Crashes Stage 2 on purpose when <c>melody.test_crash=system-start</c> or <c>system-ready</c> asks, to check that PID 1 reports
 /// the crash and starts Stage 2 again or goes back to the previous generation. With <c>system-start-normal</c>, the setup and the rescue mode work. <c>system-ready</c> crashes only once per boot, and
-/// <c>system-ready-always</c> each time. With <c>system-hang</c> it waits instead, to check that
-/// PID 1 stops a Stage 2 that does not get ready, and with <c>system-freeze</c> it says nothing to PID 1 any more. With <c>services</c> it kills the log, crash and devices services, to check that nothing is lost until they run again,
+/// <c>system-ready-always</c> each time. With <c>system-hang</c> it never gets ready, to check that
+/// PID 1 ends it, and with <c>system-freeze</c> it says nothing to PID 1 any more. With <c>services</c> it kills the log, crash and devices services, to check that nothing is lost until they run again,
 /// with <c>kernel</c> it brings the kernel down, to check that the next boot has the reason, with <c>kernel-start</c> before Stage 2 is ready, to check what PID 1 does after several of them, and with <c>update-1</c> to <c>update-6</c>
-/// it stops an update after one of its steps, to cut the power there. With <c>service-signals</c>, a test says itself which service dies or hangs, and when.
+/// it stops an update after one of its steps, to cut the power there. With <c>service-signals</c>, a test says itself which service dies or hangs, and when, and asks what one has used.
 /// </summary>
 internal static class SystemTestCrash
 {
     // On a tmpfs, so a new boot crashes again.
     internal const string MarkerPath = "/run/melody-test-crash";
 
-    /// <summary>The state directory of a service of the test image. A file <c>melody.time.kill</c> or <c>melody.time.stop</c> in it is a signal for that service.</summary>
+    /// <summary>The state directory of a service of the test image. A file <c>melody.time.kill</c> or <c>melody.time.stop</c> in it is a signal for that service, and <c>melody.time.usage</c> asks what it has used.</summary>
     internal const string SignalDirectory = "/melody/state/test.granted";
 
     private static readonly Logger Log = LogManager.GetLogger("system");
@@ -36,13 +36,13 @@ internal static class SystemTestCrash
     }
 
     /// <summary>
-    /// Waits until PID 1 ends this process if <c>system-hang</c> asks.
+    /// Gets whether <c>system-hang</c> asks that PID 1 never hears that this process is ready.
     /// </summary>
-    public static async Task HangAtStartAsync(BootConfig config, string generationId, CancellationToken cancellationToken)
+    public static bool NeverGetsReady(BootConfig config, string generationId)
     {
-        if (!IsAsked(config, "system-hang", generationId)) return;
+        if (!IsAsked(config, "system-hang", generationId)) return false;
         Log.Warn("Stage 2 does not get ready as melody.test_crash=system-hang asks.");
-        await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        return true;
     }
 
     /// <summary>
@@ -88,35 +88,45 @@ internal static class SystemTestCrash
     }
 
     /// <summary>
-    /// Sends the signals that a test asks for with files in <paramref name="directory"/>, if <c>service-signals</c> asks for it.
+    /// Sends the signals that a test asks for with files in <paramref name="directory"/>, and logs what a service has used, if <c>service-signals</c> asks for it.
     /// </summary>
-    public static async Task SendSignalsAsync(BootConfig config, string generationId, string directory, Action<string, int> send, CancellationToken cancellationToken)
+    public static async Task SendSignalsAsync(BootConfig config, string generationId, string directory, Action<string, int> send, Action<string> logUsage, CancellationToken cancellationToken)
     {
         if (!IsAsked(config, "service-signals", generationId)) return;
-        while (true)
+        try
         {
-            try
+            // It exists once its service has started. Tests also measure what System uses while nothing happens, so after that nobody looks for files again and again.
+            while (!Directory.Exists(directory)) await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+            using var changes = new SemaphoreSlim(1); // Some files can be there already.
+            using var watcher = new FileSystemWatcher(directory);
+            watcher.Created += (_, _) => changes.Release();
+            watcher.EnableRaisingEvents = true;
+            while (true)
             {
-                foreach (string path in Directory.Exists(directory) ? Directory.GetFiles(directory) : [])
+                await changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+                foreach (string path in Directory.GetFiles(directory))
                 {
-                    int signal = Path.GetExtension(path) switch { ".kill" => 9 /* SIGKILL */, ".stop" => 19 /* SIGSTOP */, _ => 0 };
-                    if (signal == 0) continue;
+                    int signal = Path.GetExtension(path) switch { ".kill" => 9 /* SIGKILL */, ".stop" => 19 /* SIGSTOP */, ".usage" => 0, _ => -1 };
+                    if (signal < 0) continue;
                     File.Delete(path);
                     string service = Path.GetFileNameWithoutExtension(path);
+                    if (signal == 0)
+                    {
+                        logUsage(service);
+                        continue;
+                    }
                     Log.Warn($"Sending the signal {signal} to {service} as melody.test_crash=service-signals asks.");
                     send(service, signal);
                 }
-                await Task.Delay(50, cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                Log.Error(exception, $"The signals of the test cannot be read from {directory}.");
-                return;
-            }
+        }
+        catch (OperationCanceledException)
+        {
+            // System ends.
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Log.Error(exception, $"The signals of the test cannot be read from {directory}.");
         }
     }
 

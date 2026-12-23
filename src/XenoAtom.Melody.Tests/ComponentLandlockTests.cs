@@ -120,10 +120,8 @@ public sealed class ComponentLandlockTests
 
     private static ComponentLaunchSpec Spec(string data, params string[] runtime) => new()
     {
-        Grant = new CapabilityGrant("app", "gen", "App.dll", IsolationProfile.App,
-            NetworkIsolationMode.None, ResourceQuota.DefaultApp, true,
-            new Dictionary<string, ResolvedDirectoryGrant> { ["data"] = new("data", data, DirectoryRights.ReadWrite, true, true) },
-            new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+        Grant = new CapabilityGrant("app", "gen", IsolationProfile.App, ResourceQuota.DefaultApp, requireLandlock: true,
+            new DirectoryGrant(data, DirectoryRights.ReadWrite)),
         ExecutablePath = "/usr/dotnet/dotnet",
         Arguments = ["/usr/dotnet/dotnet"],
         ReadOnlyRuntimePaths = runtime,

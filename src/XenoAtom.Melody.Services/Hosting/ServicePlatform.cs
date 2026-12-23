@@ -31,6 +31,12 @@ internal abstract class ServicePlatform
     /// <returns>This side, and the other one, which can travel with a message.</returns>
     internal abstract (IJsonRpcTransport Own, OwnedFd Other) CreatePair(ServiceLoop loop, int maxAttachments);
 
+    /// <summary>Creates the connection of an object that a method returns, for <see cref="JsonRpcOptions.CreateObjectPair"/>.</summary>
+    internal (IJsonRpcTransport Own, IDisposable ForPeer) CreateObjectPair(ServiceLoop loop) => CreatePair(loop, UnixSocket.MaxRightsFds);
+
+    /// <summary>Opens the connection of an object that a method has returned, for <see cref="JsonRpcOptions.OpenObject"/>.</summary>
+    internal IJsonRpcTransport OpenObject(ServiceLoop loop, IDisposable end) => CreateTransport(loop, (OwnedFd)end, UnixSocket.MaxRightsFds);
+
     /// <summary>Tells the developer what has happened in a service.</summary>
     internal abstract void Report(string service, LogLevel level, string message, Exception? exception = null);
 
@@ -39,9 +45,10 @@ internal abstract class ServicePlatform
     {
     }
 
-    /// <summary>Tells why a service cannot open a contract.</summary>
-    internal virtual string DescribeMissing(string service, Type type, JsonRpcContractInfo contract) =>
-        $"The service '{service}' cannot open {contract.Name}. Either {type.Name} is not a parameter of its constructor, or no service of this machine offers it.";
+    /// <summary>Tells why a service or an app cannot open a contract.</summary>
+    internal virtual string DescribeMissing(string id, bool isApp, Type type, JsonRpcContractInfo contract) => isApp
+        ? $"The app '{id}' cannot open {contract.Name}, because no service of this machine offers it."
+        : $"The service '{id}' cannot open {contract.Name}. Either {type.Name} is not a parameter of its constructor, or no service of this machine offers it.";
 
     /// <summary>
     /// Gets how many descriptors one message of a contract can carry: none, or as many as the kernel allows, because a group of calls has those of all its calls.

@@ -53,21 +53,6 @@ public sealed class ServiceManagerConditionTests
     }
 
     [TestMethod]
-    public async Task Value_ComesWithTheReasonWhyItWillNotChange()
-    {
-        await using ManagerHarness harness = Create();
-        Assert.AreEqual((false, "It waits for the condition 'other', which no service sets."), await GetAsync("other"));
-        Assert.StartsWith("It waits for the condition 'online' of the service 'network': ", (await GetAsync("online")).Obstacle!, "Nobody has asked for it.");
-
-        await harness.ConnectAsync("network");
-        Assert.AreEqual((false, null), await GetAsync("online"));
-        await SetAsync(harness, true);
-        Assert.AreEqual((true, null), await GetAsync("online"));
-
-        Task<(bool IsTrue, string? Obstacle)> GetAsync(string name) => harness.RunAsync(manager => manager.GetCondition(name));
-    }
-
-    [TestMethod]
     public async Task ConditionThatNeverRests_FillsNoMemory()
     {
         await using ManagerHarness harness = Create();

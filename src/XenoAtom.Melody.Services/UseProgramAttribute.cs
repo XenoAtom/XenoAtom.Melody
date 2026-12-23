@@ -9,7 +9,7 @@ namespace XenoAtom.Melody.Services;
 /// <see cref="System.Diagnostics.Process"/>: it runs in the sandbox of the service, with the same rights and as a part of its limits.
 /// </summary>
 /// <param name="name">The name of the program, without a path.</param>
-[AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Assembly, AllowMultiple = true, Inherited = false)]
 public sealed class UseProgramAttribute(string name) : Attribute
 {
     /// <summary>Gets the name of the program.</summary>

@@ -76,6 +76,32 @@ public sealed partial class MelodyDevice
     /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine.</exception>
     public Task<ServiceChange> RestartServiceAsync(string service, CancellationToken cancellationToken = default) => ChangeAsync(service, Open<IServices>().RestartAsync, cancellationToken);
 
+    /// <summary>
+    /// Waits until a service or an app does not run and will not start by itself, or does not exist any more, also when the connection breaks meanwhile. The log can get its last messages a moment later.
+    /// After it, <see cref="IServices.ExplainAsync"/> tells whether an app has failed or has ended by itself.
+    /// </summary>
+    /// <param name="service">The id of the service or of the app.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends then.</returns>
+    public async Task WaitUntilStoppedAsync(string service, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(service);
+        while (true)
+        {
+            try
+            {
+                await foreach (ServiceStatus[] services in Open<IServices>().WatchAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    if (Array.Find(services, status => status.Id == service) is null or { State: ServiceState.Stopped or ServiceState.Failed }) return;
+                }
+            }
+            catch (JsonRpcException exception) when (IsLost(exception))
+            {
+            }
+            await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>Changes the value of this machine for a setting of a service. A service that runs with another value starts again, and this waits until it is ready.</summary>
     /// <param name="service">The id of the service.</param>
     /// <param name="setting">The name of the setting.</param>

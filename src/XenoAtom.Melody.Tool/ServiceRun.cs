@@ -5,12 +5,13 @@
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Tool;
 
 /// <summary>
-/// The command <c>melody run</c>: it deploys a service, and shows what it writes until Ctrl+C. The SDK calls it for <c>dotnet run</c>. <c>dotnet watch</c> calls it for each process of the service that it wants,
-/// and ends it with Ctrl+C before the next one.
+/// The command <c>melody run</c>: it deploys a service or an app, and shows what it writes until Ctrl+C, or until the app ends. The SDK calls it for <c>dotnet run</c>. <c>dotnet watch</c> calls it for each
+/// process of the service that it wants, and ends it with Ctrl+C before the next one.
 /// </summary>
 internal sealed class ServiceRun
 {
@@ -23,18 +24,23 @@ internal sealed class ServiceRun
     /// <summary>How long this command takes to leave. <c>dotnet watch</c> kills it after 5 seconds.</summary>
     private static readonly TimeSpan s_maxLeave = TimeSpan.FromSeconds(3);
 
+    /// <summary>How long the log can need to store what a process has written before its end.</summary>
+    private static readonly TimeSpan s_lastMessages = TimeSpan.FromMilliseconds(500);
+
     private static readonly TimeSpan s_maxBusy = TimeSpan.FromSeconds(60), s_busyDelay = TimeSpan.FromMilliseconds(250), s_maxFailureDelay = TimeSpan.FromSeconds(2);
 
     private readonly ToolRun _run;
     private readonly MelodyDevice _device;
     private readonly string _folder;
     private readonly string _service;
+    private readonly bool _isApp;
     private readonly DotnetWatch? _watch;
 
     /// <summary>The messages that a person has seen before the end of the deployment, or <see langword="null"/> after it.</summary>
     private volatile HashSet<long>? _shown = [];
 
-    private ServiceRun(ToolRun run, MelodyDevice device, string folder, string service, DotnetWatch? watch) => (_run, _device, _folder, _service, _watch) = (run, device, folder, service, watch);
+    private ServiceRun(ToolRun run, MelodyDevice device, string folder, ServiceManifest manifest, DotnetWatch? watch) =>
+        (_run, _device, _folder, _service, _isApp, _watch) = (run, device, folder, manifest.Id, manifest.Kind == ServiceKind.App, watch);
 
     /// <summary>Runs the command.</summary>
     /// <param name="run">The run of the command, whose cancellation is Ctrl+C.</param>
@@ -44,13 +50,13 @@ internal sealed class ServiceRun
     {
         DotnetWatch? watch = DotnetWatch.Find(Environment.GetEnvironmentVariable);
         string folder = Path.GetDirectoryName(Path.GetFullPath(assembly))!;
-        string service = MelodyDevice.GetServiceId(folder);
+        ServiceManifest manifest = MelodyDevice.ReadManifest(folder);
         MelodyDevice device = await run.ConnectAsync();
         LogPosition last = await device.GetLogPositionAsync(run.CancellationToken);
-        var command = new ServiceRun(run, device, folder, service, watch);
+        var command = new ServiceRun(run, device, folder, manifest, watch);
 
         // Before the deployment: the service waits for it, and starts only then.
-        await using HotReloadLink? link = watch is { HasHotReload: true } ? HotReloadLink.Start(device, service, watch.EndPoint) : null;
+        await using HotReloadLink? link = watch is { HasHotReload: true } ? HotReloadLink.Start(device, manifest.Id, watch.EndPoint) : null;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(run.CancellationToken);
         Task log = command.ShowLogAsync(last, stop.Token);
         try
@@ -76,32 +82,68 @@ internal sealed class ServiceRun
         DeploymentState state = await deploying;
         if (state.Result != DeploymentResult.Done)
         {
-            await stop.CancelAsync();
-            await log.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await StopLogAsync();
             if (!_run.Options.IsJson) state = state with { Messages = [.. state.Messages.Where(message => !_shown!.Contains(message.Id))] };
-            int exitCode = MelodyTool.WriteDeployment(_run, state);
+            int result = MelodyTool.WriteDeployment(_run, state);
             if (_watch is not null) await LeaveAsync(s_untilNextChange); // The version before this one can be from the PC too.
-            return exitCode;
+            return result;
         }
 
         _shown = null;
-        if (link is not null)
+        Task end = _isApp ? _device.WaitUntilStoppedAsync(_service, stop.Token) : Task.Delay(Timeout.Infinite, stop.Token); // A service has no end.
+        try
         {
-            if (!link.Connected.IsCompleted) return await FailAsync(link.Ended.IsCompleted ? await link.Ended : "its agent has not connected in time");
-            if (await Task.WhenAny(stopped.Task, log, link.Ended) == link.Ended) return await FailAsync(await link.Ended);
+            if (link is not null)
+            {
+                if (!link.Connected.IsCompleted) return await FailAsync(link.Ended.IsCompleted ? await link.Ended : "its agent has not connected in time");
+                if (await Task.WhenAny(stopped.Task, log, end, link.Ended) == link.Ended)
+                {
+                    // System sees the end of a process a little later than that of its connections.
+                    string? reason = await link.Ended;
+                    if (reason is null && _isApp) await Task.WhenAny(stopped.Task, end, Task.Delay(s_maxFailureDelay, stop.Token));
+                    if (!stopped.Task.IsCompleted && !end.IsCompleted) return await FailAsync(reason);
+                }
+            }
+            else
+            {
+                await Task.WhenAny(stopped.Task, log, end);
+            }
+            if (!stopped.Task.IsCompleted)
+            {
+                await await Task.WhenAny(log, end); // The log tells why it cannot go on.
+                await Task.WhenAny(stopped.Task, Task.Delay(s_lastMessages, stop.Token));
+            }
         }
-        else
+        finally
         {
-            await Task.WhenAny(stopped.Task, log);
+            await StopLogAsync();
+            await end.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
-        if (!stopped.Task.IsCompleted) await log; // It tells why it has ended.
-        if (_watch is not null) return await LeaveAsync(s_untilNextVersion);
+
+        string? failure = null;
+        if (end.IsCompletedSuccessfully)
+        {
+            failure = (await _device.Open<IServices>().ExplainAsync(_service)).LastFailure;
+            _run.Tell(failure is null ? $"{_service} has ended." : $"{_service} has failed: {ToolText.Clean(failure)}");
+        }
+        int exitCode = failure is null ? 0 : 1;
+        if (_watch is not null)
+        {
+            await LeaveAsync(stopped.Task.IsCompleted ? s_untilNextVersion : s_untilNextChange);
+            return exitCode;
+        }
 
         state = await _device.UndeployAsync(_service);
         await _device.ReleaseAsync();
         if (state.Result != DeploymentResult.Done) return MelodyTool.WriteDeployment(_run, state);
         _run.Tell($"The installed version of {_service} is back.");
-        return 0;
+        return exitCode;
+
+        async Task StopLogAsync()
+        {
+            await stop.CancelAsync();
+            await log.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
     }
 
     private async Task<DeploymentState> DeployAsync(TaskCompletionSource begun)

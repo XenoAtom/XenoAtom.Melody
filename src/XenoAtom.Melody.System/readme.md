@@ -1,69 +1,18 @@
-# Melody Stage 2 / Track 3A
+# XenoAtom.Melody.System
 
-`MelodySystemHost` owns the broker, input and display. `RunAsync` is a single-use lifecycle. `Initialize`
-and `StepOnce` support deterministic host tests; `DisposeAsync` (or `Dispose`)
-cancels and joins all work before releasing shared resources.
+Stage 2 of Melody. It starts, connects and watches the [services and apps](../../doc/02-services/02-service-manager.md), and tells [PID 1](../../doc/01-design/02-boot-and-self-hosting.md#link-between-pid-1-and-stage-2) when the machine works and when it ends. It draws nothing and opens no device of the display or the input: that is the work of [`melody.display` and `melody.input`](../../doc/02-services/06-display-and-input.md).
 
-## Lifecycle contract
+| Class | What it does |
+| :--- | :--- |
+| `Program` | Starts `SystemServices`, waits until something asks for the end, stops the services, and sends PID 1 the last message |
+| `Services/SystemServices` | Everything about the services: `ServiceManager` starts and stops them, `ConnectionBroker` connects them, `ServicesService` offers `IServices`, `SystemReporter` tells PID 1 `alive` and `ready` |
+| `Services/LandlockDenialWatch` | Logs what Landlock has refused, if the kernel can trace it |
+| `SystemLifetime` | Waits for the end. The first one who asks for it says how the machine ends |
+| `SystemCompiler` | With `melody.mode=selfhost`: [compiles System](../../doc/01-design/02-boot-and-self-hosting.md#optional-offline-self-hosting-contract-melodymodeselfhost) when its sources have changed, or when a PC asks |
+| `MaintenanceHost` | In the [setup and rescue mode](../../doc/01-design/02-boot-and-self-hosting.md#setup-and-rescue-mode): prepares the disk, or says on the console why the normal system does not run |
+| `SystemTestCrash` | Lets a [boot test](../../doc/01-design/06-build-qemu-and-mcp.md#boot-tests) crash System or a service, with `melody.test_crash` |
 
-- The host is ready after broker setup, display/console fallback, input
-  initialization and the first rendered frame. `Program` then tells `SystemServices`,
-  which says [`ready` to PID 1](../../doc/01-design/02-boot-and-self-hosting.md#link-between-pid-1-and-stage-2)
-  when the required services work too.
-- `RequestShutdown` takes the reason (`SystemEnd`), and the first one counts.
-  `RunAsync` returns it. The services end after the host, and the last message to
-  PID 1 says what happens next.
-- Self-test and demo requests coalesce while active. The original request's
-  cancellation token and host lifetime cancel that work; cancellation propagates.
-  With `ShowDemoApp`, the demo keeps submitting frames after its verification, so
-  its request stays active until the app stops.
-- Teardown joins verification workers, stops/reaps
-  children (including descendants), revokes leases, releases client surfaces and
-  input/uevent FDs, then disposes renderer/swapchain and final logging.
+- **The loop of the services** is one thread, and all state of `Services/` belongs to it. What can wait, such as starting a process or closing a descriptor that a service has sent, runs elsewhere.
+- **The end:** The first call of `RequestShutdown` says how the machine ends, and which generation starts next. In the setup and rescue mode, the host has 4 seconds for its own end, or System goes on without it.
 
-## Confinement and IPC
-
-Missing policy uses the built-in least-privilege catalog. Malformed, unreadable,
-linked or generation-mismatched policy denies all components. Policy is bound to
-the running generation; it is not silently rebound.
-
-The production SDK self-test authorizes its private work root and quota before
-using `LinuxConfinedBuildProcessRunner`. This provides a mount namespace with only
-the granted files, Landlock, seccomp, network isolation, cgroups, bounded capture and stop/reap cleanup, without an
-unconfined `Process.Start` fallback. Its UID/GID defaults to 65533, distinct from
-the demo's 65534. Explicit process-runner injection is a trusted host-test seam.
-Restore/build disable ambient directory imports, use an explicit local NuGet
-configuration, and never invoke a shell. Temporary directories are created under
-a supervisor-owned root without following links.
-
-The demo's startup socket is a launch-bound bearer capability, not authenticated
-by the socketpair creator's `SO_PEERCRED`. Its binary protocol checks exact message
-types, correlation IDs, flags, lengths and FD counts. The compositor accepts only
-immutable, non-executable sealed memfd backing for this protocol, verified before
-ownership transfer with `Detach`. The demo checks
-[each layer of its sandbox](../../doc/01-design/04-capabilities-and-security.md#component-file-view)
-before its first message, and the launcher logs the mounts and the root directory of
-its process. Only the probe socket is mounted from `/run`. The launcher closes the
-listener and removes its host pathname before the live session.
-
-`LogLandlockDenials` enables [best-effort tracing](../../doc/01-design/04-capabilities-and-security.md).
-Missing tracepoints produce a warning, not a change to confinement.
-
-## Verification and integration limits
-
-Build each of System, DemoApp and System.Tests with `-c Release -warnaserror`, then
-run `dotnet test src/XenoAtom.Melody.System.Tests/XenoAtom.Melody.System.Tests.csproj -c Release --no-build`
-from the repository root. Tests include headless rendering, policy and cancellation regressions, and tracked-descriptor cleanup.
-Linux-only tests exercise actual memfd/SCM_RIGHTS
-and descriptor-relative directory setup; Windows skips those tests.
-
-Headless tests do not qualify Linux DRM/CRTC restoration, VT handoff or full kernel
-confinement in a booted guest. Those still require VM acceptance.
-
-**Self-host rebuild gating:** `ISelfHost.RebuildAsync` and the dashboard REBUILD button
-require `BootConfig.CanSelfHostRebuild` (`melody.mode=selfhost` without
-`melody.prebuilt=1`) unless a custom `RebuildExecutor` is injected. On standard
-and dev prebuilt images, rebuild requests are rejected cleanly with an explicit
-error. When `CanSelfHostRebuild` is active, `SystemCompiler` runs the isolated
-rebuild while Stage 2 works, and Stage 2 then ends with `restart <generation>`.
-It also compares the sources with its own generation when it starts.
+The tests of `Services/` run on Windows too, with processes that a test plays. Those in `XenoAtom.Melody.VmTests` start the real system.

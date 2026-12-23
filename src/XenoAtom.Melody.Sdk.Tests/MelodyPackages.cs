@@ -45,7 +45,10 @@ internal sealed class MelodyPackages
 
         // The command writes into the projects, and two at the same time disturb each other.
         using FileStream turn = await WaitForTurnAsync(solution, cancellationToken);
-        await RunDotnetAsync(folder, ["pack", solution, "--configuration", configuration, "--no-build", "--output", Path.Combine(folder, "feed"), "-nologo", "-nodeReuse:false"], cancellationToken);
+
+        // A version of its own: two branches can have the same one, and the folder of the user the packages of the other branch.
+        string version = $"-property:MinVerVersionOverride=0.0.0-test.{Guid.NewGuid():N}";
+        await RunDotnetAsync(folder, ["pack", solution, "--configuration", configuration, "--no-build", "--output", Path.Combine(folder, "feed"), version, "-nologo", "-nodeReuse:false"], cancellationToken);
         return new MelodyPackages(folder);
     }
 
@@ -113,6 +116,47 @@ internal sealed class MelodyPackages
         return project;
     }
 
+    /// <summary>Writes an app that no image knows: <c>sample.blue</c>. It fills the screen until somebody presses Escape.</summary>
+    /// <returns>The path of the project.</returns>
+    public async Task<string> CreateAppAsync()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(Folder, "Blue")).FullName, project = Path.Combine(folder, "Blue.csproj");
+        await File.WriteAllTextAsync(project, $"""
+            <Project Sdk="XenoAtom.Melody.Sdk/{Version}">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <OutputType>MelodyApp</OutputType>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="XenoAtom.Melody.Surfaces" Version="$(MelodyPackageVersion)" />
+              </ItemGroup>
+            </Project>
+            """);
+        await File.WriteAllTextAsync(Path.Combine(folder, "Program.cs"), """
+            using XenoAtom.Melody.Contracts;
+            using XenoAtom.Melody.Surfaces;
+
+            [assembly: MelodyApp("sample.blue")]
+
+            await using MelodyClient melody = await MelodyClient.ConnectAsync();
+            await using AppSurface surface = await AppSurface.CreateAsync(melody, new SurfaceOptions("Blue"));
+            using var swapchain = new PixelSwapchain(surface);
+
+            bool isOpen = true;
+            while (isOpen)
+            {
+                if (await swapchain.BeginAsync() is { } frame)
+                {
+                    frame.Pixels.Fill(0x336699);
+                    swapchain.Present();
+                }
+                while (surface.TryReadEvent(out SurfaceEvent? e)) isOpen &= e is not ({ CloseRequested: true } or { Key: { IsDown: true, Key: KeyNames.Escape } });
+            }
+            Console.WriteLine("No more blue.");
+            """);
+        return project;
+    }
+
     /// <summary>Runs a command of <c>dotnet</c>.</summary>
     /// <param name="folder">The folder in which it runs.</param>
     /// <param name="arguments">The arguments.</param>
@@ -155,6 +199,7 @@ internal sealed class MelodyPackages
     public static Process CreateDotnet(string folder, string[] arguments)
     {
         var start = new ProcessStartInfo("dotnet", arguments) { WorkingDirectory = folder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        start.Environment.Remove("NUGET_PACKAGES"); // It would win against nuget.config, and the packages of the test would stay in the folder of the user.
         start.Environment.Remove("MSBUILDENSURESTDOUTFORTASKPROCESSES"); // `dotnet test` sets it, and then a node of MSBuild keeps the pipes open.
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0"; // It would be a child of the command, and end with it, in the middle of the builds of others: they fail then without a word.
         start.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en";

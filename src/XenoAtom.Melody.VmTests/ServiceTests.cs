@@ -239,15 +239,19 @@ public sealed class ServiceTests : VmTest
             TestContext.WriteLine($"The machine was off after {clock.Elapsed.TotalSeconds:0.0} s.");
         }
 
-        await using var again = await StartAsync(disk);
+        // Without a display, it is the same.
+        await using var again = await StartAsync(disk, "melody.target=headless");
         await foreach (LogBoot boot in again.Open<ILog>().ListBootsAsync())
         {
             if (boot.Boot == -1) Assert.IsNotNull(boot.Ended);
         }
         string log = await again.LogsAsync(-1);
         Assert.Contains("ended normally", log);
-        foreach (string text in (string[])["Before the end 1", "The power button was pressed.", "All services stop."]) Assert.Contains(text, log);
+        foreach (string text in (string[])["Before the end 1", "Somebody asks the machine to switch off.", "All services stop."]) Assert.Contains(text, log);
         Assert.DoesNotContain("is killed", log);
+        Assert.IsFalse((await again.Open<IServices>().GetBootTraceAsync()).Services.Any(static service => service.Service == "melody.display"));
+        await again.PressPowerButtonAsync();
+        await again.WaitForPowerOffAsync(TimeSpan.FromSeconds(10));
     }
 
     [TestMethod]
@@ -281,6 +285,16 @@ public sealed class ServiceTests : VmTest
         string log = await vm.LogsAsync();
         Assert.Contains("Freezing Stage 2 as melody.test_crash=system-freeze asks.", log);
         Assert.Contains("SIGABRT", log);
+
+        // System draws nothing, so it has loaded no driver.
+        ICrash crashes = vm.Open<ICrash>();
+        string report = await RetryAsync("the dump of System", async _ =>
+        {
+            string text = await ReadReportAsync(crashes, (await crashes.ListAsync()).Single(static crash => crash.Component == "melody.system"));
+            return (text.Contains("\nmapped files\n"), text);
+        });
+        Assert.Contains("/libcoreclr.so", report);
+        foreach (string library in (string[])["libvulkan", "libdrm", "libLLVM"]) Assert.DoesNotContain(library, report);
     }
 
     private static Task<MelodyVm> StartAsync(VmDisk disk, params string[] arguments) => StartAsync(new VmOptions { Disk = disk, KernelArguments = arguments });

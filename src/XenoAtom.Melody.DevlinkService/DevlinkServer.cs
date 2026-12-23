@@ -28,7 +28,7 @@ namespace XenoAtom.Melody.DevlinkService;
 
 /// <summary>
 /// The server for the paired PC: HTTP/1.1 over TLS 1.3, and nothing before the check of the key. <c>/rpc/&lt;contract&gt;?version=1</c> is a WebSocket with the messages of a contract, and
-/// <c>PUT /files/&lt;sha256&gt;</c> stores a file. <c>/tunnel</c> is a WebSocket too, for <see cref="TunnelServer"/>.
+/// <c>/tunnel</c> one for <see cref="TunnelServer"/>. <c>PUT /files/&lt;sha256&gt;</c> stores a file, and <c>GET /screen.png</c> is a picture of the screen.
 /// </summary>
 /// <remarks>Everything here runs on the thread pool.</remarks>
 internal sealed class DevlinkServer
@@ -41,6 +41,9 @@ internal sealed class DevlinkServer
 
     private const int MaxContractLength = 200;
 
+    /// <summary>The header that tells whether the screen has not changed for the time of the request.</summary>
+    private const string QuietHeader = "Melody-Quiet";
+
     /// <summary>How much of a connection waits in memory. Without a limit of its own it would be 1 MiB, also for somebody who has not shown a key.</summary>
     private const int MaxReadBuffer = 128 * 1024;
 
@@ -51,6 +54,7 @@ internal sealed class DevlinkServer
 
     private readonly DevlinkSettings _settings;
     private readonly FileStore _files;
+    private readonly ScreenPictures _pictures;
     private readonly Func<string, int, CancellationToken, Task<IJsonRpcTransport>> _open;
     private readonly Logger _log;
     private readonly RefusalLog _refusals;
@@ -71,6 +75,7 @@ internal sealed class DevlinkServer
     {
         _settings = settings;
         _files = files;
+        _pictures = new ScreenPictures(open);
         _open = open;
         Tunnels = tunnels;
         _log = log;
@@ -178,7 +183,8 @@ internal sealed class DevlinkServer
                 ["", "rpc", { Length: > 0 and <= MaxContractLength } contract] => OpenContractAsync(context, contract),
                 ["", "files", { } hash] => StoreFileAsync(context, hash),
                 ["", "tunnel"] => OpenTunnelAsync(context),
-                _ => AnswerAsync(context, StatusCodes.Status404NotFound, "This address does not exist. There are /rpc/<contract>?version=1 and /tunnel for a WebSocket, and PUT /files/<sha256>."),
+                ["", "screen.png"] => TakePictureAsync(context),
+                _ => AnswerAsync(context, StatusCodes.Status404NotFound, "This address does not exist. There are /rpc/<contract>?version=1 and /tunnel for a WebSocket, PUT /files/<sha256> and GET /screen.png?surface=<n>&quiet=<ms>."),
             }).ConfigureAwait(false);
         }
         catch (Exception exception) when (context.RequestAborted.IsCancellationRequested || _stopping.IsCancellationRequested)
@@ -264,6 +270,47 @@ internal sealed class DevlinkServer
             {
                 await AnswerAsync(context, StatusCodes.Status507InsufficientStorage, exception.Message).ConfigureAwait(false);
             }
+        }
+    }
+
+    private async Task TakePictureAsync(HttpContext context)
+    {
+        if (context.Request.Method != HttpMethods.Get)
+        {
+            await AnswerAsync(context, StatusCodes.Status405MethodNotAllowed, "A picture can only be read, with GET.").ConfigureAwait(false);
+            return;
+        }
+        if (!TryGetNumber("surface", out int? surface) || !TryGetNumber("quiet", out int? quiet) || quiet > ScreenPictures.MaxWait.TotalMilliseconds)
+        {
+            await AnswerAsync(context, StatusCodes.Status400BadRequest, $"The 'surface' is a number of a surface, and 'quiet' are milliseconds, {ScreenPictures.MaxWait.TotalMilliseconds} at most.").ConfigureAwait(false);
+            return;
+        }
+
+        ScreenPicture picture;
+        try
+        {
+            picture = await _pictures.TakeAsync(surface, TimeSpan.FromMilliseconds(quiet ?? 0), context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (JsonRpcException exception) when (!context.RequestAborted.IsCancellationRequested)
+        {
+            await AnswerAsync(context, exception.Code == JsonRpcErrorCodes.NotFound ? StatusCodes.Status404NotFound : StatusCodes.Status503ServiceUnavailable, exception.Message).ConfigureAwait(false);
+            return;
+        }
+        using (picture)
+        {
+            context.Response.ContentType = "image/png";
+            if (quiet is not null) context.Response.Headers[QuietHeader] = picture.IsQuiet ? "true" : "false";
+            await context.Response.StartAsync(context.RequestAborted).ConfigureAwait(false); // An error from here on ends the connection, because no message can follow a part of a picture.
+            await picture.WriteAsync(context.Response.BodyWriter, context.RequestAborted).ConfigureAwait(false);
+        }
+
+        bool TryGetNumber(string name, out int? number)
+        {
+            number = null;
+            if (!context.Request.Query.TryGetValue(name, out StringValues text)) return true;
+            if (text is not [{ } digits] || !int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out int value)) return false;
+            number = value;
+            return true;
         }
     }
 

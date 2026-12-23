@@ -239,6 +239,30 @@ public sealed partial class MelodyToolTests
         Assert.IsNull((await home.Machine.Device.Open<IDevlink>().GetDeviceAsync()).Claim, "Nothing of the run is left on the machine, so others can use it.");
     }
 
+    [TestMethod]
+    [DataRow(ServiceState.Stopped, null, DisplayName = "It has done its work")]
+    [DataRow(ServiceState.Stopped, "The process was ended by the signal 11 (SIGSEGV).", DisplayName = "It crashes")]
+    [DataRow(ServiceState.Failed, "The process was ended by the signal 11 (SIGSEGV).", DisplayName = "It belongs to the target, and has crashed too often")]
+    public async Task ARunOfAnApp_EndsWithTheApp(ServiceState last, string? failure)
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        string folder = FakeDeploy.CreateService(home.Machine, "app");
+        home.Services.Sample = (ServiceState.Ready, null);
+        Task<(int ExitCode, string Output, string Error)> run = ToolHome.RunAsync(["run", Path.Combine(folder, "Sample.dll")], cancellationToken: TestContext.CancellationToken);
+        while (home.Deploy.Requests.Count == 0) await Task.Delay(20, TestContext.CancellationToken);
+        home.Log.Add("test.sample", "Hello");
+        await Task.WhenAny(run, Task.Delay(500, TestContext.CancellationToken));
+        Assert.IsFalse(run.IsCompleted, "The app still runs.");
+
+        home.Services.Sample = (last, failure);
+        home.Log.Add("test.sample", "Goodbye"); // The log can store a message after the end of its process.
+        (int exitCode, string output, string error) = await run;
+        Assert.AreEqual(failure is null ? 0 : 1, exitCode);
+        Assert.MatchesRegex(@"^\S+ \S+ +test\.sample  Hello\n\S+ \S+ +test\.sample  Goodbye$", output);
+        Assert.EndsWith($"test.sample has {(failure is null ? "ended." : $"failed: {failure}")}\nThe installed version of test.sample is back.", error);
+        Assert.AreEqual("test.sample", home.Deploy.Removed.Single());
+    }
+
     /// <summary>The deployment goes on in the machine, whatever the command does. System watches a new version for some seconds, and somebody who is quick has seen enough before their end.</summary>
     [TestMethod]
     public async Task ARunThatEndsDuringTheDeployment_LeavesTheInstalledVersion()
@@ -325,6 +349,46 @@ public sealed partial class MelodyToolTests
         Assert.AreEqual("an agent", (await devlink.GetDeviceAsync()).Claim?.Owner);
     }
 
+    [TestMethod]
+    public async Task TheKeyboard_IsUsed_WithoutAnyOutput()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        foreach ((string[] arguments, string input) in new (string[], string)[] { (["type", "hello world"], ""), (["type", "-"], "a secret\n"), (["press", "Ctrl+Shift+t"], "") })
+        {
+            Assert.AreEqual((0, "", ""), await ToolHome.RunAsync(arguments, input));
+        }
+        CollectionAssert.AreEqual(new[] { "type hello world", "type a secret\n", "press LeftCtrl+LeftShift+T" }, home.Input.Calls.ToArray());
+        foreach ((string[] arguments, string message) in new (string[], string)[]
+        {
+            (["press", "Hyper"], "There is no key 'Hyper'."),
+            (["type", "é"], "U+00E9"),
+            (["click", "1", "a"], "'a' is not possible for 'y'."),
+            (["click", "1", "1", "--button", "7"], "There is no button '7'."),
+            (["screenshot", "--surface", "8"], "There is no surface 8."),
+            (["screenshot", "--quiet", "10001"], "'10001' is not possible for 'quiet'."),
+        })
+        {
+            (int exitCode, string output, string error) = await ToolHome.RunAsync(arguments);
+            Assert.AreEqual((1, ""), (exitCode, output));
+            Assert.Contains(message, error);
+        }
+    }
+
+    [TestMethod]
+    public async Task AScreenshot_IsAFile_AndAClickHasItsPixels()
+    {
+        if (!OperatingSystem.IsLinux()) Assert.Inconclusive("The picture is a file of the kernel.");
+        await using ToolHome home = await ToolHome.StartAsync();
+        string path = Path.Combine(home.Machine.Folder, "a.png");
+        Assert.AreEqual((0, $"{path} has 3 x 2 pixels.", ""), await ToolHome.RunAsync(["screenshot", path]));
+        Assert.AreEqual((byte)'P', File.ReadAllBytes(path)[1]);
+        home.Display.IsQuiet = false;
+        (_, string output, _) = await ToolHome.RunAsync(["screenshot", path, "--surface=7", "--quiet=5", "--json"]);
+        Assert.IsFalse(JsonElement.Parse(output).GetProperty("isQuiet").GetBoolean());
+        Assert.AreEqual((0, "", ""), await ToolHome.RunAsync(["click", "2", "0", "--button=right", "--double"]));
+        CollectionAssert.AreEqual(new[] { "move 0.833 0.25", "click Right", "click Right" }, home.Input.Calls.ToArray());
+    }
+
     /// <summary>An error that names a command which does not exist sends a person, or an agent, the wrong way.</summary>
     [TestMethod]
     public async Task EveryCommandThatATextNames_Exists()
@@ -347,6 +411,6 @@ public sealed partial class MelodyToolTests
 
     internal static string GetSourceFolder([System.Runtime.CompilerServices.CallerFilePath] string path = "") => Path.GetDirectoryName(Path.GetDirectoryName(path)!)!;
 
-    [GeneratedRegex(@"'melody ([a-z]+(?: [a-z]+)?)")]
+    [GeneratedRegex(@"'melody ([a-z]+(?: [a-z]+(?![a-z.]))?)")] // A name with a dot is a parameter.
     private static partial Regex CommandInText();
 }

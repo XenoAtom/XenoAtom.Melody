@@ -88,6 +88,38 @@ public sealed class WatchedRunTests
     }
 
     [TestMethod]
+    [DataRow(null, "test.sample has ended.", DisplayName = "It has done its work")]
+    [DataRow("It has crashed.", "test.sample has failed: It has crashed.", DisplayName = "It crashes")]
+    public async Task TheEndOfAnApp_EndsTheCommand(string? failure, string text)
+    {
+        await using Session session = await Session.StartAsync(TestContext.CancellationToken, static session => session.Home.Services.Sample = (ServiceState.Ready, null), kind: "app");
+        await session.Deployed;
+
+        // System sees the end of the process after that of its connection, and the log stores the last message after both.
+        session.Agent!.Dispose();
+        session.Home.Services.Sample = (ServiceState.Stopped, failure);
+        session.Home.Log.Add("test.sample", "Goodbye");
+        (int exitCode, string output, string error) = await session.Run.WaitAsync(s_timeout);
+        Assert.AreEqual(failure is null ? 0 : 1, exitCode);
+        Assert.EndsWith("test.sample  Goodbye", output);
+        Assert.Contains(text, error);
+        Assert.AreEqual(("test.sample", 600), session.Home.Deploy.RemovedLater.Single());
+    }
+
+    /// <summary>System starts an app of the target again after a failure.</summary>
+    [TestMethod]
+    public async Task AnAppThatComesBack_RunsWithoutHotReload()
+    {
+        await using Session session = await Session.StartAsync(TestContext.CancellationToken, static session => session.Home.Services.Sample = (ServiceState.Ready, null), kind: "app");
+        await session.Deployed;
+        session.Home.Services.Sample = (ServiceState.Starting, "It has crashed.");
+        session.Agent!.Dispose();
+        (int exitCode, _, string error) = await session.Run.WaitAsync(s_timeout);
+        Assert.AreEqual(1, exitCode);
+        Assert.Contains("The process of test.sample has ended: It has crashed. The next one runs without Hot Reload.", error);
+    }
+
+    [TestMethod]
     public async Task ADotnetWatchThatGoesAway_EndsTheCommand()
     {
         await using Session session = await Session.StartAsync(TestContext.CancellationToken);
@@ -233,11 +265,11 @@ public sealed class WatchedRunTests
 
         internal string Output => _output.ToString();
 
-        internal static async Task<Session> StartAsync(CancellationToken cancellationToken, Action<Session>? prepare = null)
+        internal static async Task<Session> StartAsync(CancellationToken cancellationToken, Action<Session>? prepare = null, string kind = "service")
         {
             var session = new Session { Home = await ToolHome.StartAsync(), Stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) };
             session._listener.Start();
-            string folder = FakeDeploy.CreateService(session.Home.Machine), agent = Path.Combine(session.Home.Machine.Folder, "agent.dll");
+            string folder = FakeDeploy.CreateService(session.Home.Machine, kind), agent = Path.Combine(session.Home.Machine.Folder, "agent.dll");
             await File.WriteAllTextAsync(agent, "changes code", cancellationToken);
             session.Set("DOTNET_WATCH", "1");
             session.Set("DOTNET_STARTUP_HOOKS", agent);

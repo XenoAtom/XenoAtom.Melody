@@ -62,6 +62,9 @@ internal sealed class SelfHostService(SystemCompiler compiler, OpenDeployedFile 
         return result;
     }
 
+    /// <inheritdoc />
+    public Task<SdkTestResult> TestSdkAsync(CancellationToken cancellationToken = default) => compiler.TestSdkAsync(cancellationToken);
+
     /// <summary>Finds a path that is a file in one version of the sources, and a folder in the other.</summary>
     private static string? FindConflict(string folder, DeployedFile[] files)
     {

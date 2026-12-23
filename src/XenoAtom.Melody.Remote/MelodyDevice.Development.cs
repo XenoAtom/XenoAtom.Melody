@@ -26,16 +26,6 @@ public sealed partial class MelodyDevice
     /// <summary>The folder of the agent among the files of the service.</summary>
     private const string HotReloadFolder = "hot-reload";
 
-    /// <summary>Reads the id of a service from the output of its build.</summary>
-    /// <param name="folder">The output of the build, with its <c>service.json</c>.</param>
-    /// <returns>The id.</returns>
-    /// <exception cref="MelodyDeviceException">The folder has no service.</exception>
-    public static string GetServiceId(string folder)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(folder);
-        return ReadManifest(folder).Id;
-    }
-
     /// <summary>Deploys a service as <see cref="DeployAsync(string, Action{DeploymentState}?, CancellationToken)"/> does, with what a developer needs in its process. Only its first process has it.</summary>
     /// <param name="folder">The output of the build of a service, with its <c>service.json</c>.</param>
     /// <param name="development">What the developer needs.</param>
