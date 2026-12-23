@@ -120,15 +120,11 @@ internal sealed class SystemLink(OwnedFd socket) : IDisposable
         Span<byte> buffer = stackalloc byte[MaxMessageSize];
         for (int i = 0; i < MaxInvalid; i++)
         {
-            LinuxResult<UnixRecvResult> result = UnixSocket.RecvMsg(pin.Fd, buffer, maxFds: 0, MsgFlags.DontWait);
+            LinuxResult<UnixRecvResult> result = UnixSocket.ReceivePacket(pin.Fd, buffer);
             if (result.TryGetValue(out UnixRecvResult? received))
             {
                 if (received.BytesReceived == 0) return false;
                 if (SystemMessage.TryParse(Encoding.ASCII.GetString(buffer[..received.BytesReceived]), out message)) return true;
-            }
-            else if (result.Error == LinuxError.Interrupted)
-            {
-                continue;
             }
             else if (result.Error != LinuxError.MessageTooLong && result.Error != LinuxError.BadMessage)
             {
