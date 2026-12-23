@@ -1,6 +1,6 @@
 ---
 title: "Services 12: Hot Reload and profilers"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: "A changed method runs on the machine in less than a second, in the same process. The profilers of .NET work from the PC. The service keeps its sandbox all the time."
 ---
