@@ -257,15 +257,12 @@ The test without a network card (plan 7) and those that look at the time before 
 | Test | What it must see |
 | :--- | :--- |
 | `Only_the_paired_PC_gets_in` | Another key, no certificate and plain HTTP are refused. All of it with `-rtc base=2020-01-01` too. |
-| `A_changed_service_runs_without_a_new_image` | `test.probe` answers with a new text. Time from the call of `melody deploy` to the answer. After a reset the old text is back. |
-| `A_changed_contract_assembly_is_used` | The trap above |
-| `A_service_that_does_not_start_is_undone` | The old version answers, and the result has the exception and the last messages |
+| `A_changed_service_runs_without_a_new_image` | `test.probe` answers with a new text, and uses the changed assembly of the shared framework that it brings along (the trap above). Time from the call of `melody deploy` to the answer. A version that does not start is undone: the old one answers, and the result has the exception and the last messages. After a reset the old text is back. |
 | `A_deployment_survives_its_connection` | `melody.network` and `melody.devlink` are deployed, and confirmed after the reconnection. Without a confirmation the old ones are back after 30 s. |
-| `A_service_that_the_image_does_not_know` | `sample.hello` runs with what it requested |
-| `A_new_System_is_deployed` | All services run again within 5 s. A broken one is replaced by the previous one. After three deployments, at most three deployed generations are on the disk: the one that runs, the one before it and the new one. |
+| `A_new_System_is_deployed` | All services run again within 5 s. A broken one is replaced by the previous one, and so is one that nobody has confirmed when the power fails. How many generations stay on the disk is in `DeploymentGenerationTests`. |
 | `The_command_line_and_the_MCP_server_answer` | `services why`, `logs`, `call`, and over MCP `service_deploy` and `contract_call` |
-| `dotnet_run_deploys_to_the_VM` | A project outside of the repository, with the packages from a folder: text in the output, then Ctrl+C |
-| `Rescue_mode_can_be_reached` | `melody.recovery=1`: `ILog` and `ICrash` answer from the PC |
+| `dotnet_run_deploys_to_the_VM` | A project outside of the repository, with the packages from a folder: text in the output, then Ctrl+C. The image does not know its service `sample.hello`, which runs with what it requested. |
+| `A_broken_system_ends_in_rescue_mode` | `ILog` and `ICrash` answer from the PC, and a deployment is refused with the reason |
 | `A_release_image_has_no_door` | An image from `XenoAtom.Melody.Image`: no `melody.devlink`, no `melody.deploy`, no ASP.NET Core, port 7700 closed |
 
 - [ ] All tests pass, and the whole run is not longer than 6 minutes on a PC with 32 logical processors.
