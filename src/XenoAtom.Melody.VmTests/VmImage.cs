@@ -35,17 +35,17 @@ public sealed class VmImage
     private static readonly Lazy<Task<VmImage>> ReleaseImage = new(static () =>
         Task.Run(() => BuildCoreAsync("release", static options => options.ImageProjectPath = ImageProject.GetDefaultPath(VmRun.Current.RepositoryRoot, isDevelopment: false))));
 
-    private static readonly Lazy<Task<VmImage>> HardwareImage = new(static () => Task.Run(() => BuildCoreAsync("hardware", static options => options.IncludeHardware = true)));
+    private static readonly Lazy<Task<VmImage>> HardwareImage = new(static () => Task.Run(() => BuildCoreAsync("hardware", static options => (options.IncludeHardware, options.IsStick) = (true, true))));
 
     private static string TestImageProject => Path.Combine(VmRun.Current.RepositoryRoot, "src", "XenoAtom.Melody.TestImage", "XenoAtom.Melody.TestImage.csproj");
 
     private readonly Lazy<Task<VmImageDisk>> _disk;
 
-    internal VmImage(string name, MelodyDevImage files, string? generationId)
+    internal VmImage(string name, MelodyDevImage files, string? generationId, bool isStick = false)
     {
         Files = files;
         GenerationId = generationId;
-        _disk = new Lazy<Task<VmImageDisk>>(() => Task.Run(() => BuildDiskAsync(name, files)));
+        _disk = new Lazy<Task<VmImageDisk>>(() => Task.Run(() => BuildDiskAsync(name, files, isStick)));
     }
 
     /// <summary>
@@ -65,7 +65,7 @@ public sealed class VmImage
     public static Task<VmImage> Release => ReleaseImage.Value;
 
     /// <summary>
-    /// Gets the image with the drivers and the firmware of real machines, as <c>melody usb</c> builds it. It has no services of the tests.
+    /// Gets the image with the drivers and the firmware of real machines, as <c>melody usb</c> builds it. It has no services of the tests. <see cref="VmDisk.CreateStickAsync"/> makes a stick with it.
     /// </summary>
     public static Task<VmImage> Hardware => HardwareImage.Value;
 
@@ -205,7 +205,7 @@ public sealed class VmImage
             return await BuildWithTimeoutAsync(name, BuildTimeout, async token =>
             {
                 var result = await MelodyDevOrchestrator.BuildDevImageAsync(options, ZigProvisioner.EnsureCachedZigAsync, VmRun.Log, token);
-                return new VmImage(name, MelodyDevOrchestrator.ResolveImage(options), result.GenerationId);
+                return new VmImage(name, MelodyDevOrchestrator.ResolveImage(options), result.GenerationId, options.IsStick);
             });
         }
         finally
@@ -214,10 +214,11 @@ public sealed class VmImage
         }
     }
 
-    private static async Task<VmImageDisk> BuildDiskAsync(string name, MelodyDevImage files)
+    private static async Task<VmImageDisk> BuildDiskAsync(string name, MelodyDevImage files, bool isStick)
     {
         var options = VmRun.Current.CreateOptions(GetFolder(name));
         options.IncludeUefiDataPartition = true;
+        options.IsStick = isStick;
         // The data partition receives the three files of an image, 475 MB, and melody.devlink takes files up to half of the free space.
         options.DiskSizeMiB = 1536;
         Directory.CreateDirectory(options.OutputDirectory);

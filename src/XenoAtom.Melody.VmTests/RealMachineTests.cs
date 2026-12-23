@@ -3,8 +3,10 @@
 // See license.txt file in the project root for full license information.
 
 using System.Security.Cryptography;
+using System.Text;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -20,7 +22,7 @@ public sealed class RealMachineTests : VmTest
     [TestMethod]
     public async Task Starts_from_a_stick_on_a_PC()
     {
-        using VmDisk stick = await CreateStickAsync(), disk = CreateDiskWithData();
+        using VmDisk stick = await VmDisk.CreateStickAsync(), disk = CreateDiskWithData();
         string before = await HashAsync(disk);
         await using (MelodyVm vm = await StartPcAsync(new() { Disk = stick, SecondDisk = disk }))
         {
@@ -35,15 +37,20 @@ public sealed class RealMachineTests : VmTest
             string log = await vm.LogsAsync();
             Assert.MatchesRegex(@"Initialized simpledrm .*(?s:.)*Initialized bochs-drm .*(?s:.)*The card /dev/dri/card\d \(bochs-drm\) has the screen", log);
             Assert.IsGreaterThan(5, (await vm.ScreenshotAsync()).ColorCount);
+            Assert.AreEqual("test-vm", (await vm.Open<IDevlink>().GetDeviceAsync(TestContext.CancellationToken)).Name);
         }
 
+        // Everybody who has the stick can read its first partition, so the key of the machine is not there any more.
+        Assert.IsNull(await stick.ReadEspFileAsync(SystemDiskLayout.PairingFile));
+        Assert.IsFalse(await stick.EspContainsAsync(Convert.ToBase64String(VmTestFolder.Current.Pair().MachineKey)), "The key is still in the free space of the partition.");
+        Assert.IsNull(await stick.ReadEspFileAsync(SystemDiskLayout.ReportFile), "A PC was connected, so there is nothing to report.");
         Assert.AreEqual(before, await HashAsync(disk), "Something was written to the disk of the PC.");
     }
 
     [TestMethod]
     public async Task Each_network_card_gets_an_address()
     {
-        using VmDisk stick = await CreateStickAsync();
+        using VmDisk stick = await VmDisk.CreateStickAsync();
         await using MelodyVm vm = await StartPcAsync(new() { Disk = stick, Cards = ["igb", "e1000e", "rtl8139", "usb-net", "vmxnet3"], VgaCard = "vmware-svga" });
         INetwork network = vm.Open<INetwork>();
         await RetryAsync("an address for each card", async cancellationToken =>
@@ -62,9 +69,28 @@ public sealed class RealMachineTests : VmTest
     }
 
     [TestMethod]
+    public async Task A_machine_without_a_driver_says_so()
+    {
+        // This PC cannot reach the machine, and the machine has nothing but its stick to tell why.
+        using VmDisk stick = await VmDisk.CreateStickAsync();
+        await using MelodyVm vm = await StartPcAsync(new() { Disk = stick, Cards = ["vmxnet3"], KernelArguments = ["melody.report_sec=5"] });
+        string report = await RetryAsync("the report on the stick", async _ =>
+        {
+            byte[]? content = await stick.ReadEspFileAsync(SystemDiskLayout.ReportFile);
+            return (content is not null, content is null ? "" : Encoding.UTF8.GetString(content));
+        });
+        TestContext.WriteLine(report);
+        Assert.StartsWith("Report of the machine 'test-vm'\r\n", report);
+        Assert.Contains("There is no network card that works.", report);
+        Assert.MatchesRegex($@"(?m)^! 15ad:07b0  .*VMXNET3.*  {NoDriver}\r$", report);
+        Assert.MatchesRegex(@"(?m)^melody\.devlink +Ready\r$", report);
+        Assert.DoesNotContain("Not available:", report);
+    }
+
+    [TestMethod]
     public async Task The_rescue_console_works_on_the_screen()
     {
-        using VmDisk stick = await CreateStickAsync(await VmImage.Default);
+        using VmDisk stick = await VmDisk.CreateStickAsync();
         await using MelodyVm vm = await StartPcAsync(new() { Disk = stick, KernelArguments = ["melody.recovery=console"] });
 
         // Without a serial port, only the screen tells that somebody reads the keys: the command is on a line, six follow for its answer, and then the next prompt.
@@ -84,7 +110,7 @@ public sealed class RealMachineTests : VmTest
     [TestMethod]
     public async Task Starts_from_a_slow_stick()
     {
-        using VmDisk stick = await CreateStickAsync();
+        using VmDisk stick = await VmDisk.CreateStickAsync();
         await using (MelodyVm vm = await StartPcAsync(new() { Disk = stick, IsLongTest = true })) await WaitForFrontAsync(vm, Dashboard);
 
         // The PC reaches the machine in its rescue mode too, and brings it back.
@@ -114,15 +140,7 @@ public sealed class RealMachineTests : VmTest
         HasUsbInput = true,
         HasSerialPort = false,
         Cards = options.Cards is ["virtio-net-pci"] ? ["igb"] : options.Cards,
-        KernelArguments = ["console=ttyS0,115200", "console=tty0", .. options.KernelArguments],
     });
-
-    private static async Task<VmDisk> CreateStickAsync(VmImage? image = null)
-    {
-        VmDisk stick = await VmDisk.FromImageAsync(image ?? await VmImage.Hardware, sizeMiB: 8 << 10);
-        stick.Bus = QemuDiskBus.Usb;
-        return stick;
-    }
 
     /// <summary>Creates a disk with the files of a person.</summary>
     private static VmDisk CreateDiskWithData()

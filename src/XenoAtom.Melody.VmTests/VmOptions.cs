@@ -115,11 +115,6 @@ public sealed record VmOptions
     public bool HasSerialPort { get; init; } = true;
 
     /// <summary>
-    /// Gets whether the machine gets its pairing from QEMU, as a virtual machine does. A real one has it on its disk.
-    /// </summary>
-    public bool HasPairingFromQemu { get; init; } = true;
-
-    /// <summary>
     /// Gets whether the machine has a graphics card, and so a screen.
     /// </summary>
     public bool HasGraphicsCard { get; init; } = true;

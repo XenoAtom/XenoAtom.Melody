@@ -45,7 +45,6 @@ public sealed record VmScreenshot(string Path, int ColorCount, int Corner, int L
 public sealed class MelodyVm : IAsyncDisposable
 {
     private const int MaxStartAttempts = 5;
-    private const string Name = "test-vm";
 
     // Before the arguments of the test, so that it can have another value.
     private const string ConfirmSoon = "melody.confirm_sec=1";
@@ -435,8 +434,7 @@ public sealed class MelodyVm : IAsyncDisposable
             var ports = options.FindPorts(controlPortCount + vmPorts.Length);
             ForwardedPort[] forwardedPorts = [.. vmPorts.Select((port, index) => new ForwardedPort(ports[controlPortCount + index], port) { VmAddress = options.Address })];
             int? toolControlPort = options.IsVirtualForTools ? ports[2] : null;
-            var pairingPath = Path.Combine(testFolder.Home, "pairing.json");
-            var pairing = VmPairing.Prepare(pairingPath, Name, testFolder.Key);
+            var pairing = testFolder.Pair();
             var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
             devOptions.VmStateDirectory = folder;
             devOptions.DiskImagePath = options.Disk?.Path;
@@ -451,7 +449,7 @@ public sealed class MelodyVm : IAsyncDisposable
             var files = isUefi ? image.Files with { UefiDiskPath = options.Disk!.Path } : image.Files;
             var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken, profile =>
             {
-                if (options.HasPairingFromQemu) profile.PairingFilePath = pairingPath;
+                if (options.Disk is not { HasPairing: true }) profile.PairingFilePath = testFolder.PairingPath;
                 profile.HasUsbController = options.HasUsb;
                 profile.HasUsbInput = options.HasUsbInput;
                 profile.HasSerialPort = options.HasSerialPort;
