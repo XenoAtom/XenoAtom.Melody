@@ -1,0 +1,266 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Text;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Packaging;
+using XenoAtom.Melody.Services;
+using XenoAtom.Melody.SystemHost;
+
+namespace XenoAtom.Melody.System.Tests;
+
+/// <summary>Which installed packages run beside the image, with which rights, and why the others do not.</summary>
+[TestClass]
+public sealed class PackagePlanTests
+{
+    private const string Owner = "nuget.org/XenoAtom";
+
+    private readonly Dictionary<string, ServiceManifest> _manifests = new(StringComparer.Ordinal);
+
+    [TestMethod]
+    public void Package_RunsBesideTheImage_WithWhatItAsksFor()
+    {
+        PackageEntry zone = Add("sample.zone", """
+            "start": "boot",
+            "provides": [{ "contract": "sample.zone", "version": "1.0", "hash": "" }],
+            "use": { "contracts": [{ "contract": "sample.log", "version": "1.0", "permissions": ["read", "tail"] }], "state": true }
+            """, accepted: ["sample.log/read"]);
+        DeploymentPlan image = CreateImage();
+        PackagePlan plan = Create(image, zone);
+
+        Assert.IsEmpty(plan.LeftOut);
+        Assert.IsNull(plan.Installed.FindProblem());
+        ServiceEntry service = plan.Installed.Plan.Find("sample.zone")!;
+        Assert.AreEqual("/state/packages/sample.zone/app", service.Path);
+        CollectionAssert.Contains(plan.Installed.Plan.Targets["full"].Services, "sample.zone", "A package belongs to the default target.");
+        CollectionAssert.DoesNotContain(plan.Installed.Plan.Targets["base"].Services, "sample.zone");
+        ServiceRule rule = plan.Installed.Policy.Find("sample.zone")!;
+        Assert.AreEqual((zone.User, Owner), (rule.Uid, rule.Signer));
+        CollectionAssert.AreEqual(new[] { "sample.log/read" }, rule.Contracts, "The permission of the level Normal comes with the contract.");
+        ServiceRights rights = ServiceRights.Compute(plan.Installed.Plan, service.Manifest, rule);
+        CollectionAssert.AreEqual(new[] { "read", "tail" }, rights.Contracts.Single().Permissions);
+        CollectionAssert.AreEqual(new[] { "sample.log", "sample.log/read", "sample.log/tail", "state" }, plan.Rights["sample.zone"].Select(static right => right.Name).ToArray());
+        Assert.AreSame(image.Plan.Find("sample.clock"), plan.Installed.Plan.Find("sample.clock"), "A service of the image stays the same, so that a new set does not restart it.");
+    }
+
+    [TestMethod]
+    public void RightThatNobodyHasAccepted_LeavesThePackageOut()
+    {
+        PackageEntry zone = Add("sample.zone", """ "use": { "contracts": [{ "contract": "sample.log", "version": "1.0", "permissions": ["read"] }], "network": { "listen": [7000] } }""", accepted: ["sample.log/read"]);
+        PackageEntry other = Add("sample.other");
+        PackagePlan plan = Create(CreateImage(), zone, other);
+
+        Assert.AreEqual("sample.zone", plan.LeftOut.Single().Id);
+        Assert.AreEqual("PLAN010: sample.zone 1.0.0 asks for listen:7000 (Sensitive: Other machines can connect to the port 7000), which nobody has accepted. Install it again and accept it: --accept listen:7000.", plan.LeftOut[0].Reason);
+        Assert.IsNull(plan.Installed.Plan.Find("sample.zone"));
+        Assert.IsNotNull(plan.Installed.Plan.Find("sample.other"), "The other packages run.");
+        Assert.IsTrue(plan.Rights.ContainsKey("sample.zone"), "What it asks for can still be shown.");
+
+        // The check of an installation does not stop there, and finds the other mistakes.
+        Assert.IsEmpty(PackagePlan.Create(CreateImage(), Set(zone, other), Read, isStrict: false, assumeAccepted: "sample.zone").LeftOut);
+    }
+
+    [TestMethod]
+    public void AcceptedLimit_IncludesTheLowerOnes()
+    {
+        PackageEntry zone = Add("sample.zone", """ "limits": { "memoryMiB": 300 }""", accepted: ["memory:512"]);
+        Assert.IsEmpty(Create(CreateImage(), zone).LeftOut);
+        PackageEntry more = Add("sample.zone", """ "limits": { "memoryMiB": 600 }""", accepted: ["memory:512"]);
+        StringAssert.StartsWith(Create(CreateImage(), more).LeftOut.Single().Reason, "PLAN010: sample.zone 1.0.0 asks for memory:600 (Sensitive");
+    }
+
+    [TestMethod]
+    [DataRow(PermissionLevel.Normal, """ "use": { "network": { "listen": [7000] } }""", "listen:7000", "PLAN011: sample.zone 1.0.0 asks for listen:7000 (Sensitive: Other machines can connect to the port 7000), and this image trusts nuget.org/XenoAtom only with Normal.")]
+    [DataRow(PermissionLevel.Sensitive, """ "use": { "kernel": ["set-time"] }""", "kernel:set-time", "PLAN011: sample.zone 1.0.0 asks for kernel:set-time (Restricted: Sets the clock of the machine), and this image trusts nuget.org/XenoAtom only with Sensitive.")]
+    [DataRow(PermissionLevel.Restricted, """ "use": { "allContracts": true }""", "*", "PLAN011: sample.zone 1.0.0 asks for * (Development: Can call every method of every service), and this image trusts nuget.org/XenoAtom only with Restricted.")]
+    public void RightAboveTheTrustOfTheOwner_LeavesThePackageOut(PermissionLevel trust, string content, string right, string expected)
+    {
+        // Also when a person has accepted it, and also in a development image.
+        PackageEntry zone = Add("sample.zone", content, accepted: [right]);
+        Assert.AreEqual(expected, Create(CreateImage(isDevelopment: true, trust), zone).LeftOut.Single().Reason);
+    }
+
+    [TestMethod]
+    public void SourceThatTheImageDoesNotTrust_LeavesThePackageOut()
+    {
+        Assert.AreEqual("PLAN011: sample.zone 1.0.0 comes from nuget.org/Stranger, which this image does not trust. Another owner needs [assembly: TrustedOwner(\"<name>\", <level>)] in the project of the image.",
+            Create(CreateImage(), Add("sample.zone", source: "nuget.org/Stranger")).LeftOut.Single().Reason);
+        Assert.AreEqual("PLAN011: sample.zone 1.0.0 comes from the paired PC, which only a development image trusts.", Create(CreateImage(), Add("sample.zone", source: PackageSource.Pc)).LeftOut.Single().Reason);
+        Assert.AreEqual("PLAN011: sample.zone 1.0.0 comes from the paired PC, and the setting melody.update:strict is 1, as in a release image.",
+            PackagePlan.Create(CreateImage(isDevelopment: true), Set(Add("sample.zone", source: PackageSource.Pc)), Read, isStrict: true, assumeAccepted: null).LeftOut.Single().Reason);
+
+        // The PC of a development image can give a package everything, as it can deploy anything.
+        PackageEntry all = Add("sample.zone", """ "use": { "allContracts": true, "kernel": ["set-time"] }""", source: PackageSource.Pc, accepted: ["*", "kernel:set-time"]);
+        PackagePlan plan = Create(CreateImage(isDevelopment: true), all);
+        Assert.IsEmpty(plan.LeftOut);
+        Assert.AreEqual(PackageSource.Pc, plan.Installed.Policy.Find("sample.zone")!.Signer);
+    }
+
+    [TestMethod]
+    public void PackageThatNeedsAMissingContract_IsLeftOut_WithThoseThatNeedIt()
+    {
+        PackageEntry first = Add("sample.first", """
+            "provides": [{ "contract": "sample.first", "version": "1.0", "hash": "" }],
+            "use": { "contracts": [{ "contract": "sample.gone", "version": "1.0" }] }
+            """);
+        PackageEntry second = Add("sample.second", """ "use": { "contracts": [{ "contract": "sample.first", "version": "1.0" }] }""");
+        PackageEntry optional = Add("sample.third", """ "use": { "contracts": [{ "contract": "sample.first", "version": "1.0", "optional": true }] }""");
+        PackagePlan plan = Create(CreateImage(), first, second, optional);
+
+        CollectionAssert.AreEqual(new[] { "sample.first", "sample.second" }, plan.LeftOut.Select(static package => package.Id).ToArray());
+        Assert.AreEqual("PLAN001: sample.first uses sample.gone 1.0, and no service offers it.", plan.LeftOut[0].Reason);
+        Assert.AreEqual("PLAN001: sample.second uses sample.first 1.0, and no service offers it.", plan.LeftOut[1].Reason);
+        Assert.IsNotNull(plan.Installed.Plan.Find("sample.third"), "An optional contract is not needed.");
+        Assert.IsEmpty(plan.Installed.Policy.Find("sample.third")!.Contracts, "Nothing is granted of a contract that nobody offers.");
+        Assert.IsNull(plan.Installed.FindProblem());
+    }
+
+    [TestMethod]
+    public void PackageThatOffersAContractOfTheImage_IsLeftOut()
+    {
+        PackageEntry zone = Add("sample.zone", """ "provides": [{ "contract": "sample.log", "version": "1.0", "hash": "" }]""");
+        Assert.AreEqual("PLAN002: sample.log and sample.zone offer the same contract sample.log 1.", Create(CreateImage(), zone).LeftOut.Single().Reason);
+    }
+
+    [TestMethod]
+    public void NewerPackage_ReplacesTheServiceOfTheImage_WithItsUserAndItsSettings()
+    {
+        PackageEntry clock = Add("sample.clock", """
+            "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }] },
+            "settings": [{ "name": "zone", "description": "x" }]
+            """, version: "1.1.0", accepted: ["replace:sample.clock"]);
+        DeploymentPlan image = CreateImage();
+        PackagePlan plan = Create(image, clock);
+
+        Assert.IsEmpty(plan.LeftOut);
+        Assert.IsNull(plan.Installed.FindProblem());
+        Assert.AreEqual("1.1.0", plan.Installed.Plan.Find("sample.clock")!.Manifest.Version);
+        Assert.AreEqual("Europe/Paris", plan.Installed.Plan.Find("sample.clock")!.Settings["zone"]);
+        Assert.AreEqual(910, plan.Installed.Policy.Find("sample.clock")!.Uid, "Its data belongs to the user of the image.");
+        Assert.AreEqual(1, plan.Installed.Plan.Targets["full"].Services.Count(static id => id == "sample.clock"));
+        Assert.AreEqual(PermissionLevel.Restricted, plan.Rights["sample.clock"].Single(static right => right.Name == "replace:sample.clock").Level);
+    }
+
+    [TestMethod]
+    [DataRow("sample.clock", "1.0.0", "PLAN012: The image has sample.clock 1.0.0, which is not older than the package 1.0.0, so the one of the image runs. Install a newer version, or remove the package.")]
+    [DataRow("sample.clock", "0.9.0", "PLAN012: The image has sample.clock 1.0.0, which is not older than the package 0.9.0, so the one of the image runs. Install a newer version, or remove the package.")]
+    [DataRow("sample.log", "2.0.0", "PLAN012: No package can replace sample.log, because the target base requires it, and System ends when it fails. A new image brings another version of it.")]
+    [DataRow("melody.update", "2.0.0", "PLAN012: No package can replace melody.update: without it, nobody could take the package back, or the PC could not reach the machine. A new image brings another version of it.")]
+    [DataRow("melody.network", "2.0.0", "PLAN012: No package can replace melody.network: without it, nobody could take the package back, or the PC could not reach the machine. A new image brings another version of it.")]
+    public void ServiceOfTheImage_KeepsItsPlace(string id, string version, string expected) =>
+        Assert.AreEqual(expected, Create(CreateImage(), Add(id, version: version, accepted: [$"replace:{id}"])).LeftOut.Single().Reason);
+
+    [TestMethod]
+    public void ReplacementThatBreaksTheImage_IsLeftOut()
+    {
+        // sample.clock of the image needs the contract of sample.time, which the new version no longer offers.
+        PackageEntry time = Add("sample.time", version: "2.0.0", accepted: ["replace:sample.time"]);
+        PackagePlan plan = Create(CreateImage(), time);
+        Assert.AreEqual("PLAN012: The services of the image do not work with sample.time 2.0.0, which replaces the one of the image: PLAN001: sample.clock uses sample.time 1.0, and no service offers it.", plan.LeftOut.Single().Reason);
+        Assert.AreEqual("1.0.0", plan.Installed.Plan.Find("sample.time")!.Manifest.Version);
+    }
+
+    [TestMethod]
+    public void PackageThatAsksForTheContractOfPackages_IsLeftOut()
+    {
+        PackageEntry zone = Add("sample.zone", """ "use": { "contracts": [{ "contract": "melody.packages", "version": "1.0", "permissions": ["apply"] }] }""", accepted: ["melody.packages/apply"]);
+        StringAssert.StartsWith(Create(CreateImage(), zone).LeftOut.Single().Reason, "PLAN012: sample.zone 1.0.0 asks for melody.packages, which System gives to melody.update alone");
+    }
+
+    [TestMethod]
+    public void FilesThatCannotBeRead_LeaveThePackageOut()
+    {
+        PackageEntry zone = new("sample.zone", "1.0.0", new string('a', 64), PackageEntry.FirstUser, Owner, []);
+        PackagePlan plan = Create(CreateImage(), zone);
+        StringAssert.StartsWith(plan.LeftOut.Single().Reason, "PLAN012: The files of sample.zone 1.0.0 on the disk cannot be used: ");
+        StringAssert.EndsWith(plan.LeftOut[0].Reason, " Install it again.");
+    }
+
+    [TestMethod]
+    public void ReadFiles_FindsTheManifestAndTheProgram()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-packages-").FullName;
+        try
+        {
+            PackageEntry entry = new("sample.zone", "1.0.0", new string('b', 64), PackageEntry.FirstUser, Owner, []);
+            string folder = Path.Combine(root, PackageLayout.GetFolder(entry));
+            Directory.CreateDirectory(Path.Combine(folder, PackageLayout.AppFolder));
+            File.WriteAllText(Path.Combine(folder, ServiceManifest.FileName), Manifest("sample.zone", "1.0.0", ""));
+            Assert.Throws<IOException>(() => PackagePlan.ReadFiles(root, entry), "The program is missing.");
+
+            File.WriteAllText(Path.Combine(folder, PackageLayout.AppFolder, "Test.dll"), "code");
+            PackageFiles files = PackagePlan.ReadFiles(root, entry);
+            Assert.AreEqual("sample.zone", files.Manifest.Id);
+            Assert.AreEqual(Path.Combine(folder, PackageLayout.AppFolder).Replace('\\', '/'), files.AppFolder);
+
+            File.WriteAllText(Path.Combine(folder, ServiceManifest.FileName), Manifest("sample.other", "1.0.0", ""));
+            Assert.AreEqual("Its service.json is the one of sample.other 1.0.0.", Assert.ThrowsExactly<InvalidDataException>(() => PackagePlan.ReadFiles(root, entry)).Message);
+            File.WriteAllText(Path.Combine(folder, ServiceManifest.FileName), new string(' ', DeploymentCheck.MaxManifestLength + 1));
+            Assert.ThrowsExactly<InvalidDataException>(() => PackagePlan.ReadFiles(root, entry));
+
+            if (OperatingSystem.IsLinux())
+            {
+                // melody.update owns these folders, and could point System to a file of another service.
+                File.WriteAllText(Path.Combine(root, "secret.json"), Manifest("sample.zone", "1.0.0", ""));
+                File.Delete(Path.Combine(folder, ServiceManifest.FileName));
+                File.CreateSymbolicLink(Path.Combine(folder, ServiceManifest.FileName), Path.Combine(root, "secret.json"));
+                Assert.ThrowsExactly<UnauthorizedAccessException>(() => PackagePlan.ReadFiles(root, entry));
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private PackagePlan Create(DeploymentPlan image, params PackageEntry[] packages) => PackagePlan.Create(image, Set(packages), Read, isStrict: false, assumeAccepted: null);
+
+    private PackageFiles Read(PackageEntry entry) =>
+        _manifests.TryGetValue(entry.Id, out ServiceManifest? manifest) ? new PackageFiles(manifest, $"/state/packages/{entry.Id}/app") : throw new FileNotFoundException("There is no service.json.");
+
+    private static PackageSet Set(params PackageEntry[] packages) => new(PackageSet.KnownFormat, 2, 1, DateTimeOffset.UnixEpoch, "test", [.. packages.OrderBy(static package => package.Id, StringComparer.Ordinal)]);
+
+    private PackageEntry Add(string id, string content = "", string version = "1.0.0", string source = Owner, string[]? accepted = null)
+    {
+        _manifests[id] = ServiceManifest.Parse(Encoding.UTF8.GetBytes(Manifest(id, version, content)));
+        return new PackageEntry(id, version, new string('c', 64), PackageEntry.FirstUser + _manifests.Count, source, accepted ?? []);
+    }
+
+    private static string Manifest(string id, string version, string content)
+    {
+        string start = content.Contains("\"start\"", StringComparison.Ordinal) ? "" : "\"start\": \"demand\",";
+        return $$"""{ "format": 1, "id": "{{id}}", "version": "{{version}}", "entry": "Test.dll", {{start}} {{content}} }""".Replace(", }", " }").Replace(",  }", " }");
+    }
+
+    private static DeploymentPlan CreateImage(bool isDevelopment = false, PermissionLevel trust = PermissionLevel.Restricted)
+    {
+        var image = new ImageDeclaration
+        {
+            IsDevelopment = isDevelopment,
+            Targets = [new ImageTarget("base", ["sample.log", "melody.network", "melody.update"]) { Required = ["sample.log"] }, new ImageTarget("full", ["sample.clock", "sample.time"]) { Includes = ["base"], IsDefault = true }],
+            Grants =
+            [
+                new ServiceRule { Id = "sample.log", Uid = 901 },
+                new ServiceRule { Id = "melody.network", Uid = 905 },
+                new ServiceRule { Id = "melody.update", Uid = 908 },
+                new ServiceRule { Id = "sample.clock", Uid = 910, Contracts = ["sample.log", "sample.time"] },
+                new ServiceRule { Id = "sample.time", Uid = 911 },
+            ],
+            Settings = [new ImageSetting("sample.clock", "zone", "Europe/Paris")],
+            Trust = new ImageTrust { Owners = [new TrustedOwner("XenoAtom", trust)] },
+        };
+        BootPlanResult result = BootPlanBuilder.Build(image,
+        [
+            Entry("sample.log", """ "provides": [{ "contract": "sample.log", "version": "1.0", "hash": "", "permissions": { "read": "sensitive", "tail": "normal" } }]"""),
+            Entry("melody.network"),
+            Entry("melody.update"),
+            Entry("sample.clock", """ "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }, { "contract": "sample.time", "version": "1.0" }] }, "settings": [{ "name": "zone", "description": "x" }]"""),
+            Entry("sample.time", """ "provides": [{ "contract": "sample.time", "version": "1.0", "hash": "" }]"""),
+        ]);
+        Assert.IsEmpty(result.Errors);
+        return new DeploymentPlan(result.Plan!, result.Policy!, null);
+
+        static ServiceEntry Entry(string id, string content = "") => new() { Path = $"services/{id}", Manifest = ServiceManifest.Parse(Encoding.UTF8.GetBytes(Manifest(id, "1.0.0", content))) };
+    }
+}

@@ -42,9 +42,19 @@ internal sealed record DeploymentPlan(BootPlan Plan, ServicePolicy Policy, strin
     /// <param name="service">The id of the service.</param>
     internal static DeploymentPlan Restore(DeploymentPlan installed, DeploymentPlan current, string service) => current.Replace(service, installed.Plan.Find(service), installed.Policy.Find(service));
 
+    /// <summary>Takes the version of a service from another plan: one that was deployed stays when the installed services change.</summary>
+    /// <param name="other">The plan with the version.</param>
+    /// <param name="service">The id of the service.</param>
+    /// <returns>The new plan. <see cref="FindProblem"/> has to follow.</returns>
+    internal DeploymentPlan Keep(DeploymentPlan other, string service) => Replace(service, other.Plan.Find(service), other.Policy.Find(service));
+
     /// <summary>Checks the plan in the same way as the builder checks an image.</summary>
     /// <returns>All mistakes, or <see langword="null"/>.</returns>
-    internal string? FindProblem()
+    internal string? FindProblem() => FindErrors() is { Length: > 0 } errors ? string.Join('\n', errors.Select(static error => error.ToString())) : null;
+
+    /// <summary>Checks the plan in the same way as the builder checks an image.</summary>
+    /// <returns>All mistakes, each with the services to which it belongs.</returns>
+    internal PlanError[] FindErrors()
     {
         // The targets have the services of those that they include already.
         var image = new ImageDeclaration
@@ -54,8 +64,7 @@ internal sealed record DeploymentPlan(BootPlan Plan, ServicePolicy Policy, strin
             Settings = [.. Plan.Services.SelectMany(static service => service.Settings.Select(setting => new ImageSetting(service.Id, setting.Key, setting.Value)))],
             IsDevelopment = Plan.IsDevelopment,
         };
-        PlanError[] errors = BootPlanBuilder.Build(image, Plan.Services).Errors;
-        return errors.Length == 0 ? null : string.Join('\n', errors.Select(static error => error.ToString()));
+        return BootPlanBuilder.Build(image, Plan.Services).Errors;
     }
 
     private DeploymentPlan Replace(string id, ServiceEntry? service, ServiceRule? rule) => new(
@@ -64,7 +73,10 @@ internal sealed record DeploymentPlan(BootPlan Plan, ServicePolicy Policy, strin
         null);
 
     /// <summary>Grants exactly what a service asks for.</summary>
-    private static ServiceRule CreateRule(BootPlan plan, ServiceManifest service, int uid) => new()
+    /// <param name="plan">The plan, whose providers say which permissions come with a contract.</param>
+    /// <param name="service">What the service asks for.</param>
+    /// <param name="uid">Its user.</param>
+    internal static ServiceRule CreateRule(BootPlan plan, ServiceManifest service, int uid) => new()
     {
         Id = service.Id,
         Uid = uid,

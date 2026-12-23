@@ -91,6 +91,22 @@ public sealed class BootPlanBuilderTests
     }
 
     [TestMethod]
+    public void Mistake_NamesTheServicesItBelongsTo()
+    {
+        // System leaves out the installed packages that a mistake belongs to, and keeps the others.
+        Assert.AreEqual("a.client", Errors([Grant("a.client", 900, contracts: ["a.missing"])], [Service("a.client", uses: [Uses("a.missing")])]));
+        Assert.AreEqual("a.one a.two", Errors([Grant("a.one", 900), Grant("a.two", 901)], [Service("a.one", provides: [Provides("a.clock")]), Service("a.two", provides: [Provides("a.clock")])]));
+        Assert.AreEqual("a.one", Errors([Grant("a.one", 900)], [Service("a.one", provides: [Provides("melody.services")])]), "System is no service of a package.");
+        ServiceEntry a = new() { Path = "a", Manifest = Manifest("a.a") with { WaitFor = ["b.ready"], Sets = ["a.ready"] } };
+        ServiceEntry b = new() { Path = "b", Manifest = Manifest("a.b") with { WaitFor = ["a.ready"], Sets = ["b.ready"] } };
+        Assert.AreEqual("a.a a.b", Errors([Grant("a.a", 900), Grant("a.b", 901)], [a, b]));
+        Assert.AreEqual("a.client", Errors([Grant("a.client", 900), Grant("a.clock", 901)], [Service("a.client", uses: [Uses("a.clock")]), Service("a.clock", provides: [Provides("a.clock")])]));
+        Assert.AreEqual("a.client", Errors([], [Service("a.client")]));
+
+        static string Errors(ServiceRule[] grants, ServiceEntry[] services) => string.Join(" | ", Build(grants, services).Errors.Select(static error => string.Join(' ', error.Services)));
+    }
+
+    [TestMethod]
     [DataRow("contract", "the contract a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock\"].")]
     [DataRow("permission", "the permission set of a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock/set\"].")]
     [DataRow("device", "the devices of the class input and the image does not grant it. If it should, its grant needs Devices = [\"input\"].")]
@@ -380,6 +396,17 @@ public sealed class BootPlanBuilderTests
         Assert.Contains(text, json);
         StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => ServicePolicy.Parse(Encoding.UTF8.GetBytes(json.Replace(text, replacement)))).Message, message);
     }
+
+    [TestMethod]
+    [DataRow("image", 1_000_001, "a.a has the user id 1000001. It has to be from 900 to 999.")]
+    [DataRow("pc", 899, "a.a has the user id 899. It has to be from 1000001 to 1099999, or the one of the service of the image that it replaces.")]
+    [DataRow("nuget.org/XenoAtom", 1_100_000, "a.a has the user id 1100000. It has to be from 1000001 to 1099999, or the one of the service of the image that it replaces.")]
+    [DataRow("nuget.org/", 1_000_001, "a.a has the unknown signer 'nuget.org/'.")]
+    [DataRow("pc", 1_000_001, null)]
+    [DataRow("nuget.org/XenoAtom", 1_099_999, null)]
+    [DataRow("nuget.org/XenoAtom", 905, null)]
+    public void RuleOfAPackage_HasAUserOfPackages_OrTheOneOfTheServiceThatItReplaces(string signer, int uid, string? problem) =>
+        Assert.AreEqual(problem, (Grant("a.a", uid) with { Signer = signer }).FindProblem());
 
     private static ServiceRights GetRights(BootPlanResult result, string id) => ServiceRights.Compute(result.Plan!, result.Plan!.Find(id)!.Manifest, result.Policy!.Find(id)!);
 

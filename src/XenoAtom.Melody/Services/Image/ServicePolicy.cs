@@ -66,7 +66,7 @@ public sealed record ServiceRule
     /// <summary>Gets the id of the user and of the group under which the service runs.</summary>
     public required int Uid { get; init; }
 
-    /// <summary>Gets who vouches for the service. <c>image</c> is the image itself.</summary>
+    /// <summary>Gets who vouches for the service. <c>image</c> is the image itself, and an installed package has its <see cref="Packaging.PackageSource">source</see>.</summary>
     public string Signer { get; init => field = value ?? string.Empty; } = ImageSigner;
 
     /// <summary>Gets the classes of devices, such as <c>input</c> or <c>input:write</c>.</summary>
@@ -101,9 +101,11 @@ public sealed record ServiceRule
     {
         if (!ServiceName.IsValid(Id)) return $"'{Id}' is not a valid name. It needs {ServiceName.Rule}.";
 
-        // 0 is root, and the others belong to the system or to users.
-        if (Uid is < FirstUid or > LastUid) return $"{Id} has the user id {Uid}. It has to be from {FirstUid} to {LastUid}.";
-        if (Signer != ImageSigner) return $"{Id} has the unknown signer '{Signer}'.";
+        // 0 is root, and the others belong to the system or to users. An installed package has a user of its own, or the one of the service of the image that it replaces, whose data it gets.
+        bool isPackage = Signer != ImageSigner;
+        if (isPackage && !Packaging.PackageSource.IsValid(Signer)) return $"{Id} has the unknown signer '{Signer}'.";
+        if (Uid is < FirstUid or > LastUid && !(isPackage && Uid is >= Packaging.PackageEntry.FirstUser and <= Packaging.PackageEntry.LastUser))
+            return isPackage ? $"{Id} has the user id {Uid}. It has to be from {Packaging.PackageEntry.FirstUser} to {Packaging.PackageEntry.LastUser}, or the one of the service of the image that it replaces." : $"{Id} has the user id {Uid}. It has to be from {FirstUid} to {LastUid}.";
         foreach (string contract in Contracts)
         {
             if (contract == AllContracts) continue;

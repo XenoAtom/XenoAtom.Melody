@@ -48,6 +48,9 @@ public sealed record PlanError(string Code, string Message)
     /// <summary>An installed package cannot take the place that it wants, for example that of a service that a target requires, or of a newer version in the image.</summary>
     public const string WrongPackage = "PLAN012";
 
+    /// <summary>Gets the services to which the mistake belongs, or nothing when it belongs to the whole image. Without them, it would not be there.</summary>
+    public string[] Services { get; init => field = value ?? []; } = [];
+
     /// <summary>Gets the code and the message.</summary>
     /// <returns>The text.</returns>
     public override string ToString() => $"{Code}: {Message}";
@@ -76,9 +79,9 @@ public static class BootPlanBuilder
         var errors = new List<PlanError>();
         ServiceEntry[] entries = [.. services.OrderBy(static service => service.Id, StringComparer.Ordinal)];
         foreach (IGrouping<string, ServiceEntry> same in entries.GroupBy(static service => service.Id).Where(static same => same.Count() > 1))
-            errors.Add(new(PlanError.WrongDeclaration, $"The image has {same.Count()} services with the id {same.Key}."));
+            errors.Add(new(PlanError.WrongDeclaration, $"The image has {same.Count()} services with the id {same.Key}.") { Services = [same.Key] });
         foreach (ServiceEntry reserved in entries.Where(static service => s_reservedIds.Contains(service.Id)))
-            errors.Add(new(PlanError.WrongDeclaration, $"No service can have the id {reserved.Id}. It belongs to the system."));
+            errors.Add(new(PlanError.WrongDeclaration, $"No service can have the id {reserved.Id}. It belongs to the system.") { Services = [reserved.Id] });
         entries = [.. entries.DistinctBy(static service => service.Id)];
         entries = AddSettings(image.Settings, entries, errors);
 
@@ -102,7 +105,7 @@ public static class BootPlanBuilder
             ServiceEntry? service = Array.Find(services, service => service.Id == setting.Service);
             string? problem = service is null ? $"The image sets '{setting.Name}' of '{setting.Service}', which is not in the image." : service.FindSettingProblem(setting.Name, setting.Value);
             if (problem is null) values[setting.Service][setting.Name] = setting.Value;
-            else errors.Add(new(PlanError.WrongSetting, problem));
+            else errors.Add(new(PlanError.WrongSetting, problem) { Services = [setting.Service] });
         }
         return [.. services.Select(service => service with { Settings = values[service.Id] })];
     }
@@ -160,19 +163,19 @@ public static class BootPlanBuilder
         foreach (ServiceRule grant in grants)
         {
             if (!image.IsDevelopment && grant.Contracts.Contains(ServiceRule.AllContracts))
-                errors.Add(new(PlanError.DevelopmentOnly, $"The grant for {grant.Id} has Contracts = [\"{ServiceRule.AllContracts}\"], which is every contract with every permission. Only an image with [assembly: DevelopmentImage] can have it."));
-            if (!Array.Exists(services, service => service.Id == grant.Id)) Add($"There is a grant for '{grant.Id}', which is not in the image.");
-            else if (grant.FindProblem() is { } problem) Add($"The grant for {grant.Id} is not valid: {problem}");
+                errors.Add(new(PlanError.DevelopmentOnly, $"The grant for {grant.Id} has Contracts = [\"{ServiceRule.AllContracts}\"], which is every contract with every permission. Only an image with [assembly: DevelopmentImage] can have it.") { Services = [grant.Id] });
+            if (!Array.Exists(services, service => service.Id == grant.Id)) Add($"There is a grant for '{grant.Id}', which is not in the image.", grant.Id);
+            else if (grant.FindProblem() is { } problem) Add($"The grant for {grant.Id} is not valid: {problem}", grant.Id);
             foreach (string device in grant.Devices.Select(static device => ServiceRule.Split(device, ServiceRule.AccessSeparator).Name).Distinct())
             {
-                if (DeviceClass.Find(device) is null) Add($"The grant for {grant.Id} has the class of devices '{device}', which does not exist. There are {string.Join(", ", DeviceClass.All.Select(static known => known.Name))}.");
+                if (DeviceClass.Find(device) is null) Add($"The grant for {grant.Id} has the class of devices '{device}', which does not exist. There are {string.Join(", ", DeviceClass.All.Select(static known => known.Name))}.", grant.Id);
             }
         }
-        foreach (IGrouping<string, ServiceRule> same in grants.GroupBy(static grant => grant.Id).Where(static same => same.Count() > 1)) Add($"There are {same.Count()} grants for {same.Key}.");
+        foreach (IGrouping<string, ServiceRule> same in grants.GroupBy(static grant => grant.Id).Where(static same => same.Count() > 1)) Add($"There are {same.Count()} grants for {same.Key}.", same.Key);
         foreach (IGrouping<int, ServiceRule> same in grants.GroupBy(static grant => grant.Uid).Where(static same => same.DistinctBy(static grant => grant.Id).Count() > 1))
-            Add($"The grants for {string.Join(" and ", same.Select(static grant => grant.Id).Distinct())} have the same Uid {same.Key}.");
+            Add($"The grants for {string.Join(" and ", same.Select(static grant => grant.Id).Distinct())} have the same Uid {same.Key}.", [.. same.Select(static grant => grant.Id).Distinct()]);
         foreach (ServiceEntry service in services.Where(service => !Array.Exists(grants, grant => grant.Id == service.Id)))
-            Add($"{service.Id} is in the image without a grant. It needs at least [assembly: Grant(\"{service.Id}\", Uid = …)].");
+            Add($"{service.Id} is in the image without a grant. It needs at least [assembly: Grant(\"{service.Id}\", Uid = …)].", service.Id);
         if (image.Trust.FindProblem() is { } wrong) Add(wrong);
 
         return new ServicePolicy
@@ -193,7 +196,7 @@ public static class BootPlanBuilder
             Trust = image.Trust.Normalize(),
         };
 
-        void Add(string message) => errors.Add(new(PlanError.WrongDeclaration, message));
+        void Add(string message, params string[] services) => errors.Add(new(PlanError.WrongDeclaration, message) { Services = services });
     }
 
     private static void CheckContracts(BootPlan plan, List<PlanError> errors)
@@ -201,7 +204,7 @@ public static class BootPlanBuilder
         // No service can take the name of a contract for developers, also where System does not offer it.
         (string Provider, ProvidedContract Contract)[] offers = [.. (plan with { IsDevelopment = true }).GetContracts()];
         foreach (var same in offers.GroupBy(static offer => (offer.Contract.Contract, offer.Contract.Version.Major)).Where(static same => same.Count() > 1))
-            errors.Add(new(PlanError.TwoProviders, $"{string.Join(" and ", same.Select(static offer => offer.Provider))} offer the same contract {same.Key.Contract} {same.Key.Major}."));
+            errors.Add(new(PlanError.TwoProviders, $"{string.Join(" and ", same.Select(static offer => offer.Provider))} offer the same contract {same.Key.Contract} {same.Key.Major}.") { Services = [.. same.Select(static offer => offer.Provider).Where(static provider => provider != SystemContracts.Provider).Distinct()] });
 
         foreach (ServiceEntry client in plan.Services)
         {
@@ -211,14 +214,14 @@ public static class BootPlanBuilder
                 {
                     // Also for an optional contract: the connection would open, and the calls would fail.
                     if (!provided!.Version.CanServe(request.Version))
-                        errors.Add(new(PlanError.WrongVersion, $"{client.Id} needs {request.Contract} {request.Version}, and {provider} offers {provided.Version}."));
+                        errors.Add(new(PlanError.WrongVersion, $"{client.Id} needs {request.Contract} {request.Version}, and {provider} offers {provided.Version}.") { Services = [client.Id] });
                 }
                 else if (!request.IsOptional)
                 {
                     string others = string.Join(" and ", plan.GetContracts().Where(offer => offer.Contract.Contract == request.Contract).Select(static offer => $"{offer.Provider} offers {offer.Contract.Version}"));
                     errors.Add(others.Length > 0
-                        ? new(PlanError.WrongVersion, $"{client.Id} needs {request.Contract} {request.Version}, and {others}.")
-                        : new(PlanError.NoProvider, $"{client.Id} uses {request.Contract} {request.Version}, and no service offers it."));
+                        ? new(PlanError.WrongVersion, $"{client.Id} needs {request.Contract} {request.Version}, and {others}.") { Services = [client.Id] }
+                        : new(PlanError.NoProvider, $"{client.Id} uses {request.Contract} {request.Version}, and no service offers it.") { Services = [client.Id] });
                 }
             }
         }
@@ -229,14 +232,14 @@ public static class BootPlanBuilder
         var setters = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (IGrouping<string, string> condition in services.SelectMany(static service => service.Manifest.Sets.Distinct(), static (service, condition) => (service.Id, Condition: condition)).GroupBy(static item => item.Condition, static item => item.Id))
         {
-            if (condition.Count() > 1) errors.Add(new(PlanError.TwoProviders, $"{string.Join(" and ", condition)} set the same condition {condition.Key}."));
+            if (condition.Count() > 1) errors.Add(new(PlanError.TwoProviders, $"{string.Join(" and ", condition)} set the same condition {condition.Key}.") { Services = [.. condition] });
             setters.Add(condition.Key, condition.First());
         }
 
         foreach (ServiceEntry service in services)
         {
             foreach (string condition in service.Manifest.WaitFor.Distinct().Where(condition => !setters.ContainsKey(condition)))
-                errors.Add(new(PlanError.NoSetter, $"{service.Id} waits for {condition}, and no service sets it."));
+                errors.Add(new(PlanError.NoSetter, $"{service.Id} waits for {condition}, and no service sets it.") { Services = [service.Id] });
         }
 
         // Each circle once, from its first service.
@@ -250,7 +253,7 @@ public static class BootPlanBuilder
             if (start >= 0)
             {
                 (string Service, string Condition)[] circle = [.. path.Skip(start)];
-                errors.Add(new(PlanError.Cycle, $"No service of this circle can start: {string.Join(", ", circle.Select((step, i) => $"{step.Service} waits for {step.Condition} of {circle[(i + 1) % circle.Length].Service}"))}."));
+                errors.Add(new(PlanError.Cycle, $"No service of this circle can start: {string.Join(", ", circle.Select((step, i) => $"{step.Service} waits for {step.Condition} of {circle[(i + 1) % circle.Length].Service}"))}.") { Services = [.. circle.Select(static step => step.Service)] });
                 return;
             }
             if (finished.Contains(service.Id)) return;
@@ -279,7 +282,7 @@ public static class BootPlanBuilder
             foreach (string permission in request.Permissions.Except(right?.Permissions ?? request.Permissions))
             {
                 if (!plan.IsDevelopment && provided!.Permissions.GetValueOrDefault(permission) == PermissionLevel.Development)
-                    errors.Add(new(PlanError.DevelopmentOnly, $"{service.Id} asks for the permission {permission} of {request.Contract}, which is for developers. Only an image with [assembly: DevelopmentImage] can grant it."));
+                    errors.Add(new(PlanError.DevelopmentOnly, $"{service.Id} asks for the permission {permission} of {request.Contract}, which is for developers. Only an image with [assembly: DevelopmentImage] can grant it.") { Services = [service.Id] });
                 else
                     Add($"the permission {permission} of {request.Contract}", $"Contracts = [\"{request.Contract}{ServiceRule.PermissionSeparator}{permission}\"]");
             }
@@ -291,7 +294,7 @@ public static class BootPlanBuilder
             if (right is null || right.ReadWrite != request.ReadWrite) Add(request.ReadWrite ? $"the devices of the class {request.Class}, also to write," : $"the devices of the class {request.Class}", $"Devices = [\"{grant}\"]");
         }
         foreach (DeviceRequest request in service.Use.Devices.Where(static request => !request.ReadWrite && DeviceClass.Find(request.Class) is { IsAlwaysWritten: true }))
-            errors.Add(new(PlanError.WrongDeclaration, $"{service.Id} asks for the devices of the class {request.Class} only to read, but their drivers also draw then. It needs [UseDevice(\"{request.Class}\", ReadWrite = true)]."));
+            errors.Add(new(PlanError.WrongDeclaration, $"{service.Id} asks for the devices of the class {request.Class} only to read, but their drivers also draw then. It needs [UseDevice(\"{request.Class}\", ReadWrite = true)].") { Services = [service.Id] });
         foreach (KernelRight right in service.Use.Kernel.Except(rights.Kernel)) Add($"the kernel right {right}", $"KernelRights = [KernelRight.{right}]");
         foreach (string program in service.Use.Programs.Except(rights.Programs)) Add($"the program {program}", $"Programs = [\"{program}\"]");
         if (service.Use.Network is { } network)
@@ -300,6 +303,6 @@ public static class BootPlanBuilder
             foreach (int port in network.Listen.Except(rights.Network?.Listen ?? network.Listen)) Add($"the port {port}", $"ListenPorts = [{port}]");
         }
 
-        void Add(string what, string grant) => errors.Add(new(PlanError.NotGranted, $"{service.Id} asks for {what} and the image does not grant it. If it should, its grant needs {grant}."));
+        void Add(string what, string grant) => errors.Add(new(PlanError.NotGranted, $"{service.Id} asks for {what} and the image does not grant it. If it should, its grant needs {grant}.") { Services = [service.Id] });
     }
 }
