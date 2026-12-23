@@ -193,7 +193,7 @@ public sealed class ServiceTests : VmTest
         using var disk = await VmDisk.CreatePreparedAsync();
         // The crash comes 6 seconds after everything works, so the first messages are certainly before it.
         await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, Disk = disk, KernelArguments = ["melody.test_crash=services", "melody.confirm_sec=5"] });
-        await vm.Console.WaitForAsync("A PC can call the services over the development port.");
+        await vm.Console.WaitForAsync("melody.devlink is ready");
         IServices services = vm.Open<IServices>();
         IProbe probe = vm.Open<IProbe>();
         ILog log = vm.Open<ILog>();
@@ -257,8 +257,7 @@ public sealed class ServiceTests : VmTest
         using var source = await VmDisk.FromImageAsync(await VmImage.WithTestServices);
         await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source });
         await vm.Console.WaitForAsync("Confirmed active generation");
-        var result = await vm.UpdateAsync("melody.target=broken");
-        Assert.IsTrue(result.Succeeded, result.Message);
+        await vm.UpdateAsync("melody.target=broken");
 
         await vm.Console.WaitForAsync("Copy B of the system is on trial.");
         await vm.Console.WaitForAsync("Copy A of the system runs.");

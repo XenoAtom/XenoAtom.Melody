@@ -5,6 +5,9 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using XenoAtom.JsonRpc;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Remote;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -77,7 +80,6 @@ public sealed class MelodyVmTests : VmTest
     [TestMethod]
     public async Task Does_not_talk_to_another_program_after_the_end_of_QEMU()
     {
-        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("QEMU has ports only on Windows, and sockets with a path elsewhere.");
         await using var vm = await MelodyVm.StartAsync(new());
         using (var qemu = Process.GetProcessById(vm.ProcessId!.Value))
         {
@@ -85,8 +87,8 @@ public sealed class MelodyVmTests : VmTest
             await qemu.WaitForExitAsync();
         }
 
-        // Windows gives the port back a moment later. When somebody else gets it first, the result must be the same.
-        using var other = new TcpListener(IPEndPoint.Parse(vm.DevChannelEndpoint));
+        // The operating system gives the port back a moment later. When somebody else gets it first, the result must be the same.
+        using var other = new TcpListener(IPAddress.Loopback, vm.GetPort(KnownDevice.DefaultPort));
         for (var attempt = 0; attempt < 50 && !other.Server.IsBound; attempt++)
         {
             try
@@ -99,7 +101,7 @@ public sealed class MelodyVmTests : VmTest
             }
         }
 
-        var failure = await Assert.ThrowsExactlyAsync<AssertFailedException>(vm.InspectAsync);
+        var failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => vm.Open<IServices>().ListAsync());
         Assert.Contains("QEMU has ended", failure.Message);
         Assert.Contains(vm.SerialLogPath, failure.Message);
     }

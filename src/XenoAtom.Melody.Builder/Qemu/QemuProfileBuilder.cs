@@ -299,11 +299,6 @@ public sealed class QemuProfileOptions
     /// </summary>
     public string? PairingFilePath { get; set; }
 
-    /// <summary>
-    /// Gets or sets the loopback TCP port for calls from tests to the services of the machine, or <see langword="null"/> for none. With <see cref="QemuControlTransport.UnixSocket"/>
-    /// only whether it has a value counts. It needs <see cref="EnableDevChannel"/>.
-    /// </summary>
-    public int? RpcPort { get; set; }
 
     /// <summary>
     /// Gets or sets whether to emit QEMU 11.2+ <c>-object monitor-qmp,id=qmp-mon0,chardev=qmp0</c>
@@ -353,13 +348,7 @@ public sealed record QemuLaunchPlan(
     string SerialEndpoint,
     string? DevChannelEndpoint,
     string SerialLogPath,
-    QemuGpuMode ResolvedGpuMode = QemuGpuMode.Software)
-{
-    /// <summary>
-    /// Gets the private endpoint for calls to the services (Unix socket path or <c>127.0.0.1:port</c>), or <see langword="null"/> without <see cref="QemuProfileOptions.RpcPort"/>.
-    /// </summary>
-    public string? RpcEndpoint { get; init; }
-}
+    QemuGpuMode ResolvedGpuMode = QemuGpuMode.Software);
 
 /// <summary>
 /// Builds cross-platform, typed QEMU argument vectors for Windows x64, macOS arm64, and Linux x64/arm64 hosts.
@@ -371,10 +360,6 @@ public static class QemuProfileBuilder
     /// </summary>
     public const string MelodyDevPortName = "org.xenoatom.melody.dev";
 
-    /// <summary>
-    /// The name of the virtio-serial port over which tests call the services of a machine.
-    /// </summary>
-    public const string MelodyRpcPortName = "org.xenoatom.melody.rpc";
 
     /// <summary>
     /// The name of the network card for QMP, such as for <c>set_link</c>.
@@ -407,8 +392,7 @@ public static class QemuProfileBuilder
         var transport = options.ControlTransport ?? (options.HostPlatform == HostPlatform.Windows
             ? QemuControlTransport.LoopbackTcp
             : QemuControlTransport.UnixSocket);
-        if (options.RpcPort is not null && !options.EnableDevChannel)
-            throw new ArgumentException("The port for calls needs the development channel.", nameof(options));
+
         if (options.ForwardedPorts.Count > 0 && options.Network == VmNetwork.None)
             throw new ArgumentException("A forwarded port needs a network.", nameof(options));
 
@@ -417,7 +401,6 @@ public static class QemuProfileBuilder
         {
             ports.AddRange([options.QmpPort, options.SerialPort]);
             if (options.EnableDevChannel) ports.Add(options.DevChannelPort);
-            if (options.RpcPort is { } rpcPort) ports.Add(rpcPort);
         }
 
         if (ports.Concat(options.ForwardedPorts.Select(static port => port.VmPort)).Any(static port => port is < 1 or > 65535))
@@ -630,7 +613,7 @@ public static class QemuProfileBuilder
         {
             var network = $"user,id={NetworkCardName}";
             if (options.Network == VmNetwork.PcOnly) network += ",restrict=on";
-            foreach (var port in options.ForwardedPorts) network += $",hostfwd=tcp:127.0.0.1:{port.PcPort}-:{port.VmPort}";
+            foreach (var port in options.ForwardedPorts) network += $",hostfwd=tcp:127.0.0.1:{port.PcPort}-{port.VmAddress}:{port.VmPort}";
             args.Add("-netdev");
             args.Add(network);
             args.Add("-device");
@@ -642,7 +625,6 @@ public static class QemuProfileBuilder
         string qmpEndpoint;
         string serialEndpoint;
         string? devEndpoint = null;
-        string? rpcEndpoint = null;
 
         if (transport == QemuControlTransport.UnixSocket)
         {
@@ -678,11 +660,6 @@ public static class QemuProfileBuilder
                 args.Add($"virtserialport,bus=vserial0.0,chardev=melodydev,name={MelodyDevPortName}");
             }
 
-            if (options.RpcPort is not null)
-            {
-                rpcEndpoint = Path.Combine(vmDir, "rpc.sock");
-                AddRpcPort($"path={EscapeOptionPath(rpcEndpoint)}");
-            }
         }
         else
         {
@@ -718,11 +695,6 @@ public static class QemuProfileBuilder
                 args.Add($"virtserialport,bus=vserial0.0,chardev=melodydev,name={MelodyDevPortName}");
             }
 
-            if (options.RpcPort is not null)
-            {
-                rpcEndpoint = $"127.0.0.1:{options.RpcPort}";
-                AddRpcPort($"host=127.0.0.1,port={options.RpcPort}");
-            }
         }
 
         return new QemuLaunchPlan(
@@ -734,18 +706,7 @@ public static class QemuProfileBuilder
             SerialEndpoint: serialEndpoint,
             DevChannelEndpoint: devEndpoint,
             SerialLogPath: serialLogPath,
-            ResolvedGpuMode: resolvedGpuMode)
-        {
-            RpcEndpoint = rpcEndpoint,
-        };
-
-        void AddRpcPort(string address)
-        {
-            args.Add("-chardev");
-            args.Add($"socket,id=melodyrpc,{address},server=on,wait=off");
-            args.Add("-device");
-            args.Add($"virtserialport,bus=vserial0.0,chardev=melodyrpc,name={MelodyRpcPortName}");
-        }
+            ResolvedGpuMode: resolvedGpuMode);
     }
 
     private static string FormatDiskFile(string path, QemuDiskFormat format)

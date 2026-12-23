@@ -4,7 +4,6 @@
 
 using System.Text;
 using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Process;
 using XenoAtom.Logging;
@@ -18,9 +17,6 @@ namespace XenoAtom.Melody.SystemHost;
 /// <remarks>Any thread can use it.</remarks>
 internal sealed class SystemServices
 {
-    /// <summary>The virtio-serial port over which a test on the PC calls services.</summary>
-    internal const string RpcPortPath = "/dev/virtio-ports/org.xenoatom.melody.rpc";
-
     /// <summary>The parameter of the kernel that replaces the default target.</summary>
     private const string TargetParameter = "melody.target";
 
@@ -52,7 +48,6 @@ internal sealed class SystemServices
     private readonly Action<SystemEnd> _end;
     private readonly GenerationStore _generations;
     private readonly BootTarget _target;
-    private RpcPort? _port;
     private volatile string? _nextGeneration;
 
     /// <summary>Reads the settings of the services too. The plan belongs to the manager from then on.</summary>
@@ -137,7 +132,7 @@ internal sealed class SystemServices
             services.Start(GetTarget(config, plan, target));
             return Task.CompletedTask;
         }).ConfigureAwait(false);
-        if (config.DevChannelEnabled) services.OpenPort();
+
         return services;
     }
 
@@ -332,22 +327,6 @@ internal sealed class SystemServices
         {
             // Most services do not notice it.
             Log.Error(exception, "Some services may fail, because the kernel has refused a setting.");
-        }
-    }
-
-    private void OpenPort()
-    {
-        if (MelodySystemHost.ResolveVirtioSerialDevicePath(RpcPortPath) is not { } path) return;
-        try
-        {
-            var developer = new BrokerClient("melody.developer", 0, null);
-            OwnedFd device = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec | OpenFlags.NonBlocking, resolve: ResolveFlags.NoMagicLinks)).ThrowIfError($"open {path}");
-            _port = RpcPort.Start(device, (contract, major, end) => _manager.Loop.Post(_ => _broker.Open(developer, contract, major, end), null));
-            Log.Info("A PC can call the services over the development port.");
-        }
-        catch (LinuxException exception)
-        {
-            Log.Error(exception, "No PC can call the services.");
         }
     }
 }

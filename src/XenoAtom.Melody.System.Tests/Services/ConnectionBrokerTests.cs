@@ -71,8 +71,8 @@ public sealed class ConnectionBrokerTests
     public async Task ContractThatNobodyOffers_IsNotFound(bool isReal)
     {
         await using var machine = new Machine(isReal);
-        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.developer", 0, null), "melody.nothing", 1)).Code);
-        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.developer", 0, null), Log, 2)).Code);
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.devlink", 0, null), "melody.nothing", 1)).Code);
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.devlink", 0, null), Log, 2)).Code);
     }
 
     /// <summary>The PC calls the service that it has just deployed, through a process that started before.</summary>

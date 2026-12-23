@@ -30,8 +30,7 @@ public sealed partial class BootTests : VmTest
         var generation = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
 
         if ((await VmImage.Default).GenerationId is { } built) Assert.AreEqual(built, generation);
-        var state = await vm.InspectAsync();
-        Assert.AreEqual(generation, state.Generation);
+        Assert.AreEqual(generation, (await vm.Open<IDevlink>().GetDeviceAsync()).Generation);
         var screenshot = await vm.ScreenshotAsync();
         Assert.IsGreaterThan(1, screenshot.ColorCount, "The screen shows nothing.");
         AssertNameAndSetting(await vm.LogsAsync());
@@ -77,11 +76,10 @@ public sealed partial class BootTests : VmTest
     public async Task Melody_boots_without_a_network_card()
     {
         await using var vm = await MelodyVm.StartAsync(new() { Network = VmNetwork.None });
+        // Nobody reaches this machine, so the console has to tell it. The generation counts as working without a network.
+        await vm.Console.WaitForAsync("melody.network is ready");
         await vm.Console.WaitForAsync(ConfirmedGeneration());
         await Assert.ThrowsExactlyAsync<QmpCommandException>(() => vm.SetCableAsync(false));
-        NetworkState network = await RetryAsync("the state of the network", async cancellationToken => (true, await vm.Open<INetwork>().GetStateAsync(cancellationToken)));
-        Assert.IsFalse(network.IsOnline);
-        Assert.IsEmpty(network.Cards);
     }
 
     [TestMethod]

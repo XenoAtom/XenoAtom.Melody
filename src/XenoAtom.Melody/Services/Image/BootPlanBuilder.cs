@@ -54,10 +54,7 @@ public sealed record BootPlanResult(BootPlan? Plan, ServicePolicy? Policy, PlanE
 public static class BootPlanBuilder
 {
     /// <summary>Those who write to the log or call services beside the services. A service with one of these names could pass for them.</summary>
-    private static readonly string[] s_reservedIds = [SystemContracts.Provider, KernelMessage.InitComponent, DeveloperId];
-
-    /// <summary>The caller that a developer is for a service.</summary>
-    internal const string DeveloperId = "melody.developer";
+    private static readonly string[] s_reservedIds = [SystemContracts.Provider, KernelMessage.InitComponent];
 
     /// <summary>Makes the plan.</summary>
     /// <param name="image">What the image declares.</param>

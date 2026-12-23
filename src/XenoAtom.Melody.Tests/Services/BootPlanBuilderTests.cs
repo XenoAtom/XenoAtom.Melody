@@ -277,7 +277,6 @@ public sealed class BootPlanBuilderTests
     [TestMethod]
     [DataRow("melody.system")]
     [DataRow("melody.init")]
-    [DataRow("melody.developer")]
     public void IdOfTheSystem_IsRefused(string id) => AssertErrors([Grant(id, 900)], [Service(id)], $"PLAN007: No service can have the id {id}. It belongs to the system.");
 
     [TestMethod]

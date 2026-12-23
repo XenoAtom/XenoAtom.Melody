@@ -22,7 +22,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     /// <summary>Only for a test that fails, as <see cref="ManagerHarness.Timeout"/>.</summary>
     internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
-    private static readonly BrokerClient s_developer = new("melody.developer", 0, null);
+    private static readonly BrokerClient s_developer = new("melody.devlink", 0, null);
 
     private readonly ServiceLoop _clients = ServiceLoop.Start("clients");
     private readonly TestSockets _sockets = TestSockets.Create(isReal: false);

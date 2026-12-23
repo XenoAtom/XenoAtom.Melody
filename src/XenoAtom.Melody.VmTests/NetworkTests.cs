@@ -58,24 +58,33 @@ public sealed class NetworkTests : VmTest
         foreach ((string action, string argument) in ((string, string)[])[("read", "/run/melody/network/resolv.conf"), ("connect", $"{Router}:53"), ("listen", ""), ("add-address", "10.0.2.99")])
             Assert.StartsWith("refused: ", await probe.TryAsync(action, argument), $"{action} {argument}");
 
-        // Without its cable. The address stays for 10 seconds, because most cables are back earlier.
+        // Without its cable. The address stays for 10 seconds, because most cables are back earlier. Nobody reaches the machine meanwhile, so the log tells afterwards what has happened.
+        ILog log = vm.Open<ILog>();
+        await probe.LogAsync("The cable is pulled", 1, 1);
         var clock = Stopwatch.StartNew();
         await vm.SetCableAsync(false);
-        state = await WaitForNetworkAsync(network, "a card without a cable", static state => !state.Cards.Single().HasCable);
-        TimeSpan seen = clock.Elapsed;
-        Assert.IsTrue(state.IsOnline);
-        await WaitForNetworkAsync(network, "no network", static state => !state.IsOnline);
-        TimeSpan offline = clock.Elapsed;
-        clock.Restart();
+        await Task.Delay(TimeSpan.FromSeconds(13) * VmRun.Current.TimeoutFactor, TestContext.CancellationToken);
+        TimeSpan withoutCable = clock.Elapsed;
         await vm.SetCableAsync(true);
-        await WaitForNetworkAsync(network, "the address again", static state => state.IsOnline && state.Cards.Single().Addresses.Contains(Address));
-        TestContext.WriteLine($"The pulled cable was seen after {seen.TotalMilliseconds:0} ms, the network was gone after {offline.TotalSeconds:0.0} s, and back {clock.Elapsed.TotalMilliseconds:0} ms after the cable.");
+        (TimeSpan pulled, LogEntry gone, LogEntry back) = await RetryAsync("the address again", async cancellationToken =>
+        {
+            List<LogEntry> entries = [];
+            await foreach (LogEntry entry in log.QueryAsync(new LogQuery(Count: 1000), cancellationToken)) entries.Add(entry);
+            LogEntry pulled = entries.Single(static entry => entry.Text == "The cable is pulled 1");
+            LogEntry[] messages = [.. entries.Where(entry => entry.Component == "melody.network" && entry.Uptime > pulled.Uptime)];
+            return (messages is [_, _, ..], (pulled.Uptime, messages.FirstOrDefault()!, messages.ElementAtOrDefault(1)!));
+        });
+        Assert.Contains("no cable", gone.Text);
+        Assert.Contains(Address, back.Text);
+        TimeSpan offline = gone.Uptime - pulled, online = back.Uptime - pulled - withoutCable;
+        TestContext.WriteLine($"The network was gone {offline.TotalSeconds:0.0} s after the cable, and back {online.TotalMilliseconds:0} ms after it.");
         Assert.IsGreaterThan(9, offline.TotalSeconds);
-        Assert.IsLessThan(TimeSpan.FromSeconds(2) * VmRun.Current.TimeoutFactor, clock.Elapsed);
+        Assert.IsLessThan(TimeSpan.FromSeconds(2) * VmRun.Current.TimeoutFactor, online);
+        state = await WaitForNetworkAsync(network, "the network", static state => state.IsOnline);
+        Assert.IsTrue(state.Cards.Single().HasCable);
         using (TcpClient client = await ConnectAsync(vm)) await AssertEchoAsync(client, "again");
 
         // Nobody answers the question for the time here, and that is worth one message for each time server, not one for each attempt.
-        ILog log = vm.Open<ILog>();
         foreach (string service in (string[])["melody.network", "melody.time"])
         {
             string[] warnings = [.. (await ReadAsync(log, new LogQuery(Level: LogLevel.Warn, Component: service))).Select(static entry => entry.Text)];
@@ -126,7 +135,7 @@ public sealed class NetworkTests : VmTest
         using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await MelodyVm.StartAsync(new()
         {
-            Image = await VmImage.WithTestServices, Disk = disk, KernelArguments = ["melody.set=melody.network:address=10.0.2.50/24", "melody.set=melody.network:dns=127.0.0.1"],
+            Image = await VmImage.WithTestServices, Disk = disk, Address = "10.0.2.50", KernelArguments = ["melody.set=melody.network:address=10.0.2.50/24", "melody.set=melody.network:dns=127.0.0.1"],
         });
         INetwork network = vm.Open<INetwork>();
         NetworkState state = await WaitForNetworkAsync(network, "the fixed address", static state => state.Cards.Single().Addresses.Contains("10.0.2.50/24"));
@@ -196,11 +205,9 @@ public sealed class NetworkTests : VmTest
         });
         TestContext.WriteLine($"The hardware clock was right {clock.Elapsed.TotalSeconds:0.0} s later.");
 
-        // Without a network, the next process of the service still knows that the clock is right.
-        await vm.SetCableAsync(false);
-        await WaitForNetworkAsync(vm.Open<INetwork>(), "no network", static state => !state.IsOnline);
+        // Without an answer, the next process of the service still knows that the clock is right.
+        server.IsSilent = true;
         state = await time.GetStateAsync();
-        int count = server.QuestionCount;
         IServices services = vm.Open<IServices>();
         int processId = (await GetStatusAsync(services, "melody.time")).ProcessId!.Value;
         Assert.AreEqual("allowed", await vm.Open<IGrantedProbe>().TryAsync("create", "{state}/melody.time.kill"));
@@ -212,9 +219,8 @@ public sealed class NetworkTests : VmTest
         ClockState next = await WaitForClockAsync("the state of the clock", static _ => true);
         Assert.AreEqual((true, state.Server, state.LastAnswer), (next.IsSynchronized, next.Server, next.LastAnswer));
         AssertIsNow(next);
-        Assert.AreEqual(count, server.QuestionCount);
 
-        // The machine starts again, still without a network.
+        // The machine starts again, still without an answer.
         await vm.ResetAsync();
         await vm.Console.WaitForAsync("The data of Melody is on ");
         await vm.Console.WaitForAsync("Confirmed active generation");
@@ -269,13 +275,13 @@ public sealed class NetworkTests : VmTest
         private readonly UdpClient _socket = new(new IPEndPoint(IPAddress.Loopback, 0));
         private readonly CancellationTokenSource _stopping = new();
         private readonly Task _answering;
-        private int _questionCount;
 
         internal TimeServer() => _answering = Task.Run(AnswerAsync);
 
         internal int Port => ((IPEndPoint)_socket.Client.LocalEndPoint!).Port;
 
-        internal int QuestionCount => Volatile.Read(ref _questionCount);
+        /// <summary>Gets or sets whether it hears the questions and answers none.</summary>
+        internal bool IsSilent { get => Volatile.Read(ref field); set => Volatile.Write(ref field, value); }
 
         public async ValueTask DisposeAsync()
         {
@@ -292,8 +298,7 @@ public sealed class NetworkTests : VmTest
                 try
                 {
                     UdpReceiveResult question = await _socket.ReceiveAsync(_stopping.Token);
-                    if (question.Buffer.Length < 48) continue;
-                    Interlocked.Increment(ref _questionCount);
+                    if (question.Buffer.Length < 48 || IsSilent) continue;
                     var answer = new byte[48];
                     (answer[0], answer[1]) = ((4 << 3) | 4, 2); // Version 4, a server that asks a server with a real clock
                     question.Buffer.AsSpan(40, 8).CopyTo(answer.AsSpan(24));

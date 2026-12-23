@@ -169,14 +169,14 @@ string status = await again.Console.RunAsync("status");
 ```
 
 - **Disks:** Melody prepares a disk of `CreateBlank` in its setup mode, which takes some seconds. `VmDisk.CreatePreparedAsync()` gives one on which Melody has run once. The first test that asks for it starts a VM for that.
-- **Services:** The tests start the image of `XenoAtom.Melody.TestImage`, which has services for tests besides those of Melody. `vm.Open<IServices>()` gives the client of a contract, as a service gets one, and it goes on when System starts again:
+- **Services:** The tests start the image of `XenoAtom.Melody.TestImage`, which has services for tests besides those of Melody. `vm.Open<IServices>()` gives the client of a contract, as a service gets one, and it goes on when `melody.devlink` or System starts again:
 
   ```csharp
   IServices services = vm.Open<IServices>();
   ServiceStatus log = (await services.ListAsync()).Single(static service => service.Id == "melody.log");
   ```
 
-  The calls go over the virtio-serial port `org.xenoatom.melody.rpc`. System opens each connection as the caller `melody.developer`, which has all permissions. The port exists only with `melody.dev_channel=1`.
+  It is short for `vm.Device.Open<IServices>()`: the calls go through [`melody.devlink`](01-architecture.md), like those of the command `melody`. So a machine without a network card, or whose network does not work, is only reachable over its console.
 - **Probes:** `test.probe` does on request what a bad service does: it opens a path, connects to an address, uses a capability, takes memory, hangs, crashes, or sends nonsense to System. `test.granted` is the same program with grants. So a test sees that something is refused, and that it is not only a mistake of the probe. `test.failing` never starts. It belongs to the target `broken`, for a version of the system that does not work.
 - **Times:** `MelodyVm.StartAsync` sets `melody.confirm_sec=1`, so that `Confirmed active generation` comes one second after everything works, and not after 30. `PressPowerButtonAsync()` presses the power button, and `WaitForPowerOffAsync(limit)` waits until the machine is off.
 - **UEFI:** The default is a direct start: QEMU starts the kernel itself. `VmDisk.FromImageAsync()` creates a disk with the boot loader and the image as copy A, and `Firmware = VmFirmware.Uefi` starts it like a real machine, about 2 seconds slower. The disk of an image is written once per run, and each `VmDisk` stores only its changes to it (qcow2). It also keeps the variables of the firmware until `ForgetFirmware()`. `EditEspAsync` changes files on its EFI system partition while no VM uses it, and `SecondDisk` attaches another disk. `MelodyVm.UpdateAsync()` [writes the other copy](02-boot-and-self-hosting.md#writing-the-other-copy) from that disk and restarts to try it. Its argument adds kernel parameters to the new copy, which makes a broken one out of a good image. `VmFirmware.DirectWithVariables` starts the kernel through the firmware, for a test that needs its variables and no disk.

@@ -69,6 +69,11 @@ public sealed record VmOptions
     public IReadOnlyList<int> ForwardedPorts { get; init; } = [];
 
     /// <summary>
+    /// Gets the address of the machine when a setting gives it another one than DHCP, such as <c>10.0.2.50</c>. The connections of this PC go there.
+    /// </summary>
+    public string? Address { get; init; }
+
+    /// <summary>
     /// Gets what the hardware clock shows at the start. It is the time of this PC by default.
     /// </summary>
     public DateTimeOffset? StartTime { get; init; }

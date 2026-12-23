@@ -71,7 +71,7 @@ public sealed class DevlinkTests : VmTest
         await vm.Console.WaitForAsync($"Confirmed active generation '{image.GenerationId}'");
         await AssertRefusedAsync(vm, SslProtocols.Tls13, VmTestFolder.Current.Key);
         await AssertRefusedAsync(vm, null, null);
-        Assert.DoesNotContain("development image", await vm.LogsAsync());
+        Assert.DoesNotContain("development image", vm.Console.Text);
     }
 
     /// <summary>Sends a request as somebody without the key, and gets no answer.</summary>
