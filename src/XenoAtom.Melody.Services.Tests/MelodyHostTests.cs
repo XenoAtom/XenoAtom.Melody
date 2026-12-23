@@ -59,17 +59,27 @@ public sealed class MelodyHostTests
         LinuxOnly.Require();
         foreach (bool isDevelopment in new[] { false, true })
         {
-            var times = new List<double>();
+            var starts = new List<double>();
+            var calls = new List<double>();
             for (int i = 0; i < 10; i++)
             {
                 long start = Stopwatch.GetTimestamp();
                 await using var process = new ServiceProcess(Path.Combine(AppContext.BaseDirectory, "clock", "Clock.Service.dll"));
                 process.Provide<ISampleNetwork>("sample.network", new FakeNetwork());
                 await process.StartAsync("sample.clock", ["sample.network"], isDevelopment);
-                times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                starts.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+
+                start = Stopwatch.GetTimestamp();
+                await process.Connect<IClock>("sample.clock").GetStateAsync().WaitAsync(s_timeout);
+                calls.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
             }
+            TestContext.WriteLine($"{(isDevelopment ? "With" : "Without")} tracing, the clock was ready after {Describe(starts)}, and its first call took {Describe(calls)}.");
+        }
+
+        static string Describe(List<double> times)
+        {
             times.Sort();
-            TestContext.WriteLine($"The clock was ready after {times[times.Count / 2]:0} ms ({times[0]:0} to {times[^1]:0} ms), {(isDevelopment ? "with" : "without")} tracing.");
+            return $"{times[times.Count / 2]:0.0} ms ({times[0]:0.0} to {times[^1]:0.0} ms)";
         }
     }
 
