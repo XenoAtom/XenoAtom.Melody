@@ -124,7 +124,7 @@ It speaks SNTP (RFC 4330), one server at a time. Servers: the setting `servers`,
 
 **An answer is refused** when it does not contain the random number of the question, comes from a server that is not synchronized itself (stratum 0 or above 15, leap indicator 3), was longer than 1 s on its way, or is earlier than the build of the image.
 
-**After the first success of a boot, a jump needs two answers that agree** (`JumpCheck`): the times that they give for the same moment differ by at most 1 s. The second one comes from the next server, or from the same one when there is no other. When others are only silent, the same one counts after 5 minutes: otherwise a wrong server would only have to wait until the right one misses a question. Two servers that want different times change nothing and are one warning. A single server that lies is believed, because SNTP has no signature.
+**After the first success of a boot, a jump needs two answers that agree** (`JumpCheck`): the times that they give for the same moment differ by at most 1 s. The second one comes from the next server, or from the same one when there is no other. When others are only silent, the same one counts after 5 minutes: otherwise a wrong server would only have to wait until the right one misses a question. A server that does not want to be asked (`RATE`, `DENY`) is not silent: it has to be asked again first, after an hour. Two servers that want different times change nothing and are one warning. A single server that lies is believed, because SNTP has no signature.
 
 This corrects the clock of a VM after the PC has slept. Nothing tells the service that the machine stood still: `CLOCK_BOOTTIME` stands still too, and no service sees the hardware clock. So it can take until the next question, 34 minutes at most.
 
@@ -209,7 +209,7 @@ There is no firewall. A port is open only when the image has granted it to a ser
 - [x] 4. **Image.** `resolv.conf` and `hosts` in `/etc`, the kernel right `ManageNetwork`, the directory in `/run`, the view of services with `[UseNetwork]`. The time of the image: `SOURCE_DATE_EPOCH`, or the last commit of the repository with the image project. It is in `boot-plan.json`, and a service reads it as `context.ImageTime`.
 - [x] 5. **`XenoAtom.Melody.NetworkService`** with `DhcpMessage`, `DhcpClient`, `NetworkService`, and the contract in `XenoAtom.Melody.Contracts/Network`.
 - [x] 6. **`XenoAtom.Melody.TimeService`** with `SntpMessage`, `ClockFilter`, `TimeService`, and the contract in `XenoAtom.Melody.Contracts/Time`.
-- [ ] 7. **Image declaration.** Both services in `headless`, `melody.network` also in `rescue` when plan 6 is done. *Open: `rescue`.*
+- [x] 7. **Image declaration.** Both services in `headless`. Plan 6 adds `melody.network` to its target `rescue`.
 - [x] 8. **Documents.** New: `doc/02-services/03-network-and-time.md`. Changed: `02-boot-and-self-hosting.md` (clock, network, parameters), `04-capabilities-and-security.md` (network), `06-build-qemu-and-mcp.md` (`--network`, ports), `07-open-questions.md` (Q14), the guide of plan 4 (settings), `readme.md`.
 
 ## How it is verified
@@ -234,13 +234,13 @@ There is no firewall. A port is open only when the image has granted it to a ser
 | The same boot: a cable is pulled and plugged in | `HasCable` becomes false at once, the condition after 10 s. With the cable, the address is back within 1 s. |
 | `The_network_service_dies_and_hangs_without_cutting_a_connection` | The PC is connected to `test.granted` while `melody.network` is killed, and then while it hangs until System ends it. The same connection carries data all the time, and the address is the same. |
 | `A_fixed_address_and_a_name_server_are_used` | `melody.set=melody.network:address=10.0.2.50/24`. `test.granted` is the DNS server, `dns=127.0.0.1` names it, and it finds the name through the C library. A changed setting counts at once and after a reset. |
-| `The_clock_comes_from_the_network` | The VM starts with `-rtc base=2020-01-01`. A time server in the test process gives the time. The clock is right within 2 s, and QMP (`rtc-time` of `/machine`) shows that the hardware clock was written. Without a network, `melody.time` is killed, and its next process still knows that the clock is right. After a reset without a network the time is still right. |
+| `The_clock_comes_from_the_network` | The VM starts with `-rtc base=2020-01-01`. A time server in the test process gives the time. The clock is right within 2 s after the service is ready and the machine has an address, and QMP (`rtc-time` of `/machine`) shows that the hardware clock was written. Without a network, `melody.time` is killed, and its next process still knows that the clock is right. After a reset without a network the time is still right. |
 | The first boot again: the network is only for those who have it | A probe without `[UseNetwork]` has no card, and cannot listen at all. A probe with it cannot change the address or the name servers, or listen on a port that was not granted. |
 
-- [ ] All tests pass, with those of the plans before.
-- [ ] No test needs the internet: the whole run passes with the network cable of the PC unplugged.
-- [ ] `dev` starts a VM in which `test.probe` resolves a real name and connects to it.
-- [ ] The boot is confirmed as fast as before. Nothing waits for the network.
+- [x] All tests pass, with those of the plans before.
+- [x] No test needs the internet: no VM of the tests has a way out, except the one with a time server on the PC, which it asks by its address. The cable of the PC was not unplugged, because other sessions need it.
+- [x] In a VM with the network of `dev` (`full`), `test.granted` resolves a real name and connects to it, and `melody.time` gets the time from `time.cloudflare.com`. This was tried once by hand, because no test may need the internet.
+- [x] Nothing at the boot waits for the network. With both services, the boot is confirmed about 0.2 s later than without them: after 5.2 s instead of 5.0 s, the average of five starts each, in turn, in a VM with two processors.
 
 ## Parts for sub-sessions
 

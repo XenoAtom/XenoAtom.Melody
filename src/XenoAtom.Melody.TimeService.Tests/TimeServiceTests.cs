@@ -294,6 +294,23 @@ public sealed class TimeServiceTests
     }
 
     [TestMethod]
+    [DataRow(50, false)]
+    [DataRow(70, true)]
+    public async Task ServerThatLies_IsNotBelievedWhileTheOtherOneIsLeftAlone(int minutes, bool isBelieved)
+    {
+        FakeServer server = _platform.AddServer(A, s_start.AddYears(1));
+        FakeServer other = _platform.AddServer(B, s_start.AddYears(1).AddHours(8));
+        await StartAsync();
+        await SynchronizeAsync(A, B);
+
+        // It does not want to be asked, so its silence says nothing. After an hour it is asked again.
+        server.Reply = static answer => [(answer with { Stratum = 0, Reference = "RATE" }).ToPacket()];
+        await AdvanceUntilAsync(() => !other.Questions.IsEmpty, TimeSpan.FromMinutes(2));
+        await AdvanceAsync(TimeSpan.FromMinutes(minutes), TimeSpan.FromSeconds(1));
+        AssertClock(isBelieved ? other : server);
+    }
+
+    [TestMethod]
     public async Task ServersThatDoNotAgree_ChangeNothingAndAreOneWarning()
     {
         FakeServer[] servers = [_platform.AddServer(A, s_start.AddYears(1)), _platform.AddServer(B, s_start.AddYears(1))];
@@ -564,6 +581,21 @@ public sealed class TimeServiceTests
         int count = server.Questions.Count;
         await _time.SetTimeAsync(s_start.AddDays(3));
         await WaitUntilAsync(() => server.Questions.Count > count);
+        await AdvanceUntilAsync(() => _machine.GetCondition(Condition));
+        AssertClock(server);
+    }
+
+    [TestMethod]
+    public async Task SetTime_EndsTheQuestionsUnderWay()
+    {
+        FakeServer server = _platform.AddServer(A, s_start);
+        await StartAsync();
+        await ChangeNetworkAsync(true, A);
+        await WaitUntilAsync(() => server.Questions.Count == 1);
+
+        // The second question of the same round would need a clock that moves.
+        await _time.SetTimeAsync(s_start.AddDays(3));
+        await WaitUntilAsync(() => server.Questions.Count == 2);
         await AdvanceUntilAsync(() => _machine.GetCondition(Condition));
         AssertClock(server);
     }

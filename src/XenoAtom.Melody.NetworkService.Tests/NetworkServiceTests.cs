@@ -146,6 +146,35 @@ public sealed class NetworkServiceTests : IDisposable
     }
 
     [TestMethod]
+    public async Task The_servers_of_a_card_without_a_cable_do_not_stand_before_those_of_another_one()
+    {
+        _kernel.AddCard(2);
+        _server.TimeServers = [Ip("10.0.2.4")];
+        await using TestMachine machine = await StartAsync();
+        INetwork network = machine.Open<INetwork>();
+        await machine.WaitForConditionAsync("network.address");
+
+        (_server.Id, _server.Router, _server.Address, _server.DnsServers, _server.TimeServers) = (Ip("10.0.3.2"), Ip("10.0.3.2"), Ip("10.0.3.15"), [Ip("10.0.3.3")], [Ip("10.0.3.4")]);
+        _kernel.AddCard(3);
+        NetworkState state = await WaitAsync(network, static state => state.DnsServers.Length == 2);
+        CollectionAssert.AreEqual(new[] { "10.0.2.3", "10.0.3.3" }, state.DnsServers);
+
+        _kernel.SetCable("eth0", false);
+        await WaitAsync(network, static state => !state.Cards[0].HasCable);
+        _time.Advance(TimeSpan.FromSeconds(10));
+        state = await WaitAsync(network, static state => state.DnsServers.Length == 1);
+        CollectionAssert.AreEqual(new[] { "10.0.3.3" }, state.DnsServers);
+        CollectionAssert.AreEqual(new[] { "10.0.3.4" }, state.TimeServers);
+
+        // Without any cable there is nothing better than what was right a moment ago.
+        _kernel.SetCable("eth1", false);
+        await WaitAsync(network, static state => !state.Cards[1].HasCable);
+        _time.Advance(TimeSpan.FromSeconds(10));
+        state = await WaitAsync(network, static state => !state.IsOnline);
+        CollectionAssert.AreEqual(new[] { "10.0.2.3", "10.0.3.3" }, state.DnsServers);
+    }
+
+    [TestMethod]
     public async Task A_short_interruption_of_the_cable_changes_nothing()
     {
         _kernel.AddCard(2);
@@ -212,6 +241,29 @@ public sealed class NetworkServiceTests : IDisposable
         Assert.AreEqual(resolver, File.ReadAllText(ResolverPath));
         Assert.IsEmpty(_kernel.Changes);
         AssertLog("The last addresses cannot be read");
+    }
+
+    [TestMethod]
+    public async Task A_failed_lease_save_is_reported_once_and_retried()
+    {
+        Directory.CreateDirectory(LeasesPath + ".new");
+        _kernel.AddCard(2);
+        _server.LeaseSeconds = 100;
+        await using TestMachine machine = await StartAsync();
+        await machine.WaitForConditionAsync("network.address");
+        _kernel.ClearHistory();
+
+        _time.Advance(TimeSpan.FromSeconds(50));
+        await WaitUntilAsync(() => _kernel.Changes.Contains("set 10.0.2.15/24"));
+        await machine.Open<INetwork>().GetStateAsync();
+        lock (_log) Assert.AreEqual(1, _log.Count(static line => line.Contains("cannot be saved")));
+
+        Directory.Delete(LeasesPath + ".new");
+        _time.Advance(TimeSpan.FromSeconds(50));
+        await WaitUntilAsync(() => File.Exists(LeasesPath));
+        var saved = new LeaseFile(LeasesPath);
+        Assert.IsNull(saved.Load());
+        Assert.AreEqual(Ip("10.0.2.15"), saved.Find(_kernel.Read().Value.Links.Single(static link => link.Index == 2).HardwareAddress)!.Address);
     }
 
     [TestMethod]
