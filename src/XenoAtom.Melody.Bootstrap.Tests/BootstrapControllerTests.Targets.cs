@@ -177,6 +177,52 @@ public sealed partial class BootstrapControllerTests
         Assert.AreEqual(end == "restart" ? "rescue normal" : end == "nobody" ? "rescue rescue rescue" : "rescue", string.Join(' ', boot.Platform.Targets.Select(static target => target.Name ?? "normal")));
     }
 
+    // While the disk cannot be mounted, /melody is in the memory, with a boot record of its own.
+    [TestMethod]
+    [DataRow("rescue", null, "added")]
+    [DataRow("rescue", "os-1", "os-1")]
+    [DataRow("console", null, "added")]
+    public async Task A_disk_that_works_again_gets_what_was_asked_for(string mode, string? asked, string expected)
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot($"melody.copy=A{(mode == "console" ? " melody.recovery=console" : "")}");
+        InstallFakeGeneration(boot.Store, "added");
+        boot.Store.ConfirmActiveGeneration("added");
+        // With them, PID 1 would choose the generation of the image also without being asked.
+        for (int i = 0; asked is null && i < 3; i++) boot.Store.RecordLaunchFailure("added", "ended");
+        byte[] record = File.ReadAllBytes(boot.Store.BootRecordPath);
+        bool isBroken = true;
+        boot.Platform.OnMountPersistentStorage = () =>
+        {
+            if (isBroken) return StorageResult.Failed("The reason.");
+            File.WriteAllBytes(boot.Store.BootRecordPath, record);
+            return StorageResult.Mounted;
+        };
+        // Its boot record is empty, and nothing of it stays.
+        boot.Platform.OnMountTemporaryStorage = () => File.Delete(boot.Store.BootRecordPath);
+        boot.Platform.OnLaunchImage = (id, _) =>
+        {
+            isBroken = false;
+            return new FakeSystemHandle(99, id, becomesReady: true, asks: new(SystemMessageKind.Restart, asked));
+        };
+        boot.Platform.OnLoadConsoleDrivers = () =>
+        {
+            isBroken = false;
+            File.Delete(boot.Store.BootRecordPath);
+        };
+        string? started = null;
+        boot.Platform.OnLaunchSystem = (id, _) =>
+        {
+            started = id;
+            return new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => boot.Controller.RequestShutdown());
+        };
+
+        await boot.RunAsync("retry\n");
+
+        Assert.AreEqual(expected, started);
+        CollectionAssert.AreEqual(mode == "console" ? new string?[] { null } : ["rescue", null], boot.Platform.Targets.Select(static target => target.Name).ToArray());
+    }
+
     [TestMethod]
     [DataRow("added", "rescue:os-1, normal:added")]
     [DataRow("missing", "rescue:os-1, rescue:os-1")]

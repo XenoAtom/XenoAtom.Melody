@@ -105,6 +105,8 @@ public sealed class BootstrapController
     private RecoveryRequest _asked;
     // The setup mode has asked for the normal system once. When the disk is still not prepared, another round would not help.
     private bool _hasPrepared;
+    // How somebody left the setup, the rescue mode or the console while the disk was not mounted. Its boot record does not know it yet.
+    private NormalRequest? _request;
     private int _imageFailures;
     private string? _lastImageFailure;
     // The copy of the system has to prove that it works. Until then, any problem ends this boot, and the other copy starts.
@@ -230,6 +232,13 @@ public sealed class BootstrapController
         }
         else
         {
+            if (_request is { } request)
+            {
+                _request = null;
+                if (request.Generation is not { } wanted) ForgetFailures();
+                else if (!TryStartNext(wanted)) SupervisorLog.Warn($"Generation '{wanted}' cannot start, so PID 1 chooses one: it is not on the disk, or not complete.");
+            }
+
             // Selecting a pending generation spends one of its launch attempts, even if we never launch it.
             GenerationLaunchDecision decision = SelectGeneration();
             BootstrapLog.Info(decision.Reason);
@@ -620,16 +629,20 @@ public sealed class BootstrapController
         }
 
         _hasPrepared = _target.Disk is not null;
-        ReturnToNormal();
+        ReturnToNormal(next);
     }
 
-    private void ReturnToNormal()
+    // Without a generation, PID 1 chooses one, and the earlier failures do not count.
+    private void ReturnToNormal(string? generation)
     {
         _target = BootTarget.Normal;
         _imageFailures = 0;
         _panicsReported = true;
+        if (_storage == StorageUse.Disk) return;
+
         // The next step looks at the disk again.
         if (_storage == StorageUse.Memory) _storage = StorageUse.Broken;
+        _request = new NormalRequest(generation);
     }
 
     private bool TryStartNext(string generation)
@@ -729,7 +742,7 @@ public sealed class BootstrapController
         }
 
         _hasPrepared = false;
-        ReturnToNormal();
+        ReturnToNormal(null);
         return true;
     }
 
@@ -826,6 +839,8 @@ public sealed class BootstrapController
 
     /// <summary>What starts next: System, or the console with its reason.</summary>
     private sealed record BootStep(SystemLaunch? Launch, string? ConsoleReason);
+
+    private readonly record struct NormalRequest(string? Generation);
 
     private enum StorageUse
     {
