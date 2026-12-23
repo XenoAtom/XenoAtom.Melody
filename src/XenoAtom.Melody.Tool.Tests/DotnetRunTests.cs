@@ -51,7 +51,7 @@ public sealed class DotnetRunTests
             home.Deploy.Watch = static cancellationToken => WatchSlowRemovalAsync(cancellationToken);
             TerminalKey.PressCtrlC(process);
             await process.WaitForExitAsync(TestContext.CancellationToken);
-            Assert.AreEqual("sample.clock", home.Deploy.Removed.Single());
+            Assert.AreEqual(1, home.Deploy.RemovedDeployments.Single());
             Assert.AreEqual(0, process.ExitCode);
             Assert.AreEqual("The installed version of sample.clock is back.", lines.Last());
         }

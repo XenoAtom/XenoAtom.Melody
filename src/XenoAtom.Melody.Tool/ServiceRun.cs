@@ -136,7 +136,17 @@ internal sealed class ServiceRun
             return exitCode;
         }
 
-        state = await _device.UndeployAsync(_service);
+        try
+        {
+            state = await _device.UndeployAsync(_deployment);
+        }
+        catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.NotFound)
+        {
+            // Somebody else has deployed another version meanwhile, or has removed this one.
+            await _device.ReleaseAsync();
+            _run.Tell($"The version of {_service} from here is not on the machine any more, so nothing was removed.");
+            return exitCode;
+        }
         await _device.ReleaseAsync();
         if (state.Result != DeploymentResult.Done) return MelodyTool.WriteDeployment(_run, state);
         _run.Tell($"The installed version of {_service} is back.");

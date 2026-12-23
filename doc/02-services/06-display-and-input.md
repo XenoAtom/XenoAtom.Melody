@@ -45,13 +45,36 @@ A machine without a screen is not a fault: the service runs, `WatchScreensAsync`
 The service `melody.input` (`XenoAtom.Melody.InputService`) reads all keyboards and pointers, and gives their events to the display with the contract `IInput`. It is also in the targets `headless` and `rescue`, for the power button.
 
 - **Devices:** `melody.devices` tells which ones exist, also those that are plugged in later. The service takes each one for itself (`EVIOCGRAB`), so the text console of the kernel gets no key. It waits for the kernel and never polls. A device stays open when `melody.devices` starts again: only the kernel says that it is gone.
-- **Kinds:** A relative device gives movements, a tablet and a touch screen give a place from 0 to 1, and a touch is the left button. Touchpads are not supported yet: the log has a warning. The service does not read game controllers.
+- **Kinds:** A relative device gives movements, a tablet and a touch screen give a place from 0 to 1, and a touch is the left button. A [touchpad](#touchpads) gives movements, like a mouse. The service does not read game controllers.
 - **No key stays down:** A device that is gone releases its keys and buttons. When the kernel has dropped events (`SYN_DROPPED`), the service reads the state of the device and sends only what has changed.
 - **Readers:** Each one gets all events in the same order. Movements that wait become one. When more than 1,000 events wait, the stream of this reader ends with `Exhausted`, and it can begin again. A new reader is not told which keys are down, so a key that somebody holds does not act twice. The modifiers of the next event are still right.
 - **Keyboards:** They work together, so shift on one of them changes what another one types, and an app sees a key go up when nobody holds it anymore on any of them. The locks and their lights are the same on all. The text is that of a US keyboard.
 - **Calls for the PC:** `TypeTextAsync` and the others are a keyboard and a pointer of their own, device 0. What somebody holds on a real keyboard does not change their text. Each call releases its keys before it ends. Only `SetKeysAsync` and `SetButtonAsync` hold them, until they are called again.
 - **Power button and Ctrl+Alt+Del:** The first one asks System to switch the machine off, and the other one to restart it, also when nobody reads the events. If that fails, the log has the error, and the next press tries again. PID 1 gets Ctrl+Alt+Del from the kernel only while the service does not have the keyboard.
 - **What is typed is a secret:** No key, text or name of a key is in the log, at no level.
+
+### Touchpads
+
+A touchpad tells where its fingers are. The service makes the events of a mouse of that, so the display and the apps do not know the difference:
+
+| Fingers | Effect |
+| :--- | :--- |
+| One moves | The pointer moves |
+| Two move | The content follows them, as on a touch screen: two fingers that go up show what is below. 5 mm are one step of a wheel |
+| One touches the pad for a short time | A left click |
+| Two touch it for a short time | A right click |
+| The pad is pressed | The left button. With two fingers on it that are close together (40 x 30 mm), it is the right one, unless the touchpad has buttons of its own |
+| One holds the pad down, and another one moves | The pointer moves with the button down |
+| Three or more | Nothing |
+
+- **The pointer never jumps:** Only the way of a finger counts, not its place. When a finger comes or goes, or when the kernel has dropped events, the way begins again where the fingers are then. After a movement, the other fingers then move nothing for 100 ms, because nobody lifts two fingers at the same moment. A way of more than 20 mm from one packet to the next is a fault of the device, and is ignored.
+- **A click stays at its place:** A touch is a click when all fingers are lifted 180 ms after the last one came, and none has gone farther than 1.3 mm. Until this is decided, nothing moves. A finger that has pressed the pad has to go 1.5 mm before it moves the pointer again.
+- **The same speed on each touchpad:** The kernel says how many units of an axis are a millimeter. A touchpad that does not say it counts as 69 x 50 mm. The pointer goes 10.5 pixels for each mm. Below 7 mm/s it gets slower, down to a third. Above 130 mm/s it goes farther by as much as the finger is faster, up to 4 times.
+- **Palms** are ignored only when the touchpad itself recognizes them (`MT_TOOL_PALM`). It also tells how many fingers touch it (`BTN_TOOL_*`), so one that only hovers does nothing.
+- **Old touchpads** that give one place for all fingers (`ABS_X`, `ABS_Y`) and only their number (`BTN_TOOL_*`) work in the same way.
+- **There is no timer.** The time of each packet comes from the kernel, so an idle touchpad costs nothing. This is also why a click is sent when the finger is lifted, and why a second touch does not hold the button down.
+
+The log names each touchpad with its size, for example `100 x 60 mm, 5 slots, the pad is the button`. The distances and times are those of libinput.[^libinput] Tests check all of this with virtual touchpads, one of them on the kernel of Melody and up to the event that an app gets. No real one was tried yet.
 
 ## What They Cost
 
@@ -71,3 +94,5 @@ Measured in QEMU with 1280 x 720 pixels at 75 Hz, where the display copies each 
 - **Crash:** The next process of the display shows the picture of the app 50 to 75 ms after it has found the card. The old one stays until then.
 
 The boot tests `DisplayTests` write these figures to their output.
+
+[^libinput]: Version 1.28 of libinput, [`src/evdev-mt-touchpad*.c`](https://gitlab.freedesktop.org/libinput/libinput/-/tree/1.28.0/src) and `src/filter-touchpad.c`. Its curve of the speed has more parts.

@@ -61,7 +61,7 @@ The kernel modules of an image are chosen by declarative `mkinitfs`-style hardwa
 | `console` (USB keyboards, and the screen that the firmware has set up) | Initramfs and system image: for the [console of PID 1](#setup-and-rescue-mode) when there is no system image |
 | `virtio-devices` (GPU, input, network, memory balloon, `virtiofs`), `hid` (also the driver of the power button), `drm`, `network` | Only the system image |
 | `nvme-vmd` (disks behind a controller of Intel) | Only with [`--hardware`](#real-machines): initramfs and system image |
-| `drm-hw` (graphics cards), `network-hw` (network cards, also at USB), `machine` (temperature, fans, battery, input at I2C) | Only with `--hardware`: the system image |
+| `drm-hw` (graphics cards), `network-hw` (network cards, also at USB), `machine` (temperature, fans, battery, touchpads at I2C and SMBus) | Only with `--hardware`: the system image |
 | `btrfs`, `xfs` | Optional, only the system image |
 
 PID 1 only loads drivers of the initramfs, and mounts the system image as its root. All others are loaded by the [devices service](#devices-service).
@@ -80,7 +80,7 @@ PID 1 only loads drivers of the initramfs, and mounts the system image as its ro
 
 | Part | Where | Size |
 | :--- | :--- | ---: |
-| The features `nvme-vmd`, `drm-hw`, `network-hw` and `machine` | See the table above | 79 modules |
+| The features `nvme-vmd`, `drm-hw`, `network-hw` and `machine` | See the table above | 80 modules |
 | The firmware of graphics and network cards: the groups `gpu-firmware` and `hardware` of `substrate.lock.json` | `/lib/firmware` of the system image | 245 MiB more than for a VM, with the modules and the Vulkan drivers |
 | The updates for processors (`intel-ucode`, `amd-ucode`) | Only in the initramfs | 16 MiB |
 
@@ -291,6 +291,7 @@ They count until a system works. An orderly end of the rescue mode also erases t
 | `panic=10 printk.devkmsg=on log_buf_len=2M` | Set by the builder: restart after a panic, do not limit the rate of `/dev/kmsg`, and keep 2 MiB of the kernel log for the log service. The kernel needs 10.5 MiB of memory for it, because it reserves descriptions for many short records |
 | `module.sig_enforce=1` | Set by the builder: the kernel loads only [modules that its own package has signed](04-capabilities-and-security.md#kernel-rights). It refuses all others with `EKEYREJECTED`, also from PID 1 |
 | `watchdog.stop_on_reboot=0` | Set by the builder: the [watchdog](#hangs) also covers a restart that hangs. The drivers for Intel and AMD would stop it when the restart begins |
+| `<module>.<option>=<value>` | An option for a driver, such as `usbcore.autosuspend=-1`. The kernel gives it to a driver that is built in, and whoever loads a module, PID 1 or `melody.devices`, passes it on and writes it into the log. As with `modprobe`, `-` and `_` are the same in the name of the module, quotes keep a value with spaces together, and a module does not start with a value that it refuses |
 | `efi_pstore.pstore_disable=1` | Never write to the firmware variables, for a machine whose firmware does not support it. A panic then leaves no record there, and only the boot record counts it |
 | `melody.grace_sec=N` | How long Stage 2 may take until it is [ready](#link-between-pid-1-and-stage-2) (90 seconds by default) |
 | `melody.confirm_sec=N` | How long everything has to work before Stage 2 is ready (30 seconds by default). It is at most half of `melody.grace_sec` |

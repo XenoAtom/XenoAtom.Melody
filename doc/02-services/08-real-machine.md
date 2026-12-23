@@ -5,7 +5,7 @@ Melody starts on a PC from a USB stick. The PC needs nothing installed, and its 
 This page has two computers: **your PC**, with the sources of Melody, and **the machine**, which starts from the stick.
 
 > [!NOTE]
-> All of this was tested in QEMU, with machines that have the parts of a PC. No real machine has run it yet: see [Tested Machines](#tested-machines).
+> Melody has run on a real x64 PC. The [boot tests](../01-design/06-build-qemu-and-mcp.md#boot-tests) check all of this in QEMU, with machines that have the parts of a PC: see [Tested Machines](#tested-machines).
 
 ## What You Have to Do
 
@@ -110,6 +110,7 @@ Go through this list from the top. The first line that fits is the one to follow
 | The screen stays black after the first messages | The driver of the graphics card may not work with this card, and the machine may run all the same. Look for it with `melody devices` first. If it answers, `melody logs --level warning` tells more. If not, [leave the driver out](#leave-a-driver-out) |
 | Text with `RESCUE MODE` or `melody-rescue>` | [Melody helps itself](#after-several-failures), and says [why](#the-screens) |
 | The dashboard, but your PC does not find the machine | Look at the address on the dashboard. **None:** the cable, or a network card without a driver. **An address:** both computers have to be in the same network, and the firewall of your PC has to let `melody` through. Then [read the report](#the-report-on-the-stick) |
+| The touchpad of a laptop does nothing | `melody logs --device lab-pc` has a line `is the touchpad` when Melody uses it. Without one, no driver was found: use a USB mouse, and [read the report](#the-report-on-the-stick) |
 | `Another disk is being prepared` from `melody setup` | The first start of a stick prepares the stick itself. Wait for the dashboard, and try it again. Nothing was changed |
 | The list of `melody setup` does not have the disk | `melody hardware --device lab-pc` shows its controller, with the reason. When the firmware has a setting *RAID*, *RST* or *VMD*, choose *AHCI* or *NVMe*. Do not change it when another system on this machine needs it |
 | `its partition table is damaged` from `melody setup` | Melody does not erase such a disk, because nobody knows what is on it. The power can also have failed while Melody wrote the table. When you do not need the disk any more, delete its partitions with another system, and try it again |
@@ -136,6 +137,7 @@ The file `melody\machine.cfg` on the same drive has one line, `cmdline=console=t
 | Word | Effect |
 | :--- | :--- |
 | `module_blacklist=amdgpu` | The driver is not loaded. The machine then uses the screen of the firmware: slower, but it works. For Intel it is `i915` or `xe`, for Nvidia `nouveau` |
+| `i915.enable_psr=0` | An option for a driver, as `<module>.<option>=<value>`. This one is for an Intel screen that flickers. `melody logs` shows which driver got which option |
 | `melody.recovery=1` | Starts the rescue mode, with the network but without the dashboard |
 | `melody.recovery=console` | Starts only the console, with nothing else |
 | `loglevel=7` | Shows all messages of the kernel, for a photo of the last ones |
@@ -154,9 +156,9 @@ Melody counts the starts that did not get to a working system. **A start that yo
 
 ## Tested Machines
 
-There is none yet. Each machine that has run Melody gets a line here.
+Melody has run on a real x64 PC, whose parts are not listed yet. Each machine gets a line here.
 
 | Machine | Processor | Graphics | Network | Starts from | What does not work | Version |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 
-**ARM64** was never tried on hardware, and `melody usb` builds only for x64. The virtual machine of a Mac with Apple Silicon is ARM64.
+**ARM64** runs in the virtual machine of a Mac with Apple Silicon. `melody usb` builds only for x64.

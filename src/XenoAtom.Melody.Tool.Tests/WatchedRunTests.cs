@@ -66,7 +66,7 @@ public sealed class WatchedRunTests
         (int exitCode, _, string error) = await session.Run.WaitAsync(s_timeout);
         Assert.AreEqual(0, exitCode);
         Assert.AreEqual((1, 15), session.Home.Deploy.RemovedLater.Single());
-        Assert.IsEmpty(session.Home.Deploy.Removed);
+        Assert.IsEmpty(session.Home.Deploy.RemovedDeployments);
         Assert.EndsWith("The installed version of test.sample is back in 15 seconds, unless another one is deployed.", error);
         Assert.IsNull((await session.Home.Machine.Device.Open<IDevlink>().GetDeviceAsync()).Claim);
         Assert.AreEqual(0, await session.Agent!.ReceiveAsync(new byte[1]).WaitAsync(s_timeout), "The service has still a connection.");

@@ -125,7 +125,7 @@ public sealed class UapiLayoutTests
         // Must match _Static_asserts in src/native/xenoatom_melody_linux/xenoatom_melody_linux.c
         Assert.AreEqual(16, Unsafe.SizeOf<XenolinuxFdMap>());
         Assert.AreEqual(24, Unsafe.SizeOf<XenolinuxRLimitEntry>());
-        Assert.AreEqual(184, Unsafe.SizeOf<XenolinuxSpawnSpec>());
+        Assert.AreEqual((184, 4u), (Unsafe.SizeOf<XenolinuxSpawnSpec>(), LinuxSyscall.ExpectedAbiVersion), "A structure that changes needs another version of the interface.");
         Assert.AreEqual(16, Unsafe.SizeOf<XenolinuxSpawnResult>());
 
         Assert.AreEqual(8, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.Flags)));
@@ -236,7 +236,9 @@ public sealed class UapiLayoutTests
         Assert.AreEqual(0x80044501u, Evdev.EviocGVersion);
         Assert.AreEqual(0x80084502u, Evdev.EviocGId);
         Assert.AreEqual(0x40044590u, Evdev.EviocGrab);
+        Assert.AreEqual(0x400445A0u, Evdev.EviocSClockId);
         Assert.AreEqual(0x80044509u, Evdev.EviocGProp(4));
+        Assert.AreEqual(0x8018450Au, Evdev.EviocGMtSlots(24));
         Assert.AreEqual(0x80604518u, Evdev.EviocGKey(96));
         Assert.AreEqual(0x80084519u, Evdev.EviocGLed(8));
 

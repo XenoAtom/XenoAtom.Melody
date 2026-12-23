@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 using System.Text;
 using Stopwatch = System.Diagnostics.Stopwatch;
 using XenoAtom.Melody.Linux.FileSystem;
@@ -425,6 +426,25 @@ public sealed class LinuxIntegrationTests
         {
             Assert.Inconclusive("Skipped on non-Linux host; run on 64-bit Linux (x86_64 or aarch64) with libxenoatom_melody_linux.so.");
         }
+    }
+
+    [TestMethod]
+    public void Linux_LibraryWithAnotherInterface_IsRefusedWithAdvice()
+    {
+        RequireLinux();
+
+        // Another copy of the assembly, because this process has loaded the right library already.
+        var context = new AssemblyLoadContext("other library", isCollectible: true);
+        try
+        {
+            Type syscalls = context.LoadFromAssemblyPath(typeof(LinuxSyscall).Assembly.Location).GetType(typeof(LinuxSyscall).FullName!)!;
+            string library = Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "libSystem.Native.so");
+            syscalls.GetMethod(nameof(LinuxSyscall.SetNativeLibraryPath))!.Invoke(null, [library]);
+            var getVersion = syscalls.GetMethod(nameof(LinuxSyscall.GetAbiVersion))!.CreateDelegate<Func<uint>>();
+            DllNotFoundException exception = Assert.ThrowsExactly<DllNotFoundException>(() => getVersion());
+            StringAssert.Contains(exception.Message, $"'{library}' has no interface, and XenoAtom.Melody.Linux needs version {LinuxSyscall.ExpectedAbiVersion}.");
+        }
+        finally { context.Unload(); }
     }
 
     [TestMethod]

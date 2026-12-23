@@ -37,7 +37,7 @@ flowchart TB
 | Layered `XenoAtom.Melody.App` shared framework over `.NET 11`; framework-dependent services and apps | Global third-party app store / remote package registry |
 | DRM/KMS + Vulkan + keyboard/pointer; apps drawn by the CPU everywhere, by a GPU without a copy where the hardware can | Universal host-GPU acceleration on Windows/macOS; full desktop/Wayland/X11 |
 | Explicit grants, enforced sandbox, bounded IPC; shared-memory prototype | Claims of complete Linux object-capability isolation or revocable raw FDs |
-| Standalone UEFI disk boot (x64 verified; full ARM64 guest pending) | Secure Boot chain, automatic kernel updates, proprietary GPU support |
+| Standalone UEFI disk boot (verified on x64 and arm64) | Secure Boot chain, automatic kernel updates, proprietary GPU support |
 | Ethernet with DHCP, the time of the network, and offline operation; QMP/MCP development tools | Wi-Fi, VPN, firewall, audio, Bluetooth |
 
 Kernel version alone is insufficient. The selected distro artifact must pass the feature checks in [02](02-boot-and-self-hosting.md). Unresolved delivery gates are tracked in [07](07-open-questions.md); they cannot be hidden behind fallback claims.

@@ -15,7 +15,7 @@ The raw UAPI layer targets little-endian Linux x86_64 and AArch64. Kernel layout
 - **Firmware variables:** `EfiVariables` needs `efivarfs` on `/sys/firmware/efi/efivars`. A write is complete when the firmware has stored it, and wears its flash memory. `EfiBootEntry` is an entry of the boot menu: `StoreFirst` puts it before all others, which stay.
 - **Watchdog:** `Watchdog.Open` starts the timer. `Dispose` and the end of the process leave it running, so the machine is reset; only `Stop` ends it.
 - **Typed ioctls:** size and direction must match the request encoding. Legacy requests that do not encode their payload correctly require the explicit raw `Invoke` API.
-- **Native resolution:** configure the shim path before its first use. A configured path that cannot be loaded fails immediately rather than falling back to an ambient library.
+- **Native resolution:** configure the shim path before its first use. A configured path that cannot be loaded fails immediately rather than falling back to an ambient library. A library with another version of the interface, such as an old copy in an output folder, is refused with a `DllNotFoundException` that names it.
 
 From the project root:
 

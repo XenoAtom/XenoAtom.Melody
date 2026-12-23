@@ -188,7 +188,7 @@ public unsafe struct XenolinuxSpawnSpec
 {
     /// <summary>Must equal <c>sizeof(XenolinuxSpawnSpec)</c> (184).</summary>
     public uint StructSize;
-    /// <summary>Must equal <see cref="LinuxSyscall.ExpectedAbiVersion"/> (3).</summary>
+    /// <summary>Must equal <see cref="LinuxSyscall.ExpectedAbiVersion"/>.</summary>
     public uint AbiVersion;
     /// <summary>Spawn flags bitmask.</summary>
     public ulong Flags;

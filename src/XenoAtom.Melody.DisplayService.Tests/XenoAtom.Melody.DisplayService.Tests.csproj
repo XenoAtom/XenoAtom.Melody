@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\XenoAtom.Melody.DisplayService\XenoAtom.Melody.DisplayService.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.InputService\XenoAtom.Melody.InputService.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Linux\XenoAtom.Melody.Linux.csproj" />
@@ -26,15 +27,21 @@
   <ItemGroup>
     <Compile Include="..\XenoAtom.Melody.Tests\TestLog.cs" Link="TestLog.cs" />
     <Compile Include="..\XenoAtom.Melody.TimeService.Tests\ServiceClock.cs" Link="ServiceClock.cs" />
+    <Compile Include="..\XenoAtom.Melody.InputService\Codes.cs" Link="Codes.cs" />
+    <Compile Include="..\XenoAtom.Melody.InputService.Tests\FakeServices.cs" Link="FakeServices.cs" />
+    <Compile Include="..\XenoAtom.Melody.InputService.Tests\UinputTouchpad.cs" Link="UinputTouchpad.cs" />
     <Compile Include="..\XenoAtom.Melody.Graphics.Tests\VirtualGpu.cs" Link="VirtualGpu.cs" />
     <Compile Include="..\XenoAtom.Melody.Graphics.Tests\VirtualScreen.cs" Link="VirtualScreen.cs" />
     <Compile Include="..\XenoAtom.Melody.Services.Tests\SandboxMachine.cs" Link="SandboxMachine.cs" />
     <Compile Include="..\XenoAtom.Melody.Services.Tests\TestSystem.cs" Link="TestSystem.cs" />
+    <Compile Include="..\XenoAtom.Melody.Services.Tests\LoadedModules.cs" Link="LoadedModules.cs" />
+    <Compile Include="..\XenoAtom.Melody.Services.Tests\UinputDevice.cs" Link="UinputDevice.cs" />
   </ItemGroup>
 
-  <!-- The sandbox tests start the service with what it really asks for. -->
+  <!-- The sandbox tests start the services with what they really ask for. -->
   <Target Name="CopyServiceManifest" AfterTargets="CopyFilesToOutputDirectory">
     <Copy SourceFiles="$(MSBuildThisFileDirectory)..\XenoAtom.Melody.DisplayService\bin\$(Configuration)\$(TargetFramework)\service.json" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\XenoAtom.Melody.InputService\bin\$(Configuration)\$(TargetFramework)\service.json" DestinationFiles="$(OutDir)input.service.json" SkipUnchangedFiles="true" />
   </Target>
 
 </Project>

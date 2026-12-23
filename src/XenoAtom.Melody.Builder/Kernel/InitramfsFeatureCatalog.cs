@@ -248,7 +248,7 @@ public static class InitramfsFeatureCatalog
                 ]),
             new(
                 "machine",
-                "The board of a real machine: temperature, fans, battery, and input devices at I2C such as the touchpad of a laptop",
+                "The board of a real machine: temperature, fans, battery, and input devices at I2C and SMBus such as the touchpad of a laptop",
                 [
                     "kernel/drivers/acpi/thermal",
                     "kernel/drivers/acpi/fan",
@@ -256,6 +256,9 @@ public static class InitramfsFeatureCatalog
                     "kernel/drivers/acpi/ac",
                     "kernel/drivers/thermal/intel/int340x_thermal/processor_thermal_device*",
                     "kernel/drivers/hid/i2c-hid/i2c-hid-acpi",
+
+                    // psmouse gives many touchpads of Synaptics to this driver, and then no longer reads them itself, also when the driver does not exist.
+                    "kernel/drivers/input/rmi4/rmi_smbus",
                     "kernel/drivers/pinctrl/intel/*",
                 ]),
             new(

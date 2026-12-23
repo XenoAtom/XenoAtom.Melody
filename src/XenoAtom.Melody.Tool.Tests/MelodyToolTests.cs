@@ -262,12 +262,12 @@ public sealed partial class MelodyToolTests
         home.Log.Add("test.sample", "Hello");
         home.Log.Add("test.other", "Not this one");
         await Task.Delay(500, TestContext.CancellationToken);
-        Assert.IsEmpty(home.Deploy.Removed);
+        Assert.IsEmpty(home.Deploy.RemovedDeployments);
         home.Deploy.Watch = _ => new[] { FakeDeploy.Create(removal, "undoing") with { Error = removal == DeploymentResult.Undone ? "It does not start." : null } }.ToAsyncEnumerable();
         await stop.CancelAsync();
         (int exitCode, string output, string error) = await run;
-        Assert.AreEqual("test.sample", home.Deploy.Removed.Single());
-        Assert.MatchesRegex(@"^\S+ \S+ +test\.sample  Hello", output);
+        Assert.AreEqual(1, home.Deploy.RemovedDeployments.Single());
+        Assert.MatchesRegex(@"^\S.* test\.sample  Hello", output);
         Assert.AreEqual(removal == DeploymentResult.Done ? 0 : 1, exitCode);
         if (removal == DeploymentResult.Done) Assert.EndsWith("The installed version of test.sample is back.", error);
         else Assert.Contains("It does not start.", output);
@@ -293,9 +293,26 @@ public sealed partial class MelodyToolTests
         home.Log.Add("test.sample", "Goodbye"); // The log can store a message after the end of its process.
         (int exitCode, string output, string error) = await run;
         Assert.AreEqual(failure is null ? 0 : 1, exitCode);
-        Assert.MatchesRegex(@"^\S+ \S+ +test\.sample  Hello\n\S+ \S+ +test\.sample  Goodbye$", output);
+        Assert.MatchesRegex(@"^\S.* test\.sample  Hello\n\S.* test\.sample  Goodbye$", output);
         Assert.EndsWith($"test.sample has {(failure is null ? "ended." : $"failed: {failure}")}\nThe installed version of test.sample is back.", error);
-        Assert.AreEqual("test.sample", home.Deploy.Removed.Single());
+        Assert.AreEqual(1, home.Deploy.RemovedDeployments.Single());
+    }
+
+    [TestMethod]
+    public async Task ARunThatEndsAfterAnotherDeployment_LeavesTheOtherVersion()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        string folder = FakeDeploy.CreateService(home.Machine);
+        home.Deploy.OnRemoveDeployment = static () => throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "It is not there.");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+        Task<(int ExitCode, string, string Error)> run = ToolHome.RunAsync(["run", Path.Combine(folder, "Sample.dll")], cancellationToken: stop.Token);
+        while (home.Deploy.Requests.Count == 0) await Task.Delay(20, TestContext.CancellationToken);
+        await stop.CancelAsync();
+        (int exitCode, _, string error) = await run;
+        Assert.AreEqual(0, exitCode);
+        Assert.EndsWith("The version of test.sample from here is not on the machine any more, so nothing was removed.", error);
+        Assert.IsEmpty(home.Deploy.Removed);
+        Assert.IsNull((await home.Machine.Device.Open<IDevlink>().GetDeviceAsync()).Claim, "Nothing of the run is left on the machine, so others can use it.");
     }
 
     /// <summary>The deployment goes on in the machine, whatever the command does. System watches a new version for some seconds, and somebody who is quick has seen enough before their end.</summary>
@@ -314,7 +331,7 @@ public sealed partial class MelodyToolTests
         await Task.WhenAny(run, Task.Delay(200, TestContext.CancellationToken));
         end.SetResult();
         (int exitCode, _, string error) = await run;
-        Assert.AreEqual("test.sample", home.Deploy.Removed.SingleOrDefault());
+        Assert.AreEqual(1, home.Deploy.RemovedDeployments.SingleOrDefault());
         Assert.AreEqual(0, exitCode);
         Assert.EndsWith("The installed version of test.sample is back.", error);
 

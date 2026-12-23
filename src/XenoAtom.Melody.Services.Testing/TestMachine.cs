@@ -155,7 +155,7 @@ public sealed class TestMachine : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(caller);
         JsonRpcContractInfo<T> contract = JsonRpcContract<T>.Info;
         if (!_service.Provides.Contains(contract))
-            throw new ArgumentException($"The service '{_service.Id}' does not offer {typeof(T).Name}. It offers: {string.Join(", ", _service.Provides.Select(static provided => provided.Name))}.", nameof(T));
+            throw new ArgumentException($"The service '{_service.Id}' does not offer {typeof(T).Name}, which is {contract.Name} {contract.Version}. It offers: {string.Join(", ", _service.Provides.Select(static provided => $"{provided.Name} {provided.Version}"))}.", nameof(T));
 
         var options = new JsonRpcOptions { IsTracingEnabled = false, OpenObject = end => _platform.OpenObject(_loop, end) };
         var connection = new ContractConnection(contract, (contract, other) => AcceptAsync(contract, caller, other), options, _platform, _loop, GetFailure);

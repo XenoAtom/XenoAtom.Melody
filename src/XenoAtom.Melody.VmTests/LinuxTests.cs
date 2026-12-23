@@ -27,7 +27,7 @@ public sealed partial class LinuxTests : VmTest
         var image = await LinuxTestImage.BuildAsync(TestContext.CancellationToken);
 
         // The names of some tests contain the text of a panic, so a real one is recognized here.
-        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.DirectWithVariables, Image = image, MemoryMiB = 4096, CpuCount = 4, KernelArguments = ["panic=-1"], ExpectPanic = true, IsLongTest = true });
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.DirectWithVariables, Image = image, MemoryMiB = 4096, CpuCount = 4, KernelArguments = ["panic=-1", "i2c-i801.disable_features=0x10"], ExpectPanic = true, IsLongTest = true });
         var end = await vm.Console.WaitForAsync(EndOfTests(), TimeSpan.FromMinutes(5));
         Assert.AreEqual(LinuxTestImage.EndMarker, end.Value, vm.Console.LastLines());
 

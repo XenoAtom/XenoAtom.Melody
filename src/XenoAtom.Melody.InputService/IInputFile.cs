@@ -27,6 +27,9 @@ internal interface IInputFile : IDisposable
 
     LinuxResult<EvdevAbsInfo> ReadAxis(int axis);
 
+    /// <summary>Reads a value of all slots, such as <see cref="Codes.SlotX"/>. The first one is that of slot 0.</summary>
+    LinuxResult ReadSlots(int axis, Span<int> values);
+
     /// <summary>Reads which locks the lights show.</summary>
     KeyModifiers ReadLights();
 

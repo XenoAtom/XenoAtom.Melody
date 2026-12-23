@@ -524,7 +524,8 @@ public sealed class BootConfig
         return value;
     }
 
-    private static List<string> Tokenize(string input)
+    /// <summary>Splits a command line into its words. A space between quotes does not end a word, and the quotes stay.</summary>
+    internal static List<string> Tokenize(string input)
     {
         var result = new List<string>();
         int i = 0;

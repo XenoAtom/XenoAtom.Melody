@@ -47,7 +47,8 @@ internal sealed class DeviceMachine
         // A flood of events should not keep the clients from the state in between.
         var events = new UeventMonitor { DrainTimeLimit = TimeSpan.FromMilliseconds(250) };
         events.Subscribe(socket);
-        var kernel = new ModuleLoader();
+        using OwnedFd? commandLine = context.TakeDescriptor(ModuleOptions.DescriptorName);
+        var kernel = new ModuleLoader { Options = commandLine is null ? ModuleOptions.None : ModuleOptions.Read(commandLine) };
         return new DeviceMachine
         {
             ModulesFolder = $"/lib/modules/{LinuxProcess.Uname().ThrowIfError("uname").Release}",

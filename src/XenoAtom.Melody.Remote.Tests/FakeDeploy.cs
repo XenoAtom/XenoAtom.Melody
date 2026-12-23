@@ -17,6 +17,8 @@ internal sealed class FakeDeploy : IDeploy
 
     internal List<string> Removed { get; } = [];
 
+    internal List<int> RemovedDeployments { get; } = [];
+
     internal List<(int Deployment, int Seconds)> RemovedLater { get; } = [];
 
     internal List<string> Restarted { get; } = [];
@@ -28,6 +30,9 @@ internal sealed class FakeDeploy : IDeploy
 
     /// <summary>Gets or sets what happens before a deployment begins, such as an error.</summary>
     internal Action OnStart { get; set; } = static () => { };
+
+    /// <summary>Gets or sets what happens before the version of a deployment is removed, such as an error.</summary>
+    internal Action OnRemoveDeployment { get; set; } = static () => { };
 
     /// <summary>Gets or sets what happens before the machine promises to remove a version later.</summary>
     internal Action OnRemoveLater { get; set; } = static () => { };
@@ -66,6 +71,13 @@ internal sealed class FakeDeploy : IDeploy
     public Task<int> RemoveAsync(string service, CancellationToken cancellationToken)
     {
         Removed.Add(service);
+        return Task.FromResult(1);
+    }
+
+    public Task<int> RemoveDeploymentAsync(int deployment, CancellationToken cancellationToken)
+    {
+        OnRemoveDeployment();
+        RemovedDeployments.Add(deployment);
         return Task.FromResult(1);
     }
 

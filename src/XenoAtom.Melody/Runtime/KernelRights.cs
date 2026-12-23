@@ -87,6 +87,9 @@ internal static class KernelRights
             // The modules are in /lib, which every service can read.
             Capabilities = [LinuxCapability.SysModule],
             Syscalls = [LinuxSyscallId.InitModule, LinuxSyscallId.FinitModule, LinuxSyscallId.DeleteModule],
+            DescriptorName = ModuleOptions.DescriptorName, // It has the options for modules, and the service does not see this file.
+            OpenDescriptor = static () => LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(ModuleOptions.Path),
+                OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec)).ThrowIfError($"open {ModuleOptions.Path}"),
         },
         new(KernelRight.ManageDevices)
         {

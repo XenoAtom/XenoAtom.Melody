@@ -140,7 +140,7 @@ A service has no capability and no directory of the kernel, unless the policy of
 | `ManageNetwork` | `CAP_NET_ADMIN` | | `/run/melody/network` to write, if the service also has the network |
 | `ReceiveCrashDumps` | | | Descriptor `coredump-socket`, `/sys/fs/cgroup` of the whole machine to read |
 | `ReadKernelCrashes` | | | `/sys/fs/pstore`, whose group becomes the one of the service, with the mode 0770: it can delete the records |
-| `LoadModules` | `CAP_SYS_MODULE` | `init_module`, `finit_module`, `delete_module` | |
+| `LoadModules` | `CAP_SYS_MODULE` | `init_module`, `finit_module`, `delete_module` | Descriptor `kernel-command-line` of `/proc/cmdline` for reading, because it has the options for modules |
 | `ManageDevices` | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE` | | Descriptor `uevents`, `/sys` and the names of cards in `/usr/share/hwdata` to read, `/dev` to change owners, modes, folders and links |
 
 - **Capabilities without root:** The launcher keeps the capabilities of the rights in the ambient set and drops all others from every set, the bounding set included. `no_new_privs` keeps a program from getting more.

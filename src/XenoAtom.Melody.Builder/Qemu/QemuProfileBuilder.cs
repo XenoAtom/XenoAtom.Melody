@@ -682,7 +682,8 @@ public static class QemuProfileBuilder
                 args.Add("-netdev");
                 args.Add(network);
                 args.Add("-device");
-                args.Add($"{options.NetworkCards[index]}{(IsAtUsb(options.NetworkCards[index]) ? ",bus=xhci.0" : "")},netdev={name}");
+                // The ROM of a PCI card starts a PC from the network, which Melody never does. It only has code for x64 PCs, which the firmware for Arm refuses with an error.
+                args.Add($"{options.NetworkCards[index]},{(IsAtUsb(options.NetworkCards[index]) ? "bus=xhci.0" : "romfile=")},netdev={name}");
             }
         }
 
