@@ -268,6 +268,31 @@ public sealed class CrashServiceTests
     }
 
     [TestMethod]
+    public async Task Confirmation_RetriesOnlyTheRecordsWhoseEraseFailed()
+    {
+        const string First = "dmesg-efi_pstore-1", Second = "dmesg-efi_pstore-2", Current = "dmesg-efi_pstore-3";
+        WriteRecord(First, "Panic#1 Part1\nfirst", 1);
+        WriteRecord(Second, "Panic#1 Part1\nsecond", 2);
+        await using TestMachine machine = await StartAsync();
+        ICrash crash = machine.Open<ICrash>();
+        Assert.HasCount(2, await crash.ListAsync());
+
+        // A directory in place of a file makes its deletion fail on Windows and Linux.
+        string blocked = Path.Combine(Pstore, First);
+        File.Delete(blocked);
+        Directory.CreateDirectory(blocked);
+        await AssertFailsAsync(JsonRpcErrorCodes.Unavailable, () => crash.BootConfirmedAsync());
+        Assert.IsFalse(File.Exists(Path.Combine(Pstore, Second)), "The other record was erased.");
+
+        Directory.Delete(blocked);
+        WriteRecord(First, "Panic#1 Part1\nfirst", 1);
+        WriteRecord(Current, "Oops#1 Part1\ncurrent boot", 3);
+        await crash.BootConfirmedAsync();
+        CollectionAssert.AreEqual(new[] { Current }, Directory.GetFiles(Pstore).Select(Path.GetFileName).ToArray());
+        Assert.HasCount(2, await crash.ListAsync());
+    }
+
+    [TestMethod]
     public async Task OnlyTheLatestCrashesOfTheKernel_GetAReport()
     {
         for (int i = 1; i <= 8; i++) WriteRecord($"dmesg-efi_pstore-{i}", $"Panic#1 Part1\n<0>[    1.0] Kernel panic - not syncing: {i}", i);

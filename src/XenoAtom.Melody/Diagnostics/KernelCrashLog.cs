@@ -191,18 +191,21 @@ public sealed class KernelCrashLog
         return true;
     }
 
-    /// <summary>Erases the records that <see cref="ReadRecords"/> has read, and no others: not those that it could not read, and not those of failures during this boot.</summary>
+    /// <summary>Erases the records that <see cref="ReadRecords"/> has read, and no others: not those that it could not read, and not those of failures during this boot. A failed deletion is retried by the next call.</summary>
     /// <returns>Why some records could not be erased, or <see langword="null"/>.</returns>
     internal IOException? EraseRecords()
     {
         Exception? reason = null;
-        foreach (string path in _readRecords)
+        for (int i = _readRecords.Count - 1; i >= 0; i--)
         {
-            try { File.Delete(path); }
+            try
+            {
+                File.Delete(_readRecords[i]);
+                _readRecords.RemoveAt(i);
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { reason ??= ex; }
         }
 
-        _readRecords.Clear();
         return reason is null ? null : new IOException("Some pstore records could not be erased.", reason);
     }
 

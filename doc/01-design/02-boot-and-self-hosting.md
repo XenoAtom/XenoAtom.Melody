@@ -272,7 +272,7 @@ A report has up to two parts, which become one file, whichever comes first:
 - **Trust:** The kernel says who crashed: it gives the cgroup of the process. The JSON file and the names in a dump come from the process. The service reads at most 256 KiB of JSON, 16 levels deep, and keeps what is readable of a damaged file. Control characters and line breaks in it become spaces.
 - **Limits:** As in the table above: 5 crashes per component in 60 seconds, 5 reports per component and 50 in total. The two parts of a crash count once.
 - **Disk errors:** Up to 16 reports of dumps stay in memory. The service writes them again each minute and when it stops. `AddFileAsync` and `AddExitAsync` fail instead, so that System tries again.
-- **Crashes of the kernel:** The service copies the records of [`pstore`](#failures-of-pid-1) when it starts, the latest 5. Only `BootConfirmedAsync` erases them, and only when their reports are on the disk.
+- **Crashes of the kernel:** The service copies the records of [`pstore`](#failures-of-pid-1) when it starts, the latest 5. Only `BootConfirmedAsync` erases them, and only when their reports are on the disk. If a deletion fails, the call fails with `Unavailable`; a later call retries the failed records without erasing any new ones from this boot.
 - **Files:** `<number>-<component>-<pid>.txt` in the state directory. The first line is what `ListAsync` shows, in JSON.
 
 ## Two Copies of the System
