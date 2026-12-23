@@ -235,9 +235,10 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`
 | `melody boot` | When each service was asked for, started and ready |
 | `melody diagnostics <service>` | Opens the service for `dotnet-trace` and other [profilers](07-hot-reload-and-profilers.md#profilers) on the PC, until Ctrl+C |
 | `melody contracts`, `melody contracts <contract>` | All contracts, or the methods of one |
-| `melody call <contract>/<method>` | Calls any method. Of a stream, it shows the first 10 values |
+| `melody call <contract>/<method>` | Calls any method, except those that [erase a disk](../01-design/04-capabilities-and-security.md#only-a-person-erases-a-disk). Of a stream, it shows the first 10 values |
 | `melody packages`, `melody install`, `melody remove`, `melody undo` | The services that are [installed as packages](05-packages-and-updates.md#the-tools) |
 | `melody update`, `melody rollback` | The [image of the machine](05-packages-and-updates.md#a-new-image), and the one from before |
+| `melody setup` | [Installs the system](05-packages-and-updates.md#the-first-installation) that runs from a USB stick on a disk of the machine, and erases this disk. Only for a person at a terminal |
 | `melody screenshot [<file>]` | Writes a picture of the screen as a PNG file. `--surface <number>` takes the surface of one app, also behind another one, and `--quiet 200` waits until nothing has changed for 200 ms |
 | `melody type <text>`, `melody press <keys>` | Types a text, or presses keys together, such as `Ctrl+Shift+T`. The app in front gets them |
 | `melody click <x> <y>` | Clicks on a pixel of the screen. `--button right` and `--double` exist too |

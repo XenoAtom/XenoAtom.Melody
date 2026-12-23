@@ -72,17 +72,26 @@ public sealed partial class MelodyDevice
             [.. document.GetProperty("methods").EnumerateArray().Select(ReadMethod)], schemas);
     }
 
-    /// <summary>Calls a method of any contract, also of one that this program does not know.</summary>
+    /// <summary>
+    /// Calls a method of any contract, also of one that this program does not know. The methods with which a disk is erased or gets a system are refused, because whoever calls a method by its name is an
+    /// agent or a script.
+    /// </summary>
     /// <param name="method">The full name, such as <c>melody.time/setTime</c>. It has the major version when this is not 1: <c>sample.clock.v2/setTime</c>.</param>
     /// <param name="parameters">An object with the parameters by their name, an array, or <see langword="null"/>.</param>
     /// <param name="maxValues">How many values of a stream are read at most.</param>
     /// <param name="maxTime">How long a stream is read at most.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>The answer.</returns>
-    /// <exception cref="MelodyDeviceException">The contract has no such method, or the name is wrong.</exception>
+    /// <exception cref="MelodyDeviceException">The contract has no such method, the name is wrong, or only a person can order this with <c>melody setup</c>. Nothing was sent then.</exception>
     /// <exception cref="JsonRpcException">The call has failed.</exception>
     public async Task<ContractAnswer> CallAsync(string method, JsonElement? parameters, int maxValues, TimeSpan maxTime, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(method);
+        if (IsForPersons(method))
+        {
+            throw new MelodyDeviceException($"Only a person can erase a disk or install the system on one, so '{method}' cannot be called by its name.",
+                $"Ask the person who has the machine to run 'melody setup --device {Name}' at a terminal. It shows the disks, and asks for the name of the one to erase.");
+        }
         (string contract, int version) = ParseMethodName(method);
         ContractDescription description = await DescribeAsync(contract, version, cancellationToken).ConfigureAwait(false);
         ContractMethod found = Array.Find(description.Methods, candidate => candidate.Name == method) ?? throw new MelodyDeviceException(
@@ -140,6 +149,17 @@ public sealed partial class MelodyDevice
                 return []; // The method has worked. It may have stopped the machine.
             }
         }
+    }
+
+    /// <summary>
+    /// Finds out whether a method erases a disk or writes a system on one. Only the letters count, in any case, and what is around the names does not matter: another version of the contract, or a spelling
+    /// that a later machine may accept, is no way around it.
+    /// </summary>
+    internal static bool IsForPersons(string method)
+    {
+        string letters = string.Concat(method.Where(char.IsAsciiLetter)).ToLowerInvariant();
+        return (letters.Contains("melodystorage", StringComparison.Ordinal) && letters.Contains("preparedisk", StringComparison.Ordinal))
+            || ((letters.Contains("melodyupdate", StringComparison.Ordinal) || letters.Contains("melodypackages", StringComparison.Ordinal)) && letters.Contains("installtodisk", StringComparison.Ordinal));
     }
 
     /// <summary>Gets the contract of a method: <c>sample.clock.v2/setTime</c> belongs to <c>sample.clock</c> 2.</summary>

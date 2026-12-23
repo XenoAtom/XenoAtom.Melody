@@ -287,6 +287,40 @@ public sealed class ServicesTests
     [DataRow("sample.v1/get", "sample.v1", 1)]
     public void AMethod_HasTheVersionOfItsContract(string method, string contract, int version) => Assert.AreEqual((contract, version), MelodyDevice.ParseMethodName(method));
 
+    /// <summary>Only <c>melody setup</c> erases a disk, after a person has typed its name.</summary>
+    [TestMethod]
+    [DataRow("melody.storage/prepareDisk", true)]
+    [DataRow("melody.storage.v1/prepareDisk", true)]
+    [DataRow("melody.storage.v2/prepareDisk", true)]
+    [DataRow("MELODY.Storage/PrepareDisk", true)]
+    [DataRow(" melody.storage / prepare_disk ", true)]
+    [DataRow("melody.storage//prepareDiskAsync", true)]
+    [DataRow("melody.update/installToDisk", true)]
+    [DataRow("melody.update.v3/INSTALLTODISK", true)]
+    [DataRow("melody.packages/installToDisk", true)]
+    [DataRow("melody.storage/listDisks", false)]
+    [DataRow("melody.update/installPackage", false)]
+    [DataRow("sample.storage/prepareDisk", false)]
+    public void AMethodThatErasesADisk_IsForPersons(string method, bool expected) => Assert.AreEqual(expected, MelodyDevice.IsForPersons(method));
+
+    [TestMethod]
+    [DataRow("melody.storage/prepareDisk")]
+    [DataRow("Melody.Storage.v2/PREPAREDISK")]
+    [DataRow("melody.update/installToDisk")]
+    public async Task ACallThatErasesADisk_IsNotSent(string method)
+    {
+        var storage = new FakeStorage { Disks = [new DiskInfo("/dev/sda", "Disk", 1 << 30, false, false, DiskContent.Other) { Id = "1" }] };
+        var update = new FakeUpdate();
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: [_services, _log, storage, update]);
+        JsonElement parameters = JsonElement.Parse("""{ "disk": "/dev/sda", "options": { "eraseExisting": true, "withSystem": true, "id": "1" } }""");
+        MelodyDeviceException error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.CallAsync(method, parameters, 10, TimeSpan.FromSeconds(10), TestContext.CancellationToken));
+        Assert.Contains("Only a person can erase a disk", error.Message);
+        Assert.Contains("'melody setup --device test-vm'", error.NextStep);
+        Assert.IsEmpty(storage.Prepared);
+        Assert.IsEmpty(update.Calls);
+        Assert.IsNull((await machine.Device.Open<IDevlink>().GetDeviceAsync()).Claim, "The call has not even begun.");
+    }
+
     private Task<PairedMachine> StartAsync() => PairedMachine.StartAsync(provide: [_services, _log]);
 
     /// <summary>Reads some messages, and fails when they do not come.</summary>

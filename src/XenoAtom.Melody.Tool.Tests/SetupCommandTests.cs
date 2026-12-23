@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text.Json;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote.Tests;
@@ -186,6 +187,25 @@ public sealed class SetupCommandTests
         (int exitCode, _, string error) = await SetupAsync("1", "SanDisk Ultra", "y");
         Assert.AreEqual(1, exitCode);
         Assert.Contains("test-vm has no other disk on which the system can be installed.", error);
+        AssertNothingChanged(home);
+    }
+
+    /// <summary>Neither the command nor the tool of an agent that calls any method is another way to erase a disk.</summary>
+    [TestMethod]
+    [DataRow("melody.storage/prepareDisk")]
+    [DataRow("melody.storage.v1/PrepareDisk")]
+    [DataRow("melody.update/installToDisk")]
+    public async Task ACallByItsName_ErasesNothing(string method)
+    {
+        const string Parameters = """{ "disk": "/dev/nvme0n1", "options": { "eraseExisting": true, "withSystem": true, "id": "id-1" } }""";
+        await using ToolHome home = await StartAsync(s_disk, s_stick);
+        (int exitCode, _, string error) = await ToolHome.RunAsync(["call", method, Parameters], "", isTerminal: true);
+        Assert.AreEqual(1, exitCode);
+        Assert.Contains("Only a person can erase a disk", error);
+        await using MelodyMcpTests.Agent agent = await MelodyMcpTests.Agent.StartAsync();
+        JsonElement answer = await agent.CallAsync("contract_call", new() { ["method"] = method, ["parameters"] = Parameters }, isError: true);
+        Assert.Contains("Only a person can erase a disk", answer.GetProperty("error").GetString()!);
+        Assert.Contains("'melody setup --device test-vm' at a terminal", answer.GetProperty("nextStep").GetString()!);
         AssertNothingChanged(home);
     }
 

@@ -278,7 +278,7 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         }, ToolJson.Lines.ContractDescription);
 
     [McpServerTool(Name = "contract_call", Destructive = true)]
-    [Description("Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile.")]
+    [Description("Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile. Only a person can erase a disk or install the system on one, with 'melody setup' at a terminal: such a method is refused.")]
     public Task<CallToolResult> CallAsync(
         [Description("The contract and the method, such as melody.services/explain.")] string method,
         [Description("An object with the parameters by their name, such as {\"service\": \"melody.log\"}.")] JsonElement? parameters = null,

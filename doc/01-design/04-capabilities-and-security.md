@@ -192,6 +192,25 @@ The key of the PC and the machines that it knows are in `%LOCALAPPDATA%\XenoAtom
 
 In QEMU, port 7700 of the machine is a port of `127.0.0.1` on the PC, so nobody else in its network can try it.
 
+### Only a Person Erases a Disk
+
+[`melody setup`](../02-services/05-packages-and-updates.md#the-first-installation) is the one command that erases a disk. It needs a terminal, and a person who types the name of the disk. The machine cannot tell a person from an agent, because both have the key of the PC. So the tools refuse, and `melody.storage` protects what must never be erased:
+
+| Way | What stops an agent |
+| :--- | :--- |
+| A tool of the MCP server | There is none for it |
+| `contract_call`, `melody call` | `MelodyDevice.CallAsync` refuses `melody.storage/prepareDisk` and `installToDisk` in every spelling and version, before it sends anything |
+| `melody setup` in a shell | It ends without a terminal. **An agent that opens a pseudo-terminal and types the name is not stopped** |
+| A program of its own with the key of the PC | **Nothing**: every program of the user can read the key |
+| `service_deploy`, `image_deploy` | **Nothing**: in a development image, a new service gets what its class asks for, also `melody.storage/prepare` or the device class `disks`. System itself and the whole image can be replaced too |
+| `package_install` | Both rights are `Restricted`, so a person has to accept them. The tool only asks the agent to ask its person |
+| A tunnel | It leads only into a process that was started for development, and gives what this process may do |
+
+In all of them, [the rules of `melody.storage`](02-boot-and-self-hosting.md#preparing-a-disk) still hold, except for a service with the device class `disks`, another System or another image: the disk that Melody runs from and a disk with a system stay as they are, and a disk for a system needs the `id` of the one that was chosen.
+
+> [!WARNING]
+> Let an agent work with a development image only on a machine whose disks have nothing that you need, or unplug them.
+
 ## Installed Packages
 
 A [package](../02-services/05-packages-and-updates.md) brings a service that the image does not contain. It runs in the same sandbox as a service of the image, with the rights that its own `service.json` asks for and nothing that the service of the image had.
