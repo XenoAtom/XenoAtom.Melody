@@ -74,6 +74,21 @@ public sealed class SystemCopiesTests
     }
 
     [TestMethod]
+    public void An_oversized_default_file_means_A_as_in_the_boot_loader()
+    {
+        string path = Path.Combine(_root, "esp", SystemDiskLayout.DefaultFile);
+        var content = new byte[16 * 1024 + 1]; // Greater than MAX_CONFIG_BYTES in melody_boot.c.
+        content[0] = (byte)'B';
+        File.WriteAllBytes(path, content);
+
+        using SystemCopies copies = Open('B');
+        Assert.AreEqual('A', copies.Default, "The boot loader refuses this file, regardless of its first letter.");
+
+        copies.ConfirmCurrent();
+        CollectionAssert.AreEqual(SystemDiskLayout.CreateDefaultFile('B'), File.ReadAllBytes(path));
+    }
+
+    [TestMethod]
     [DataRow("")]
     [DataRow("A file that is longer than one sector.")]
     public void The_file_with_the_default_copy_gets_its_size_back(string content)

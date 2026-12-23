@@ -66,12 +66,14 @@ internal sealed class EspVolume : IDisposable
         try
         {
             using var file = File.OpenRead(GetPath(SystemDiskLayout.DefaultFile));
+            // The boot loader reads this file with MAX_CONFIG_BYTES, and falls back to A when it is larger.
+            if (file.Length > 16 * 1024) return 'A';
             int first = file.ReadByte();
             return first is 'A' or 'B' ? (char)first : 'A';
         }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        catch (IOException)
         {
-            return 'A';
+            return 'A'; // Missing, or the disk cannot read it
         }
     }
 
