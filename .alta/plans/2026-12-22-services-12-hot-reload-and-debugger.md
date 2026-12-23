@@ -92,17 +92,27 @@ public sealed record HotReloadSettings(string Agent, int Port, string Key);   //
 | Variable | Service of the image | Service from the PC |
 | :--- | :--- | :--- |
 | `DOTNET_EnableDiagnostics` | `0` | `1` |
-| `TMPDIR` | `/tmp`, its own one (plan 5) | `<folder of the deployment>/tmp`, mode 0700, owned by the user of the service |
+| `TMPDIR` | `/tmp`, its own one (plan 5) | `/run/melody/diagnostics/<service>`, mode 0700, owned by the user of the service |
 | `MELODY_WAIT_FOR_DEBUGGER` | – | `1` with `WaitForDebugger` |
 | `DOTNET_STARTUP_HOOKS` | – | Path of `Agent` on the machine |
 | `DOTNET_MODIFIABLE_ASSEMBLIES` | – | `debug` |
 | `DOTNET_WATCH_HOTRELOAD_WEBSOCKET_ENDPOINT` | – | `ws://127.0.0.1:<Port>` |
 | `DOTNET_WATCH_HOTRELOAD_WEBSOCKET_KEY` | – | `Key` |
 
-> [!IMPORTANT]
-> With diagnostics, .NET creates a socket (`dotnet-diagnostic-<pid>-<time>-socket`) and two pipes (`clr-debug-pipe-<pid>-<time>-in` and `-out`) in `TMPDIR`. Landlock forbids both today. `ComponentFileView` adds `MakeSock | MakeFifo` for this one folder, only with a `DevelopmentLaunch`.
+With diagnostics, .NET creates a socket (`dotnet-diagnostic-<pid>-<time>-socket`) and two pipes (`clr-debug-pipe-<pid>-<time>-in` and `-out`) in `TMPDIR`. The own `/tmp` of a service is invisible for System, so the folder is another one.
 
-`DeploymentRequest` of plan 8 gets the field `DevelopmentLaunch? Launch`. A service of the image can get the same without new files: `IDeploy.RestartForDiagnosticsAsync(service)` starts the installed version again with diagnostics on. This is the way to profile exactly what the image contains.
+**The sandbox opens in three places, only with a `DevelopmentLaunch`:**
+
+| | Why it is closed (plan 5) | What is allowed |
+| :--- | :--- | :--- |
+| `ComponentFileView` | Landlock allows no socket and no pipe in a folder | `MakeSock \| MakeFifo`, for this one folder |
+| `SeccompProfiles.BuildServiceProfile` | `listen` is refused without a granted port, also for a Unix socket | `listen` |
+| The same, with `HotReload` | A service without `[UseNetwork]` can only create Unix sockets | TCP sockets. They reach only its own empty network. |
+
+> [!NOTE]
+> A service with `[UseNetwork]` and without a port can then open a random port of the machine. This is one more reason why no service of the image starts like this by itself.
+
+`DeploymentRequest` of plan 8 gets the optional member `DevelopmentLaunch? Launch`. A service of the image can get the same without new files: `IDeploy.RestartForDiagnosticsAsync(service)` starts the installed version again with diagnostics on. This is the way to profile exactly what the image contains.
 
 ### Hot Reload
 
@@ -209,7 +219,7 @@ A debugger for .NET is a program on the same machine as the service. The editor 
 | Capabilities | None |
 | Control group | `<service>.debugger`, 512 MiB. A large debugger must not end the service by its memory. |
 
-**While a debugger is connected, the service may stand still.** System does not ping it and does not count its time to become ready, and `melody services` shows `debugger`. Callers of the service still get `Deadline` after 10 s.
+**While a debugger is connected, the service may stand still.** System does not ping it and does not count its time to become ready, and `melody services` shows `debugger` (`ServiceStatus` gets the optional member `HasDebugger`, because an older tool could not read a new `ServiceState`). Callers of the service still get `Deadline` after 10 s.
 
 `melody debug <service> --from-start` starts the service with `WaitForDebugger`. The generated `Main` then waits for `Debugger.IsAttached` before it creates the service.
 
@@ -223,7 +233,7 @@ A debugger for .NET is a program on the same machine as the service. The editor 
 
 ## Steps
 
-- [ ] 1. **Settings for development.** `DevelopmentLaunch` and `HotReloadSettings` in `XenoAtom.Melody/Services/`, the variables in the launcher of System, the Landlock right for the temporary folder, `IDeploy.RestartForDiagnosticsAsync`. Tests that a service of the image gets none of it.
+- [ ] 1. **Settings for development.** `DevelopmentLaunch` and `HotReloadSettings` in `XenoAtom.Melody/Services/`, the variables in the launcher of System, the folder for the diagnostics, the three openings of the sandbox, `IDeploy.RestartForDiagnosticsAsync`. Tests that a service of the image gets none of it.
 - [ ] 2. **`NetworkNamespace`** in `XenoAtom.Linux/Net/`, and the launcher that uses it.
 - [ ] 3. **The tunnel:** `TunnelRequest`, `OpenTunnelAsync` for `HotReload` and `Diagnostics`, `/tunnel` in `XenoAtom.Melody.DevlinkService`, `MelodyDevice.OpenTunnelAsync`.
 - [ ] 4. **Hot Reload:** `melody run`, the capability in `Sdk.targets`, the loop in the templates.
@@ -235,7 +245,7 @@ A debugger for .NET is a program on the same machine as the service. The editor 
 
 **On Windows:** the variables for each kind of launch, compared with a committed text. `melody run` with a fake machine: the order "tunnel, then start", and the endpoint `localhost` that becomes `127.0.0.1`. `/tunnel` with `TestMachine`: an error in the first message, a slow reader, 100 MB in both directions, an end from each side.
 
-**On Melody's kernel:** `NetworkNamespace`: the service reaches its port and nothing else, and the threads of the thread pool are still in the old namespace. A service without `DevelopmentLaunch` cannot create a socket or a pipe in its temporary folder.
+**On Melody's kernel:** `NetworkNamespace`: the service reaches its port and nothing else, and the threads of the thread pool are still in the old namespace. A service without `DevelopmentLaunch` cannot create a socket or a pipe in its temporary folder, cannot call `listen`, and has no TCP sockets.
 
 **In QEMU:**
 

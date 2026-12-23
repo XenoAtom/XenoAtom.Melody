@@ -10,7 +10,7 @@ namespace XenoAtom.Melody.SystemHost;
 /// <summary>Starts the processes of services. The real one calls Linux, and the one of the tests does not.</summary>
 internal interface IServiceLauncher
 {
-    /// <summary>Starts a process of a service. It returns at once, and the service is not ready: the manager then calls <see cref="IMelodyProcess.StartAsync"/>.</summary>
+    /// <summary>Starts a process of a service. It returns at once, and the service is not ready: the manager then calls <see cref="IMelodyProcess.StartAsync"/>. It is called on the loop of the manager, which is <see cref="SynchronizationContext.Current"/>.</summary>
     /// <param name="service">The service. No other process of it exists.</param>
     /// <param name="attempt">1 for the first process of the service since the machine started, then one more each time.</param>
     /// <returns>The process.</returns>
@@ -18,7 +18,7 @@ internal interface IServiceLauncher
     IServiceProcess Launch(ServiceEntry service, int attempt);
 }
 
-/// <summary>A process of a service. The manager uses it on its loop, and disposes it after <see cref="Ended"/>.</summary>
+/// <summary>A process of a service. The manager uses it on its loop, and disposes it once after <see cref="Ended"/>. No call of the process may reach System after that, because the next process has the same id of a service.</summary>
 internal interface IServiceProcess : IDisposable
 {
     /// <summary>Gets the id of the process.</summary>
@@ -52,10 +52,11 @@ internal interface IServiceProcess : IDisposable
 /// <summary>How a process has ended.</summary>
 /// <param name="ExitCode">What <c>Main</c> has returned, or <see langword="null"/> when a signal has ended it.</param>
 /// <param name="Signal">The number of the signal, or <see langword="null"/>.</param>
-internal readonly record struct ServiceExit(int? ExitCode, int? Signal)
+/// <param name="HasUsedAllMemory">Whether the kernel has sent the signal because the service has reached its memory limit.</param>
+internal readonly record struct ServiceExit(int? ExitCode, int? Signal, bool HasUsedAllMemory = false)
 {
     /// <summary>Gets a part of a sentence, such as <c>was ended by the signal 6 (SIGABRT)</c>.</summary>
-    public override string ToString() => Signal is { } signal ? $"was ended by the signal {signal}{GetName(signal)}" : ExitCode is { } code ? $"has ended with the exit code {code}" : "has ended";
+    public override string ToString() => HasUsedAllMemory ? "was killed by the kernel, because the service has reached its memory limit" : Signal is { } signal ? $"was ended by the signal {signal}{GetName(signal)}" : ExitCode is { } code ? $"has ended with the exit code {code}" : "has ended";
 
     private static string GetName(int signal) => signal switch
     {

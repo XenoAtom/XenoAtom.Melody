@@ -17,7 +17,7 @@ public sealed class FirmwareTests
     [TestMethod]
     public void A_variable_is_written_replaced_and_deleted()
     {
-        if (!OperatingSystem.IsLinux() || !Directory.Exists(EfiVariables.MountPoint)) Assert.Inconclusive("Requires a machine with UEFI.");
+        if (!OperatingSystem.IsLinux() || !Environment.IsPrivilegedProcess || !Directory.Exists(EfiVariables.MountPoint)) Assert.Inconclusive("Requires root and a machine with UEFI.");
         const string name = "MelodyTest";
         _ = EfiVariables.Delete(name, Vendor);
         Assert.AreEqual(LinuxError.NoSuchFileOrDirectory, EfiVariables.Read(name, Vendor).Error);

@@ -32,6 +32,16 @@ public sealed class BootPlanBuilderTests
     }
 
     [TestMethod]
+    public void ImageWithoutServices_IsWrittenAndRead()
+    {
+        BootPlanResult result = BootPlanBuilder.Build(new ImageDeclaration { Targets = [new("rescue", []) { IsDefault = true }], Grants = [] }, []);
+
+        Assert.IsEmpty(result.Errors);
+        Assert.IsEmpty(BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson())).Services);
+        Assert.IsEmpty(ServicePolicy.Parse(Encoding.UTF8.GetBytes(result.Policy!.ToJson())).Rules);
+    }
+
+    [TestMethod]
     public void ContractThatNobodyOffers_IsRefused()
     {
         ServiceEntry client = Service("a.client", uses: [Uses("a.missing")]);
@@ -101,6 +111,20 @@ public sealed class BootPlanBuilderTests
         ServiceEntry client = new() { Path = "client", Manifest = Manifest("a.client") with { Use = request } };
         ServiceEntry clock = Service("a.clock", provides: [Provides("a.clock", permissions: ("set", PermissionLevel.Restricted))]);
         AssertErrors([grant, Grant("a.clock", 901)], [client, clock], $"PLAN004: a.client asks for {message}");
+    }
+
+    [TestMethod]
+    public void Card_CannotOnlyBeRead()
+    {
+        ServiceRule grant = Grant("a.client", 900) with { Devices = ["display:write", "gpu:write", "input"] };
+        AssertErrors([grant], [Client(isDisplayWritten: false)], "PLAN007: a.client asks for the devices of the class display only to read, but their drivers also draw then. It needs [UseDevice(\"display\", ReadWrite = true)].");
+        Assert.IsEmpty(Build([grant], [Client(isDisplayWritten: true)]).Errors);
+
+        static ServiceEntry Client(bool isDisplayWritten) => new()
+        {
+            Path = "client",
+            Manifest = Manifest("a.client") with { Use = new() { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display", ReadWrite = isDisplayWritten }, new() { Class = "input" }] } },
+        };
     }
 
     [TestMethod]
@@ -260,6 +284,8 @@ public sealed class BootPlanBuilderTests
     [DataRow("\"path\": \"services/a.a\"", "\"path\": \"\"", "'' is not the path of a folder.")]
     [DataRow("\"id\": \"a.a\"", "\"id\": \"a\"", "'a' is not a valid name.")]
     [DataRow("\"id\": \"a.a\"", "\"id\": \"a.b\"", "The target main has the service 'a.a', which does not exist.")]
+    [DataRow("        \"a.a\"", "        null", "The target main is null, or has a value that is null.")]
+    [DataRow("      \"services\": [", "      \"required\": [null], \"services\": [", "The target main is null, or has a value that is null.")]
     [DataRow("\"start\": \"demand\"", "\"start\": 1", "boot-plan.json cannot be read")]
     [DataRow("\"start\": \"demand\"", "\"start\": \"demand\", \"later\": true", "boot-plan.json cannot be read")]
     [DataRow("\"path\": \"services/a.a\"", "\"path\": \"services/a.a\", \"settings\": { \"color\": \"red\" }", "a.a has no setting 'color'. It has none at all.")]

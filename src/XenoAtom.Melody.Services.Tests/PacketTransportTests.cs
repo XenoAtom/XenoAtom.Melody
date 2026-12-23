@@ -2,11 +2,14 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
+using SocketType = System.Net.Sockets.SocketType;
 
 namespace XenoAtom.Melody.Services.Tests;
 
@@ -99,6 +102,66 @@ public sealed class PacketTransportTests
         await two.DisposeAsync();
     }
 
+    /// <summary>The sender chooses the descriptor, and its last close can wait. Everything else on the loop must not wait with it.</summary>
+    [TestMethod]
+    [DataRow(2, DisplayName = "Message")]
+    [DataRow(0, DisplayName = "Empty packet, the end of the connection")]
+    [DataRow(MaxBytes + 1, DisplayName = "Packet that is too large")]
+    public async Task Descriptor_WhoseCloseWaits_DoesNotStopTheLoop(int length)
+    {
+        (OwnedFd first, OwnedFd second) = UnixSocket.SocketPair().ThrowIfError();
+        var transport = new PacketTransport(_loop, second, maxAttachments: 16);
+        using Socket peer = CreateSlowSocket(out OwnedFd slow);
+        Send();
+        long started = Environment.TickCount64;
+        await _loop.InvokeAsync(async () =>
+        {
+            try
+            {
+                if (await transport.ReceiveAsync(MaxBytes, default) is { } message) message.Attachments[0].Dispose();
+            }
+            catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Exhausted)
+            {
+            }
+        }).WaitAsync(s_timeout);
+        Assert.IsLessThan(LingerSeconds * 1000 / 2, Environment.TickCount64 - started);
+        await transport.DisposeAsync();
+
+        // Then only the packet has the descriptor.
+        void Send()
+        {
+            using (first)
+            using (slow)
+            using (FdLease socket = first.Borrow())
+            using (FdLease descriptor = slow.Borrow())
+            {
+                UnixSocket.SendMsg(socket.Fd, new byte[length], [descriptor.Fd]).ThrowIfError();
+            }
+        }
+    }
+
+    private const int LingerSeconds = 10;
+
+    /// <summary>Creates a TCP socket whose last close waits, because it still has to send something that the other side does not read.</summary>
+    private static Socket CreateSlowSocket(out OwnedFd slow)
+    {
+        using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        listener.Listen();
+        var sender = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { LingerState = new LingerOption(true, LingerSeconds) };
+        sender.Connect(listener.LocalEndPoint!);
+        Socket peer = listener.Accept();
+        sender.Blocking = false;
+        while (sender.Send(new byte[64 * 1024], SocketFlags.None, out SocketError error) > 0 && error == SocketError.Success)
+        {
+        }
+
+        // .NET would end the connection before it closes the socket.
+        slow = new OwnedFd((int)sender.Handle);
+        sender.SafeHandle.SetHandleAsInvalid();
+        return peer;
+    }
+
     [TestMethod]
     public async Task Descriptors_ForASideThatAllowsNone_AreRefused()
     {
@@ -164,6 +227,63 @@ public sealed class PacketTransportTests
         using (OwnedFd open = await files.OpenAsync("open", isClosed: false).WaitAsync(s_timeout)) StringAssert.Contains(Files.GetName(open), "open");
         await client.CloseAsync();
         await server.CloseAsync();
+    }
+
+    [TestMethod]
+    public async Task ExpensiveMessages_LeaveTheLoopToOthers()
+    {
+        (PacketTransport one, PacketTransport two) = CreatePair();
+        const int Count = 50;
+        for (int i = 0; i < Count; i++) await one.SendAsync(new JsonRpcMessage("1"u8.ToArray(), []), default);
+
+        // Each one costs the reader 5 ms. The other side chooses what it sends, and must not choose when the timers of this one fire.
+        int received = 0, receivedBefore = -1;
+        await _loop.InvokeAsync(async () =>
+        {
+            Task reading = ReadAsync();
+            _loop.Post(_ => receivedBefore = received, null);
+            await reading;
+        }).WaitAsync(s_timeout);
+        Assert.AreEqual(Count, received);
+        Assert.IsLessThan(Count / 2, receivedBefore);
+        await one.DisposeAsync();
+        await two.DisposeAsync();
+
+        async Task ReadAsync()
+        {
+            while (received < Count && await two.ReceiveAsync(MaxBytes, default) is not null)
+            {
+                received++;
+                Thread.Sleep(5);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task DescriptorWithOthersInIt_DoesNotEndTheConnection()
+    {
+        // A socket in a socket, and so on. The kernel once refused to send such a descriptor, and the one who passes it on cannot know what is in it.
+        (PacketTransport one, PacketTransport two) = CreatePair(maxAttachments: 1);
+        var sockets = new List<OwnedFd>();
+        for (int i = 0; i < 12; i++)
+        {
+            (OwnedFd first, OwnedFd second) = UnixSocket.SocketPair().ThrowIfError("socketpair");
+            if (i > 0) Send(first, sockets[^1]);
+            sockets.AddRange([first, second]);
+        }
+        await one.SendAsync(new JsonRpcMessage("1"u8.ToArray(), [sockets[^1]]), default);
+        (_, IDisposable[] attachments) = await ReceiveAsync(two);
+        attachments.Single().Dispose();
+        foreach (OwnedFd socket in sockets) socket.Dispose();
+        await one.DisposeAsync();
+        await two.DisposeAsync();
+
+        static void Send(OwnedFd socket, OwnedFd attachment)
+        {
+            using FdLease lease = socket.Borrow();
+            using FdLease other = attachment.Borrow();
+            UnixSocket.SendMsg(lease.Fd, "1"u8, [other.Fd]).ThrowIfError("send");
+        }
     }
 
     [TestMethod]

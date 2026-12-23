@@ -33,6 +33,7 @@ _Static_assert(XL_O_CLOEXEC == O_CLOEXEC && XL_O_PATH == O_PATH, "open flags");
 _Static_assert(XL_CLONE_NEWUSER == CLONE_NEWUSER && XL_CLONE_NEWNS == CLONE_NEWNS, "namespace flags");
 _Static_assert(XL_CLONE_PIDFD == CLONE_PIDFD && XL_CLONE_CLEAR_SIGHAND == CLONE_CLEAR_SIGHAND, "clone flags");
 _Static_assert(XL_PR_SET_PDEATHSIG == PR_SET_PDEATHSIG && XL_PR_CAPBSET_DROP == PR_CAPBSET_DROP, "prctl flags");
+_Static_assert(XL_PR_SET_KEEPCAPS == PR_SET_KEEPCAPS && XL_PR_CAP_AMBIENT_RAISE == PR_CAP_AMBIENT_RAISE, "ambient capabilities");
 _Static_assert(XL_PR_SET_NO_NEW_PRIVS == PR_SET_NO_NEW_PRIVS, "no_new_privs");
 _Static_assert(XL_SECCOMP_SET_MODE_FILTER == SECCOMP_SET_MODE_FILTER, "seccomp operation");
 
@@ -213,6 +214,15 @@ int main(int argc, char** argv) {
     assert(xl_validate_spec(&s) == EBADF);
     s = base_spec();
     s.flags |= XENOLINUX_SPAWN_FLAG_WRITE_SETGROUPS_DENY;
+    assert(xl_validate_spec(&s) == EINVAL);
+    static const uint32_t groups[] = { 27, 98 };
+    s = base_spec();
+    s.groups = groups;
+    s.group_count = 2;
+    assert(xl_validate_spec(&s) == EINVAL); /* Needs the flag that replaces the groups. */
+    s.flags |= XENOLINUX_SPAWN_FLAG_DROP_SUPPLEMENTARY_GROUPS;
+    assert(xl_validate_spec(&s) == 0);
+    s.group_count = XENOLINUX_MAX_GROUPS + 1;
     assert(xl_validate_spec(&s) == EINVAL);
 
     s = base_spec();

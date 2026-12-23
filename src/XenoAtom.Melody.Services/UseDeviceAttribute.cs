@@ -12,6 +12,6 @@ public sealed class UseDeviceAttribute(string deviceClass) : Attribute
     /// <summary>Gets the class of the devices.</summary>
     public string DeviceClass { get; } = deviceClass;
 
-    /// <summary>Gets or sets whether the service also writes to the devices. The default is <see langword="false"/>.</summary>
+    /// <summary>Gets or sets whether the service also writes to the devices. The default is <see langword="false"/>, which the classes <c>gpu</c> and <c>display</c> do not allow.</summary>
     public bool ReadWrite { get; set; }
 }

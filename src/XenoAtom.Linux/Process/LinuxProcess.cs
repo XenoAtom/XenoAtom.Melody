@@ -214,6 +214,22 @@ public static unsafe class LinuxProcess
         return r.IsError ? r.Error : LinuxResult.Success;
     }
 
+    /// <summary>Gets a resource limit of this process via <c>prlimit64(2)</c>.</summary>
+    public static LinuxResult<RLimitEntry> GetRLimit(RLimitResource resource)
+    {
+        ulong* limit = stackalloc ulong[2]; // struct rlimit64: the soft limit, then the hard one
+        nint raw = LinuxSyscall.Syscall4(LinuxSyscallId.PRLimit64, 0, (nint)(uint)resource, 0, (nint)limit);
+        return LinuxError.TryGetError(raw, out var err) ? err : LinuxResult<RLimitEntry>.Success(new RLimitEntry(resource, limit[0], limit[1]));
+    }
+
+    /// <summary>Sets a resource limit of this process via <c>prlimit64(2)</c>. A child inherits it, unless <see cref="SpawnOptions.RLimits"/> has another one.</summary>
+    public static LinuxResult SetRLimit(RLimitEntry entry)
+    {
+        ulong* limit = stackalloc ulong[2];
+        (limit[0], limit[1]) = (entry.SoftLimit, entry.HardLimit);
+        return LinuxResult.FromRaw(LinuxSyscall.Syscall4(LinuxSyscallId.PRLimit64, 0, (nint)(uint)entry.Resource, (nint)limit, 0));
+    }
+
     /// <summary>Disassociates parts of the process execution context via <c>unshare(2)</c>.</summary>
     public static LinuxResult Unshare(CloneFlags flags) =>
         LinuxResult.FromRaw(LinuxSyscall.Syscall1(LinuxSyscallId.Unshare, (nint)(ulong)flags));

@@ -7,9 +7,11 @@ using System.Text;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
+using XenoAtom.Melody.Builder.Image;
 using XenoAtom.Melody.Builder.Initramfs;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Builder.Runtime;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Builder.Tests;
 
@@ -129,15 +131,15 @@ public sealed class DevLaunchTests
             """{"runtimeTarget":{"name":"net"},"targets":{"net":{"XenoAtom.Melody.System/1.0.0":{"runtime":{"XenoAtom.Melody.System.dll":{}}}}},"libraries":{"XenoAtom.Melody.System/1.0.0":{"type":"project"}}}""");
         var framework = new MelodySharedFrameworkPackageResult("XenoAtom.Melody.App", "0.1.0-g01234567", "11.0.1", "linux-musl-x64", [], new Dictionary<string, string>());
 
-        var plain = MelodySharedFrameworkPacker.ComputeGenerationId("dev", root, framework);
+        var services = ImageServices.Create(new ImageDeclaration { Targets = [new ImageTarget("desktop", []) { IsDefault = true }] }, []);
+
+        var plain = MelodySharedFrameworkPacker.PackGeneration(new InitramfsBuilder(), "dev", root, services, framework).GenerationId;
         MelodyDevOrchestrator.WriteGenerationLabel(root, "a");
-        var a = MelodySharedFrameworkPacker.ComputeGenerationId("dev", root, framework);
+        var a = MelodySharedFrameworkPacker.PackGeneration(new InitramfsBuilder(), "dev", root, services, framework).GenerationId;
         MelodyDevOrchestrator.WriteGenerationLabel(root, "b");
-        var b = MelodySharedFrameworkPacker.ComputeGenerationId("dev", root, framework);
+        var (b, pack) = MelodySharedFrameworkPacker.PackGeneration(new InitramfsBuilder(), "dev", root, services, framework);
 
         Assert.AreEqual(3, new HashSet<string> { plain, a, b }.Count);
-        var pack = MelodySharedFrameworkPacker.PackFrameworkDependentModule(new InitramfsBuilder(), root, $"/melody/bin/gen-{b}",
-            "XenoAtom.Melody.System.dll", framework, rollForward: "Disable");
         Assert.IsTrue(pack.FileHashes.ContainsKey("label.txt"));
     });
 

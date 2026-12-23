@@ -132,6 +132,9 @@ public sealed record ServiceManifest
     {
         foreach (JsonPropertyInfo property in type.Properties)
         {
+            // The reader refuses a file without it, also when it is empty.
+            if (property.IsRequired) continue;
+
             property.ShouldSerialize = static (_, value) => value switch
             {
                 null or false => false,

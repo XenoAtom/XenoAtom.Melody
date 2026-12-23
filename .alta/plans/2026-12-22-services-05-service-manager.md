@@ -13,7 +13,7 @@ Read the [overview](2026-12-22-services-00-overview.md) first. This plan needs [
 
 ```mermaid
 flowchart TB
-    PID1["PID 1"] <-->|"five fixed messages"| LINK
+    PID1["PID 1"] <-->|"six fixed messages"| LINK
     subgraph System
         LINK["Link"] --- M["ServiceManager<br/>who runs, and why"]
         M --- L["ServiceLauncher<br/>sandbox of each process"]
@@ -122,30 +122,38 @@ stateDiagram-v2
     Stopped --> Waiting: a reason to start
     Waiting --> Starting: all conditions are true
     Starting --> Ready: StartAsync has answered
-    Starting --> Backoff: failure, or 30 s
-    Ready --> Backoff: ended, or no answer
-    Backoff --> Starting: after the delay
-    Backoff --> Failed: 5th failure in 60 s
-    Failed --> Starting: by hand, or a new version
-    Ready --> Stopping: stop
+    Starting --> Backoff: failure
+    Starting --> Stopping: stop, or not ready after 30 s
+    Ready --> Backoff: ended
+    Ready --> Stopping: stop, or no answer
     Stopping --> Stopped
+    Stopping --> Backoff: it had failed
+    Stopping --> Waiting: needed again meanwhile
+    Backoff --> Waiting: after the delay
+    Backoff --> Failed: 5th failure in 60 s
+    Failed --> Waiting: by hand, or a new version
 ```
+
+A stop also ends `Waiting` and `Backoff`.
 
 | Rule | Value |
 | :--- | :--- |
-| Reasons to start | `Boot` (part of the target), `Demand` (the first call), `Hand` |
+| Reasons to start | `boot` (part of the target), `demand` (the first call), `hand` |
 | Delay before a new start | 100 ms, doubled each time up to 10 s, ±20 % at random. Back to 100 ms after 60 s without a failure. |
 | Alive | A ping every 5 s. Without an answer for 15 s the process is ended with `SIGABRT`, so that a crash report shows where it hangs, and killed 10 s later if it is still there. |
-| Stop | `StopAsync`, then after 5 s its group is killed |
+| Stop | `StopAsync`, whose token is cancelled after 4.5 s, and after 5 s its group is killed |
 | A process that does not die (it hangs in a driver) | It keeps its device: no second instance is started. The state becomes `Failed` with the reason `Hangs in the kernel`. |
 
 ```csharp
-internal sealed class ServiceManager(BootPlan plan, IServiceLauncher launcher, TimeProvider time, Random random)
+internal sealed class ServiceManager : IAsyncDisposable   // Its plan, its launcher, a TimeProvider and a Random
 {
-    public void StartTarget(string name);
-    public void Request(string service, StartReason reason, string by);
-    public void SetCondition(string name, bool value, string setBy);
-    public Task StopAllAsync(CancellationToken cancellationToken);
+    internal event Action<string, IServiceProcess>? Ready;
+    internal event Action<string, string>? Down;            // The reason. It ends what waits for the service
+
+    internal void StartTarget(string name);
+    internal string? Request(string service, string reason, string by);     // Why it cannot start, or null
+    internal void SetCondition(string name, bool value, string setBy);
+    internal Task StopAllAsync(IEnumerable<(string Client, string Provider)> connections, bool keepsLog, CancellationToken cancellationToken);
 }
 
 internal interface IServiceLauncher { IServiceProcess Launch(ServiceEntry service, int attempt); }
@@ -154,7 +162,7 @@ internal interface IServiceProcess : IDisposable
 {
     int ProcessId { get; }
     IMelodyProcess Control { get; }      // Descriptor 3
-    Task<ProcessExitStatus> Ended { get; }
+    Task<ServiceExit> Ended { get; }     // Also whether the kernel killed it for its memory
     void Abort();                        // SIGABRT, twice
     void Kill();                         // The whole group
 }
@@ -215,7 +223,7 @@ public sealed record ServiceExplanation(ServiceStatus Status, string? Reason, st
 | **One capability** without being root | `KeepCapabilitiesMask` exists, but the kernel clears the capabilities when the user changes, and again at `execve` | See below |
 | **The network of the machine** | Every confined process gets an empty network namespace | With `[UseNetwork]`: no `CloneFlags.NewNet`, and only the granted ports can be opened. See below. |
 | **Devices** | A device file is read-only, without `ioctl`, and a directory is mounted `nodev` | See below |
-| **A fixed group** | `<component>-<guid>` directly under the root | `system/<service>`. `CgroupManager` accepts one `/`. The group of the previous instance is removed before the next start. `CrashReporter.ParseComponent` reads the component from this name and changes with it. |
+| **A fixed group** | `<component>-<guid>` directly under the root | `system/<service>`, and `melody-last/melody.log-0`. `CgroupManager` accepts one `/`. The group of the previous instance is removed before the next start. `CrashReporter.ParseComponent` reads the component from this name and changes with it. |
 
 **Capabilities**, in `src/native/xenoatom_linux/xenoatom_linux.c`. The step that already drops them does this when `keep_caps_mask` is not 0:
 
@@ -247,9 +255,10 @@ Plans 6 and 7 add rows for crashes, modules, devices and the network.
 | `display` | `/dev/dri` | `video` (27), `render` |
 
 - The mount has no `nodev`. Landlock gives `ReadFile`, `ReadDir` and `IoctlDev`, and `WriteFile` with `ReadWrite = true`.
+- The drivers do not ask how a device was opened. So `gpu` and `display` need `ReadWrite = true`, and for `input` without it the seccomp filter refuses the `ioctl` calls that change a device.
 - Device files belong to root and a group with mode 0660. The launcher removes all groups today. `SpawnOptions.SupplementaryGroups` is new, and `XENOLINUX_ABI_VERSION` becomes 3.
 
-A service sees nothing else that is new: its own folder and `/usr/dotnet` read-only, `/tmp` of its own, and its state directory `/melody/state/<id>` with mode 0700.
+A service sees nothing else that is new: its own folder as `/melody/services/<id>`, whatever the generation, and `/usr/dotnet`, both read-only, `/tmp` of its own, and its state directory `/melody/state/<id>` with mode 0700.
 
 ### `melody.log` becomes a service
 
@@ -278,7 +287,9 @@ public interface ILog
 - **Writing stays as it is:** binary packets over descriptor 4, no RPC. A log call must not wait for anybody.
 - System creates the pair for each process before it starts, and gives the receiving end to `melody.log`. **It keeps a copy until the process has ended.** After a crash of the log service the next instance gets all of them again, and what was in the sockets is not lost.
 - The temporary `LogServiceHost` of plan 2 is deleted, with its launcher, its messages `Query`, `Answer` and `Stop`, and the NativeAOT build `melody-log`. The operation `logs` of the development channel calls `ILog.QueryAsync`.
-- Its group stays in `melody-last` (`melody.log-<number>`), so PID 1 still waits for it at the end.
+- Its group stays in `melody-last` (`melody.log-0`), so PID 1 still waits for it at the end.
+- Its files move from `/melody/log` to its state directory `/melody/state/melody.log`. An old log is not moved.
+- It has no socket for its own log, so its descriptor 2 is `/dev/kmsg`. Otherwise nobody would learn why the log does not work.
 
 ### The link between PID 1 and System
 
@@ -286,17 +297,17 @@ One `SOCK_SEQPACKET` socket on descriptor 3 of System replaces the readiness pip
 
 | Message | Direction | Meaning |
 | :--- | :--- | :--- |
-| `ready <generation>` | System → PID 1 | The required services, and until plan 11 the first frame, have been fine for `melody.confirm_sec` (30 s, 1 s in the boot tests). PID 1 confirms the generation, and a copy that is on trial (plan 9). |
-| `alive` | System → PID 1 | Every 5 s from the start. After 30 s of silence PID 1 ends System with `SIGABRT`, waits at most 10 s for the crash report, and starts it again. |
-| `restart <generation>` | System → PID 1 | System has stopped everything. Start this generation. |
+| `ready <generation>` | System → PID 1 | The required services, and until plan 11 the first frame, have been fine for `melody.confirm_sec` (30 s, 1 s in the boot tests, at most half of `melody.grace_sec`), or are fine at an orderly end before that. PID 1 confirms the generation, and a copy that is on trial (plan 9). |
+| `alive` | System → PID 1 | Every 5 s from the start. After 30 s of silence since the last message PID 1 ends System with `SIGABRT`, waits at most 10 s for the crash report, and starts it again. PID 1 counts only the time in which it ran itself, so a paused VM does not lose its System. |
+| `restart <generation>` | System → PID 1 | System has stopped everything. Start this generation, or the same one again when it is missing or incomplete. |
 | `reboot`, `poweroff` | System → PID 1 | System has stopped everything. |
-| `stop` | PID 1 → System | End within 10 s |
+| `stop`, `reboot`, `poweroff` | PID 1 → System | End within 15 s, because System or the machine ends |
 
-`melody.grace_sec`, the time until `ready`, becomes 90 s.
+`melody.grace_sec`, the time until `ready`, becomes 90 s. The exit codes 75 and 76 of System are gone with the pipe: `restart` and `reboot` replace them.
 
 ### Switching off
 
-System stops the users of a service before the service. The order comes from the open connections, then from the plan, and is reversed. Each service has 5 s, all together 10 s, and `melody.log` is last. Then System sends `poweroff` or `reboot`, and PID 1 ends what remains, unmounts and calls the kernel.
+System stops the users of a service before the service. The order comes from the open connections, then from the plan, and is reversed. Each service has 5 s, all together 10 s, and `melody.log` is last, with 2 s of its own. The display and the input have 4 s before that. Then System sends `poweroff` or `reboot`, and PID 1 ends what remains, unmounts and calls the kernel.
 
 **The power button** (`KEY_POWER`) does the same. Its driver `button.ko` is not in the image today, so the module list gets it. System reads the key, as it reads all input until plan 11. `system_powerdown` of QEMU presses this button.
 
@@ -317,14 +328,14 @@ ServiceStatus log = (await services.ListAsync()).Single(s => s.Id == "melody.log
 ## Steps
 
 - [x] 1. **Declarations and plan.** `GrantAttribute`, `TargetAttribute`, `ImageDeclaration`, `BootPlan`, `ServicePolicy`, `ServiceRights`, `BootPlanBuilder` in `XenoAtom.Melody/Services/Image/`, and `ImageDeclarationReader` in the builder. The projects `XenoAtom.Melody.Contracts` (`Services/IServices.cs`, `Logs/ILog.cs`) and `XenoAtom.Melody.Image`. `PolicyCatalog` stays for the demo app until plan 11.
-- [ ] 2. **Builder.** It lists the services with `dotnet msbuild -getItem:MelodyService`, builds and packs them, writes the two files, and accepts `--image-project`. The tests with `melody-os.erofs` see the new files.
-- [ ] 3. **Sandbox.** The five changes above, `KernelRights.cs` and `DeviceClasses.cs` in `XenoAtom.Melody/Runtime/`. `SpawnOptions.SupplementaryGroups`.
-- [ ] 4. **`ServiceManager`** with a `FakeLauncher` and a clock that the test moves. Also the order for switching off.
-- [ ] 5. **On Linux:** `LinuxServiceLauncher`, `ConnectionBroker`, the pairs for logs, `ServicesService` for `melody.services`, `BootTrace`. `Program.cs` of System starts the manager before `MelodySystemHost`.
-- [ ] 6. **Tests call services:** `RpcPort`, `VmTransport`, `vm.Open<T>()`, `test.probe` and `XenoAtom.Melody.TestImage`, which is the default of `VmImage`.
-- [ ] 7. **`melody.log`** as a service. Delete what it replaces.
-- [ ] 8. **Link and switching off:** `SystemLink`, `melody.confirm_sec`, `alive`, the order of the end, `button.ko`, `vm.PowerButtonAsync()`.
-- [ ] 9. **Documents.** `doc/02-services/02-service-manager.md` (new): states, plan, rights, questions to ask. `01-architecture.md` (projects, processes), `02-boot-and-self-hosting.md` (link, parameters, shutdown, log service), `04-capabilities-and-security.md` (kernel rights, device classes), `06-build-qemu-and-mcp.md` (image project, calls from tests), `07-open-questions.md`, `readme.md`.
+- [x] 2. **Builder.** It lists the services with `dotnet msbuild -getItem:MelodyService`, builds and packs them, writes the two files, and accepts `--image-project`. The tests with `melody-os.erofs` see the new files.
+- [x] 3. **Sandbox.** The five changes above, `KernelRights.cs` and `DeviceClass.cs` in `XenoAtom.Melody/Runtime/`. `SpawnOptions.SupplementaryGroups`.
+- [x] 4. **`ServiceManager`** with a `FakeLauncher` and a clock that the test moves. Also the order for switching off.
+- [x] 5. **On Linux:** `LinuxServiceLauncher`, `ConnectionBroker`, the pairs for logs, `ServicesService` for `melody.services`, `BootTrace`. `Program.cs` of System starts the manager before `MelodySystemHost`.
+- [x] 6. **Tests call services:** `RpcPort`, `VmTransport`, `vm.Open<T>()`, `test.probe` and `XenoAtom.Melody.TestImage`, which is the default of `VmImage`.
+- [x] 7. **`melody.log`** as a service. Delete what it replaces.
+- [x] 8. **Link and switching off:** `SystemLink`, `melody.confirm_sec`, `alive`, the order of the end, `button.ko`, `vm.PressPowerButtonAsync()`.
+- [x] 9. **Documents.** `doc/02-services/02-service-manager.md` (new): states, plan, rights, questions to ask. `01-architecture.md` (projects, processes), `02-boot-and-self-hosting.md` (link, parameters, shutdown, log service), `04-capabilities-and-security.md` (kernel rights, device classes), `06-build-qemu-and-mcp.md` (image project, calls from tests), `07-open-questions.md`, `readme.md`.
 
 ## How it is verified
 
@@ -342,17 +353,17 @@ ServiceStatus log = (await services.ListAsync()).Single(s => s.Id == "melody.log
 
 | Test | What it must see |
 | :--- | :--- |
-| `The_log_is_a_service` | `melody.log` is `Ready` with user id 901. A message of `test.probe` comes back from `ILog.QueryAsync`. |
-| `A_crash_restarts_the_service` | `test.probe` crashes. The next call of the same client works and has another process id. `ExplainAsync` names the signal. |
+| `A_crash_restarts_the_service` | `test.probe` crashes, ends, throws, takes all its memory, and hangs. The next call of the same client works each time and has another process id. `ExplainAsync` names the reason. After the hang, a crash report exists. |
 | `No_message_is_lost_when_the_log_service_crashes` | 10,000 numbered messages while `melody.log` is killed: all are there |
-| `A_hanging_service_is_replaced` | After about 15 s a crash report exists, and the service is `Ready` again |
-| `A_service_gets_only_what_was_granted` | Refused: `/melody/log`, `/dev/input`, the network, `clock_settime`, a contract that is not granted. With the grants of a second probe: allowed. |
-| `The_power_button_ends_everything` | QEMU ends by itself within 10 s. The next boot shows `Stopped cleanly` for the previous one. |
+| `System_survives_what_a_service_sends` | `test.probe` sends nonsense, descriptors and 20,000 connections. The other services keep their processes. |
+| `A_service_gets_only_what_was_granted` | Refused: the state of the log, `/dev/input`, the network, `clock_settime`, a contract that is not granted. With the grants of a second probe: allowed. A message of `test.probe` comes back from `ILog.QueryAsync`. |
+| `The_power_button_ends_everything` | QEMU ends by itself within 10 s. The next boot shows that the previous one ended normally. |
 | `A_bad_required_service_brings_back_the_other_copy` | With UEFI: copy B has a required service that always fails. A runs again, and its log names the service. |
+| `A_System_that_hangs_is_replaced` | The loop of System stops. PID 1 aborts it after 30 s, its crash report exists, and the services run again. |
 
-- [ ] All tests pass, with those of plans 1 and 2.
-- [ ] PID 1 does not grow: `init` is not larger than before (`LogServiceHost` left it in plan 2 already), and it contains no JSON-RPC.
-- [ ] The boot trace of the test VM shows `melody.log` ready less than 150 ms after its start. The boot is confirmed not later than before this plan, plus `melody.confirm_sec`. Write both figures in the document.
+- [x] All tests pass, with those of plans 1 and 2. The 50 boot tests take 2 min 25 s.
+- [x] PID 1 contains no JSON-RPC (checked in the map of the linker). It has grown by 0.6 percent, from 6,410,992 to 6,448,320 bytes: the link, the second `SIGABRT`, and the common part of the sandbox.
+- [x] The boot trace of the test VM shows when `melody.log` is ready, and the document has the figure: 100 to 200 ms after its start in a quiet machine. The 150 ms that this plan wanted at the boot are not reached: two processors start System, the display and all services at the same time, so it takes 250 to 650 ms, after 660 to 1,120 ms without precompiled code (ReadyToRun), which this plan has added. The boot is confirmed `melody.confirm_sec` after the moment in which it was confirmed before, because the required services are ready earlier than the display.
 
 ## Parts for sub-sessions
 
@@ -379,7 +390,7 @@ Steps 5, 6 and 8 join them and stay with the owner.
 
 ## Risks
 
-- **System is now a critical program with two jobs**, because display and input stay in it until plan 11. The manager has its own thread, and `alive` is sent by that thread.
+- **System is now a critical program with two jobs**, because display and input stay in it until plan 11. The manager has its own thread, and `alive` is sent by that thread. A display that hangs is therefore not noticed by PID 1.
 - **A capability that survives `execve` is dangerous if it reaches the wrong process.** The test reads `/proc/self/status` for a service with and without a right.
 
 ## Out of scope

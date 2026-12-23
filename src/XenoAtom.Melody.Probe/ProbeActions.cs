@@ -1,0 +1,174 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using XenoAtom.JsonRpc;
+using XenoAtom.Linux;
+using XenoAtom.Linux.Net;
+using SocketType = System.Net.Sockets.SocketType;
+
+namespace XenoAtom.Melody.Probe;
+
+/// <summary>What the probes try. Both use the same code, so what is refused to the one is exactly what is allowed to the other.</summary>
+public static partial class ProbeActions
+{
+    private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>Gets what the kernel says about this process.</summary>
+    public static ProbeProcess GetProcess()
+    {
+        string[] descriptors = [.. Directory.GetFiles("/proc/self/fd").Select(static path => (Number: int.Parse(Path.GetFileName(path)), Target: ReadLink(path))).OrderBy(static file => file.Number).Select(static file => $"{file.Number} {file.Target}")];
+        return new ProbeProcess(Environment.ProcessId, File.ReadAllText("/proc/self/status"), descriptors, [.. Environment.GetEnvironmentVariables().Keys.Cast<string>().Order()]);
+    }
+
+    /// <summary>Tries something that needs a grant.</summary>
+    /// <param name="loop">The loop of the service.</param>
+    /// <param name="action">What to try. The method has the list.</param>
+    /// <param name="argument">With what.</param>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    /// <returns><c>allowed</c>, or <c>refused: </c> with the reason.</returns>
+    public static async Task<string> TryAsync(ServiceLoop loop, string action, string argument, CancellationToken cancellationToken)
+    {
+        try
+        {
+            switch (action)
+            {
+                // Files
+                case "list": _ = Directory.GetFileSystemEntries(argument); break;
+                case "read": using (FileStream file = File.OpenRead(argument)) _ = file.Read(new byte[1]); break;
+                case "write": using (FileStream file = File.OpenWrite(argument)) file.Write("x"u8); break;
+                case "create": File.WriteAllText(argument, "x"); break;
+
+                // Network
+                case "connect": await ConnectAsync(IPEndPoint.Parse(argument), cancellationToken); break;
+                case "bind-tcp": using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)) socket.Bind(new IPEndPoint(IPAddress.Any, int.Parse(argument))); break;
+                case "bind-udp": using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)) socket.Bind(new IPEndPoint(IPAddress.Any, int.Parse(argument))); break;
+                case "listen": using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)) UnixSocket.Listen(new BorrowedFd((int)socket.Handle)).ThrowIfError("listen"); break;
+                case "raw-socket": new Socket(AddressFamily.InterNetwork, SocketType.Raw, ProtocolType.Icmp).Dispose(); break;
+                case "interfaces": return $"allowed: {string.Join(", ", Directory.GetFiles("/sys/class/net").Select(Path.GetFileName))}";
+
+                // Kernel
+                case "set-clock": SetClock(); break;
+
+                // Other services, without the check that the library makes before
+                case "open": return await OpenAsync(loop, argument, call: null, cancellationToken);
+                // Without the type of the contract: with it, the SDK would write into service.json that the probe asks for the permission.
+                case "stop-service": return await OpenAsync(loop, "melody.services 1", connection => new JsonRpcDynamicClient(connection).CallAsync(new JsonRpcDynamicMethod("melody.services/stop"), JsonElement.Parse(new JsonObject { ["service"] = argument }.ToJsonString()), cancellationToken), cancellationToken);
+                default: throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"The probe does not know '{action}'.");
+            }
+            return "allowed";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SocketException or LinuxException)
+        {
+            return $"refused: {(exception is SocketException socket ? $"{socket.SocketErrorCode}: " : "")}{exception.Message}";
+        }
+    }
+
+    /// <summary>Sends a message to System over descriptor 3, beside the library.</summary>
+    /// <param name="json">The message. It can be anything.</param>
+    /// <param name="descriptors">What travels with it.</param>
+    public static LinuxResult<int> SendToSystem(string json, params OwnedFd[] descriptors)
+    {
+        FdPin[] pins = [.. descriptors.Select(static descriptor => descriptor.Pin())];
+        try
+        {
+            return UnixSocket.SendMsg(new BorrowedFd(3), Encoding.UTF8.GetBytes(json), [.. pins.Select(static pin => pin.Fd)]);
+        }
+        finally
+        {
+            foreach (FdPin pin in pins) pin.Dispose();
+        }
+    }
+
+    /// <summary>Creates the message that opens a contract.</summary>
+    public static string CreateOpen(string contract, int version) => new JsonObject
+    {
+        ["jsonrpc"] = "2.0",
+        ["method"] = "melody.system/open",
+        ["params"] = new JsonObject { ["contract"] = contract, ["version"] = version, ["connection"] = new JsonObject { ["$fd"] = 0 } },
+    }.ToJsonString();
+
+    private static async Task ConnectAsync(IPEndPoint address, CancellationToken cancellationToken)
+    {
+        using var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(s_timeout);
+        try
+        {
+            await socket.ConnectAsync(address, timeout.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new SocketException((int)SocketError.TimedOut);
+        }
+        catch (SocketException exception) when (exception.SocketErrorCode == SocketError.ConnectionRefused)
+        {
+            // Somebody has answered, so there is a network.
+        }
+    }
+
+    /// <param name="loop">The loop that reads.</param>
+    /// <param name="name">The contract and its major version.</param>
+    /// <param name="call">A call to make when it is open, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    private static async Task<string> OpenAsync(ServiceLoop loop, string name, Func<JsonRpcConnection, Task>? call, CancellationToken cancellationToken)
+    {
+        string[] parts = name.Split(' ');
+        (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
+        await using var connection = new JsonRpcConnection(new PacketTransport(loop, own), new JsonRpcOptions { Context = loop });
+        using (other) SendToSystem(CreateOpen(parts[0], int.Parse(parts[1])), other).ThrowIfError("sendmsg");
+        connection.Start();
+        try
+        {
+            if (call is not null)
+            {
+                await call(connection);
+                return "allowed";
+            }
+
+            // System only speaks when it refuses.
+            await connection.Completion.WaitAsync(s_timeout, cancellationToken);
+            return "refused: The connection was closed without a reason.";
+        }
+        catch (TimeoutException)
+        {
+            return "allowed";
+        }
+        catch (JsonRpcException exception)
+        {
+            return $"refused: {exception.Code}: {exception.Permission ?? exception.Message}";
+        }
+    }
+
+    /// <summary>Sets the time to what it is.</summary>
+    private static unsafe void SetClock()
+    {
+        const int clockRealtime = 0;
+        long* time = stackalloc long[2];
+        if (GetTime(clockRealtime, time) != 0 || SetTime(clockRealtime, time) != 0) throw new LinuxException(new LinuxError(Marshal.GetLastPInvokeError()), "clock_settime");
+    }
+
+    [LibraryImport("libc", EntryPoint = "clock_gettime", SetLastError = true)]
+    private static unsafe partial int GetTime(int clock, long* time);
+
+    [LibraryImport("libc", EntryPoint = "clock_settime", SetLastError = true)]
+    private static unsafe partial int SetTime(int clock, long* time);
+
+    private static string ReadLink(string path)
+    {
+        try
+        {
+            return new FileInfo(path).LinkTarget ?? "?";
+        }
+        catch (IOException)
+        {
+            return "closed meanwhile";
+        }
+    }
+}

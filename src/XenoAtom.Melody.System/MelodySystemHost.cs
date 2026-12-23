@@ -29,11 +29,8 @@ public sealed class MelodySystemHostOptions
     /// <summary>Gets or sets the active OS generation ID (defaults to <c>MELODY_GENERATION</c> env var or <c>"gen-dev"</c>).</summary>
     public string? GenerationId { get; set; }
 
-    /// <summary>Gets or sets an optional inherited Linux readiness pipe FD (defaults to <c>MELODY_READY_FD</c> env var).</summary>
-    public int? InheritedReadyFd { get; set; }
-
-    /// <summary>Gets or sets an optional managed stream receiving the readiness token (used in host tests).</summary>
-    public Stream? ReadinessStream { get; set; }
+    /// <summary>Gets or sets what is called once, after the first frame, when the broker, the display and the input work. When it fails, the host does not start.</summary>
+    public Action? OnReady { get; set; }
 
     /// <summary>Gets or sets the supervisor-owned policy catalog path (defaults to <c>/melody/config/policy.json</c>).</summary>
     public string? PolicyFilePath { get; set; } = DefaultPolicyFactory.DefaultPolicyPath;
@@ -84,14 +81,14 @@ public sealed class MelodySystemHostOptions
     /// Gets or sets how <c>guest_logs</c> gets the messages of a boot: the boot (0 for this one, -1 for the one before), whether to leave
     /// out the messages below a warning, and the maximum number of messages.
     /// </summary>
-    public Func<int, bool, int, string>? LogQuery { get; set; }
+    public Func<int, bool, int, CancellationToken, Task<string>>? LogQuery { get; set; }
 
     /// <summary>Gets or sets an optional custom <c>guest_rebuild</c> executor callback.</summary>
     public Func<string?, bool, CancellationToken, Task<GuestRebuildResult>>? RebuildExecutor { get; set; }
 
     /// <summary>
     /// Gets or sets how <c>update</c> writes the other copy of the system: the disk with the new version, and the kernel parameters to
-    /// add. After a success, the host ends with <see cref="SystemExitCode.MachineRestartRequested"/>.
+    /// add. After a success, the host ends with <see cref="SystemEnd.Reboot"/>.
     /// </summary>
     public Func<string, string?, CancellationToken, Task<GuestUpdateResult>>? UpdateExecutor { get; set; }
 }
@@ -99,12 +96,15 @@ public sealed class MelodySystemHostOptions
 /// <summary>
 /// Stage 2 CoreCLR Melody OS host orchestrating the <see cref="CapabilityBroker"/>, display swapchain
 /// (<see cref="DisplaySwapchainFactory"/> + <see cref="MelodyDiagnosticRenderer"/>), input hotplug
-/// (<see cref="UeventMonitor"/> + <see cref="InputManager"/>), generation-bound readiness signaling,
+/// (<see cref="UeventMonitor"/> + <see cref="InputManager"/>),
 /// <see cref="GuestDevChannelHost"/> telemetry/sync/rebuild server, <see cref="DotNetSelfTestService"/>,
 /// confined <see cref="DemoAppLauncher"/>, and deterministic teardown (stopping children and dropping DRM master).
 /// </summary>
 public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
 {
+    // The environment variable with the generation that PID 1 has started.
+    private const string GenerationVariable = "MELODY_GENERATION";
+
     private const ushort KeyF5 = 63;
 
     private readonly MelodySystemHostOptions _options;
@@ -125,7 +125,6 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
     private readonly CompositorSurfaceTable _surfaceTable;
     private readonly DotNetSelfTestService _selfTestService;
     private readonly DemoAppLauncher _demoAppLauncher;
-    private readonly ReadinessSignaler _readinessSignaler;
     private readonly GuestDevChannelHost _devChannelHost;
 
     private MelodyDiagnosticRenderer? _renderer;
@@ -141,8 +140,10 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
     private bool _initialized;
     private int _disposed;
     private int _shutdownRequested;
-    private int _exitCode = (int)SystemExitCode.Success;
-    private bool _pendingRebuildExitAfterRender;
+    private volatile bool _isReady;
+    private volatile SystemEnd _end;
+    // The frame that shows the reason comes first.
+    private SystemEnd? _endAfterRender;
     private int _devChannelActive;
 
     private CancellationTokenSource? _loopCts;
@@ -152,7 +153,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
     private Task<DotNetSelfTestResult>? _backgroundSelfTestTask;
     private Task<DemoAppRunResult>? _backgroundDemoTask;
     private readonly CancellationTokenSource _lifetimeCts = new();
-    private Task<int>? _runTask;
+    private Task<SystemEnd>? _runTask;
     private Task? _teardownTask;
 
     /// <summary>
@@ -165,7 +166,8 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         _bootConfig = ResolveBootConfig(_options.BootConfig);
         _generationId = !string.IsNullOrWhiteSpace(_options.GenerationId)
             ? _options.GenerationId.Trim()
-            : ReadinessSignaler.ReadGenerationIdFromEnvironment();
+            : ReadGenerationIdFromEnvironment();
+        ShutdownToken = _lifetimeCts.Token;
 
         PolicyCatalog catalog = DefaultPolicyFactory.LoadOrCreateDefault(_generationId, _options.PolicyFilePath);
         _broker = new CapabilityBroker(catalog);
@@ -173,12 +175,6 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         _surfaceTable = new CompositorSurfaceTable();
         _selfTestService = _options.SelfTestService ?? new DotNetSelfTestService(broker: _broker);
         _demoAppLauncher = new DemoAppLauncher(_broker, _supervisor, _surfaceTable, _options.DemoAppOptions);
-
-        _readinessSignaler = _options.ReadinessStream is not null
-            ? new ReadinessSignaler(_generationId, _options.ReadinessStream, leaveOpen: true)
-            : new ReadinessSignaler(
-                _generationId,
-                _options.InheritedReadyFd ?? ReadinessSignaler.TryReadInheritedReadyFdFromEnvironment());
 
         _devChannelHost = new GuestDevChannelHost(
             new GuestDevChannelHostOptions
@@ -188,7 +184,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
                 VirtioPortPath = _options.DevChannelDevicePath,
                 InspectHandler = HandleGuestInspectAsync,
                 LogsHandler = _options.LogQuery is { } query
-                    ? (boot, warningsOnly, count, _) => Task.FromResult(new GuestLogsResult(query(boot, warningsOnly, count)))
+                    ? async (boot, warningsOnly, count, cancellationToken) => new GuestLogsResult(await query(boot, warningsOnly, count, cancellationToken).ConfigureAwait(false))
                     : null,
                 RebuildHandler = HandleGuestRebuildAsync,
                 UpdateHandler = _options.UpdateExecutor is null ? null : HandleGuestUpdateAsync,
@@ -216,8 +212,8 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
     /// <summary>Gets the active <see cref="InputManager"/> after initialization.</summary>
     public InputManager? InputManager => _inputManager;
 
-    /// <summary>Gets a value indicating whether readiness has been signaled to PID 1.</summary>
-    public bool IsReadySignaled => _readinessSignaler.HasSignaled;
+    /// <summary>Gets a value indicating whether the host has shown its first frame, and <see cref="MelodySystemHostOptions.OnReady"/> was called.</summary>
+    public bool IsReady => _isReady;
 
     /// <summary>Gets a value indicating whether the host has been initialized.</summary>
     public bool IsInitialized { get { lock (_stateLock) return _initialized; } }
@@ -225,8 +221,11 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
     /// <summary>Gets any display qualification fallback reasons recorded during swapchain startup.</summary>
     public IReadOnlyList<string> DisplayFallbackReasons => _displayFallbackReasons;
 
-    /// <summary>Gets the exit code selected for host termination.</summary>
-    public SystemExitCode ExitCode => (SystemExitCode)Volatile.Read(ref _exitCode);
+    /// <summary>Gets why the host ends. Before it was asked to, this is <see cref="SystemEnd.Stop"/>.</summary>
+    public SystemEnd End => _end;
+
+    /// <summary>Gets a token that is canceled when the host was asked to end.</summary>
+    public CancellationToken ShutdownToken { get; }
 
     /// <summary>Gets the latest .NET SDK self-test status summary.</summary>
     public string SelfTestStatus
@@ -268,7 +267,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Initializes broker, kernel feature probe, display swapchain, diagnostic renderer, input hotplug,
-    /// renders the first frame, and emits generation-bound readiness ONLY AFTER all core subsystems are up.
+    /// renders the first frame, and calls <see cref="MelodySystemHostOptions.OnReady"/> ONLY AFTER all core subsystems are up.
     /// </summary>
     public void Initialize()
     {
@@ -284,7 +283,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         }
         catch when (attempted)
         {
-            RequestShutdown(SystemExitCode.FatalError);
+            RequestShutdown(SystemEnd.Failure);
             Task? run;
             lock (_stateLock) run = _runTask;
             // Workers may have been started before standalone initialization.
@@ -355,34 +354,32 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             }
         }
 
-        // 4. Render initial frame #1 so pixels are present before readiness confirmation.
+        // 4. Render initial frame #1 so pixels are present before the host is ready.
         lock (_stateLock)
         {
             _renderer.RenderFrame();
         }
 
-        // 5. Signal generation-bound readiness to PID 1 ONLY AFTER broker + display/console + input are initialized!
+        // 5. The host is ready ONLY AFTER broker + display/console + input are initialized!
         cancellationToken.ThrowIfCancellationRequested();
-        bool readyOk = _readinessSignaler.SignalReady();
-        if (!readyOk)
-        {
-            throw new IOException("Unable to confirm generation readiness to the supervisor.");
-        }
+        _options.OnReady?.Invoke();
+        _isReady = true;
         _initialized = true;
     }
 
     /// <summary>
-    /// Requests a clean host shutdown with the specified <paramref name="exitCode"/>.
+    /// Requests a clean host shutdown. Only the first request counts.
     /// </summary>
-    public void RequestShutdown(SystemExitCode exitCode = SystemExitCode.Success)
+    /// <param name="end">Why the host ends.</param>
+    public void RequestShutdown(SystemEnd end = SystemEnd.Stop)
     {
         lock (_stateLock)
         {
             if (_shutdownRequested == 0)
             {
-                Volatile.Write(ref _exitCode, (int)exitCode);
+                _end = end;
                 Volatile.Write(ref _shutdownRequested, 1);
-                Log.Info($"Clean shutdown requested (exitCode={exitCode} / {(int)exitCode}).");
+                Log.Info($"Stage 2 ends: {end}.");
             }
         }
 
@@ -401,15 +398,17 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Runs the complete Stage 2 lifecycle: initializes subsystems, emits readiness, serves the optional
+    /// Runs the complete Stage 2 lifecycle: initializes subsystems, serves the optional
     /// dev channel, executes the input/render loop until shutdown or <see cref="MelodySystemHostOptions.MaxFrames"/>,
-    /// tears down all children and DRM master cleanly, and returns the exit code for PID 1.
+    /// and tears down all children and DRM master cleanly. When the shutdown was requested before, it only does the last step.
     /// </summary>
-    public Task<int> RunAsync(CancellationToken cancellationToken = default)
+    /// <param name="cancellationToken">Ends the host.</param>
+    /// <returns>Why the host has ended.</returns>
+    public Task<SystemEnd> RunAsync(CancellationToken cancellationToken = default)
     {
         lock (_stateLock)
         {
-            ThrowIfStopping();
+            ObjectDisposedException.ThrowIf(_disposed != 0 || _teardownTask is not null, this);
             if (_runTask is not null)
             {
                 throw new InvalidOperationException("The host lifecycle can only run once.");
@@ -419,7 +418,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         }
     }
 
-    private async Task<int> RunCoreAsync(CancellationToken cancellationToken)
+    private async Task<SystemEnd> RunCoreAsync(CancellationToken cancellationToken)
     {
         using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeCts.Token);
         using var devChannelCts = new CancellationTokenSource();
@@ -475,9 +474,9 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
                 StepOnce();
                 renderedInLoop++;
 
-                if (_pendingRebuildExitAfterRender)
+                if (_endAfterRender is { } end)
                 {
-                    RequestShutdown(SystemExitCode.RebuildRequested);
+                    RequestShutdown(end);
                     break;
                 }
 
@@ -514,7 +513,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             _devChannelCts = null;
         }
 
-        return Volatile.Read(ref _exitCode);
+        return _end;
     }
 
     /// <summary>
@@ -566,7 +565,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
 
             if (triggerRebuild && _options.ExitOnRebuildRequest)
             {
-                _pendingRebuildExitAfterRender = true;
+                _endAfterRender ??= SystemEnd.Restart;
             }
 
             if (triggerSelfTest && _shutdownRequested == 0)
@@ -745,7 +744,12 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             case MelodyInputEventKind.Key when ev.Transition is KeyTransition.Press or KeyTransition.Repeat:
                 string keyName = FormatKeyName(ev.Code, ev.Character);
                 _renderer.HandleKeyInput(keyName, ev.Character);
-                if (ev.Code == KeyF5 && ev.Transition == KeyTransition.Press)
+                if (ev.Code == UsKeyMap.KeyPower && ev.Transition == KeyTransition.Press)
+                {
+                    InputLog.Info("The power button was pressed.");
+                    _endAfterRender ??= SystemEnd.PowerOff;
+                }
+                else if (ev.Code == KeyF5 && ev.Transition == KeyTransition.Press)
                 {
                     InputLog.Info("F5 pressed; triggering .NET SDK self-test.");
                     triggerSelfTest = true;
@@ -894,7 +898,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
                 Succeeded: true,
                 Generation: _generationId,
                 DurationMs: 0,
-                Output: $"Rebuild request queued for '{target ?? "default"}'; exiting with code {(int)SystemExitCode.RebuildRequested} so Stage 1 PID 1 performs the self-host rebuild.");
+                Output: $"Rebuild request queued for '{target ?? "default"}'. Stage 2 ends, and PID 1 builds the new generation.");
         }
 
         if (result.Succeeded && restartAfterBuild && _options.ExitOnRebuildRequest)
@@ -902,7 +906,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             // Schedule shutdown AFTER GuestDevChannelHost flushes this response frame so the client
             // always receives the complete GuestRebuildResult before the stream closes.
             FlushTrackingStream? trackingStream = _activeDevChannelStream;
-            trackingStream?.AfterSuccessfulResponseFlush(() => RequestShutdown(SystemExitCode.RebuildRequested));
+            trackingStream?.AfterSuccessfulResponseFlush(() => RequestShutdown(SystemEnd.Restart));
         }
 
         return result;
@@ -911,7 +915,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
     private async Task<GuestUpdateResult> HandleGuestUpdateAsync(string disk, string? extraArguments, CancellationToken cancellationToken)
     {
         GuestUpdateResult result = await _options.UpdateExecutor!(disk, extraArguments, cancellationToken).ConfigureAwait(false);
-        if (result.Succeeded) _activeDevChannelStream?.AfterSuccessfulResponseFlush(() => RequestShutdown(SystemExitCode.MachineRestartRequested));
+        if (result.Succeeded) _activeDevChannelStream?.AfterSuccessfulResponseFlush(() => RequestShutdown(SystemEnd.Reboot));
         return result;
     }
 
@@ -1173,7 +1177,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
 
     private async Task TeardownAsync()
     {
-        Log.Info($"Beginning Stage 2 teardown (exitCode={(SystemExitCode)Volatile.Read(ref _exitCode)})...");
+        Log.Info($"Beginning Stage 2 teardown ({_end})...");
 
         // Cancel every worker, including a verification started before RunAsync.
         try { await _lifetimeCts.CancelAsync().ConfigureAwait(false); }
@@ -1285,13 +1289,11 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             _renderer = null;
         }
 
-        // 5. Close readiness signaler FD if still open.
-        Cleanup(_readinessSignaler.Dispose);
         _initialized = false;
 
         if (failures.Count != 0)
         {
-            Volatile.Write(ref _exitCode, (int)SystemExitCode.FatalError);
+            _end = SystemEnd.Failure;
             Log.Error($"Stage 2 teardown failed in {failures.Count} stage(s); all cleanup stages attempted.");
             throw new AggregateException("Stage 2 teardown failed.", failures);
         }
@@ -1307,7 +1309,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
     /// <summary>Cancels and joins the run loop and workers before releasing any shared resources.</summary>
     public async ValueTask DisposeAsync()
     {
-        RequestShutdown(ExitCode);
+        RequestShutdown();
         Task? run;
         lock (_stateLock) run = _runTask;
         try
@@ -1326,6 +1328,10 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0 || _teardownTask is not null, this);
         if (_shutdownRequested != 0) throw new InvalidOperationException("Host shutdown has already been requested.");
     }
+
+    /// <summary>Gets the generation that PID 1 has started.</summary>
+    /// <returns>The generation, or <c>gen-dev</c> without PID 1.</returns>
+    internal static string ReadGenerationIdFromEnvironment() => Environment.GetEnvironmentVariable(GenerationVariable) is { } id && !string.IsNullOrWhiteSpace(id) ? id.Trim() : "gen-dev";
 
     private static BootConfig ResolveBootConfig(BootConfig? explicitConfig)
     {
@@ -1444,6 +1450,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         UsKeyMap.KeyTab => "KEY_TAB",
         UsKeyMap.KeyEnter or UsKeyMap.KeyKpEnter => "KEY_ENTER",
         UsKeyMap.KeySpace => "KEY_SPACE",
+        UsKeyMap.KeyPower => "KEY_POWER",
         KeyF5 => "KEY_F5",
         _ when character is >= 'a' and <= 'z' => $"KEY_{char.ToUpperInvariant(character.Value)}",
         _ when character is >= 'A' and <= 'Z' or >= '0' and <= '9' => $"KEY_{character.Value}",
@@ -1522,8 +1529,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
     {
         BootConfig = source.BootConfig,
         GenerationId = source.GenerationId,
-        InheritedReadyFd = source.InheritedReadyFd,
-        ReadinessStream = source.ReadinessStream,
+        OnReady = source.OnReady,
         PolicyFilePath = source.PolicyFilePath,
         SourceRootDirectory = source.SourceRootDirectory,
         DevChannelDevicePath = source.DevChannelDevicePath,

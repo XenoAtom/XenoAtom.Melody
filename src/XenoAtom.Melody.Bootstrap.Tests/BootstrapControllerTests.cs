@@ -1040,7 +1040,14 @@ public sealed partial class BootstrapControllerTests
 
         public int WatchdogFeeds => Volatile.Read(ref _watchdogFeeds);
 
-        public void FeedWatchdog() => Interlocked.Increment(ref _watchdogFeeds);
+        /// <summary>Gets or sets what happens at the start of each round of the supervision.</summary>
+        public Action? OnFeedWatchdog { get; set; }
+
+        public void FeedWatchdog()
+        {
+            Interlocked.Increment(ref _watchdogFeeds);
+            OnFeedWatchdog?.Invoke();
+        }
 
         public void SyncFilesystems() => SyncedFilesystems = true;
 
@@ -1050,9 +1057,9 @@ public sealed partial class BootstrapControllerTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task Stage2RebuildExitCode75_TriggersRebuildWithoutCrashRollback(bool cleanupFails)
+    public async Task Stage2AsksForARestart_TriggersRebuildWithoutCrashRollback(bool cleanupFails)
     {
-        string root = Path.Combine(Path.GetTempPath(), $"melody-boot-rebuild75-{Guid.NewGuid():N}");
+        string root = Path.Combine(Path.GetTempPath(), $"melody-boot-rebuild-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
         try
         {
@@ -1073,7 +1080,7 @@ public sealed partial class BootstrapControllerTests
                     platform.SourceIdentity = "gen-v2";
                     return new FakeSystemHandle(100, genId, becomesReady: true,
                         onStop: cleanupFails ? () => throw new IOException("cgroup.kill failed") : null,
-                        exitAfterReadyCode: BootstrapController.RebuildRequestedExitCode);
+                        asks: new(SystemMessageKind.Restart, genId));
                 }
 
                 return new FakeSystemHandle(101, genId, becomesReady: true, onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
@@ -1204,7 +1211,7 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
-    public async Task Stage2Exit75_InPrebuiltMode_DoesNotTriggerSourceBuild()
+    public async Task Stage2AsksForARestart_InPrebuiltMode_DoesNotTriggerSourceBuild()
     {
         string tempBin = Directory.CreateTempSubdirectory("melody-boot-no-rebuild-").FullName;
         try
@@ -1221,7 +1228,7 @@ public sealed partial class BootstrapControllerTests
                 launches++;
                 if (launches == 1)
                 {
-                    return new FakeSystemHandle(90, genId, becomesReady: true, exitAfterReadyCode: BootstrapController.RebuildRequestedExitCode);
+                    return new FakeSystemHandle(90, genId, becomesReady: true, asks: new(SystemMessageKind.Restart, genId));
                 }
 
                 return new FakeSystemHandle(91, genId, becomesReady: true, onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
@@ -1236,7 +1243,7 @@ public sealed partial class BootstrapControllerTests
                 new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
 
             await controller.RunAsync();
-            Assert.AreEqual(0, platform.BuildCalls.Count, "Prebuilt Dev mode must never invoke source build on exit 75.");
+            Assert.AreEqual(0, platform.BuildCalls.Count, "Prebuilt Dev mode must never invoke a source build.");
         }
         finally
         {
@@ -1284,18 +1291,20 @@ public sealed partial class BootstrapControllerTests
         }
     }
 
+    // Says what Stage 2 would say. Without becoming ready it ends.
     private sealed class FakeSystemHandle : ISystemProcessHandle
     {
+        private readonly Queue<SystemMessage> _messages = new();
+        private readonly Task _readinessGate;
         private readonly bool _becomesReady;
-        private readonly Action? _onAfterReady;
         private readonly Action? _onStop;
         private readonly int? _exitAfterReadyCode;
+        private readonly SystemMessage? _asks;
+        private Action? _onAfterReady;
         private bool _exited;
         private int _exitCode;
-        private readonly Task _readinessGate;
-        private int _postReadyPollCount;
 
-        public FakeSystemHandle(int pid, string generationId, bool becomesReady, Action? onAfterReady = null, Action? onStop = null, int? exitAfterReadyCode = null, Task? readinessGate = null)
+        public FakeSystemHandle(int pid, string generationId, bool becomesReady, Action? onAfterReady = null, Action? onStop = null, int? exitAfterReadyCode = null, Task? readinessGate = null, SystemMessage? asks = null)
         {
             _readinessGate = readinessGate ?? Task.CompletedTask;
             Pid = pid;
@@ -1304,44 +1313,83 @@ public sealed partial class BootstrapControllerTests
             _onAfterReady = onAfterReady;
             _onStop = onStop;
             _exitAfterReadyCode = exitAfterReadyCode;
-            _exited = !becomesReady;
-            _exitCode = _exited ? 1 : 0;
+            _asks = asks;
+            if (becomesReady) _messages.Enqueue(new(SystemMessageKind.Ready, generationId));
         }
 
         public int Pid { get; }
         public string GenerationId { get; }
 
-        public async Task<bool> WaitForReadinessAsync(TimeSpan gracePeriod, CancellationToken cancellationToken)
+        /// <summary>Gets or sets whether it says all the time that it works.</summary>
+        public bool IsAlive { get; init; }
+
+        /// <summary>Gets or sets whether its messages do not come at the moment.</summary>
+        public bool IsSilent { get; set; }
+
+        /// <summary>Gets or sets whether it goes on without a word after its first messages.</summary>
+        public bool IsHanging { get; init; }
+
+        public bool IsAborted { get; private set; }
+
+        public SystemMessageKind? StopReason { get; private set; }
+
+        public void Say(SystemMessage message) => _messages.Enqueue(message);
+
+        public bool TryReceive(out SystemMessage message)
         {
-            await _readinessGate;
-            if (_becomesReady)
+            message = default;
+            if (!_readinessGate.IsCompleted || IsSilent) return false;
+            if (IsHanging)
             {
-                _onAfterReady?.Invoke();
+                message = _becomesReady && !_saidAlive ? new(SystemMessageKind.Ready, GenerationId) : new(SystemMessageKind.Alive);
+                return !_saidAlive && (_saidAlive = true);
             }
 
-            return _becomesReady;
+            if (_messages.TryDequeue(out message)) return true;
+            if (!_becomesReady || _exited) return IsAlive && !_exited && SayAlive(out message);
+
+            // The controller knows by now that it is ready.
+            if (_asks is { } asks)
+            {
+                // The process ends just after its last message.
+                _messages.Enqueue(asks);
+                _exited = true;
+            }
+            else if (_exitAfterReadyCode is { } code)
+            {
+                _exited = true;
+                _exitCode = code;
+            }
+
+            Interlocked.Exchange(ref _onAfterReady, null)?.Invoke();
+            return false;
+        }
+
+        // Once per round of the controller.
+        private bool _saidAlive;
+
+        private bool SayAlive(out SystemMessage message)
+        {
+            message = new(SystemMessageKind.Alive);
+            return _saidAlive = !_saidAlive;
         }
 
         public bool TryPollExit(out int exitCode)
         {
-            if (_becomesReady && _exitAfterReadyCode is { } code && !_exited)
-            {
-                _postReadyPollCount++;
-                // First poll happens right after WaitForReadinessAsync before ConfirmActiveGeneration;
-                // exit with code 75 on the subsequent supervision-loop poll.
-                if (_postReadyPollCount >= 2)
-                {
-                    _exited = true;
-                    _exitCode = code;
-                }
-            }
-
+            if (!_exited && !_becomesReady && !IsAlive && !IsHanging && _readinessGate.IsCompleted) (_exited, _exitCode) = (true, 1);
             exitCode = _exitCode;
             return _exited;
         }
 
-        public void StopAndCleanup()
+        public void Abort()
         {
+            IsAborted = true;
+            (_exited, _exitCode) = (true, 134);
+        }
+
+        public void StopAndCleanup(SystemMessageKind reason)
+        {
+            StopReason = reason;
             _exited = true;
             _onStop?.Invoke();
         }

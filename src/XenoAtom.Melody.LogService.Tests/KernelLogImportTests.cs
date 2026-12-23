@@ -3,7 +3,6 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
-using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 
 namespace XenoAtom.Melody.LogService.Tests;
@@ -240,7 +239,7 @@ public sealed class KernelLogImportTests
     [TestMethod]
     public void WithoutADirectoryNothingFails()
     {
-        using var store = new LogStore(new LogStoreOptions(_directory, 1024 * 1024, Boot2, "6.0", CopyDirectory: Path.Combine(_copies, "missing")));
+        using LogStore store = LogStoreText.OpenWithImports(new LogStoreOptions(_directory, 1024 * 1024, Boot2, "6.0", CopyDirectory: Path.Combine(_copies, "missing")));
         Assert.HasCount(1, Query(store, 0));
     }
 
@@ -249,7 +248,8 @@ public sealed class KernelLogImportTests
     private void WriteCopy(string bootId, long started, params string[] records) =>
         File.WriteAllText(Path.Combine(_copies, bootId + KernelLogCopyHeader.Extension), new KernelLogCopyHeader(bootId, "7.3.10-0-lts", started).Format() + string.Concat(records));
 
-    private LogStore Open(string bootId, long maxBytes = 16 * 1024 * 1024) => new(new LogStoreOptions(_directory, maxBytes, bootId, "6.0", CopyDirectory: _copies));
+    private LogStore Open(string bootId, long maxBytes = 16 * 1024 * 1024) =>
+        LogStoreText.OpenWithImports(new LogStoreOptions(_directory, maxBytes, bootId, "6.0", CopyDirectory: _copies));
 
-    private static string[] Query(LogStore store, int boot, int count = 100) => [.. store.Query(new LogQuery(1, boot, false, count))];
+    private static string[] Query(LogStore store, int boot, int count = 100) => store.QueryLines(boot, count);
 }

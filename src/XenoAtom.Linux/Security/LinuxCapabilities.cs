@@ -50,6 +50,8 @@ public enum LinuxCapability : uint
     SysNice = 23,
     /// <summary><c>CAP_SYS_RESOURCE</c> (24)</summary>
     SysResource = 24,
+    /// <summary><c>CAP_SYS_TIME</c> (25)</summary>
+    SysTime = 25,
     /// <summary><c>CAP_MKNOD</c> (27)</summary>
     MkNod = 27,
     /// <summary><c>CAP_AUDIT_WRITE</c> (29)</summary>

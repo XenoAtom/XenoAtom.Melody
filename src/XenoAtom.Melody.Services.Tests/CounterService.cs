@@ -123,6 +123,9 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
     {
         switch (what)
         {
+            case "count and write much":
+                _count.Value++;
+                return new string('x', 60_000);
             case "caller": return $"{ServiceCaller.Current.Component} {ServiceCaller.Current.User} {ServiceCaller.Current.HasPermission("test.counter/reset")}";
             case "name": return names is null ? "none" : await names.GetAsync(cancellationToken);
             case "thread": return $"{Thread.CurrentThread.Name} {context.Loop.IsCurrent}";

@@ -31,7 +31,7 @@ internal static class LinuxTestImage
     public const string EndMarker = "melody-tests: done";
 
     // The drivers that the tests need, by their names in InitramfsFeatureCatalog.
-    private static readonly string[] ModuleFeatures = ["base", "watchdog"];
+    private static readonly string[] ModuleFeatures = ["base", "watchdog", "hid"];
 
     // veth is a pair of network cards: what one sends, the other receives. Melody does not need it.
     private static readonly string[] Modules = ["veth"];
@@ -128,6 +128,7 @@ internal static class LinuxTestImage
 
         foreach (var project in Projects) AddProject(builder, project);
         builder.AddOrReplaceFile("/tests/libxenoatom_linux.so", await File.ReadAllBytesAsync(Path.Combine(melodyFolder, "libxenoatom_linux.so"), cancellationToken), InitramfsBuilder.Mode0755);
+
         builder.AddOrReplaceFile("/init", Encoding.UTF8.GetBytes(InitScript.ReplaceLineEndings("\n")), InitramfsBuilder.Mode0755);
 
         File.Copy(melody.KernelPath, Path.Combine(folder, "vmlinuz"), overwrite: true);

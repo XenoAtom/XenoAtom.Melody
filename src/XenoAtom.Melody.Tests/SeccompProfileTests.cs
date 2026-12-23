@@ -6,6 +6,7 @@ using XenoAtom.Linux;
 using XenoAtom.Linux.CodeGen;
 using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Tests;
 
@@ -48,6 +49,7 @@ public sealed class SeccompProfileTests
 
     private static readonly uint Denied = Seccomp.ReturnErrno(LinuxError.OperationNotPermitted);
     private static readonly uint NotImplemented = Seccomp.ReturnErrno(LinuxError.FunctionNotImplemented);
+    private static readonly uint NoOption = Seccomp.ReturnErrno(LinuxError.ProtocolNotAvailable);
 
     [TestMethod]
     public void EverySyscallOfThePinnedTablesIsClassified()
@@ -118,22 +120,151 @@ public sealed class SeccompProfileTests
         NewNet = 0x40000000,
     }
 
+    [TestMethod]
+    [DataRow(LinuxArchitecture.X64)]
+    [DataRow(LinuxArchitecture.Arm64)]
+    public void ServiceProfile_DiffersFromTheConfinedOneOnlyInItsRights(LinuxArchitecture architecture)
+    {
+        var none = new SandboxRights([], null);
+        foreach (SandboxRights rights in new[] { none, new([], []), new([], [80]), new([KernelRight.ReadKernelLog], null), new([KernelRight.SetTime], null), new([KernelRight.SetTime], [80]), new([], [80], "input") })
+        {
+            SeccompFilter filter = SeccompProfiles.BuildServiceProfile(architecture, rights.Compute());
+            var changed = new List<LinuxSyscallId>();
+            foreach (LinuxSyscallId syscall in Enum.GetValues<LinuxSyscallId>())
+            {
+                // Some exist only on x86-64.
+                if (architecture != LinuxArchitecture.X64 && SeccompProfiles.DeniedX64Syscalls.Contains(syscall)) continue;
+                int number = SyscallNumbers.GetNumber(syscall, architecture);
+                if (Evaluate(filter, architecture, (uint)number) != Evaluate(architecture, (uint)number)) changed.Add(syscall);
+            }
+
+            var expected = new List<LinuxSyscallId> { LinuxSyscallId.Socket, LinuxSyscallId.SocketPair }; // Family 0 is refused.
+            if (rights.Listen is null or []) expected.Add(LinuxSyscallId.Listen);
+            if (rights.Kernel.Contains(KernelRight.SetTime)) expected.AddRange([LinuxSyscallId.ClockSetTime, LinuxSyscallId.SetTimeOfDay]);
+            CollectionAssert.AreEquivalent(expected, changed, rights.ToString());
+
+            // The checks for sockets come before the others, which must still see the number.
+            uint clone = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Clone, architecture);
+            Assert.AreEqual((uint)SeccompReturn.Allow, Evaluate(filter, architecture, clone, 0x00010100));
+            Assert.AreEqual(Denied, Evaluate(filter, architecture, clone, 0x10000000));
+            Assert.AreEqual(NotImplemented, Evaluate(filter, architecture, 0x3FFFFFFF));
+            Assert.AreEqual((uint)SeccompReturn.KillProcess, Evaluate(filter, architecture, 0, auditArch: 0));
+        }
+    }
+
+    [TestMethod]
+    [DataRow(LinuxArchitecture.X64)]
+    [DataRow(LinuxArchitecture.Arm64)]
+    public void ServiceProfile_AllowsOnlySocketsThatTheSandboxControls(LinuxArchitecture architecture)
+    {
+        uint socket = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Socket, architecture);
+        uint socketPair = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.SocketPair, architecture);
+        SeccompFilter alone = SeccompProfiles.BuildServiceProfile(architecture, new SandboxRights([], null).Compute());
+        SeccompFilter network = SeccompProfiles.BuildServiceProfile(architecture, new SandboxRights([], []).Compute());
+        for (uint family = 0; family < 64; family++)
+        {
+            foreach (uint flags in new uint[] { 0, 0x80800 }) // SOCK_CLOEXEC | SOCK_NONBLOCK
+            {
+                for (uint type = 0; type < 16; type++)
+                {
+                    foreach (uint protocol in new uint[] { 0, 1, 6, 9, 15, 17, 58, 132, 136, 255, 256, 262, uint.MaxValue })
+                    {
+                        bool isNetwork = (family, type, protocol) is (1, _, _) or (2 or 10, 1, 0 or 6) or (2 or 10, 2, 0 or 17) or (16, _, 0);
+                        Assert.AreEqual(isNetwork ? (uint)SeccompReturn.Allow : Denied, Evaluate(network, architecture, socket, family, type | flags, protocol), $"{family} {type} {protocol}");
+                        Assert.AreEqual(family == 1 ? (uint)SeccompReturn.Allow : Denied, Evaluate(alone, architecture, socket, family, type | flags, protocol), $"{family} {type} {protocol}");
+                    }
+                }
+            }
+
+            foreach (SeccompFilter filter in new[] { alone, network }) Assert.AreEqual(family == 1 ? (uint)SeccompReturn.Allow : Denied, Evaluate(filter, architecture, socketPair, family, 1));
+        }
+    }
+
+    [TestMethod]
+    [DataRow(LinuxArchitecture.X64)]
+    [DataRow(LinuxArchitecture.Arm64)]
+    public void ServiceProfile_RefusesTheOptionsThatLetACloseWait(LinuxArchitecture architecture)
+    {
+        uint setOption = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.SetSockOpt, architecture);
+        foreach (int[]? listen in new int[]?[] { null, [], [80] })
+        {
+            SeccompFilter filter = SeccompProfiles.BuildServiceProfile(architecture, new SandboxRights([], listen).Compute());
+            for (uint level = 0; level < 300; level++)
+            {
+                for (uint option = 0; option < 100; option++)
+                {
+                    uint expected = (level, option) is (1, 13 /* SO_LINGER */) or (6, 31 /* TCP_ULP */) ? NoOption : (uint)SeccompReturn.Allow;
+                    Assert.AreEqual(expected, Evaluate(filter, architecture, setOption, 7, level, option), $"{level} {option}");
+                }
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow(LinuxArchitecture.X64)]
+    [DataRow(LinuxArchitecture.Arm64)]
+    public void InputThatIsOnlyRead_CannotBeChanged(LinuxArchitecture architecture)
+    {
+        uint ioctl = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Ioctl, architecture);
+        SeccompFilter read = Build("input"), write = Build("input:write"), none = Build();
+        const uint Read = 0x80000000, Write = 0x40000000;
+        foreach (uint direction in new uint[] { 0, Read, Write, Read | Write })
+        {
+            foreach (char type in "ETjdV")
+            {
+                for (uint number = 0; number < 256; number++)
+                {
+                    // Of one open file: its clock, which events it gets, and its end.
+                    bool isOwn = type == 'E' && number is 0x91 /* EVIOCREVOKE */ or 0x93 /* EVIOCSMASK */ or 0xA0 /* EVIOCSCLOCKID */;
+                    foreach (uint size in new uint[] { 0, 4, 0x3FFF })
+                    {
+                        uint command = direction | (size << 16) | ((uint)type << 8) | number;
+                        bool isChange = type is 'E' or 'j' && (direction & Write) != 0 && !(type == 'E' && isOwn);
+                        Assert.AreEqual(isChange ? Denied : (uint)SeccompReturn.Allow, Evaluate(read, architecture, ioctl, 7, command), $"{command:x}");
+                        foreach (SeccompFilter filter in new[] { write, none }) Assert.AreEqual((uint)SeccompReturn.Allow, Evaluate(filter, architecture, ioctl, 7, command), $"{command:x}");
+                    }
+                }
+            }
+        }
+
+        SeccompFilter Build(params string[] devices) => SeccompProfiles.BuildServiceProfile(architecture, new SandboxRights([], null, devices).Compute());
+    }
+
+    /// <summary>The rights that change the profile. <see cref="ServiceRights"/> only come from a manifest and a rule.</summary>
+    private sealed record SandboxRights(KernelRight[] Kernel, int[]? Listen, params string[] Devices)
+    {
+        public override string ToString() => $"{string.Join(',', Kernel)} {(Listen is null ? "no network" : $"ports {string.Join(',', Listen)}")}";
+
+        internal ServiceRights Compute()
+        {
+            var manifest = new ServiceManifest { Id = "a.service", Version = "1.0.0", Entry = "a.dll", Start = ServiceStart.Demand, Use = new() { Kernel = Kernel, Devices = [.. Devices.Select(static device => new DeviceRequest { Class = device.Split(':')[0], ReadWrite = device.Contains(':') })], Network = Listen is null ? null : new() { Listen = Listen } } };
+            var rule = new ServiceRule { Id = manifest.Id, Uid = 900, Network = Listen is not null, ListenPorts = Listen ?? [], KernelRights = Kernel, Devices = Devices };
+            BootPlan plan = BootPlanBuilder.Build(new ImageDeclaration { Grants = [new() { Id = "a.other", Uid = 901 }], Targets = [new("main", ["a.other"]) { IsDefault = true }] },
+                [new() { Path = "services/a.other", Manifest = manifest with { Id = "a.other", Use = new() } }]).Plan!;
+            return ServiceRights.Compute(plan, manifest, rule);
+        }
+    }
+
     /// <summary>Runs the filter of the confined profile for one syscall and returns its action.</summary>
-    private static uint Evaluate(LinuxArchitecture architecture, uint nr, uint firstArgument = 0, uint? auditArch = null)
+    private static uint Evaluate(LinuxArchitecture architecture, uint nr, uint firstArgument = 0, uint? auditArch = null) =>
+        Evaluate(SeccompProfiles.BuildConfinedProfile(architecture), architecture, nr, firstArgument, auditArch: auditArch);
+
+    private static uint Evaluate(SeccompFilter filter, LinuxArchitecture architecture, uint nr, uint firstArgument = 0, uint secondArgument = 0, uint thirdArgument = 0, uint? auditArch = null)
     {
         uint arch = auditArch ?? (uint)(architecture == LinuxArchitecture.X64 ? SeccompAuditArch.X64 : SeccompAuditArch.Arm64);
-        ReadOnlySpan<SockFilter> instructions = SeccompProfiles.BuildConfinedProfile(architecture).Instructions;
+        ReadOnlySpan<SockFilter> instructions = filter.Instructions;
         uint accumulator = 0;
         for (int pc = 0; pc < instructions.Length; pc++)
         {
             SockFilter instruction = instructions[pc];
             switch (instruction.Code)
             {
-                case 0x20: accumulator = instruction.K switch { 0 => nr, 4 => arch, 16 => firstArgument, _ => 0 }; break;
+                case 0x20: accumulator = instruction.K switch { 0 => nr, 4 => arch, 16 => firstArgument, 24 => secondArgument, 32 => thirdArgument, _ => throw new AssertFailedException($"Unexpected offset {instruction.K}.") }; break;
                 case 0x15: pc += accumulator == instruction.K ? instruction.Jt : instruction.Jf; break;
                 case 0x25: pc += accumulator > instruction.K ? instruction.Jt : instruction.Jf; break;
                 case 0x35: pc += accumulator >= instruction.K ? instruction.Jt : instruction.Jf; break;
                 case 0x45: pc += (accumulator & instruction.K) != 0 ? instruction.Jt : instruction.Jf; break;
+                case 0x54: accumulator &= instruction.K; break;
                 case 0x06: return instruction.K;
                 default: Assert.Fail($"Unexpected BPF opcode 0x{instruction.Code:X}."); break;
             }

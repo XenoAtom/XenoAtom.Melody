@@ -2,8 +2,10 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
+using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Services.Control;
 using XenoAtom.Melody.Services.Generated;
 
@@ -156,6 +158,32 @@ public sealed class ServiceHostTests
         Assert.AreEqual("The connection to System has ended.", (await _machine.Host.Ended.WaitAsync(s_timeout))?.Message);
         Assert.AreEqual(JsonRpcErrorCodes.Unavailable, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => call.WaitAsync(s_timeout))).Code);
         Assert.AreEqual(0, _machine.Store.Value);
+    }
+
+    [TestMethod]
+    public async Task ClientThatReadsNoAnswer_IsNotServedFurther()
+    {
+        await _machine.StartAsync();
+        (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
+        using OwnedFd client = own;
+        await _machine.AcceptAsync("test.counter", 1, other).WaitAsync(s_timeout);
+        for (int i = 0; i < 40; i++)
+        {
+            using FdLease socket = client.Borrow();
+            UnixSocket.SendMsg(socket.Fd, Encoding.UTF8.GetBytes($$$"""{"jsonrpc":"2.0","id":{{{i}}},"method":"test.counter/do","params":{"what":"count and write much"}}"""), []).ThrowIfError("send");
+        }
+
+        // The memory of a service must be enough for the answers to 128 connections of such a client. Here are 256 KiB of them, and those that are already in the socket.
+        ICounter counter = _machine.Connect();
+        int count = 0, same = 0;
+        while (same < 10)
+        {
+            await Task.Delay(20);
+            int now = await counter.AddAsync(0).WaitAsync(s_timeout);
+            same = now > 0 && now == count ? same + 1 : 0;
+            count = now;
+        }
+        Assert.IsInRange(5, 12, count);
     }
 
     [TestMethod]

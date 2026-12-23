@@ -1,6 +1,8 @@
 <Project>
   <PropertyGroup>
     <DirectoryPackagesPropsPath>$(MSBuildThisFileDirectory)../src/Directory.Packages.props</DirectoryPackagesPropsPath>
+    <!-- A release of Melody must not publish the samples. -->
+    <IsPackable>false</IsPackable>
   </PropertyGroup>
   <Import Project="../src/Directory.Build.props" />
 </Project>
