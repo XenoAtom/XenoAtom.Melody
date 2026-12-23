@@ -181,15 +181,14 @@ public sealed class RealMachineTests : VmTest
         using VmDisk stick = await VmDisk.CreateStickAsync();
         await using MelodyVm vm = await StartPcAsync(new() { Disk = stick, KernelArguments = ["melody.recovery=console"] });
 
-        // Without a serial port, only the screen tells that somebody reads the keys: the command is on a line, six follow for its answer, and then the next prompt.
-        const int answerLineCount = 8;
-        await RetryAsync("the answer on the screen", async cancellationToken =>
+        // Without a serial port, only the screen tells that somebody reads the keys. The command and the six lines of its answer are there twice, which no message of the start is, and then the next prompt.
+        const int answerLineCount = 7;
+        await RetryAsync("two answers on the screen", async cancellationToken =>
         {
-            int before = (await vm.ScreenshotAsync()).LineCount;
             await vm.TypeAsync("help");
             await Task.Delay(200, cancellationToken);
-            VmScreenshot after = await vm.ScreenshotAsync();
-            return (before > 0 && after.LineCount - before >= answerLineCount - 1, after);
+            VmScreenshot screen = await vm.ScreenshotAsync();
+            return (screen.Lines is [.. var lines, _] && lines.Length >= 2 * answerLineCount && lines[^answerLineCount..].SequenceEqual(lines[^(2 * answerLineCount)..^answerLineCount]), screen);
         });
         await vm.TypeAsync("poweroff");
         await vm.WaitForPowerOffAsync(TimeSpan.FromSeconds(20));

@@ -28,9 +28,9 @@ namespace XenoAtom.Melody.VmTests;
 /// <param name="Path">The PNG file.</param>
 /// <param name="ColorCount">The number of different colors. A screen that shows nothing has one.</param>
 /// <param name="Corner">The color of the first pixel, as 0xRRGGBB.</param>
-/// <param name="LineCount">The number of lines with text, when it shows the console of the kernel.</param>
+/// <param name="Lines">A hash of each line with text, when it shows the console of the kernel. Two lines with the same text have the same one.</param>
 /// <param name="Picture">What it shows, in the form in which <see cref="IGrantedProbe.CaptureAsync"/> gives it.</param>
-public sealed record VmScreenshot(string Path, int ColorCount, int Corner, int LineCount, ProbePicture Picture);
+public sealed record VmScreenshot(string Path, int ColorCount, int Corner, string[] Lines, ProbePicture Picture);
 
 /// <summary>
 /// One QEMU process that runs Melody with the settings of <c>melody-builder dev</c>.
@@ -594,16 +594,18 @@ public sealed class MelodyVm : IAsyncDisposable
         var picture = new ProbePicture(int.Parse(size[0]), int.Parse(size[1]), Convert.ToHexString(SHA256.HashData(screen)));
 
         const int letterHeight = 16; // In the font of the kernel
-        var lineCount = 0;
-        for (var line = screen; line.Length > 0; line = line[Math.Min(line.Length, letterHeight * picture.Width * 3)..])
+        var lines = new List<string>();
+        for (var rest = screen; rest.Length > 0;)
         {
-            if (line[..Math.Min(line.Length, letterHeight * picture.Width * 3)].ContainsAnyExcept((byte)0)) lineCount++;
+            var line = rest[..Math.Min(rest.Length, letterHeight * picture.Width * 3)];
+            if (line.ContainsAnyExcept((byte)0)) lines.Add(Convert.ToHexString(SHA256.HashData(line)));
+            rest = rest[line.Length..];
         }
 
         var colors = new HashSet<int>();
         int corner = GetColor(screen);
         for (; screen.Length >= 3; screen = screen[3..]) colors.Add(GetColor(screen));
-        return new VmScreenshot(path, colors.Count, corner, lineCount, picture);
+        return new VmScreenshot(path, colors.Count, corner, lines.ToArray(), picture);
 
         static int GetColor(ReadOnlySpan<byte> pixel) => pixel[0] << 16 | pixel[1] << 8 | pixel[2];
     }
