@@ -37,10 +37,14 @@ public sealed class MelodyVm : IAsyncDisposable
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(30);
 
+    // Until the end of the start of the machine.
+    private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(60);
+
     private readonly VmTestFolder _testFolder;
     private readonly QemuRunner _runner;
     private readonly QmpClient _qmp;
     private readonly int _timeoutFactor;
+    private readonly VmRpc _rpc;
     private int _screenshotCount;
     private int _disposed;
 
@@ -59,6 +63,7 @@ public sealed class MelodyVm : IAsyncDisposable
             TimeoutFactor = _timeoutFactor,
             CancellationToken = testFolder.CancellationToken,
         });
+        _rpc = new VmRpc(token => ConnectAsync(runner.Plan.RpcEndpoint!, token), Console.ThrowIfEnded, CallTimeout * _timeoutFactor);
     }
 
     /// <summary>
@@ -159,6 +164,13 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     /// <summary>
+    /// Gets a client for a service of the machine, with all permissions. It can be used at once: the first call waits until System runs.
+    /// </summary>
+    /// <typeparam name="T">The interface of the contract. Its methods cannot send descriptors.</typeparam>
+    /// <returns>The client. It goes on after the service, System or the machine has started again.</returns>
+    public T Open<T>() where T : class => _rpc.Open<T>();
+
+    /// <summary>
     /// Takes a picture of the screen.
     /// </summary>
     /// <returns>The picture, in the folder of the test.</returns>
@@ -185,6 +197,7 @@ public sealed class MelodyVm : IAsyncDisposable
             try
             {
                 await TryKeepLastScreenAsync();
+                await _rpc.DisposeAsync();
                 await _qmp.DisposeAsync();
                 await Console.DisposeAsync();
             }
@@ -209,14 +222,14 @@ public sealed class MelodyVm : IAsyncDisposable
         for (var attempt = 1; ; attempt++)
         {
             var folder = testFolder.NewVmFolder();
-            var ports = options.FindPorts(3);
+            var ports = options.FindPorts(4);
             var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
             devOptions.VmStateDirectory = folder;
             devOptions.DiskImagePath = options.Disk?.Path;
             devOptions.ExtraKernelArguments = string.Join(' ', options.KernelArguments);
             devOptions.MemoryMiB = options.MemoryMiB;
             devOptions.CpuCount = options.CpuCount;
-            (devOptions.QmpPort, devOptions.SerialPort, devOptions.DevChannelPort) = (ports[0], ports[1], ports[2]);
+            (devOptions.QmpPort, devOptions.SerialPort, devOptions.DevChannelPort, devOptions.RpcPort) = (ports[0], ports[1], ports[2], ports[3]);
 
             var reason = new StringWriter();
             var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, image.Files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken)

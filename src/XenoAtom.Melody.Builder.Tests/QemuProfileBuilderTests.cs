@@ -252,6 +252,34 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
+    public void Build_WithRpcPort_AddsTheSecondSerialPort()
+    {
+        QemuProfileOptions options = new()
+        {
+            TargetArchitecture = TargetArchitecture.X64,
+            HostPlatform = HostPlatform.Windows,
+            HostArchitecture = Architecture.X64,
+            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-rpc"),
+            QmpPort = 14444,
+            SerialPort = 14445,
+            DevChannelPort = 14446,
+        };
+        Assert.IsNull(QemuProfileBuilder.Build(options).RpcEndpoint);
+
+        options.RpcPort = 14447;
+        var plan = QemuProfileBuilder.Build(options);
+        Assert.AreEqual("127.0.0.1:14447", plan.RpcEndpoint);
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-chardev", "socket,id=melodyrpc,host=127.0.0.1,port=14447,server=on,wait=off"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtserialport,bus=vserial0.0,chardev=melodyrpc,name=org.xenoatom.melody.rpc"));
+
+        options.RpcPort = 14446;
+        Assert.ThrowsExactly<ArgumentException>(() => QemuProfileBuilder.Build(options));
+        options.RpcPort = 14447;
+        options.EnableDevChannel = false;
+        Assert.ThrowsExactly<ArgumentException>(() => QemuProfileBuilder.Build(options));
+    }
+
+    [TestMethod]
     public void ProbeVenusHostSupport_NonLinuxHost_ExplainsMissingRenderServer()
     {
         var winProbe = QemuProfileBuilder.ProbeVenusHostSupport("qemu-system-x86_64.exe", HostPlatform.Windows);

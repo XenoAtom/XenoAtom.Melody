@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\XenoAtom.Melody.Builder\XenoAtom.Melody.Builder.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj" />
     <ProjectReference Include="..\XenoAtom.Qmp\XenoAtom.Qmp.csproj" />
     <ProjectReference Include="..\XenoAtom.Qmp.McpServer\XenoAtom.Qmp.McpServer.csproj" />
   </ItemGroup>

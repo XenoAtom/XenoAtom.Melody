@@ -98,6 +98,9 @@ public sealed class MelodyDevOptions
     /// <summary>Gets or sets the loopback Melody dev-channel port on Windows. Defaults to 4446.</summary>
     public int DevChannelPort { get; set; } = 4446;
 
+    /// <summary>Gets or sets the loopback port on Windows for calls from tests to the services, or <see langword="null"/> for none.</summary>
+    public int? RpcPort { get; set; }
+
     /// <summary>
     /// Gets or sets an optional raw disk image path to attach via <c>virtio-blk-pci</c>.
     /// Direct boot creates a blank disk if missing. UEFI builds create a new GPT disk with MelodyData;
@@ -505,6 +508,7 @@ public static class MelodyDevOrchestrator
             QmpPort = options.QmpPort,
             SerialPort = options.SerialPort,
             DevChannelPort = options.DevChannelPort,
+            RpcPort = options.RpcPort,
             UseQmpMonitorObject = QemuProfileBuilder.ProbeQmpMonitorObjectSupport(qemuPath),
         };
         QemuUefiFirmware? firmware = null;

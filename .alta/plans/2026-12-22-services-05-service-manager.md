@@ -309,7 +309,7 @@ IServices services = vm.Open<IServices>();
 ServiceStatus log = (await services.ListAsync()).Single(s => s.Id == "melody.log");
 ```
 
-- A second virtio-serial port, `org.xenoatom.melody.rpc`, carries several connections at once: `u32 length`, `u32 connection`, then one JSON message. The first message of a connection is `{"open":"melody.services","version":1}`, the last one `{"close":"…"}`.
+- A second virtio-serial port, `org.xenoatom.melody.rpc`, carries several connections at once. Each frame has a mark, a kind (`Session`, `Open`, `Message`, `Close`), the number of the connection and the length (`RpcPortReader`). The mark finds the next frame after one that was cut, and the numbered session separates the connections before and after a restart of System.
 - In System, `RpcPort` opens each connection through the broker, as the caller `melody.developer` with all permissions. It exists only when `melody.dev_channel=1`, like the first port.
 - In the harness, `VmTransport` implements `IJsonRpcTransport`. Plan 8 replaces both by the network, and `vm.Open<T>()` stays.
 - **`test.probe`** (`XenoAtom.Melody.ProbeService`, only in `XenoAtom.Melody.TestImage`) does on request what a bad service does: open a path, connect to an address, use a capability, open a contract, take memory, block, crash. Each later plan uses it to prove a limit.
