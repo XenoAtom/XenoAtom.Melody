@@ -80,6 +80,12 @@ public sealed partial class ServiceLoop : SynchronizationContext
     /// <summary>Gets the number of the turn. In each one, the loop runs what was posted, the timers and what the descriptors report, and then sleeps if nothing waits. On the loop.</summary>
     internal long Turn { get; private set; }
 
+    /// <summary>
+    /// Gets whether callbacks still wait that were posted before those of this turn began. Most are the rest of a call, after an <c>await</c>. A client that calls faster than they run would let the calls of all others
+    /// wait behind them, so little is read until then. On the loop.
+    /// </summary>
+    internal bool IsBehind => _running.Count > 0;
+
     /// <summary>Gets how often another thread had to wake the loop.</summary>
     internal long WakeCount => _poller.WakeCount;
 
@@ -340,7 +346,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
             _waitingShares.Dequeue();
             if (share.HasWaiting) _waitingShares.Enqueue(share);
             else share.IsListed = false;
-            if (_sliceStart - start >= LoopShare.MaxTime) return;
+            if (IsBehind || _sliceStart - start >= LoopShare.MaxTime) return;
         }
     }
 

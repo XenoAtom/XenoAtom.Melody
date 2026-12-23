@@ -59,8 +59,9 @@ internal sealed class LoopShare
             _time = 0;
         }
 
-        // The first packet in any case: a quiet caller must not wait behind those that send too much because the system has given the processor to somebody else for a moment.
-        return _packetCount == 0 || (_packetCount < MaxPackets && _time + time < MaxTime);
+        // The first packet in any case: a quiet caller must not wait behind those that send too much because the system has given the processor to somebody else for a moment,
+        // and code that always posts the next callback must not stop the reading for ever.
+        return _packetCount == 0 || (_packetCount < MaxPackets && _time + time < MaxTime && !Loop.IsBehind);
     }
 
     internal void CountPacket() => _packetCount++;

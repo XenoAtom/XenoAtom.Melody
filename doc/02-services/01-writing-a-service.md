@@ -304,7 +304,7 @@ _hashes.Add(name, hash);   // On the thread of the service again
 ```
 
 - Calls overlap at an `await`. So check a field again after an `await`, when another call can have changed it. Two calls can also write the same file at the same time with `WriteAllTextAsync`, but not with `WriteAllText`.
-- **The clients take turns.** In one turn, the service reads at most 64 messages of a client and works on them for about 0.5 ms, over all its connections and [objects](#objects) together. The rest waits for a later turn, so a client that sends too much holds up only itself. This is a limit and no delay: when nobody else has something to do, the next turn begins at once.
+- **The clients take turns.** In one turn, the service reads at most 64 messages of a client and works on them for about 0.5 ms, over all its connections and [objects](#objects) together. The rest waits for a later turn, so a client that sends too much holds up only itself. While the service is behind with the code after an `await`, it reads one message of a client in a turn. This is a limit and no delay: when nobody else has something to do, the next turn begins at once.
 - **Taking turns does not help against a method that computes for long.** Nothing interrupts a method, so all clients of its service wait until its next `await`.
 - Do not write `ConfigureAwait(false)` in the class of a service: the code after it is on another thread.
 - Something that blocks the service for 100 ms or more is a warning in the log. In a development image and in a test, it has the name of the method.

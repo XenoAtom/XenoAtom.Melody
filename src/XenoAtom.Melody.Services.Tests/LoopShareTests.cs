@@ -148,6 +148,41 @@ public sealed class LoopShareTests
         Assert.IsLessThan(read.FindIndex(static packet => packet.Number == 128), lastFirst);
     }
 
+    /// <summary>What a call does after its first <c>await</c> is a callback. A client that calls faster than these run must not make those of all others wait behind an ever longer queue.</summary>
+    [TestMethod]
+    public async Task CallbacksOfEarlierPackets_RunBeforeMoreIsRead()
+    {
+        const int Packets = 600, CallbacksOfAPacket = 100;
+        var share = new LoopShare(_loop);
+        var tasks = new List<Task>();
+        int waiting = 0, most = 0;
+        _loop.Send(_ =>
+        {
+            for (int i = 0; i < 10; i++)
+            {
+                (OwnedFd peer, PacketTransport transport) = CreateConnection(share);
+                for (int number = 0; number < Packets / 10; number++) Send(peer, number);
+                tasks.Add(CallAsync(transport));
+            }
+            ClosePeers();
+        }, null);
+        await Task.WhenAll(tasks).WaitAsync(s_timeout);
+        _loop.Send(_ => { }, null);
+
+        // The packets of one turn, and those that are read one by one until their callbacks have run.
+        Assert.IsLessThan(2 * 64 * CallbacksOfAPacket, most);
+
+        async Task CallAsync(PacketTransport transport)
+        {
+            while (await transport.ReceiveAsync(1000, default).ConfigureAwait(false) is not null)
+            {
+                for (int i = 0; i < CallbacksOfAPacket; i++) _loop.Post(_ => waiting--, null);
+                waiting += CallbacksOfAPacket;
+                most = Math.Max(most, waiting);
+            }
+        }
+    }
+
     [TestMethod]
     public async Task LoopWithAUsedShare_SleepsWhenEverythingIsRead()
     {
