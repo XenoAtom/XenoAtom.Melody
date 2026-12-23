@@ -14,13 +14,13 @@ Read the [overview](2026-12-22-services-00-overview.md) first. This plan needs [
 ```mermaid
 flowchart LR
     PC["PC<br/>melody install, update"] -->|"files, by their hash"| D["melody.devlink"]
-    D -->|"folder of files"| U["<b>melody.update</b>, not root<br/>checks signatures, extracts,<br/>writes the other copy"]
-    U -->|"set of packages"| S["<b>System</b><br/>computes the plan,<br/>starts and stops services"]
-    U --> C[("copy B")]
+    D -->|"one opened file"| U["<b>melody.update</b>, not root<br/>checks signatures,<br/>extracts packages"]
+    U -->|"set of packages,<br/>or an image"| S["<b>System</b><br/>computes the plan,<br/>starts and stops services"]
+    S --> C[("copy B")]
     S -->|"start B once"| F["Firmware"]
 ```
 
-A package or an image comes from outside. So the process that reads it is an isolated service, and System only gets a checked result.
+A package or an image comes from outside. So the process that reads it is an isolated service, and System only gets a checked result: a set of packages, or three files with their signed hashes.
 
 ## What changes
 
@@ -56,6 +56,8 @@ The project of the image says whom it trusts:
 | The paired PC | Always, in a development image |
 | Anywhere else | Never |
 
+With the setting `strict=1`, `melody.update` refuses the PC as well, like a release. The tests use it: into a real release image they cannot send anything.
+
 **nuget.org signs every package** and puts the owners in the signature. So Melody needs no keys of its own for packages. `NuGetSignature` checks it without the NuGet client, which is large:
 
 1. `.signature.p7s` must be the last entry of the zip file, not compressed.
@@ -79,11 +81,11 @@ The project of the image says whom it trusts:
 ### The set of installed packages
 
 ```text
-/melody/packages/                             owner: melody.update (user 908)
+/melody/state/melody.update/                  the state directory of melody.update (user 908)
 ├── current                                   "7"
 ├── sets/7.json, 6.json, …                    the last ten
 ├── numbers.json                              package → number of its user. Never used twice.
-└── sample.clock/1.2.0-6b1f0c2a/              service.json, contracts/, app/. Never changed.
+└── packages/sample.clock/1.2.0-6b1f0c2a/     service.json, contracts/, app/. Never changed.
 ```
 
 ```json
@@ -92,6 +94,8 @@ The project of the image says whom it trusts:
     { "id": "sample.clock", "version": "1.2.0", "sha256": "6b1f0c2a…", "user": 1000001,
       "source": "nuget.org/XenoAtom", "accepted": ["listen:7000"] } ] }
 ```
+
+No other service can open this directory. System puts `app/` into the sandbox of the installed service, as it does with the folder of a built-in one, so its files are readable for everybody (`0644`, folders `0755`).
 
 **At every start, System computes its plan from the image and the current set**, with `BootPlanBuilder` (plan 5). So packages stay when the image changes, and also when it is rolled back.
 
@@ -119,23 +123,21 @@ sequenceDiagram
 ```
 
 - System applies a set with the `DeploymentManager` of plan 8, and with its rule: when a changed service is not `Ready` after 10 s or fails within 3 s, the old set returns.
-- `current` is replaced (new file, `fsync`, rename) after the success. After a power cut, the machine has the old set or the new one.
+- `current` is replaced (new file, `fsync`, rename) after the success. After a power cut, the machine has the old set or the new one. **At its start, `melody.update` applies `current` again**, so its own crash in the middle leaves nothing that is not stored.
 - `undo` applies the previous set. **Data is not rolled back.** The guide says it: a new version keeps its files readable for the version before.
 - Removing a package that others need is refused, and names them (`PLAN001`).
 
 ```csharp
-[MelodyContract("melody.update", 1, Json = typeof(UpdateJson), MaxAttachments = 1)]
+[MelodyContract("melody.update", 1, Json = typeof(UpdateJson))]
 public interface IUpdate
 {
-    Task AddFilesAsync(string source, OwnedFd folder, CancellationToken cancellationToken = default);   // By melody.devlink. Files have their hash as name.
-
-    Task<InstalledPackage[]> ListPackagesAsync(CancellationToken cancellationToken = default);
-    Task<PackageCheck> CheckPackageAsync(string sha256, CancellationToken cancellationToken = default); // Changes nothing
+    [Idempotent] Task<InstalledPackage[]> ListPackagesAsync(CancellationToken cancellationToken = default);
+    [Idempotent] Task<PackageCheck> CheckPackageAsync(string sha256, CancellationToken cancellationToken = default);   // Changes nothing
     Task<int> InstallPackageAsync(string sha256, string[] accepted, CancellationToken cancellationToken = default);
     Task<int> RemovePackageAsync(string id, bool deleteState, CancellationToken cancellationToken = default);
     Task<int> UndoAsync(CancellationToken cancellationToken = default);
 
-    Task<SystemVersions> GetSystemAsync(CancellationToken cancellationToken = default);   // Both copies, the default, the last trial
+    [Idempotent] Task<SystemVersions> GetSystemAsync(CancellationToken cancellationToken = default);   // Both copies, the default, the last trial
     Task<int> InstallImageAsync(ImageFiles image, CancellationToken cancellationToken = default);
     Task ConfirmImageAsync(CancellationToken cancellationToken = default);
     Task RollBackImageAsync(CancellationToken cancellationToken = default);
@@ -145,20 +147,27 @@ public interface IUpdate
 
 public sealed record PackageCheck(string Id, string Version, string? InstalledVersion, string Source, RequestedRight[] Rights, string[] Errors);
 public sealed record RequestedRight(string Name, PermissionLevel Level, string Description);
-public sealed record ImageFiles(string ImageJson, string? Signature);   // The three files are named by their hash in it
+public sealed record ImageFiles(string ImageJson, string? Signature);   // Its three files are found by their hash
+public sealed record UpdateState(int Id, DeploymentResult Result, string Step, int Percent, string? Error);
 ```
+
+`melody.update` gets each file with `IDevlink.OpenFileAsync` (plan 8). It copies a package into its own directory before it checks it, so nobody can change the file between the check and the installation.
 
 System offers the other half, granted to `melody.update` only:
 
 ```csharp
-[MelodyContract("melody.packages", 1, Json = typeof(PackagesJson), MaxAttachments = 2)]
+[MelodyContract("melody.packages", 1, Json = typeof(PackagesJson), MaxAttachments = 3)]
 public interface IPackages
 {
-    Task<string[]> CheckAsync(PackageSet set, CancellationToken cancellationToken = default);   // Errors of the plan
+    [Idempotent] Task<string[]> CheckAsync(PackageSet set, CancellationToken cancellationToken = default);   // Errors of the plan
     IAsyncEnumerable<DeploymentState> ApplyAsync(PackageSet set, CancellationToken cancellationToken = default);
-    Task<OtherCopy> OpenOtherCopyAsync(CancellationToken cancellationToken = default);          // Partition, and its folder on the ESP
-    Task TryOtherCopyAsync(bool waitForPc, CancellationToken cancellationToken = default);      // The order "once", then the restart
+
+    /// <summary>Writes the other copy of the disk and reads it back.</summary>
+    IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, CancellationToken cancellationToken = default);
+    Task TryOtherCopyAsync(bool waitForPc, CancellationToken cancellationToken = default);   // The order "once", then the restart
 }
+
+public sealed record CopyProgress(string Step, int Percent);
 ```
 
 ### A new image over the network
@@ -167,13 +176,15 @@ public interface IPackages
 
 1. The PC sends the kernel, the initramfs and the OS image to `PUT /files/<sha256>` (plan 8). What the machine already has is not sent again.
 2. `InstallImageAsync` checks the signature of `image.json` with `ImageKey`. In a development image, the paired PC needs none.
-3. `SystemCopies.WriteOtherAsync` (plan 9) writes the other copy through the two descriptors that System has opened, and reads it back.
+3. `melody.update` passes `image.json` and its three files, opened, to System. `SystemCopies.WriteOtherAsync` (plan 9) writes the other copy from them, reads it back, and compares the hashes. So a file that somebody changes in the meantime does no harm.
 4. System orders the copy once and restarts.
 5. **On trial, System also waits for the PC.** `trial.json` has `"waitForPc": true`, so System reports `ready` to PID 1 only after `ConfirmImageAsync`. The tool calls it as soon as it is connected again.
 
 A new image whose network does not work is therefore abandoned like one that crashes: without `ready` within `melody.grace_sec` (90 s), PID 1 restarts with the old copy.
 
 `melody rollback` does steps 4 and 5 with the copy that is already there. `melody-builder sign <folder> --key <file>` writes `image.sig`, the signature over the bytes of `image.json`.
+
+**`image.json` gets the member `commandLine`**, which the builder only writes into `boot.cfg` today. The signature has to cover it: whoever could choose the kernel command line of a signed image could switch off its protections.
 
 `IDeploy.UpdateFromDiskAsync` (plan 9) is deleted. The source "another disk" stays in `SystemCopies`: plan 13 installs with it.
 
@@ -197,11 +208,11 @@ A new image whose network does not work is therefore abandoned like one that cra
 
 ## Steps
 
-- [ ] 1. **Common types:** `IUpdate`, `IPackages`, `PackageSet`, `[TrustedOwner]`, `[ImageKey]`, the table of levels as one function (`RightLevels`), and `[assembly: Grant("melody.update", Uid = 908, Contracts = ["melody.packages"], MemoryMiB = 256)]` in the targets `headless` and `rescue`.
+- [ ] 1. **Common types:** `IUpdate`, `IPackages`, `PackageSet`, `[TrustedOwner]`, `[ImageKey]`, the table of levels as one function (`RightLevels`), and `[assembly: Grant("melody.update", Uid = 908, Contracts = ["melody.packages", "melody.devlink/files"], MemoryMiB = 256)]` in the targets `headless` and `rescue`. `melody.devlink` is optional for it: a release image has none.
 - [ ] 2. **Packages.** `dotnet pack` in `XenoAtom.Melody.Sdk`. `PackageReader` and `NuGetSignature` in `XenoAtom.Melody/Packages/`. The reader refuses `..`, absolute paths, links, two entries with one name, more than 10,000 entries, more than 1 GiB extracted, and an id that differs between `.nuspec` and `service.json`.
-- [ ] 3. **System.** The plan from image and set, packages that replace or are left out, `ApplyAsync` on top of `DeploymentManager`, user ids, `OpenOtherCopyAsync`, `TryOtherCopyAsync`, `ready` after the PC.
-- [ ] 4. **`XenoAtom.Melody.UpdateService`.** Check, extract, sets, and deleting versions that no set names. `melody.devlink` passes its folder with `AddFilesAsync`.
-- [ ] 5. **Images.** `WriteOtherAsync` with descriptors, `sign` in the builder, `InstallImageAsync`, `ConfirmImageAsync`, `RollBackImageAsync`.
+- [ ] 3. **System.** The plan from image and set, packages that replace or are left out, `ApplyAsync` on top of `DeploymentManager`, user ids, `WriteOtherCopyAsync`, `TryOtherCopyAsync`, `ready` after the PC.
+- [ ] 4. **`XenoAtom.Melody.UpdateService`.** Check, extract, sets, and deleting versions that no set names.
+- [ ] 5. **Images.** `commandLine` in `image.json`, a source for `WriteOtherAsync` made of three descriptors, `sign` in the builder, `InstallImageAsync`, `ConfirmImageAsync`, `RollBackImageAsync`.
 - [ ] 6. **Tools:** the commands and the MCP tools.
 - [ ] 7. **Two major versions** in `BootPlanBuilder`, in the broker, and in the sample.
 - [ ] 8. **Documents.** New: `doc/02-services/05-packages-and-updates.md` (package, trust, rights, sets, update of an image, the rule for data). Changed: the guide of plan 4 (packing), `02-boot-and-self-hosting.md`, `04-capabilities-and-security.md`, `readme.md`.
@@ -223,9 +234,9 @@ A helper of the tests writes the same kind of signature with its own certificate
 | `Packages_survive_a_new_image` | After an update of the image the package runs. One that needs a missing contract is left out, and `ExplainAsync` says it. |
 | `An_image_is_updated_over_the_network` | `melody update` returns after the confirmation. `melody status` shows B as default. |
 | `An_image_without_network_is_abandoned` | The new image has no `melody.network`, and `melody.grace_sec=20`. The old copy is back, and `melody status` shows the failed trial. |
-| `A_release_image_refuses_strangers` | An unsigned package, one of another owner, and an unsigned image |
+| `A_release_image_refuses_strangers` | With `strict=1`: an unsigned package, one of another owner, and an unsigned image |
 
-- [ ] All tests pass, and the whole run is not longer than 5 minutes.
+- [ ] All tests pass, and the whole run is not longer than 8 minutes on a PC with 32 logical processors.
 - [ ] Updating the image takes less than 60 s in QEMU, from the command to the confirmation. The time of each part is printed.
 - [ ] By hand: `dotnet pack` of `samples/Clock`, `melody install`, `melody undo`.
 
@@ -245,6 +256,7 @@ After step 1:
 | :--- | :--- | :--- |
 | Trust in packages | The signature of nuget.org and the owner in it | Every package has it. No keys to protect, no authorities, no clock. |
 | Trust in images | A key of our own | An image does not come from nuget.org |
+| Who writes the other copy | System | Its first partition is FAT, which has no owners of files, so only root can write there. System does not interpret the three files: it copies them and compares hashes. |
 | Where packages are | Beside the image, not in it | Image and packages change independently |
 | A package that does not fit a new image | Left out | The machine must start |
 | Who downloads | The PC | No feed, proxy or account on the machine until there is a store |
@@ -253,7 +265,7 @@ After step 1:
 
 - **nuget.org changes its certificate** every few years (2021, 2024). An image that does not know the new one refuses new packages. The next image adds it, and `melody install` warns when the published list has one that the machine does not know.
 - **Somebody takes over the account of an owner.** Nothing is installed by itself, and new rights are shown again at every update.
-- **Space.** An image needs 420 MB in `/melody` until it is written. `InstallImageAsync` checks it first.
+- **Space.** An image needs 420 MB in `/melody` until it is written. `melody.devlink` refuses a file that does not fit, and the tool says how much is missing.
 
 ## Out of scope
 

@@ -81,12 +81,16 @@ One port, 7700, HTTP/1.1 over TLS. `WebApplication.CreateEmptyBuilder` with `Use
 Its own contract is small:
 
 ```csharp
-[MelodyContract("melody.devlink", 1, Json = typeof(DevlinkJson))]
+[MelodyContract("melody.devlink", 1, Json = typeof(DevlinkJson), MaxAttachments = 1)]
 public interface IDevlink
 {
     /// <summary>Name, version, generation, and the SHA-256 of each assembly of the shared framework.</summary>
-    Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken = default);
-    Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken = default);
+    [Idempotent] Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken = default);
+    [Idempotent] Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken = default);
+
+    /// <summary>Opens a file that came with PUT /files, only to read.</summary>
+    [RequiresPermission("files", PermissionLevel.Restricted), Idempotent]
+    Task<OwnedFd> OpenFileAsync(string sha256, CancellationToken cancellationToken = default);
 
     /// <summary>Says to the other tools who works with this machine.</summary>
     Task<DeviceClaim> ClaimAsync(string owner, int minutes, CancellationToken cancellationToken = default);
@@ -96,15 +100,16 @@ public interface IDevlink
 
 A claim is a courtesy between tools, not a protection: the tools of this plan ask for it before they change something, for 10 minutes, and name the owner when it is taken.
 
+**Whoever needs a file asks for it.** System does so for a deployment, and in plan 10 the service that installs packages. Both copy the content first and check the hash of their copy, because the file still belongs to `melody.devlink`. A descriptor of the whole folder would not help a service: Landlock decides about each file by its place, also when it is opened through a folder that somebody else has given.
+
 ### Deploying a service
 
 System provides `melody.deploy`, only in a development image:
 
 ```csharp
-[MelodyContract("melody.deploy", 1, Json = typeof(DeployJson), MaxAttachments = 1)]
+[MelodyContract("melody.deploy", 1, Json = typeof(DeployJson))]
 public interface IDeploy
 {
-    Task SetFilesAsync(OwnedFd folder, CancellationToken cancellationToken = default);   // Called by melody.devlink when it starts
     Task<int> StartAsync(DeploymentRequest request, CancellationToken cancellationToken = default);
     [Idempotent] IAsyncEnumerable<DeploymentState> WatchAsync(int deployment, CancellationToken cancellationToken = default);
     Task ConfirmAsync(int deployment, CancellationToken cancellationToken = default);
@@ -129,7 +134,8 @@ sequenceDiagram
     P->>D: PUT /files/6b1f…
     P->>S: start(service, files)
     S-->>P: deployment 12
-    Note over S: copies the files, checks hashes and plan
+    S->>D: open these files
+    Note over S: copies them, checks hashes and plan
     S->>X: stop
     S->>X: start the new version
     S-->>P: Done, with the messages since the start

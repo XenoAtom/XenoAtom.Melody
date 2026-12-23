@@ -92,9 +92,11 @@ All projects for `net11.0` compile with runtime async. It is off today. One plac
 > [!WARNING]
 > With NativeAOT on musl, runtime async fails on the **main thread** when many calls complete one inside the other: the runtime does not know how much stack is left there. A loop therefore runs on a thread of its own.
 
-Two habits keep the contracts simple and robust:
+Four habits keep the contracts simple and robust:
 
 - **`Watch…Async` gives states, not single changes.** The first value is the current state, each later one is the whole state after a change. A slow reader may skip some. The method has `[Idempotent]`, so the stream goes on by itself when the service starts again. A stream of events, such as keys, is called `Read…Async` and ends with its service.
+- **A method that only reads and returns a `Task` has `[Idempotent]`.** When the service restarts during the call, the call is asked again.
+- **What will grow is a text or an optional member** when it is in an answer, and not an enum or a derived type: a client cannot read a value or a type that it does not know. So an event of several kinds is a record with one optional member for each kind. An older client ignores the kinds that it does not know.
 - **A message has at most 64 KiB.** What can become larger is a stream, whose values go in several messages, or a descriptor.
 
 ### 4. Arrays instead of spans in a method with an `await`
