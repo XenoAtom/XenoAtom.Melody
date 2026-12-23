@@ -67,7 +67,6 @@ public sealed class BootConfig
         string? installTarget = null,
         bool installForce = false,
         string? osImageDevice = null,
-        bool crashDumpsEnabled = false,
         bool efiCrashLogEnabled = true,
         string? testCrash = null,
         string? testCrashGeneration = null,
@@ -87,7 +86,6 @@ public sealed class BootConfig
         InstallTarget = string.IsNullOrWhiteSpace(installTarget) ? null : installTarget;
         InstallForce = installForce;
         OsImageDevice = string.IsNullOrWhiteSpace(osImageDevice) ? null : osImageDevice;
-        CrashDumpsEnabled = crashDumpsEnabled;
         EfiCrashLogEnabled = efiCrashLogEnabled;
         TestCrash = string.IsNullOrWhiteSpace(testCrash) ? null : testCrash;
         TestCrashGeneration = string.IsNullOrWhiteSpace(testCrashGeneration) ? null : testCrashGeneration;
@@ -161,12 +159,6 @@ public sealed class BootConfig
     public string? OsImageDevice { get; }
 
     /// <summary>
-    /// Gets a value indicating whether a crash also leaves a full core dump, which holds the memory of the process
-    /// (<c>melody.crash_dumps=1</c>). It needs persistent storage. Short reports do not depend on this option.
-    /// </summary>
-    public bool CrashDumpsEnabled { get; }
-
-    /// <summary>
     /// Gets a value indicating whether the kernel saves its log in the EFI variables when it panics. The parameter of the kernel
     /// driver, <c>efi_pstore.pstore_disable=1</c>, turns it off on a machine with a faulty firmware.
     /// </summary>
@@ -182,8 +174,8 @@ public sealed class BootConfig
     /// Gets which crash the boot must have, to check what follows it (<c>melody.test_crash=</c>). With <c>managed</c> or
     /// <c>native</c>, PID 1 crashes instead of starting Stage 2. With <c>hang</c>, it stops there. With <c>system-start</c>, Stage 2
     /// crashes before it is ready, each time. With <c>system-hang</c>, it never gets ready. With <c>system-ready</c>, it crashes one
-    /// second after it is ready, once per boot. With <c>system-freeze</c>, it then hangs instead, with <c>log-service</c> it kills the
-    /// log service, and with <c>kernel</c> it brings the kernel down. With <c>update-1</c> to <c>update-6</c>, it stops for ever after this step of an update.
+    /// second after it is ready, once per boot. With <c>system-freeze</c>, it then hangs instead, with <c>services</c> it kills the
+    /// log, crash and devices services, and with <c>kernel</c> it brings the kernel down. With <c>update-1</c> to <c>update-6</c>, it stops for ever after this step of an update.
     /// </summary>
     public string? TestCrash { get; }
 
@@ -258,7 +250,6 @@ public sealed class BootConfig
         string? installTarget = null;
         bool installForce = false;
         string? osImageDevice = null;
-        bool crashDumps = false;
         bool efiCrashLog = true;
         string? testCrash = null;
         string? testCrashGeneration = null;
@@ -377,10 +368,6 @@ public sealed class BootConfig
                     installForce = ParseBoolFlag(value);
                     break;
 
-                case "melody.crash_dumps":
-                    crashDumps = ParseBoolFlag(value);
-                    break;
-
                 // The kernel takes both spellings, and a parameter without a value as true.
                 case "efi_pstore.pstore_disable" or "efi-pstore.pstore_disable":
                     efiCrashLog = !(eq < 0 || value is "Y" or "y" || ParseBoolFlag(value));
@@ -389,7 +376,7 @@ public sealed class BootConfig
                 case "melody.test_crash":
                     int separator = value.IndexOf(',');
                     string crash = separator < 0 ? value : value[..separator];
-                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-hang" or "system-ready" or "system-freeze" or "log-service" or "kernel" ||
+                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-hang" or "system-ready" or "system-freeze" or "services" or "kernel" ||
                         crash is ['u', 'p', 'd', 'a', 't', 'e', '-', >= '1' and <= '6'])
                     {
                         testCrash = crash;
@@ -432,7 +419,6 @@ public sealed class BootConfig
             installTarget: installTarget,
             installForce: installForce,
             osImageDevice: osImageDevice,
-            crashDumpsEnabled: crashDumps,
             efiCrashLogEnabled: efiCrashLog,
             testCrash: testCrash,
             testCrashGeneration: testCrashGeneration,

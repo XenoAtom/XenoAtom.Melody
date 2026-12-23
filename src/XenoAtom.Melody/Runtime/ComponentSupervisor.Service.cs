@@ -39,7 +39,7 @@ public sealed partial class ComponentSupervisor
 
     /// <summary>
     /// Starts the process of a service with exactly its rights. It has an unprivileged user of its own, and sees only its folder as
-    /// <c>/melody/services/&lt;id&gt;</c>, .NET, a private <c>/tmp</c>, and its state directory, its devices and its programs if it has them. Its descriptors are <c>/dev/null</c> as 0 to 2,
+    /// <c>/melody/services/&lt;id&gt;</c>, .NET, a private <c>/tmp</c>, a folder for a crash report, and its state directory, its devices and its programs if it has them. Its descriptors are <c>/dev/null</c> as 0 to 2,
     /// <see cref="ServiceControlFd"/> and <see cref="ServiceLogFd"/>. This returns when the program was started, not when the service is ready.
     /// </summary>
     /// <param name="spec">The service.</param>
@@ -69,6 +69,7 @@ public sealed partial class ComponentSupervisor
         OwnedFd? cgroupFd = null;
         OwnedFd? nullDevice = null;
         OwnedFd? kernelLog = null;
+        OwnedFd? reports = null;
         ComponentFileView? files = null;
         var mounts = new List<ViewMount>();
         SpawnResult? child = null;
@@ -82,6 +83,7 @@ public sealed partial class ComponentSupervisor
             using FdPin cgroup = cgroupFd!.Pin();
 
             AddServiceMounts(spec, devices, mounts);
+            reports = AddReportFolder(rights.UserId, mounts);
             files = ComponentFileView.Create(component, cgroup.Fd, mounts, rights.Network);
             nullDevice = OpenNullDevice();
             if (spec.WritesErrorsToKernelLog) KernelLog.OpenWriter().TryGetValue(out kernelLog);
@@ -102,11 +104,12 @@ public sealed partial class ComponentSupervisor
             if (rights.Network is not null) options.CloneFlags &= ~CloneFlags.NewNet;
 
             child = SpawnOrThrow(options);
-            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, cgroupPath, groups) { MemoryKillsBefore = memoryKills };
+            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, cgroupPath, groups) { MemoryKillsBefore = memoryKills, ReportFolder = reports };
         }
         catch
         {
             child?.Dispose();
+            reports?.Dispose();
             throw;
         }
         finally
@@ -131,6 +134,7 @@ public sealed partial class ComponentSupervisor
             ["TMPDIR"] = TemporaryDirectory,
             ["MELODY_COMPONENT"] = spec.Id,
         };
+        DotnetCrashFiles.AddVariables(environment, DotnetCrashFiles.ServiceFolder);
         environment.Remove(LogServiceWriter.SocketEnvironmentVariable);
         if (spec.Log is not null) environment[LogServiceWriter.SocketEnvironmentVariable] = ServiceLogFd.ToString(CultureInfo.InvariantCulture);
 
@@ -206,6 +210,18 @@ public sealed partial class ComponentSupervisor
         }
 
         AddDevices(rights, devices, mounts);
+    }
+
+    /// <summary>Adds the folder for the report that .NET writes when the process crashes. It is a file system of its own, so System can read it after the process and its view have gone.</summary>
+    /// <returns>The folder, open to read.</returns>
+    private static OwnedFd AddReportFolder(uint userId, List<ViewMount> mounts)
+    {
+        string user = userId.ToString(CultureInfo.InvariantCulture);
+        OwnedFd tree = ComponentFileView.CreateFileSystem("tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev | MountAttrFlags.NoExec,
+            ("mode", "0700"), ("uid", user), ("gid", user), ("size", "1048576"), ("nr_inodes", "64"));
+        mounts.Add(new ViewMount(DotnetCrashFiles.ServiceFolder, tree, MapDirectoryRightsToLandlock(DirectoryRights.ReadWrite)));
+        using FdLease lease = tree.Borrow();
+        return LinuxFs.OpenAt2(lease.Fd, "."u8, OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec)).ThrowIfError("open the folder for crash reports");
     }
 
     private static void AddDevices(ServiceRights rights, DeviceClass[] devices, List<ViewMount> mounts)

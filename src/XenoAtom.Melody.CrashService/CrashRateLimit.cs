@@ -4,7 +4,7 @@
 
 using XenoAtom.Logging;
 
-namespace XenoAtom.Melody.Diagnostics;
+namespace XenoAtom.Melody.CrashService;
 
 /// <summary>Counts the crashes of each component. One that keeps crashing must not keep the receiver of the dumps busy or fill the log.</summary>
 /// <remarks>Any thread can use it.</remarks>

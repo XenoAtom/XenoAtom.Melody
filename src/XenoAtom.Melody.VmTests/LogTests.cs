@@ -86,14 +86,14 @@ public sealed class LogTests : VmTest
     public async Task Starts_the_log_service_again()
     {
         using var disk = VmDisk.CreateBlank();
-        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=log-service"] });
+        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=services"] });
         await vm.Console.WaitForAsync(Failure);
         await vm.Console.WaitForAsync("melody.log is ready");
 
         var log = await vm.LogsAsync();
 
         // System wrote the second message while the service did not run.
-        AssertOnce("Killing the log service as melody.test_crash=log-service asks", log);
+        AssertOnce("Killing the log, crash and devices services as melody.test_crash=services asks", log);
         AssertOnce(Failure, log);
         AssertOnce(FirstMessage, log);
     }

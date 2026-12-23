@@ -12,7 +12,7 @@ internal sealed class KernelCrashes(string pstoreDirectory, CrashStore store)
 {
     private static readonly Logger Log = LogManager.GetLogger("crash");
     private readonly Lock _gate = new();
-    private readonly KernelCrashLog _log = new(pstoreDirectory, runDirectory: string.Empty);
+    private readonly KernelCrashLog _log = new(pstoreDirectory);
     private KernelCrash[]? _unsaved;
 
     /// <summary>Reads the records at the start. What fails is tried again by <see cref="Confirm"/>.</summary>
@@ -22,14 +22,14 @@ internal sealed class KernelCrashes(string pstoreDirectory, CrashStore store)
         {
             Save();
         }
-        catch (Exception exception) when (CrashReporter.IsStorageError(exception))
+        catch (Exception exception) when (CrashReportStore.IsStorageError(exception))
         {
             Log.Error($"The crashes of the kernel are not saved yet: {exception.Message}");
         }
     }
 
     /// <summary>Erases the records whose reports are on the disk.</summary>
-    /// <exception cref="IOException">A report is not on the disk, and nothing was erased, or a record cannot be erased. The other storage errors of <see cref="CrashReporter.IsStorageError"/> are possible too.</exception>
+    /// <exception cref="IOException">A report is not on the disk, and nothing was erased, or a record cannot be erased. The other storage errors of <see cref="CrashReportStore.IsStorageError"/> are possible too.</exception>
     internal void Confirm()
     {
         lock (_gate)

@@ -983,10 +983,11 @@ public sealed class RuntimeTests
     [DataRow("melody.test_crash=system-start,dev-1a2b3c4d", "system-start", "dev-1a2b3c4d", false)]
     [DataRow("melody.test_crash=system-ready,", "system-ready", null, false)]
     [DataRow("melody.test_crash=system-ready,dev-1a2b3c4d melody.recovery=1", "system-ready", "dev-1a2b3c4d", true)]
-    [DataRow("melody.test_crash=log-service", "log-service", null, false)]
+    [DataRow("melody.test_crash=services", "services", null, false)]
     [DataRow("melody.test_crash=system-hang", "system-hang", null, false)]
     [DataRow("melody.test_crash=system-freeze,dev-1a2b3c4d", "system-freeze", "dev-1a2b3c4d", false)]
     [DataRow("melody.test_crash=system-other", null, null, false)]
+    [DataRow("melody.test_crash=managed", "managed", null, false)]
     [DataRow("melody.test_crash=update-6", "update-6", null, false)]
     [DataRow("melody.test_crash=update-7", null, null, false)]
     public void BootConfig_ReadsTheSwitchesForTests(string commandLine, string? testCrash, string? generation, bool recovery)
@@ -996,6 +997,14 @@ public sealed class RuntimeTests
         Assert.AreEqual(generation, config.TestCrashGeneration);
         Assert.AreEqual(recovery, config.StartInRecovery);
     }
+
+    [TestMethod]
+    [DataRow("quiet", true)]
+    [DataRow("efi_pstore.pstore_disable=0", true)]
+    [DataRow("efi_pstore.pstore_disable=1", false)]
+    [DataRow("efi-pstore.pstore_disable=Y", false)]
+    [DataRow("efi_pstore.pstore_disable", false)]
+    public void BootConfig_ReadsWhetherTheFirmwareKeepsTheLogOfAPanic(string commandLine, bool isEnabled) => Assert.AreEqual(isEnabled, BootConfig.Parse(commandLine).EfiCrashLogEnabled);
 
     [TestMethod]
     [DataRow("quiet", 20)]

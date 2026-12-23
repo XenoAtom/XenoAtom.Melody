@@ -102,7 +102,6 @@ public sealed class BootstrapController
     private RebootCommand _requestedShutdownCommand;
     private string? _activeGenerationId;
     private long _totalReapedChildren;
-    private long _totalHotplugEvents;
     private readonly CancellationTokenSource _shutdown = new();
 
     /// <summary>
@@ -137,9 +136,6 @@ public sealed class BootstrapController
 
     /// <summary>Gets the total number of orphaned child processes reaped by this controller.</summary>
     public long TotalReapedChildren => Volatile.Read(ref _totalReapedChildren);
-
-    /// <summary>Gets the total number of runtime hotplug uevents processed by this controller.</summary>
-    public long TotalHotplugEvents => Volatile.Read(ref _totalHotplugEvents);
 
     /// <summary>Gets the final shutdown command requested, if shutdown was initiated.</summary>
     public RebootCommand? RequestedShutdownCommand =>
@@ -196,7 +192,6 @@ public sealed class BootstrapController
             }
 
             ReapOrphans();
-            if (_deviceManagerReport is not null) PollHotplug();
 
             // Selecting a pending generation spends one of its launch attempts, even if we never launch it.
             GenerationLaunchDecision decision;
@@ -204,7 +199,7 @@ public sealed class BootstrapController
             {
                 _crashLoopReported = true;
                 decision = new GenerationLaunchDecision(null, null, false, false, true,
-                    $"The last {_platform.PreviousCrashes.Count(static c => c.IsPanic)} boots failed: {_platform.PreviousCrashes.Last(static c => c.IsPanic).Cause}");
+                    $"The last {_platform.PreviousPanics} boots ended with a kernel panic.");
             }
             else if (!storageOk)
             {
@@ -330,7 +325,7 @@ public sealed class BootstrapController
     // A machine that restarts by itself after each failure would never show what is wrong. A trial restarts only once, and it can be
     // the way out: the failures before it are those of the other copy.
     private bool IsCrashLoop(int failedBoots) =>
-        !_crashLoopReported && !_onTrial && _platform.PreviousCrashes.Count(static c => c.IsPanic) >= failedBoots;
+        !_crashLoopReported && !_onTrial && _platform.PreviousPanics >= failedBoots;
 
     // Only advance after each step succeeds. In particular a retry after the pivot must never
     // initialize devices or mount the OS image again from the new root.
@@ -476,7 +471,6 @@ public sealed class BootstrapController
             {
                 _platform.FeedWatchdog();
                 ReapOrphans();
-                PollHotplug();
 
                 // First whether it has ended: all that it said before is then in the socket.
                 bool hasEnded = process.TryPollExit(out int exitCode);
@@ -491,7 +485,8 @@ public sealed class BootstrapController
                     {
                         case SystemMessageKind.Ready when confirmed is null && message.Generation == generationId:
                             _generationStore.ConfirmActiveGeneration(generationId);
-                            _platform.ConfirmBoot();
+                            // The earlier panics no longer count, although the crash service has not erased their logs yet.
+                            _crashLoopReported = true;
                             ConfirmImage();
                             SupervisorLog.Info(BootEvents.SystemReady, $"Confirmed active generation '{generationId}' durably.");
                             confirmed = now;
@@ -605,7 +600,7 @@ public sealed class BootstrapController
         }
     }
 
-    // The kernel asks this process for the crash report, so its loops go on meanwhile.
+    // It writes a crash report meanwhile.
     private async Task AbortAsync(ISystemProcessHandle process)
     {
         process.Abort();
@@ -685,12 +680,12 @@ public sealed class BootstrapController
             _platform.DescribeBlockDevices,
             // No copy of the log: /melody changes meanwhile.
             (disk, allowOverwrite, ct) => WaitAsync(Task.Run(() => _platform.InstallToDiskAsync(disk, allowOverwrite, ct), ct), copyLog: false),
-            _platform.DescribeCrashes,
             _platform.DescribeLog)
         {
             // The user may switch the machine off here.
             BeforeInput = _platform.CopyKernelLog,
-            WaitForInput = read => WaitAsync(read),
+            // A keyboard can be plugged in now. After panics, the drivers may be what brings the kernel down.
+            WaitForInput = read => WaitAsync(read, whileWaiting: _deviceManagerReport is null ? null : () => _platform.PollHotplugEvents()),
         };
 
         return await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
@@ -701,14 +696,14 @@ public sealed class BootstrapController
 
     // Every wait of PID 1 for something that can take long. It feeds the watchdog and copies the kernel log on this same control flow,
     // so the copies never run concurrently with an installation or a shutdown.
-    private async Task<T> WaitAsync<T>(Task<T> operation, bool copyLog = true)
+    private async Task<T> WaitAsync<T>(Task<T> operation, bool copyLog = true, Action? whileWaiting = null)
     {
-        await WaitAsync((Task)operation, copyLog).ConfigureAwait(false);
+        await WaitAsync((Task)operation, copyLog, whileWaiting: whileWaiting).ConfigureAwait(false);
         return await operation.ConfigureAwait(false);
     }
 
     // With feedFor, an operation that never ends leads to a reset by the watchdog.
-    private async Task WaitAsync(Task operation, bool copyLog = true, TimeSpan? feedFor = null)
+    private async Task WaitAsync(Task operation, bool copyLog = true, TimeSpan? feedFor = null, Action? whileWaiting = null)
     {
         TimeSpan copyInterval = _options.KernelLogCopyInterval;
         TimeSpan interval = copyInterval < WaitInterval ? copyInterval : WaitInterval;
@@ -724,6 +719,7 @@ public sealed class BootstrapController
             }
 
             _platform.FeedWatchdog();
+            whileWaiting?.Invoke();
             if (!copyLog || Environment.TickCount64 - lastCopy < copyInterval.TotalMilliseconds) continue;
             _platform.CopyKernelLog();
             lastCopy = Environment.TickCount64;
@@ -745,7 +741,6 @@ public sealed class BootstrapController
         sb.AppendLine($"Image generation:     {_generationStore.ImageGenerationId ?? "(none)"}");
         sb.AppendLine($"Last failure:         {record.LastFailureReason ?? "(none)"}");
         sb.AppendLine($"Reaped orphans:       {TotalReapedChildren}");
-        sb.AppendLine($"Hotplug uevents:      {TotalHotplugEvents}");
         if (_deviceManagerReport is not null)
         {
             sb.AppendLine($"DeviceManager:        waves={_deviceManagerReport.ColdplugWaves} loaded={_deviceManagerReport.ModulesLoaded} failed={_deviceManagerReport.ModulesFailed} dev_nodes={_deviceManagerReport.NodesConfigured} hotplug={_deviceManagerReport.UeventSubscribed}");
@@ -764,15 +759,6 @@ public sealed class BootstrapController
         if (count > 0)
         {
             Interlocked.Add(ref _totalReapedChildren, count);
-        }
-    }
-
-    private void PollHotplug()
-    {
-        int count = _platform.PollHotplugEvents();
-        if (count > 0)
-        {
-            Interlocked.Add(ref _totalHotplugEvents, count);
         }
     }
 

@@ -188,6 +188,11 @@ public sealed class QemuProfileOptions
     public bool AttachDiskAsUsb { get; set; }
 
     /// <summary>
+    /// Gets or sets whether the machine has a USB controller (<c>xhci.0</c>), to which devices can be added while it runs. With <see cref="AttachDiskAsUsb"/>, it always has one.
+    /// </summary>
+    public bool HasUsbController { get; set; }
+
+    /// <summary>
     /// Gets or sets whether to disable the unused ICH9 AHCI SATA controller on x64 <c>q35</c> (<c>sata=off</c>),
     /// avoiding ~350 ms of empty 6-port SATA link-down probing during Stage 1 coldplug.
     /// </summary>
@@ -509,14 +514,18 @@ public static class QemuProfileBuilder
             args.Add("virtio-blk-pci,drive=os0,serial=melody-os");
         }
 
+        if (options.HasUsbController || (options.AttachDiskAsUsb && !string.IsNullOrWhiteSpace(options.DiskImagePath)))
+        {
+            args.Add("-device");
+            args.Add("qemu-xhci,id=xhci");
+        }
+
         // Optional disk image (virtio-blk or emulated xHCI USB 3.0 mass storage)
         if (!string.IsNullOrWhiteSpace(options.DiskImagePath))
         {
             bool uefiBootDisk = !string.IsNullOrWhiteSpace(options.FirmwareCodePath) && string.IsNullOrWhiteSpace(options.KernelPath);
             if (options.AttachDiskAsUsb)
             {
-                args.Add("-device");
-                args.Add("qemu-xhci,id=xhci");
                 args.Add("-drive");
                 args.Add($"id=disk0,if=none,{FormatDiskFile(options.DiskImagePath, options.DiskImageFormat)}");
                 args.Add("-device");

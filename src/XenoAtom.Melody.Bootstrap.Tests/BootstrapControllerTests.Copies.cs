@@ -104,7 +104,7 @@ public sealed partial class BootstrapControllerTests
     {
         using var logs = new TestLog();
         await using var boot = new CopyBoot("melody.copy=B,trial");
-        boot.Platform.PreviousCrashes = [.. Enumerable.Repeat(new KernelCrash("Panic", DateTimeOffset.UnixEpoch, "of copy A"), 4)];
+        boot.Platform.PreviousPanics = 4;
         boot.Platform.OnLaunchSystem = (id, _) => new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => boot.Controller.RequestShutdown());
 
         await boot.RunAsync("");

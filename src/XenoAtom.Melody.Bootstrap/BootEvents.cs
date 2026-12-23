@@ -13,7 +13,7 @@ internal static class BootEvents
 {
     internal static readonly LogEventId Starting = new(1, "Boot.Starting");
     internal static readonly LogEventId EarlySystemReady = new(2, "Boot.EarlySystemReady");
-    internal static readonly LogEventId PreviousCrash = new(3, "Boot.PreviousCrash");
+    // 3 was Boot.PreviousCrash.
     internal static readonly LogEventId DevicesReady = new(4, "Boot.DevicesReady");
     internal static readonly LogEventId RootEntered = new(5, "Boot.RootEntered");
     internal static readonly LogEventId StorageMounted = new(6, "Boot.StorageMounted");

@@ -13,7 +13,7 @@ namespace XenoAtom.Melody.CrashService;
 /// The reports in the state directory. Each one is a file of a <see cref="CrashReportStore"/>, which keeps the latest ones: a line with the <see cref="CrashRecord"/>, then the text for a person.
 /// </summary>
 /// <remarks>
-/// Any thread can use it. The methods wait for the disk, except <see cref="HasOtherPart"/> and the properties. A report that cannot be written stays in memory until it can, or until the process ends.
+/// Any thread can use it. The methods wait for the disk, except <see cref="HasOtherPart"/>, <see cref="HasReportOf"/> and the properties. A report that cannot be written stays in memory until it can, or until the process ends.
 /// </remarks>
 internal sealed class CrashStore(string directory)
 {
@@ -46,8 +46,11 @@ internal sealed class CrashStore(string directory)
     /// <summary>Tells whether the store has the other part of a crash.</summary>
     internal bool HasOtherPart(CrashRecord part) => Array.Exists(_entries, entry => part.IsOtherPartOf(entry.Record));
 
+    /// <summary>Tells whether the store has a report of a crash, whatever it consists of.</summary>
+    internal bool HasReportOf(CrashRecord crash) => Array.Exists(_entries, entry => crash.IsOfSameCrash(entry.Record));
+
     /// <summary>Reads what is on the disk, and writes what waits for it.</summary>
-    /// <exception cref="IOException">The disk does not work. The other storage errors of <see cref="CrashReporter.IsStorageError"/> are possible too.</exception>
+    /// <exception cref="IOException">The disk does not work. The other storage errors of <see cref="CrashReportStore.IsStorageError"/> are possible too.</exception>
     internal void Synchronize()
     {
         lock (_gate)
@@ -71,7 +74,7 @@ internal sealed class CrashStore(string directory)
     /// <param name="keepUnsaved">Whether it stays in memory when it cannot be written, because nobody can give it again.</param>
     /// <param name="allow">Decides whether to add a new crash, or <see langword="null"/> when that is already decided.</param>
     /// <returns>The crash, or <see langword="null"/> if it was not allowed.</returns>
-    /// <exception cref="IOException">It could not be written and is not kept. The other storage errors of <see cref="CrashReporter.IsStorageError"/> are possible too.</exception>
+    /// <exception cref="IOException">It could not be written and is not kept. The other storage errors of <see cref="CrashReportStore.IsStorageError"/> are possible too.</exception>
     internal CrashInfo? Add(CrashRecord record, string text, bool keepUnsaved, Func<bool>? allow = null)
     {
         lock (_gate)
@@ -81,7 +84,7 @@ internal sealed class CrashStore(string directory)
             {
                 Synchronize();
             }
-            catch (Exception exception) when (CrashReporter.IsStorageError(exception))
+            catch (Exception exception) when (CrashReportStore.IsStorageError(exception))
             {
                 failure = exception;
             }
@@ -99,7 +102,7 @@ internal sealed class CrashStore(string directory)
                 {
                     added = new Entry(Write(other is { HasFile: true } ? other.Id : null, record, text), record, Unsaved: null, HasFile: true);
                 }
-                catch (Exception exception) when (CrashReporter.IsStorageError(exception))
+                catch (Exception exception) when (CrashReportStore.IsStorageError(exception))
                 {
                     failure = exception;
                 }
@@ -131,7 +134,7 @@ internal sealed class CrashStore(string directory)
             {
                 Synchronize();
             }
-            catch (Exception exception) when (CrashReporter.IsStorageError(exception))
+            catch (Exception exception) when (CrashReportStore.IsStorageError(exception))
             {
                 // It is tried again below, where the message is written.
             }
@@ -159,7 +162,7 @@ internal sealed class CrashStore(string directory)
                 if (reader.ReadLine() is { } line && JsonSerializer.Deserialize(line, CrashRecordJson.Default.CrashRecord) is { } record)
                     entries.Add(new Entry(Path.GetFileNameWithoutExtension(path), record, Unsaved: null, HasFile: true));
             }
-            catch (Exception exception) when (CrashReporter.IsStorageError(exception) || exception is JsonException)
+            catch (Exception exception) when (CrashReportStore.IsStorageError(exception) || exception is JsonException)
             {
                 Log.Warn($"The crash report '{Path.GetFileName(path)}' cannot be read: {exception.Message}");
             }
@@ -189,7 +192,7 @@ internal sealed class CrashStore(string directory)
             reader.ReadLine();
             return reader.ReadToEnd();
         }
-        catch (Exception exception) when (CrashReporter.IsStorageError(exception))
+        catch (Exception exception) when (CrashReportStore.IsStorageError(exception))
         {
             // A newer report can have replaced it a moment ago.
             if (exception is not FileNotFoundException) Log.Warn($"The crash report '{entry.Id}' cannot be read: {exception.Message}");

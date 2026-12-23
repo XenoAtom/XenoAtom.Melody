@@ -127,9 +127,15 @@ public sealed class CrashServiceTests
             StringAssert.Contains(text, "\nprocess     ?, pid 7, uid ?\nsignal      SIGSEGV (11)\n");
             StringAssert.Contains(text, "\nincomplete  the process has left no file, and nobody could receive its dump\n");
 
-            // It is no part of another crash, also not of one with the same process.
+            // It is no part of a report, also not of one with the same process.
             await AddAsync(crash, CrashFile.RuntimeReport, 7, "{}"u8.ToArray(), "melody.crash");
             Assert.HasCount(2, await crash.ListAsync());
+
+            // System tells it for each process that a signal has ended. The service knows most of them already.
+            await AddAsync(crash, CrashFile.CoreDump, 9, CoreDumpBuilder.BuildCore(x64: true));
+            await crash.AddExitAsync("sample.demo", 9, 11, DateTimeOffset.UtcNow);
+            await crash.AddExitAsync("melody.crash", 7, 11, time);
+            Assert.HasCount(3, await crash.ListAsync());
 
             // System can tell it after a restart of the machine.
             await crash.AddExitAsync("melody.crash", 8, 31, time - TimeSpan.FromDays(3650));

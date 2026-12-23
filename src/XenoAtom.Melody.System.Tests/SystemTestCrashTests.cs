@@ -23,7 +23,7 @@ public sealed class SystemTestCrashTests
     }
 
     [TestMethod]
-    [DataRow("melody.test_crash=log-service,dev-2")]
+    [DataRow("melody.test_crash=services,dev-2")]
     [DataRow("melody.test_crash=kernel,dev-2")]
     [DataRow("melody.test_crash=system-freeze,dev-2")]
     [DataRow("melody.test_crash=system-start")]

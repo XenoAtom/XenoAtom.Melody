@@ -10,7 +10,7 @@ namespace XenoAtom.Melody.SystemHost;
 /// <summary>
 /// Crashes Stage 2 on purpose when <c>melody.test_crash=system-start</c> or <c>system-ready</c> asks, to check that PID 1 reports
 /// the crash and starts Stage 2 again or goes back to the previous generation. With <c>system-hang</c> it waits instead, to check that
-/// PID 1 stops a Stage 2 that does not get ready, and with <c>system-freeze</c> it says nothing to PID 1 any more. With <c>log-service</c> it kills the log service, to check that Stage 2 starts it again,
+/// PID 1 stops a Stage 2 that does not get ready, and with <c>system-freeze</c> it says nothing to PID 1 any more. With <c>services</c> it kills the log, crash and devices services, to check that nothing is lost until they run again,
 /// with <c>kernel</c> it brings the kernel down, to check that the next boot has the reason, and with <c>update-1</c> to <c>update-6</c>
 /// it stops an update after one of its steps, to cut the power there.
 /// </summary>
@@ -40,12 +40,12 @@ internal static class SystemTestCrash
     }
 
     /// <summary>
-    /// Crashes the process if <c>system-ready</c> asks, the log service if <c>log-service</c> asks, or the kernel if <c>kernel</c>
+    /// Crashes the process if <c>system-ready</c> asks, some services if <c>services</c> asks, or the kernel if <c>kernel</c>
     /// asks, or freezes the process if <c>system-freeze</c> asks, one second after PID 1 was told that Stage 2 is ready, and once per boot.
     /// </summary>
-    public static async Task CrashWhenReadyAsync(BootConfig config, string generationId, Func<bool> isConfirmed, Action killLogService, Action freeze, CancellationToken cancellationToken)
+    public static async Task CrashWhenReadyAsync(BootConfig config, string generationId, Func<bool> isConfirmed, Action killServices, Action freeze, CancellationToken cancellationToken)
     {
-        if (!Array.Exists(["log-service", "kernel", "system-freeze", "system-ready"], crash => IsAsked(config, crash, generationId))) return;
+        if (!Array.Exists(["services", "kernel", "system-freeze", "system-ready"], crash => IsAsked(config, crash, generationId))) return;
         try
         {
             if (!TryClaim(MarkerPath)) return;
@@ -64,9 +64,9 @@ internal static class SystemTestCrash
 
         switch (config.TestCrash)
         {
-            case "log-service":
-                Log.Warn("Killing the log service as melody.test_crash=log-service asks.");
-                killLogService();
+            case "services":
+                Log.Warn("Killing the log, crash and devices services as melody.test_crash=services asks.");
+                killServices();
                 break;
             case "system-freeze":
                 Log.Warn("Freezing Stage 2 as melody.test_crash=system-freeze asks.");

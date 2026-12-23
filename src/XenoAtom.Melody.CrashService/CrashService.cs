@@ -139,7 +139,7 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
         {
             await Task.Run(_kernel!.Confirm, CancellationToken.None);
         }
-        catch (Exception exception) when (CrashReporter.IsStorageError(exception))
+        catch (Exception exception) when (CrashReportStore.IsStorageError(exception))
         {
             throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, exception.Message, exception);
         }
@@ -165,7 +165,7 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
         {
             throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, exception.Message, exception);
         }
-        catch (Exception exception) when (CrashReporter.IsStorageError(exception))
+        catch (Exception exception) when (CrashReportStore.IsStorageError(exception))
         {
             throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, exception.Message, exception);
         }
@@ -243,7 +243,7 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
         {
             _store.Synchronize();
         }
-        catch (Exception exception) when (CrashReporter.IsStorageError(exception))
+        catch (Exception exception) when (CrashReportStore.IsStorageError(exception))
         {
             context.Log.Error($"The crash reports on the disk cannot be used: {exception.Message}");
         }
@@ -272,7 +272,7 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
         }
     }
 
-    /// <summary>Stores the crash of a process that has left nothing. Not on the loop.</summary>
+    /// <summary>Stores the crash of a process, unless there is a report of it. Not on the loop.</summary>
     private void AddExit(string component, int processId, int signal, DateTimeOffset time)
     {
         (time, TimeSpan? uptime, Guid boot) = Locate(time);
@@ -286,7 +286,9 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
             Uptime = uptime,
             Incomplete = "the process has left no file, and nobody could receive its dump",
         };
-        CrashInfo crash = AddCounted(CrashReceiver.CreateRecord(report, boot) with { Parts = CrashParts.Exit }, report.Format());
+        CrashRecord record = CrashReceiver.CreateRecord(report, boot) with { Parts = CrashParts.Exit };
+        if (_store.HasReportOf(record)) return;
+        CrashInfo crash = AddCounted(record, report.Format());
         context.Log.Error($"{report.Summarize()} Report: {crash.Id}");
     }
 

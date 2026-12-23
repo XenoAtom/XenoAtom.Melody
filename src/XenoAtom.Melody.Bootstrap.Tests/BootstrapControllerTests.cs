@@ -195,24 +195,6 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
-    public void ModuleComparison_RequiresBothDatabasesAndDetectsExtraModules()
-    {
-        string dir = Directory.CreateTempSubdirectory("melody-modules-").FullName;
-        try
-        {
-            string boot = Path.Combine(dir, "boot.dep");
-            string image = Path.Combine(dir, "image.dep");
-            File.WriteAllText(boot, "a.ko:\n");
-            Assert.ThrowsExactly<FileNotFoundException>(() => LinuxBootstrapPlatform.HaveSameContent(boot, image));
-            File.Copy(boot, image);
-            Assert.IsTrue(LinuxBootstrapPlatform.HaveSameContent(boot, image));
-            File.AppendAllText(image, "b.ko: a.ko\n");
-            Assert.IsFalse(LinuxBootstrapPlatform.HaveSameContent(boot, image));
-        }
-        finally { Directory.Delete(dir, true); }
-    }
-
-    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public async Task RetryFromRecoveryResumesAtTheFailedMountAndRunsSelfHost(bool failsOnRoot)
@@ -247,7 +229,6 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
-    // An oops did not end its boot, so it does not count.
     [DataRow(1, 0, true, 1)]
     [DataRow(2, 1, true, 1)]
     [DataRow(3, 1, false, 0)]
@@ -261,11 +242,10 @@ public sealed partial class BootstrapControllerTests
             InstallFakeGeneration(store, "gen");
             store.ConfirmActiveGeneration("gen");
             var steps = new List<string>();
-            KernelCrash[] crashes = [new("Oops", DateTimeOffset.UnixEpoch, ""), .. Enumerable.Repeat(new KernelCrash("Panic", DateTimeOffset.UnixEpoch, "<10>[ 1.0] melody-init: the reason\n"), panics)];
             BootstrapController? controller = null;
             var platform = new FakeBootstrapPlatform(store)
             {
-                PreviousCrashes = crashes,
+                PreviousPanics = panics,
                 OnColdplug = () => steps.Add("devices"),
                 OnMountPersistentStorage = () => { steps.Add("mount"); return true; },
                 OnLaunchSystem = (id, _) =>
@@ -287,10 +267,9 @@ public sealed partial class BootstrapControllerTests
                 string[] before = steps.TakeWhile(static s => s != "console").ToArray();
                 Assert.AreEqual(devicesFirst, before.Contains("devices"));
                 Assert.AreEqual(mountsBeforeConsole, before.Count(static s => s == "mount"));
-                StringAssert.Contains(output.ToString(), $"The last {panics} boots failed: melody-init: the reason");
+                StringAssert.Contains(output.ToString(), $"The last {panics} boots ended with a kernel panic.");
             }
 
-            Assert.AreEqual(1, platform.ConfirmedBoots);
             Assert.IsTrue(logs.Entries.Any(static e => e.EventId == BootEvents.SystemReady.Id));
         }
         finally { Directory.Delete(root, true); }
@@ -319,11 +298,10 @@ public sealed partial class BootstrapControllerTests
                 store.RecordPendingGeneration("new");
             }
 
-            var panic = new KernelCrash("Panic", DateTimeOffset.UnixEpoch, "");
             BootstrapController? controller = null;
             var platform = new FakeBootstrapPlatform(store)
             {
-                PreviousCrashes = [panic, panic],
+                PreviousPanics = 2,
                 SourceIdentity = "new",
                 OnLaunchSystem = (id, _) => new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => controller!.RequestShutdown()),
             };
@@ -362,7 +340,7 @@ public sealed partial class BootstrapControllerTests
             using var logs = new TestLog();
             controller = new BootstrapController(new BootConfig(), store, platform, new StringReader(""), TextWriter.Null);
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.AreEqual(0, platform.ConfirmedBoots);
+            Assert.DoesNotContain("Confirmed active generation", SystemLog.FormatRecent());
             StringAssert.Contains(SystemLog.FormatRecent(), "System.IO.IOException: no memory");
         }
         finally { Directory.Delete(root, true); }
@@ -463,7 +441,6 @@ public sealed partial class BootstrapControllerTests
             Assert.AreEqual(1, promptsAtLaunch);
             Assert.AreEqual(storageFailsFirst, !output.ToString().Contains("Asked on the kernel command line.", StringComparison.Ordinal));
             CollectionAssert.AreEqual(new[] { "gen" }, platform.LaunchedGenerations);
-            Assert.AreEqual(1, platform.ConfirmedBoots);
             Assert.AreEqual("gen", store.LoadBootRecord(out _).ConfirmedGenerationId);
         }
         finally { Directory.Delete(root, true); }
@@ -478,26 +455,6 @@ public sealed partial class BootstrapControllerTests
             _ => throw new IOException("build unavailable"), () => (null, "none"));
         Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
         StringAssert.Contains(output.ToString(), "build unavailable");
-    }
-
-    [TestMethod]
-    public void RecoveryCanReadReportsWithoutAProcessDumpListener()
-    {
-        if (Directory.Exists(CrashReporter.PersistentDirectory) || Directory.Exists(CrashReporter.VolatileDirectory))
-            Assert.Inconclusive("Do not read crash reports from the host.");
-        var platform = new LinuxBootstrapPlatform(new GenerationStore(Path.GetTempPath()), new BuildWorkerOptions());
-        Assert.AreEqual("No crash reports.", platform.DescribeCrashes());
-    }
-
-    [TestMethod]
-    public async Task RecoveryShowsTheCrashReports()
-    {
-        var output = new StringWriter();
-        var console = new RecoveryConsole(new StringReader("crashes\npoweroff\n"), output,
-            () => "status",
-            _ => throw new IOException("build unavailable"), () => (null, "none"), crashesProvider: () => "component   melody.system");
-        Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
-        StringAssert.Contains(output.ToString(), "component   melody.system");
     }
 
     [TestMethod]
@@ -612,6 +569,32 @@ public sealed partial class BootstrapControllerTests
         finally { reader.Release.Set(); Directory.Delete(root, true); }
     }
 
+    [TestMethod]
+    [DataRow(0, true)]
+    [DataRow(9, false)] // The drivers may be what brings the kernel down.
+    public async Task TheConsole_FindsANewKeyboard(int panics, bool isExpected)
+    {
+        string root = Directory.CreateTempSubdirectory("melody-keyboard-").FullName;
+        var reader = new BlockingReader();
+        try
+        {
+            var store = new GenerationStore(root);
+            var polled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int copies = 0;
+            var platform = new FakeBootstrapPlatform(store) { PreviousPanics = panics, MountSucceeded = false, OnPollHotplugEvents = () => polled.TrySetResult() };
+            platform.OnCopyKernelLog = () => Interlocked.Increment(ref copies);
+            var controller = new BootstrapController(BootConfig.Parse(""), store, platform, reader, new StringWriter(), new BootstrapControllerOptions { KernelLogCopyInterval = TimeSpan.FromMilliseconds(1) });
+            Task run = controller.RunAsync();
+            await reader.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (isExpected) await polled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            else while (Volatile.Read(ref copies) < 10) await Task.Delay(1);
+            controller.RequestShutdown();
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual(isExpected, polled.Task.IsCompleted);
+        }
+        finally { reader.Release.Set(); Directory.Delete(root, true); }
+    }
+
     private sealed class BlockingReader : TextReader
     {
         internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -630,7 +613,6 @@ public sealed partial class BootstrapControllerTests
             {
                 SourceIdentity = "gen-v1",
                 PendingOrphansToReap = 3,
-                PendingHotplugEvents = 2,
             };
 
             BootstrapController? controller = null;
@@ -655,8 +637,7 @@ public sealed partial class BootstrapControllerTests
             Assert.AreEqual("gen-v1", platform.BuildCalls[0]);
             Assert.AreEqual(1, platform.LaunchedGenerations.Count);
             Assert.AreEqual(3L, controller.TotalReapedChildren);
-            Assert.AreEqual(2L, controller.TotalHotplugEvents);
-            Assert.IsGreaterThan(0, platform.HotplugPollCalls);
+            Assert.AreEqual(0, platform.HotplugPollCalls, "The devices service listens while System runs.");
             Assert.IsTrue(platform.SyncedFilesystems);
             Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
 
@@ -911,7 +892,7 @@ public sealed partial class BootstrapControllerTests
         public bool FailBuild { get; set; }
         public bool MountSucceeded { get; set; } = true;
         public int PendingOrphansToReap { get; set; }
-        public int PendingHotplugEvents { get; set; }
+        public Action? OnPollHotplugEvents { get; set; }
         public int HotplugPollCalls { get; private set; }
         public bool SyncedFilesystems { get; private set; }
         public RebootCommand? ExecutedReboot { get; private set; }
@@ -952,19 +933,11 @@ public sealed partial class BootstrapControllerTests
         public int PollHotplugEvents()
         {
             HotplugPollCalls++;
-            int n = PendingHotplugEvents;
-            PendingHotplugEvents = 0;
-            return n;
+            OnPollHotplugEvents?.Invoke();
+            return 0;
         }
 
-        public IReadOnlyList<KernelCrash> PreviousCrashes { get; set; } = [];
-        public int ConfirmedBoots { get; private set; }
-
-        public void ConfirmBoot()
-        {
-            ConfirmedBoots++;
-            PreviousCrashes = [];
-        }
+        public int PreviousPanics { get; set; }
 
         public Func<bool>? OnEnterSystemRoot { get; set; }
         public Func<bool>? OnMountPersistentStorage { get; set; }

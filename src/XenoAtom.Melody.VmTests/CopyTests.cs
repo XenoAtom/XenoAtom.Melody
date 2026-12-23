@@ -4,6 +4,7 @@
 
 using System.Text.RegularExpressions;
 using DiscUtils.Fat;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.VmTests;
@@ -203,12 +204,13 @@ public sealed class CopyTests : VmTest
             await vm.Console.WaitForAsync("Rebooting in 10 seconds");
         }
 
-        // It shows the panic of the boot before.
-        await using var again = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, KernelArguments = ["melody.recovery=1"], ExpectPanic = true });
-        await again.Console.WaitForAsync("melody-recovery> ");
-        var crashes = await again.Console.RunAsync("crashes");
-        Assert.Contains("Kernel panic - not syncing: sysrq triggered crash", crashes);
-        Assert.Contains("Crashing the kernel as melody.test_crash=kernel asks.", crashes);
+        await using var again = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, ExpectPanic = true });
+        ICrash crashes = again.Open<ICrash>();
+        CrashInfo crash = (await WaitForCrashesAsync(crashes, static all => all.Length == 1)).Single();
+        Assert.AreEqual(("kernel", "panic"), (crash.Component, crash.Signal));
+        string text = await ReadReportAsync(crashes, crash);
+        Assert.Contains("Kernel panic - not syncing: sysrq triggered crash", text);
+        Assert.Contains("Crashing the kernel as melody.test_crash=kernel asks.", text);
     }
 
     private static async Task AssertCopyAIsBackAsync(MelodyVm vm, string firstMessage)

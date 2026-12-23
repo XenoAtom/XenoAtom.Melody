@@ -65,7 +65,7 @@ public static class RootFileSystem
     /// Detaches the image mounted on <see cref="ImagePath"/> when it cannot be the root.
     /// </summary>
     /// <exception cref="LinuxException">The image could not be detached.</exception>
-    public static void DetachImage() => DetachImage(ImagePath);
+    private static void DetachImage() => DetachImage(ImagePath);
 
     private static void DetachImage(string path) =>
         LinuxFs.Umount2(Encoding.UTF8.GetBytes(path), UmountFlags.Detach).ThrowIfError($"detach {path}");

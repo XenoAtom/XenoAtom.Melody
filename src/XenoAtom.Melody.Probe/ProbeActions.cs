@@ -10,6 +10,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
 using SocketType = System.Net.Sockets.SocketType;
 
@@ -44,6 +46,7 @@ public static partial class ProbeActions
                 case "read": using (FileStream file = File.OpenRead(argument)) _ = file.Read(new byte[1]); break;
                 case "write": using (FileStream file = File.OpenWrite(argument)) file.Write("x"u8); break;
                 case "create": File.WriteAllText(argument, "x"); break;
+                case "stat": return DescribeFile(argument);
 
                 // Network
                 case "connect": await ConnectAsync(IPEndPoint.Parse(argument), cancellationToken); break;
@@ -93,6 +96,12 @@ public static partial class ProbeActions
         ["method"] = "melody.system/open",
         ["params"] = new JsonObject { ["contract"] = contract, ["version"] = version, ["connection"] = new JsonObject { ["$fd"] = 0 } },
     }.ToJsonString();
+
+    private static string DescribeFile(string path)
+    {
+        LinuxFs.Statx(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), StatxAtFlags.SymlinkNoFollow, StatxMask.BasicStats, out StatxBuffer file).ThrowIfError($"stat {path}");
+        return $"allowed: user {file.Uid}, group {file.Gid}, mode {Convert.ToString(file.Mode & 0xFFF, 8)}";
+    }
 
     private static async Task ConnectAsync(IPEndPoint address, CancellationToken cancellationToken)
     {

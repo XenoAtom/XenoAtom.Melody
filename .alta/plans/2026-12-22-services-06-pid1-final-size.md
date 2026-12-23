@@ -82,7 +82,7 @@ sequenceDiagram
 ```
 
 - **System creates the socket** `/run/melody-crash/coredump.sock`, keeps it for its whole life, and gives a copy to each instance of the service. A crash while the service restarts waits in the queue.
-- **`core_pattern` names the socket only while the service is `Ready`.** Nobody else would accept the connection, and a crashed process then hangs until it gets `SIGKILL` (also tested). At all other times the pattern is the file `/melody/crash-early/core.%p.%u`, with the process and the user, which names the service. Only System can write there, because services do not see this folder. PID 1 gives System a limit of 512 MiB for it (`RLIMIT_CORE`), which its services need too: with a limit of 0 there is no file. When no instance of the service becomes `Ready`, System itself accepts the connections that wait and closes them.
+- **`core_pattern` names the socket only while the service is `Ready`.** Nobody else would accept the connection, and a crashed process then hangs until it gets `SIGKILL` (also tested). At all other times the pattern is the file `/melody/crash-early/core.%p`. The kernel looks for it in the mount namespace of the crashed process, and services do not see this folder, so only System leaves such a file, and a service that crashes then ends at once. All components have a limit of 16 MiB for it (`RLIMIT_CORE`): the notes come first, and nobody reads the memory after them. With a limit of 0 there is no file. When the service has failed too often or was stopped, System itself accepts the connections that wait and closes them.
 - **The service gives no dump of itself** (`PR_SET_DUMPABLE`, first statement of its program). It would wait for itself. Its crash is not lost: System waits for the end of the process, and gives the next one the report of .NET, or with `AddExitAsync` only the signal. After a wrong memory access in native code there is no usable report, because the reporter of .NET crashes itself on musl.
 - **The kernel says which component crashed, not the process.** In `/proc` a service sees only itself. But the connection gives a descriptor of the crashed process (`SO_PEERPIDFD`), and `PidFd.GetInfo` the id of its cgroup. This is the inode number of a folder in `/sys/fs/cgroup`, whose name only the supervisor gives: `melody/system/<service>`, or `melody-last/<service>-<number>` for the log. Name, arguments and number of threads come from the notes of the dump.
 - When System starts, it passes the files in `crash-early` to the service with `AddFileAsync` and deletes them.
@@ -91,11 +91,11 @@ sequenceDiagram
 
 ```text
 DOTNET_EnableCrashReportOnly=1
-DOTNET_CrashReportRootPath=/run/melody/crash        a folder that exists, one for each service
+DOTNET_CrashReportRootPath=/run/melody/crash        a folder that exists: a small tmpfs of its own for each process, and /run/melody-crash for System
 DOTNET_CrashReportTimeoutSeconds=5                  less than the 10 s after which System kills a process that it has aborted
 ```
 
-- The file is `<folder>/.dotnet/crash-reports/report-<time>-<process>.crashreport.json`, and only its owner may read it. So System opens it when the process has ended, and passes it on. It deletes the file when it is stored or refused as `Exhausted`, and a `*.crashreport.json.tmp` without reading it. The service wrote the folder: open it without links (`RESOLVE_NO_SYMLINKS`), accept a regular file of 256 KiB at most, and escape its text as `SystemLog.CleanLines` does.
+- The file is `<folder>/.dotnet/crash-reports/report-<time>-<process>.crashreport.json`, and only its owner may read it. So System keeps the tmpfs of a service open, looks for the file when a signal has ended the process, and passes it on. It deletes its own files when they are stored or refused as `Exhausted`, and a `*.crashreport.json.tmp` without reading it. The service wrote the folder: open it without links (`RESOLVE_NO_SYMLINKS`), accept a regular file of 256 KiB at most, and escape its text as `SystemLog.CleanLines` does.
 - `melody.crash` joins both by the process id: exception and C# stacks of all threads, then signal, registers and modules.
 
 **Kernel panics:** PID 1 still mounts `pstore` and loads `efi-pstore` before any other driver, and counts the records whose first line starts with `Panic#`. Reading, joining and erasing them moves to the service. It erases them in `BootConfirmedAsync`, because the count of PID 1 means "boots in a row that failed".
@@ -217,12 +217,12 @@ The steps 1 to 4 have two parts, because PID 1 does the work until System starts
 - [ ] 1. **Rights and targets.**
   - [x] The four kernel rights, the class `disks`, `[UseProgram]`. The contracts `Crashes/ICrash.cs`, `Devices/IDevices.cs` and `Storage/IStorage.cs` in `XenoAtom.Melody.Contracts`.
   - [ ] `MELODY_TARGET`, and `StartGenerationAsync`. The switch `melody.test_crash=system-start-normal`: System crashes only with its normal target.
-- [ ] 2. **`melody.crash`.**
+- [x] 2. **`melody.crash`.**
   - [x] The service, with `CoreDumpMode.Kernel | CoreDumpMode.Wait`, and joining both reports.
-  - [ ] First the test `A_crash_of_System_is_reported`, then System starts the service and the classes move. The variables for .NET's report. PID 1 keeps only the count of panics.
-- [ ] 3. **`melody.devices`.**
+  - [x] First the test `A_crash_of_System_is_reported`, then System starts the service and the classes move. The variables for .NET's report. PID 1 keeps only the count of panics.
+- [x] 3. **`melody.devices`.**
   - [x] The service. The features of the initramfs are split. `module.sig_enforce=1` in `KernelCommandLine`.
-  - [ ] System starts it, and PID 1 loads only the drivers of the initramfs.
+  - [x] System starts it, and PID 1 loads only the drivers of the initramfs.
 - [ ] 4. **`melody.storage`.**
   - [x] The service: `DiskPreparer` does the work of `MelodyInstaller`, without mounting and copying.
   - [ ] System starts it, and `MelodyInstaller` disappears. `GptDiskFormatter` and `BlockDeviceDiscovery` stay in `XenoAtom.Melody`, because the builder and PID 1 use them.

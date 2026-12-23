@@ -5,6 +5,7 @@
 using System.Diagnostics;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Probe;
 
 namespace XenoAtom.Melody.VmTests;
@@ -81,6 +82,10 @@ public sealed class ServiceTests : VmTest
             Assert.Contains(reason, (await services.ExplainAsync("test.probe")).LastFailure!, how);
         }
 
+        // Only the first one was a crash. The third one has told System the exception itself, and the kernel has killed the last one.
+        ICrash crashes = vm.Open<ICrash>();
+        await WaitForCrashesAsync(crashes, static all => all is [{ Component: "test.probe", Signal: "SIGABRT", Method: not null }]);
+
         // A start by hand forgets the failures. A fifth one within a minute would be the last.
         await services.RestartAsync("test.probe");
         processId = (await probe.GetProcessAsync()).ProcessId;
@@ -89,8 +94,71 @@ public sealed class ServiceTests : VmTest
         await WaitForAnotherProcessAsync(probe, processId);
         TestContext.WriteLine($"The service that hung was replaced after {clock.Elapsed.TotalSeconds:0.0} s.");
         Assert.Contains("It has not answered for 15 seconds.", (await services.ExplainAsync("test.probe")).LastFailure!);
+        CrashInfo hang = (await WaitForCrashesAsync(crashes, static all => all.Length == 2))[0];
+        Assert.AreEqual(("test.probe", "SIGABRT"), (hang.Component, hang.Signal));
         Assert.Contains($"test.probe", await vm.LogsAsync(warningsOnly: true));
         Assert.IsLessThan(35, clock.Elapsed.TotalSeconds);
+    }
+
+    [TestMethod]
+    public async Task A_crash_shows_both_stacks()
+    {
+        using var disk = VmDisk.CreateBlank();
+        await using var vm = await StartAsync(disk);
+        IProbe probe = vm.Open<IProbe>();
+        ICrash crashes = vm.Open<ICrash>();
+
+        // .NET writes the C# stacks, and then the kernel the dump. Both are one report.
+        int processId = (await probe.GetProcessAsync()).ProcessId;
+        await probe.FailAsync("throw-on-thread");
+        CrashInfo crash = (await WaitForCrashesAsync(crashes, static all => all is [{ Method: not null }])).Single();
+        Assert.AreEqual(("test.probe", processId, "SIGABRT", "System.InvalidOperationException"), (crash.Component, crash.ProcessId, crash.Signal, crash.Exception));
+        Assert.Contains("ThrowOnThread", crash.Method!);
+        string text = await ReadReportAsync(crashes, crash);
+        Assert.StartsWith(".NET crash report\n", text);
+        foreach (string part in (string[])["ThrowOnThread", "\nMelody crash report\n", "\nregisters (", "\nmapped files\n", "/libcoreclr.so"]) Assert.Contains(part, text);
+
+        // In native code the reporter of .NET crashes itself, so there is only the dump.
+        processId = (await probe.GetProcessAsync()).ProcessId;
+        await probe.FailAsync("crash-native");
+        crash = (await WaitForCrashesAsync(crashes, static all => all.Length == 2))[0];
+        Assert.AreEqual(("test.probe", processId, "SIGSEGV", null), (crash.Component, crash.ProcessId, crash.Signal, crash.Exception));
+        text = await ReadReportAsync(crashes, crash);
+        Assert.StartsWith("Melody crash report\n", text);
+        foreach (string part in (string[])["\nregisters (", "\nmapped files\n", "/libcoreclr.so"]) Assert.Contains(part, text);
+
+        // A service that starts a thread as usual has only the second place of the exception in its report. The log has the first one.
+        Assert.Contains("ThrowOnThread", await vm.LogsAsync());
+    }
+
+    [TestMethod]
+    public async Task A_new_device_gets_its_rights()
+    {
+        using var disk = VmDisk.CreateBlank();
+        await using var vm = await StartAsync(new VmOptions { Disk = disk, HasUsb = true });
+        IDevices devices = vm.Open<IDevices>();
+        await AssertHasNoUsbMouseAsync(devices);
+        await vm.AddUsbDeviceAsync("usb-mouse");
+        await AssertHasUsbMouseAsync(vm);
+    }
+
+    [TestMethod]
+    public async Task Crash_and_device_services_can_restart()
+    {
+        using var disk = VmDisk.CreateBlank();
+        // The end of the services comes 6 seconds after everything works, so all that the test needs then is ready.
+        await using var vm = await StartAsync(new VmOptions { Disk = disk, HasUsb = true, KernelArguments = ["melody.test_crash=services", "melody.confirm_sec=5"] });
+        IServices services = vm.Open<IServices>();
+        IProbe probe = vm.Open<IProbe>();
+        await AssertHasNoUsbMouseAsync(vm.Open<IDevices>());
+        int processId = (await probe.GetProcessAsync()).ProcessId;
+
+        await vm.Console.WaitForAsync("Killing the log, crash and devices services");
+        await Task.WhenAll(probe.FailAsync("throw-on-thread"), vm.AddUsbDeviceAsync("usb-mouse"));
+        CrashInfo[] crashes = await WaitForCrashesAsync(vm.Open<ICrash>(), static all => all is [{ Exception: not null }]);
+        Assert.AreEqual(("test.probe", processId, "SIGABRT"), (crashes[0].Component, crashes[0].ProcessId, crashes[0].Signal));
+        await AssertHasUsbMouseAsync(vm);
+        foreach (string service in (string[])["melody.crash", "melody.devices", "melody.log"]) Assert.AreEqual(1, (await services.ExplainAsync(service)).Status.Restarts, service);
     }
 
     [TestMethod]
@@ -124,7 +192,7 @@ public sealed class ServiceTests : VmTest
         const int batch = 250, total = 10_000, afterwards = 2_000;
         using var disk = VmDisk.CreateBlank();
         // The crash comes 6 seconds after everything works, so the first messages are certainly before it.
-        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, Disk = disk, KernelArguments = ["melody.test_crash=log-service", "melody.confirm_sec=5"] });
+        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, Disk = disk, KernelArguments = ["melody.test_crash=services", "melody.confirm_sec=5"] });
         await vm.Console.WaitForAsync("A PC can call the services over the development port.");
         IServices services = vm.Open<IServices>();
         IProbe probe = vm.Open<IProbe>();
@@ -216,12 +284,44 @@ public sealed class ServiceTests : VmTest
         Assert.Contains("SIGABRT", log);
     }
 
-    private static async Task<MelodyVm> StartAsync(VmDisk disk, params string[] arguments)
+    private static Task<MelodyVm> StartAsync(VmDisk disk, params string[] arguments) => StartAsync(new VmOptions { Disk = disk, KernelArguments = arguments });
+
+    private static async Task<MelodyVm> StartAsync(VmOptions options)
     {
-        MelodyVm vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, Disk = disk, KernelArguments = arguments });
+        MelodyVm vm = await MelodyVm.StartAsync(options with { Image = await VmImage.WithTestServices });
         await vm.Console.WaitForAsync("Confirmed active generation");
         return vm;
     }
+
+    private async Task AssertHasNoUsbMouseAsync(IDevices devices)
+    {
+        await foreach (DeviceEntry[] input in devices.WatchAsync("input", TestContext.CancellationToken))
+        {
+            Assert.IsFalse(Array.Exists(input, IsUsbMouse), string.Join('\n', input.AsEnumerable()));
+            Assert.IsNotEmpty(input, "The keyboard of the machine.");
+            return;
+        }
+        Assert.Fail("There was no answer.");
+    }
+
+    // System has not started the services of this machine as root, so only the group of the file lets one of them in.
+    private async Task AssertHasUsbMouseAsync(MelodyVm vm)
+    {
+        DeviceEntry mouse = await RetryAsync("the mouse", async cancellationToken =>
+        {
+            await foreach (DeviceEntry[] input in vm.Open<IDevices>().WatchAsync("input", cancellationToken))
+            {
+                if (Array.Find(input, IsUsbMouse) is { } found) return (true, found);
+            }
+            return (false, null!);
+        });
+        IGrantedProbe granted = vm.Open<IGrantedProbe>();
+        Assert.AreEqual($"allowed: user 0, group {SystemDeviceGroups.Input}, mode 660", await granted.TryAsync("stat", $"/dev/{mouse.File}"));
+        Assert.StartsWith("refused: ", await vm.Open<IProbe>().TryAsync("stat", $"/dev/{mouse.File}"));
+    }
+
+    // The machine also has a mouse with a PS/2 plug.
+    private static bool IsUsbMouse(DeviceEntry device) => device.File?.StartsWith("input/event", StringComparison.Ordinal) == true && device.Path.Contains("/usb", StringComparison.Ordinal);
 
     // The connection ends with the process, so the first answer can still come from the old one, or be an error.
     private Task<int> WaitForAnotherProcessAsync(IProbe probe, int processId) => RetryAsync($"another process than {processId}", async cancellationToken =>
@@ -236,34 +336,4 @@ public sealed class ServiceTests : VmTest
         await foreach (LogEntry entry in log.QueryAsync(query, cancellationToken)) entries.Add(entry);
         return (true, entries);
     });
-
-    // A service that crashes during the answer is unavailable, and the next call starts it.
-    private async Task<T> RetryAsync<T>(string what, Func<CancellationToken, Task<(bool IsDone, T Value)>> attempt)
-    {
-        TimeSpan limit = TimeSpan.FromSeconds(60) * VmRun.Current.TimeoutFactor;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
-        timeout.CancelAfter(limit);
-        string last = "no answer";
-        try
-        {
-            while (true)
-            {
-                try
-                {
-                    (bool isDone, T value) = await attempt(timeout.Token);
-                    if (isDone) return value;
-                    last = $"{value}";
-                }
-                catch (JsonRpcException exception) when (exception.Code is JsonRpcErrorCodes.Unavailable or JsonRpcErrorCodes.DeadlineExceeded)
-                {
-                    last = exception.Message;
-                }
-                await Task.Delay(50, timeout.Token);
-            }
-        }
-        catch (OperationCanceledException) when (!TestContext.CancellationToken.IsCancellationRequested)
-        {
-            throw new AssertFailedException($"Waited {limit.TotalSeconds:0} s for {what}. The last answer: {last}");
-        }
-    }
 }

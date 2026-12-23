@@ -106,6 +106,9 @@ public sealed class ServiceSandboxTests
     {
         using Service service = Start(new(), environment: new() { ["MELODY_GENERATION"] = "gen-1", ["MELODY_BOOT_ID"] = "boot-1", ["HOME"] = "/root", ["MELODY_LOG_FD"] = "9" });
         Assert.AreEqual("""
+            DOTNET_CrashReportRootPath=/run/melody/crash
+            DOTNET_CrashReportTimeoutSeconds=5
+            DOTNET_EnableCrashReportOnly=1
             DOTNET_EnableDiagnostics=0
             DOTNET_EnableWriteXorExecute=1
             DOTNET_ROOT=/usr/dotnet
@@ -373,6 +376,44 @@ public sealed class ServiceSandboxTests
             var socket = new Sockets.Socket(Sockets.AddressFamily.Unix, Sockets.SocketType.Stream, Sockets.ProtocolType.Unspecified);
             socket.Connect(new Sockets.UnixDomainSocketEndPoint(CoreDumpSocket.SocketPath));
             return socket;
+        }
+    }
+
+    [TestMethod]
+    public void ReportOfACrash_CanBeReadAfterTheEnd()
+    {
+        using (Service service = Start(new()))
+        {
+            // The kernel writes no file with a limit of 0, and a file of a service would only fill the disk.
+            StringAssert.Matches(service.Ask("read /proc/self/limits"), new($"Max core file size +{CoreDumpFiles.MaxBytes} +{CoreDumpFiles.MaxBytes} "));
+            Assert.AreNotEqual(Allowed, service.Ask($"open {CoreDumpFiles.Directory} 0"));
+            Assert.AreEqual(".dotnet", service.Ask($"list {DotnetCrashFiles.ServiceFolder}"), ".NET prepares it at the start.");
+            service.Send("throw the test");
+            Assert.IsTrue(service.Process.WaitForExit(s_timeout));
+            using OwnedFd folder = service.Process.TakeReportFolder()!;
+            Assert.IsNull(service.Process.TakeReportFolder());
+            using OwnedFd report = DotnetCrashFiles.Open(folder)!;
+            StringAssert.Contains(File.ReadAllText($"/proc/self/fd/{report.DangerousGetRawFd()}"), "System.InvalidOperationException");
+        }
+
+        // The next process has a folder of its own, and can leave there whatever it wants.
+        const string Reports = $"{DotnetCrashFiles.ServiceFolder}/.dotnet/crash-reports";
+        using (Service service = Start(new()))
+        {
+            Assert.AreEqual("", service.Ask($"list {Reports}"));
+            using OwnedFd folder = service.Process.TakeReportFolder()!;
+            Assert.IsNull(DotnetCrashFiles.Open(folder));
+
+            // It cannot make a link there. Nobody would follow one either.
+            Assert.AreEqual(Denied, service.Ask($"link /etc/passwd {Reports}/a.crashreport.json"));
+            string reports = $"/proc/self/fd/{folder.DangerousGetRawFd()}/.dotnet/crash-reports";
+            File.CreateSymbolicLink($"{reports}/a.crashreport.json", "/etc/passwd");
+            Assert.ThrowsExactly<LinuxException>(() => DotnetCrashFiles.Open(folder)?.Dispose());
+            Assert.AreEqual(Allowed, service.Ask($"delete {Reports}/a.crashreport.json"));
+            Assert.AreEqual(Allowed, service.Ask($"delete-directory {Reports}"));
+            Assert.IsNull(DotnetCrashFiles.Open(folder));
+            Directory.CreateSymbolicLink(reports, "/");
+            Assert.ThrowsExactly<LinuxException>(() => DotnetCrashFiles.Open(folder)?.Dispose());
         }
     }
 
@@ -862,8 +903,8 @@ public sealed class ServiceSandboxTests
         // Everything that is mounted. The directories above are empty, and cannot be listed either.
         string[] mounts = service.Mounts("/");
         TestContext.WriteLine(string.Join(' ', mounts));
-        CollectionAssert.IsSubsetOf(mounts, (string[])["/", folder, "/usr/dotnet", "/tmp", .. ComponentLaunchSpec.RuntimeDependencies]);
-        CollectionAssert.IsSubsetOf(new[] { folder, "/usr/dotnet", "/tmp", "/proc" }, mounts);
+        CollectionAssert.IsSubsetOf(mounts, (string[])["/", folder, "/usr/dotnet", "/tmp", DotnetCrashFiles.ServiceFolder, .. ComponentLaunchSpec.RuntimeDependencies]);
+        CollectionAssert.IsSubsetOf(new[] { folder, "/usr/dotnet", "/tmp", DotnetCrashFiles.ServiceFolder, "/proc" }, mounts);
         foreach (string directory in new[] { "/", "/dev", "/sys" }) Assert.AreEqual(Denied, service.Ask($"open {directory} 0"), directory);
         Assert.AreEqual("", service.Ask("list /tmp"));
         foreach (string path in new[] { "/melody/bin", "/mnt", AppContext.BaseDirectory }) Assert.AreEqual(NotFound, service.Ask($"open {path} 0"), path);

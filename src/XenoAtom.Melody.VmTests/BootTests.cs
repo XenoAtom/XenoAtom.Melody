@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text.RegularExpressions;
+using XenoAtom.Melody.Contracts;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -66,21 +67,28 @@ public sealed partial class BootTests : VmTest
     }
 
     [TestMethod]
-    public async Task Starts_System_again_after_a_crash()
+    public async Task A_crash_of_System_is_reported()
     {
         using var disk = VmDisk.CreateBlank();
+        CrashInfo crash;
         await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-ready"] }))
         {
             await vm.Console.WaitForAsync("Confirmed active generation");
             await vm.Console.WaitForAsync("exited unexpectedly");
             await vm.Console.WaitForAsync("Confirmed active generation");
+
+            // The dump of the kernel, and the report of .NET, which the next System adds.
+            ICrash crashes = vm.Open<ICrash>();
+            crash = (await WaitForCrashesAsync(crashes, static all => all is [{ Method: not null }])).Single();
+            Assert.AreEqual(("melody.system", "SIGABRT"), (crash.Component, crash.Signal));
+            Assert.Contains("SystemTestCrash", crash.Method!);
+            string text = await ReadReportAsync(crashes, crash);
+            Assert.StartsWith(".NET crash report\n", text);
+            Assert.Contains("\nMelody crash report\n", text);
         }
 
-        await using var again = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.recovery=1"] });
-        await again.Console.WaitForAsync("melody-recovery> ");
-        var crashes = await again.Console.RunAsync("crashes");
-        Assert.Contains("-melody.system-", crashes);
-        Assert.Contains("SIGABRT", crashes);
+        await using var again = await MelodyVm.StartAsync(new() { Disk = disk });
+        CollectionAssert.AreEqual(new[] { crash }, await again.Open<ICrash>().ListAsync());
     }
 
     [TestMethod]

@@ -50,13 +50,8 @@ public interface IBootstrapPlatform
     /// <summary>Runs Stage 1 kernel filesystem mounts, feature probes, RTC check, entropy wait, and loopback bring-up.</summary>
     EarlySystemInitReport InitializeEarlySystem(BootConfig config);
 
-    /// <summary>Gets the kernel failures of the boots since the last one that succeeded, from the oldest to the newest.</summary>
-    IReadOnlyList<KernelCrash> PreviousCrashes => [];
-
-    /// <summary>Records that this boot succeeded: the earlier failures become crash reports and no longer count.</summary>
-    void ConfirmBoot()
-    {
-    }
+    /// <summary>Gets how many boots in a row have ended with a kernel panic before this one.</summary>
+    int PreviousPanics => 0;
 
     /// <summary>
     /// Records that the image of this boot works. A copy of the system that was on trial, or that replaces a default copy without
@@ -86,10 +81,10 @@ public interface IBootstrapPlatform
     DeviceManagerReport InitializeDeviceManager(string moduleListPath);
 
     /// <summary>
-    /// Drains pending kernel hotplug uevents to autoload drivers for newly plugged devices
-    /// and update <c>/dev</c> permissions and symlinks at runtime.
+    /// Handles the events of new devices: loads the drivers that the initramfs has for them, and sets their rights and links in <c>/dev</c>.
+    /// Only while System does not run, because its devices service does the same. The first call after System reads all devices again.
     /// </summary>
-    /// <returns>The number of kernel uevents processed.</returns>
+    /// <returns>The number of events.</returns>
     int PollHotplugEvents();
 
     /// <summary>
@@ -123,9 +118,6 @@ public interface IBootstrapPlatform
 
     /// <summary>Lists detected block storage devices for the interactive Stage 1 installer/recovery console.</summary>
     string DescribeBlockDevices() => "Block device enumeration is unavailable on this platform.";
-
-    /// <summary>Lists the crash reports and shows the newest one, for the Stage 1 recovery console.</summary>
-    string DescribeCrashes() => "Crash reports are unavailable on this platform.";
 
     /// <summary>
     /// Runs the interactive Melody disk installer onto <paramref name="targetDiskPath"/>

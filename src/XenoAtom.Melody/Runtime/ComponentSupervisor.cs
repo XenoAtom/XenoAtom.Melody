@@ -34,6 +34,7 @@ public static class EnvironmentAllowlist
             "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or "NUGET_SCRATCH" or "NUGET_CERT_REVOCATION_MODE" or "DOTNET_CLI_TELEMETRY_OPTOUT" or
             "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_NOLOGO" or "DOTNET_EnableWriteXorExecute" or
             "DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER" or "MSBUILDDISABLENODEREUSE" or
+            "DOTNET_EnableCrashReportOnly" or "DOTNET_CrashReportRootPath" or "DOTNET_CrashReportTimeoutSeconds" or
             "MELODY_GENERATION" or "MELODY_COMPONENT" or SystemLink.EnvironmentVariable or LogServiceWriter.SocketEnvironmentVariable or "MELODY_DEV_CHANNEL" or "MELODY_BOOT_MODE" or
             "MELODY_BOOT_ID"); // A component sees no /proc/sys, where the id of the boot is.
     }
@@ -701,6 +702,7 @@ public sealed class SupervisedProcess : IDisposable
 {
     private readonly OwnedFd? _pidFd;
     private readonly CgroupManager? _cgroupManager;
+    private OwnedFd? _reportFolder;
     private int _disposed;
     private int _aborted;
 
@@ -809,6 +811,13 @@ public sealed class SupervisedProcess : IDisposable
     /// <summary>Gets whether the kernel has killed a process of the group since the start, because the group had reached its memory limit. Otherwise nobody could tell this from another <c>SIGKILL</c>.</summary>
     internal bool HasUsedAllMemory() => CgroupManager.CountMemoryKills(CgroupPath) > MemoryKillsBefore;
 
+    /// <summary>Sets the folder into which .NET writes a report when the process crashes. This object owns it.</summary>
+    internal OwnedFd? ReportFolder { init => _reportFolder = value; }
+
+    /// <summary>Gives the folder of <see cref="ReportFolder"/> to the caller, who can read it after the end of the process too. It is only there once.</summary>
+    /// <returns>The folder, or <see langword="null"/> when there is none.</returns>
+    internal OwnedFd? TakeReportFolder() => Interlocked.Exchange(ref _reportFolder, null);
+
     /// <summary>
     /// Kills all processes of the group at once, also those that the component has started. This does not wait, and the group stays for the next start.
     /// </summary>
@@ -859,6 +868,7 @@ public sealed class SupervisedProcess : IDisposable
             return;
         }
 
+        TakeReportFolder()?.Dispose();
         _pidFd?.Dispose();
     }
 }
@@ -965,6 +975,7 @@ public sealed partial class ComponentSupervisor
         var rlimits = new List<RLimitEntry>
         {
             new(RLimitResource.NoFile, (ulong)spec.Grant.Quota.MaxOpenFiles, (ulong)spec.Grant.Quota.MaxOpenFiles),
+            new(RLimitResource.Core, CoreDumpFiles.MaxBytes, CoreDumpFiles.MaxBytes), // Without a limit above 0, the kernel writes no file.
         };
 
         SeccompFilter? seccomp = spec.IsConfined ? SeccompProfiles.BuildConfinedProfile(architecture) : null;

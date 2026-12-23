@@ -72,8 +72,9 @@ public static class Program
         SystemEnd end = SystemEnd.Failure;
         try
         {
-            _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, generationId, () => services.IsConfirmed, services.KillLogService, services.Freeze, host.ShutdownToken);
+            _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, generationId, () => services.IsConfirmed, services.KillServices, services.Freeze, host.ShutdownToken);
             await SystemTestCrash.HangAtStartAsync(bootConfig, generationId, host.ShutdownToken).ConfigureAwait(false);
+            await services.WaitForDevicesAsync(host.ShutdownToken).ConfigureAwait(false);
             end = await RunHostAsync(host).ConfigureAwait(false);
         }
         finally
