@@ -309,7 +309,7 @@ while (!melody.Stopping.IsCancellationRequested)
 - [ ] 3. **Order and choice:** `SurfaceStack`, `SurfaceTable`, `FramePlanner`, without Linux calls.
 - [ ] 4. **The three ways:** `ScreenCard`, `DirectImages`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. Delete the old Vulkan code.
 - [ ] 5. **`melody.display`** with `KeepAsync`, `CaptureAsync` and `WaitUntilQuietAsync`.
-- [ ] 6. **`melody.input`** with hot-plug, the power button and the calls for the PC.
+- [x] 6. **`melody.input`** with hot-plug, the power button and the calls for the PC.
 - [ ] 7. **`XenoAtom.Melody.Surfaces`**, then `melody.dashboard` and `melody.demo`.
 - [ ] 8. **System without a screen.** Change the targets, delete everything in the table above, and `test.probe` gets `ShowAsync(color)`, `HideAsync()` and `GetEventsAsync()`.
 - [ ] 9. **From the PC** (after plan 8): the address, the commands, the MCP tools.
