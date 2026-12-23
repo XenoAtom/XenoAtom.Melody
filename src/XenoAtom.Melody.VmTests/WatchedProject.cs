@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Xml.Linq;
 using XenoAtom.Melody.Remote;
 using XenoAtom.Melody.Sdk.Tests;
 using XenoAtom.Melody.Tool.Tests;
@@ -10,32 +11,30 @@ using XenoAtom.Melody.Tool.Tests;
 namespace XenoAtom.Melody.VmTests;
 
 /// <summary>
-/// The real <c>dotnet watch</c> for a service outside of the repository, <c>sample.watched</c>. The service writes a text whenever it is another one, with the number of its process.
+/// The real <c>dotnet watch</c> for a project outside of the repository.
 /// </summary>
-internal sealed class WatchedService : IAsyncDisposable
+internal sealed class WatchedProject : IAsyncDisposable
 {
     /// <summary>
-    /// The id of the service.
+    /// The id of the service of <see cref="StartServiceAsync"/>.
     /// </summary>
-    public const string Id = "sample.watched";
+    public const string ServiceId = "sample.watched";
 
     private static readonly TimeSpan EndTimeout = TimeSpan.FromSeconds(20), WaitTimeout = TimeSpan.FromSeconds(30);
 
     private readonly Process _process;
-    private readonly string _folder;
+    private readonly string _source;
     private readonly List<(long Time, string Text)> _lines = [];
 
-    private WatchedService(Process process, string folder) => (_process, _folder) = (process, folder);
-
-    private string Source => Path.Combine(_folder, "Program.cs");
+    private WatchedProject(Process process, string source) => (_process, _source) = (process, source);
 
     /// <summary>
-    /// Writes the project, and starts <c>dotnet watch</c> for the machine of the test.
+    /// Writes a service, and starts <c>dotnet watch</c> for the machine of the test. The service writes a text whenever it is another one, with the number of its process.
     /// </summary>
     /// <param name="packages">The packages with the SDK. The project is in their folder.</param>
     /// <param name="start">Code that the service runs when it starts. It can use <c>context</c>.</param>
     /// <param name="cancellationToken">Ends the build.</param>
-    public static async Task<WatchedService> StartAsync(MelodyPackages packages, string start, CancellationToken cancellationToken)
+    public static async Task<WatchedProject> StartServiceAsync(MelodyPackages packages, string start, CancellationToken cancellationToken)
     {
         string folder = Directory.CreateDirectory(Path.Combine(packages.Folder, "Watched")).FullName;
         await File.WriteAllTextAsync(Path.Combine(folder, "Watched.csproj"), $"""
@@ -46,7 +45,8 @@ internal sealed class WatchedService : IAsyncDisposable
               </PropertyGroup>
             </Project>
             """, cancellationToken);
-        await File.WriteAllTextAsync(Path.Combine(folder, "Program.cs"), $$"""
+        string source = Path.Combine(folder, "Program.cs");
+        await File.WriteAllTextAsync(source, $$"""
             using System.Net;
             using System.Net.Sockets;
             using System.Text;
@@ -55,7 +55,7 @@ internal sealed class WatchedService : IAsyncDisposable
 
             internal interface INothing;
 
-            [MelodyService("{{Id}}", Start = ServiceStart.Boot)]
+            [MelodyService("{{ServiceId}}", Start = ServiceStart.Boot)]
             internal sealed class WatchedService(ServiceContext context) : IServiceStart
             {
                 public async Task StartAsync(CancellationToken cancellationToken)
@@ -82,32 +82,69 @@ internal sealed class WatchedService : IAsyncDisposable
                 }
             }
             """, cancellationToken);
+        return await StartAsync(source, cancellationToken);
+    }
 
-        // The first build of a project also restores it, which is nothing that this test measures.
-        await MelodyPackages.RunDotnetAsync(folder, ["build"], cancellationToken);
-        return Start(folder);
+    /// <summary>
+    /// Copies the demo app out of the repository, and starts <c>dotnet watch</c> for it. The source to change is that of the cube.
+    /// </summary>
+    /// <param name="packages">The packages with the SDK. The project is in their folder.</param>
+    /// <param name="cancellationToken">Ends the build.</param>
+    public static async Task<WatchedProject> StartDemoAsync(MelodyPackages packages, CancellationToken cancellationToken)
+    {
+        string sources = Path.Combine(VmRun.Current.RepositoryRoot, "src"), demo = Path.Combine(sources, "XenoAtom.Melody.DemoApp");
+        string folder = Directory.CreateDirectory(Path.Combine(packages.Folder, "Demo")).FullName, shaders = Directory.CreateDirectory(Path.Combine(folder, "Shaders")).FullName;
+        foreach (string file in Directory.GetFiles(demo, "*.cs")) File.Copy(file, Path.Combine(folder, Path.GetFileName(file)));
+        foreach (string file in Directory.GetFiles(Path.Combine(demo, "Shaders"))) File.Copy(file, Path.Combine(shaders, Path.GetFileName(file)));
+        XDocument versions = XDocument.Load(Path.Combine(sources, "Directory.Packages.props"));
+
+        // The compiler of the shaders takes the namespace from the name of the project.
+        await File.WriteAllTextAsync(Path.Combine(folder, "XenoAtom.Melody.DemoApp.csproj"), $"""
+            <Project Sdk="XenoAtom.Melody.Sdk/{packages.Version}">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <OutputType>MelodyApp</OutputType>
+                <ShaderCompilerOption_target_env>vulkan1.3</ShaderCompilerOption_target_env>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="XenoAtom.Graphics" Version="{GetVersion("XenoAtom.Graphics")}" />
+                <PackageReference Include="XenoAtom.Melody.Surfaces" Version="$(MelodyPackageVersion)" />
+                <PackageReference Include="XenoAtom.ShaderCompiler.Build" Version="{GetVersion("XenoAtom.ShaderCompiler.Build")}" PrivateAssets="all" />
+              </ItemGroup>
+            </Project>
+            """, cancellationToken);
+        return await StartAsync(Path.Combine(folder, "Cube.cs"), cancellationToken);
+
+        string GetVersion(string package) => versions.Descendants("PackageVersion").Single(version => version.Attribute("Include")?.Value == package).Attribute("Version")!.Value;
+    }
+
+    private static async Task<WatchedProject> StartAsync(string source, CancellationToken cancellationToken)
+    {
+        // The first build of a project also restores it, which is nothing that a test measures.
+        await MelodyPackages.RunDotnetAsync(Path.GetDirectoryName(source)!, ["build"], cancellationToken);
+        return Start(source);
     }
 
     /// <summary>
     /// Starts <c>dotnet watch</c> once more for the same project, as it is now.
     /// </summary>
-    public WatchedService StartAgain() => Start(_folder);
+    public WatchedProject StartAgain() => Start(_source);
 
-    private static WatchedService Start(string folder)
+    private static WatchedProject Start(string source)
     {
-        Process process = MelodyPackages.CreateDotnet(folder, ["watch", "--non-interactive", "--no-restore"]);
+        Process process = MelodyPackages.CreateDotnet(Path.GetDirectoryName(source)!, ["watch", "--non-interactive", "--no-restore"]);
         process.StartInfo.Environment[MelodyHome.Variable] = VmTestFolder.Current.Home;
         process.StartInfo.Environment["MelodyTool"] = BuiltService.GetTool();
         process.StartInfo.Environment["MSBUILDDISABLENODEREUSE"] = "1"; // Otherwise its nodes stay after the end, and keep the pipes open.
         TerminalKey.Prepare(process.StartInfo);
-        var service = new WatchedService(process, folder);
-        process.OutputDataReceived += service.OnLine;
-        process.ErrorDataReceived += service.OnLine;
+        var project = new WatchedProject(process, source);
+        process.OutputDataReceived += project.OnLine;
+        process.ErrorDataReceived += project.OnLine;
         process.Start();
         process.StandardInput.Close();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
-        return service;
+        return project;
     }
 
     /// <summary>
@@ -131,15 +168,28 @@ internal sealed class WatchedService : IAsyncDisposable
     /// <returns>The line, and the time since the file was saved.</returns>
     public async Task<(string Line, TimeSpan Time)> ChangeAsync(string old, string replacement, string text, CancellationToken cancellationToken)
     {
-        string source = await File.ReadAllTextAsync(Source, cancellationToken);
+        (long saved, int next) = await SaveAsync(old, replacement, cancellationToken);
+        (long time, string line) = await WaitAsync(text, next, cancellationToken);
+        return (line, Stopwatch.GetElapsedTime(saved, time));
+    }
+
+    /// <summary>
+    /// Changes the source.
+    /// </summary>
+    /// <param name="old">A text in the source.</param>
+    /// <param name="replacement">The new one.</param>
+    /// <param name="cancellationToken">Stops before the change.</param>
+    /// <returns>When the file was saved, and the number of the next line.</returns>
+    public async Task<(long Saved, int NextLine)> SaveAsync(string old, string replacement, CancellationToken cancellationToken)
+    {
+        string source = await File.ReadAllTextAsync(_source, cancellationToken);
         Assert.Contains(old, source);
         int first;
         lock (_lines) first = _lines.Count;
-        await File.WriteAllTextAsync(Source, source.Replace(old, replacement, StringComparison.Ordinal), cancellationToken);
+        await File.WriteAllTextAsync(_source, source.Replace(old, replacement, StringComparison.Ordinal), cancellationToken);
         long saved = Stopwatch.GetTimestamp();
-        lock (_lines) _lines.Add((saved, $"-- The test has saved a change, and waits for '{text}'."));
-        (long time, string line) = await WaitAsync(text, first + 1, cancellationToken);
-        return (line, Stopwatch.GetElapsedTime(saved, time));
+        lock (_lines) _lines.Add((saved, $"-- The test has saved '{replacement}'."));
+        return (saved, first + 1);
     }
 
     /// <summary>

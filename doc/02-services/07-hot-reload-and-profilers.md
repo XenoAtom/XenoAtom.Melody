@@ -28,8 +28,8 @@ It builds the service, deploys it and shows its messages, as [`dotnet run`](04-f
 | :--- | :--- |
 | The body of a method, a new `await`, a new method | The process gets it |
 | What .NET cannot change in a running program, such as a new interface on a class | `dotnet watch` asks, then builds the service and deploys it again. With `DOTNET_WATCH_RESTART_ON_RUDE_EDIT=1` it does not ask |
-| The service ends, by a failure or because somebody else has started it again | `melody` says why. The next change of a file deploys the service again |
-| An app ends, because it has nothing more to do or somebody has closed it | The same: the next change of a file starts it again |
+| The service ends, by a failure or because somebody else has started it again | `melody` says why, and `dotnet watch` waits for a file to change. The next change deploys the service again |
+| An app ends, because it has nothing more to do or somebody has closed it | The same: the next change starts it again |
 
 - **A method that runs keeps its old code** until somebody calls it again. So a loop calls a method for its work:
 

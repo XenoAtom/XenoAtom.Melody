@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -13,7 +14,7 @@ using XenoAtom.Melody.Sdk.Tests;
 namespace XenoAtom.Melody.VmTests;
 
 /// <summary>
-/// The real <c>dotnet watch</c> of the SDK changes a service that runs on the machine.
+/// The real <c>dotnet watch</c> of the SDK changes a service and an app that run on the machine.
 /// </summary>
 [TestClass]
 public sealed partial class HotReloadTests : VmTest
@@ -50,7 +51,7 @@ public sealed partial class HotReloadTests : VmTest
                     context.Log.Info($"It asks for melody.services: {Encoding.UTF8.GetString(answer!.Value.Json.Span)}");
                 }
                 """;
-            await using WatchedService service = await WatchedService.StartAsync(await packing, start, TestContext.CancellationToken);
+            await using WatchedProject service = await WatchedProject.StartServiceAsync(await packing, start, TestContext.CancellationToken);
             try
             {
                 int process = GetProcess(await service.WaitForAsync("says one", TestContext.CancellationToken));
@@ -70,7 +71,7 @@ public sealed partial class HotReloadTests : VmTest
                 Assert.AreNotEqual(process, GetProcess(line));
                 foreach (string name in new[] { "the PC", "melody.devlink", "a free port" }) Assert.Contains($"It does not reach {name}: AccessDenied.", string.Join('\n', service.GetLines(name)));
                 Assert.IsFalse(pc.Pending());
-                Assert.Contains($"{WatchedService.Id} may not open this contract.", service.GetLines("It asks for melody.services")[0]);
+                Assert.Contains($"{WatchedProject.ServiceId} may not open this contract.", service.GetLines("It asks for melody.services")[0]);
             }
             finally
             {
@@ -92,7 +93,7 @@ public sealed partial class HotReloadTests : VmTest
             Task<MelodyPackages> packing = PackAsync(folder);
             await using var vm = await MelodyVm.StartAsync(new() { Network = VmNetwork.Full });
             int process;
-            WatchedService service = await WatchedService.StartAsync(await packing, "", TestContext.CancellationToken);
+            WatchedProject service = await WatchedProject.StartServiceAsync(await packing, "", TestContext.CancellationToken);
             await using (service)
             {
                 process = GetProcess(await service.WaitForAsync("says one", TestContext.CancellationToken));
@@ -101,16 +102,64 @@ public sealed partial class HotReloadTests : VmTest
 
             // It was killed with 'melody run', so nobody has told the machine. The service still answers, and it would write its text again if it had lost the change.
             var services = vm.Device.Open<IServices>();
-            ServiceStatus status = (await services.ListAsync(TestContext.CancellationToken)).Single(static status => status.Id == WatchedService.Id);
+            ServiceStatus status = (await services.ListAsync(TestContext.CancellationToken)).Single(static status => status.Id == WatchedProject.ServiceId);
             Assert.AreEqual(ServiceState.Ready, status.State);
             Assert.AreEqual(process, status.ProcessId);
-            Assert.EndsWith("says two", (await vm.Device.ReadLogAsync(new LogQuery(Component: WatchedService.Id), TestContext.CancellationToken))[^1].Text);
+            Assert.EndsWith("says two", (await vm.Device.ReadLogAsync(new LogQuery(Component: WatchedProject.ServiceId), TestContext.CancellationToken))[^1].Text);
 
-            await using WatchedService again = service.StartAgain();
+            await using WatchedProject again = service.StartAgain();
             int next = GetProcess(await again.WaitForAsync("says two", TestContext.CancellationToken));
             Assert.AreNotEqual(process, next);
             await ChangeAsync(again, "the next version", "return \"two\";", "return \"three\";", "says three", next);
-            Assert.IsNull((await services.ExplainAsync(WatchedService.Id, TestContext.CancellationToken)).LastFailure);
+            Assert.IsNull((await services.ExplainAsync(WatchedProject.ServiceId, TestContext.CancellationToken)).LastFailure);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task dotnet_watch_changes_an_app()
+    {
+        const string Demo = "melody.demo";
+        string folder = Directory.CreateTempSubdirectory("melody-watch-").FullName;
+        try
+        {
+            Task<MelodyPackages> packing = PackAsync(folder);
+            await using var vm = await MelodyVm.StartAsync(new());
+            await using WatchedProject app = await WatchedProject.StartDemoAsync(await packing, TestContext.CancellationToken);
+            try
+            {
+                await WaitForFrontAsync(vm, Demo);
+                var services = vm.Device.Open<IServices>();
+                int? process = (await GetStatusAsync(services, Demo, TestContext.CancellationToken)).ProcessId;
+
+                // It draws each image with this method, so the next one has the color.
+                await ChangeAsync("s_background)", "new RgbaFloat(1f, 0f, 0f, 1f))", 0xFF0000);
+                await ChangeAsync("new RgbaFloat(1f, 0f, 0f, 1f))", "new RgbaFloat(0f, 1f, 0f, 1f))", 0x00FF00);
+                Assert.AreEqual(process, (await GetStatusAsync(services, Demo, TestContext.CancellationToken)).ProcessId, "The app has started again.");
+
+                // Somebody closes it, and works on. Until dotnet watch waits, it would give a change to the process that ends.
+                await vm.PressKeysAsync("esc");
+                await app.WaitForAsync($"{Demo} has ended.", TestContext.CancellationToken);
+                await app.WaitForAsync("Waiting for a file to change", TestContext.CancellationToken);
+                await ChangeAsync("new RgbaFloat(0f, 1f, 0f, 1f))", "new RgbaFloat(0f, 0f, 1f, 1f))", 0x0000FF);
+                ServiceExplanation now = await services.ExplainAsync(Demo, TestContext.CancellationToken);
+                Assert.AreNotEqual(process, now.Status.ProcessId);
+                Assert.IsNull(now.LastFailure);
+            }
+            finally
+            {
+                TestContext.WriteLine(app.Output);
+            }
+
+            async Task ChangeAsync(string old, string replacement, int color)
+            {
+                (long saved, _) = await app.SaveAsync(old, replacement, TestContext.CancellationToken);
+                await RetryAsync($"the color {color:X6}", async _ => (await vm.ScreenshotAsync() is var screen && screen.Corner == color, $"{screen.Corner:X6}"));
+                TestContext.WriteLine($"The color {color:X6} was on the screen after {Stopwatch.GetElapsedTime(saved).TotalMilliseconds:0} ms");
+            }
         }
         finally
         {
@@ -124,7 +173,7 @@ public sealed partial class HotReloadTests : VmTest
         return MelodyPackages.PackAsync(folder, Path.Combine(VmRun.Current.RepositoryRoot, "src", "XenoAtom.Melody.slnx"), configuration, TestContext.CancellationToken);
     }
 
-    private async Task<TimeSpan> ChangeAsync(WatchedService service, string what, string old, string replacement, string text, int process)
+    private async Task<TimeSpan> ChangeAsync(WatchedProject service, string what, string old, string replacement, string text, int process)
     {
         (string line, TimeSpan time) = await service.ChangeAsync(old, replacement, text, TestContext.CancellationToken);
         TestContext.WriteLine($"A change of {what}: {time.TotalMilliseconds:0} ms");

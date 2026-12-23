@@ -7,7 +7,7 @@ summary: "A changed method runs on the machine in less than a second, in the sam
 
 # Services 12: Hot Reload and profilers
 
-After [plan 8](2026-12-22-services-08-access-from-the-pc.md), a changed service is built, sent and started again in about 2 s, and it loses its state. After this plan, `dotnet watch` changes a method inside the running service in less than a second, and `dotnet-trace` and `dotnet-counters` on the PC read a service on the machine. The debugger was a part of this plan and has [its own one](2026-12-23-services-debugger.md) now.
+After [plan 8](2026-12-22-services-08-access-from-the-pc.md), a changed service is built, sent and started again in about 2 s, and it loses its state. After this plan, `dotnet watch` changes a method inside the running service in less than a second, and `dotnet-trace` and `dotnet-counters` on the PC read a service on the machine. What this plan says of a service is also true for an app of [plan 11](2026-12-22-services-11-display-and-input.md). The debugger was a part of this plan and has [its own one](2026-12-23-services-debugger.md) now.
 
 Read the [overview](2026-12-22-services-00-overview.md) first. This plan needs [plan 8](2026-12-22-services-08-access-from-the-pc.md).
 
@@ -193,7 +193,7 @@ For agents, `melody mcp` gets `service_trace(service, seconds, restart)`: it run
 - [x] 3. **The tunnel:** `TunnelRequest`, `OpenTunnelAsync` for `HotReload` and `Diagnostics`, `/tunnel` in `XenoAtom.Melody.DevlinkService`, `MelodyDevice.OpenTunnelAsync`.
 - [x] 4. **Hot Reload:** `melody run`, the capability in `Run.targets`, the loop in the guide.
 - [x] 5. **Profilers:** `melody diagnostics`, `service_trace`.
-- [ ] 6. **Documents.** New: `doc/02-services/07-hot-reload-and-profilers.md`. Changed: `01-writing-a-service.md` (loops), `04-from-the-pc.md` (commands), `04-capabilities-and-security.md` (what development opens), `readme.md`.
+- [x] 6. **Documents.** New: `doc/02-services/07-hot-reload-and-profilers.md`. Changed: `01-writing-a-service.md` (loops), `04-from-the-pc.md` (commands), `04-capabilities-and-security.md` (what development opens), `readme.md`.
 
 ## How it is verified
 
@@ -207,6 +207,7 @@ For agents, `melody mcp` gets `service_trace(service, seconds, restart)`: it run
 | :--- | :--- |
 | `dotnet_watch_changes_a_running_service` | A real `dotnet watch` with a project outside of the repository: a changed body, a new `await`, then an edit that needs a new process. The process id stays the same for the first two. The times are printed. In each process, the service cannot reach the PC, another port or another service that it did not ask for. |
 | `A_lost_connection_does_no_harm` | `dotnet watch` is killed with all its processes: the service goes on with its last code. The next `dotnet watch` replaces it. |
+| `dotnet_watch_changes_an_app` | The demo app, copied out of the repository: another color on the screen, in the same process. When somebody closes the app, the next change starts it again. |
 | `A_trace_is_taken_from_the_PC` | `dotnet-trace` through `melody diagnostics`, for a service from the PC, and for a service and an app of the image |
 | `The_image_opens_nothing` | With every service and app of the image started, neither System nor a service with the network has the socket of .NET for its diagnostics, and System opens no tunnel into any of them. The test sees the socket of a service that was started again for diagnostics, and it is gone after the next normal start. |
 
