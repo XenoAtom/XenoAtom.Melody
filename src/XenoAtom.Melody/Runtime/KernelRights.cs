@@ -29,8 +29,11 @@ internal sealed record KernelRightEntry(KernelRight Right)
     /// <summary>Gets the name under which the service finds the descriptor, or <see langword="null"/> without one.</summary>
     internal string? DescriptorName { get; init; }
 
-    /// <summary>Opens the descriptor. It must not allow more than the right does: the service can do with it what it wants.</summary>
-    internal Func<OwnedFd>? OpenDescriptor { get; init; }
+    /// <summary>
+    /// Opens the descriptor. It must not allow more than the right does: the service can do with it what it wants. It returns <see langword="null"/> when the machine does not have what it opens,
+    /// and the service starts without it.
+    /// </summary>
+    internal Func<OwnedFd?>? OpenDescriptor { get; init; }
 }
 
 /// <summary>A directory of the machine that a <see cref="KernelRight"/> shows to a service, without what is mounted in it. No device in it can be opened, whatever the capabilities of the service are.</summary>
@@ -108,9 +111,8 @@ internal static class KernelRights
     internal static KernelRightEntry Get(KernelRight right) =>
         Array.Find(All, entry => entry.Right == right) ?? throw new ArgumentException($"The kernel right '{right}' is unknown.", nameof(right));
 
-    /// <summary>Opens the pairing file of the machine. Only root can read it, so the service gets a descriptor.</summary>
-    /// <exception cref="InvalidOperationException">There is none.</exception>
-    private static OwnedFd OpenPairing()
+    /// <summary>Opens the pairing file of the machine. Only root can read it, so the service gets a descriptor. A machine that is not paired has none.</summary>
+    private static OwnedFd? OpenPairing()
     {
         foreach (string path in new[] { PairingFile.FirmwarePath, PairingFile.InstalledPath })
         {
@@ -119,7 +121,7 @@ internal static class KernelRights
             return opened.ThrowIfError($"open {path}");
         }
 
-        throw new InvalidOperationException($"This machine is not paired with a PC, so nobody can reach it. A virtual machine gets the pairing from QEMU, with -fw_cfg name={PairingFile.FirmwareName}, and a real machine has {PairingFile.InstalledPath}.");
+        return null;
     }
 
     /// <summary>Gets the capabilities of all <paramref name="rights"/>, as a mask.</summary>
@@ -138,9 +140,8 @@ internal static class KernelRights
     /// Opens the descriptors of all <paramref name="rights"/>. They are not part of the start of the process: System sends them
     /// with the message that starts the service, as <c>StartInfo.Descriptors</c>.
     /// </summary>
-    /// <returns>The names and the descriptors, which belong to the caller.</returns>
+    /// <returns>The names and the descriptors, which belong to the caller. What the machine does not have is missing.</returns>
     /// <exception cref="LinuxException">One of them cannot be opened. The others are closed.</exception>
-    /// <exception cref="InvalidOperationException">The machine does not have what one of them opens. The others are closed.</exception>
     internal static (string Name, OwnedFd Descriptor)[] OpenDescriptors(KernelRight[] rights)
     {
         var opened = new List<(string Name, OwnedFd Descriptor)>();
@@ -148,7 +149,7 @@ internal static class KernelRights
         {
             foreach (KernelRight right in rights)
             {
-                if (Get(right) is { OpenDescriptor: { } open } entry) opened.Add((entry.DescriptorName!, open()));
+                if (Get(right) is { OpenDescriptor: { } open } entry && open() is { } descriptor) opened.Add((entry.DescriptorName!, descriptor));
             }
 
             return [.. opened];

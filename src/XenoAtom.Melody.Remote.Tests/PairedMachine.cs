@@ -53,6 +53,7 @@ internal sealed class PairedMachine : IAsyncDisposable
 
     internal PcKey Key { get; }
 
+    /// <summary>Gets the server, or <see langword="null"/> when the machine is not paired.</summary>
     internal DevlinkServer Server { get; private set; } = null!;
 
     internal TestMachine Machine { get; private set; } = null!;
@@ -62,12 +63,17 @@ internal sealed class PairedMachine : IAsyncDisposable
     /// <summary>Gets the machine as the paired PC sees it.</summary>
     internal MelodyDevice Device { get; private set; } = null!;
 
-    internal static async Task<PairedMachine> StartAsync(TimeProvider? time = null, params object[] provide)
+    internal static Task<PairedMachine> StartAsync(TimeProvider? time = null, params object[] provide) => StartAsync(isPaired: true, time, provide);
+
+    /// <summary>Starts the service on a machine without a pairing file. <see cref="Device"/> does not reach it.</summary>
+    internal static Task<PairedMachine> StartWithoutPairingAsync() => StartAsync(isPaired: false, null, []);
+
+    private static async Task<PairedMachine> StartAsync(bool isPaired, TimeProvider? time, object[] provide)
     {
         var machine = new PairedMachine();
         try
         {
-            DevlinkSettings.Read = _ => new DevlinkSettings(machine._pairing, machine._endPoint, machine.FrameworkFolder)
+            DevlinkSettings.Read = _ => new DevlinkSettings(isPaired ? machine._pairing : null, machine._endPoint, machine.FrameworkFolder)
             {
                 OnListening = server =>
                 {

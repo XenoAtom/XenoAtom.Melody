@@ -330,12 +330,11 @@ public sealed class ServiceSandboxTests
     {
         CollectionAssert.AreEqual(Enum.GetValues<KernelRight>(), KernelRights.All.Select(static row => row.Right).ToArray());
         Assert.ThrowsExactly<ArgumentException>(() => KernelRights.Get((KernelRight)1000));
-        // The kernel that runs these tests has no pairing file.
-        StringAssert.Contains(Assert.ThrowsExactly<InvalidOperationException>(() => KernelRights.OpenDescriptors([KernelRight.ReadKernelLog, KernelRight.ReadPairing])).Message, "not paired");
-        foreach (KernelRight right in Enum.GetValues<KernelRight>().Except([KernelRight.ReadPairing]))
+        foreach (KernelRight right in Enum.GetValues<KernelRight>())
         {
             (string Name, OwnedFd Descriptor)[] opened = KernelRights.OpenDescriptors([right]);
             foreach ((_, OwnedFd descriptor) in opened) descriptor.Dispose();
+            // The kernel that runs these tests has no pairing file. That is no failure: the service starts without the descriptor.
             string? name = right switch { KernelRight.ReadKernelLog => "kernel-log", KernelRight.ReceiveCrashDumps => "coredump-socket", KernelRight.ManageDevices => "uevents", _ => null };
             CollectionAssert.AreEqual(name is null ? [] : new[] { name }, opened.Select(static item => item.Name).ToArray());
         }

@@ -55,13 +55,14 @@ internal sealed class DevlinkServer
     private readonly Logger _log;
     private readonly RefusalLog _refusals;
     private readonly CancellationTokenSource _stopping = new();
+    private readonly string _pcKey;
     private readonly X509Certificate2 _certificate;
     private readonly SslStreamCertificateContext _certificateContext;
     private readonly WebApplication _app;
     private int _openContracts;
 
     /// <summary>Creates the server. It does not listen before <see cref="StartAsync"/>.</summary>
-    /// <param name="settings">The keys, and where to listen.</param>
+    /// <param name="settings">The keys, without which there is no server, and where to listen.</param>
     /// <param name="files">Stores the files.</param>
     /// <param name="open">Opens a contract by its name and its major version.</param>
     /// <param name="log">The log of the service.</param>
@@ -72,7 +73,9 @@ internal sealed class DevlinkServer
         _open = open;
         _log = log;
         _refusals = new RefusalLog(log);
-        _certificate = settings.Pairing.CreateCertificate();
+        PairingFile pairing = settings.Pairing ?? throw new ArgumentException("Without the keys, nobody could be let in.", nameof(settings));
+        _pcKey = pairing.PcKey;
+        _certificate = pairing.CreateCertificate();
         _certificateContext = SslStreamCertificateContext.Create(_certificate, additionalCertificates: null, offline: true); // Once, and not for each stranger.
 
         // Without the configuration of the environment, which could open another door.
@@ -150,7 +153,7 @@ internal sealed class DevlinkServer
 
     private bool IsPaired([NotNullWhen(true)] X509Certificate? certificate, EndPoint? address)
     {
-        if (PublicKeyHash.Matches(certificate, _settings.Pairing.PcKey)) return true;
+        if (PublicKeyHash.Matches(certificate, _pcKey)) return true;
         _refusals.Add(address, certificate is null ? "has shown no key" : "has another key than the paired PC");
         return false;
     }

@@ -13,10 +13,10 @@ using XenoAtom.Melody.Services.Devlink;
 namespace XenoAtom.Melody.DevlinkService;
 
 /// <summary>What the service finds on its machine.</summary>
-/// <param name="Pairing">The keys. There is no server without them.</param>
+/// <param name="Pairing">The keys, or <see langword="null"/> on a machine that is not paired. There is no server without them.</param>
 /// <param name="EndPoint">Where the server listens, or <see langword="null"/> for <see cref="DevlinkServer.Port"/> of all addresses.</param>
 /// <param name="FrameworkFolder">The shared framework of Melody with which this process runs.</param>
-internal sealed record DevlinkSettings(PairingFile Pairing, IPEndPoint? EndPoint, string FrameworkFolder)
+internal sealed record DevlinkSettings(PairingFile? Pairing, IPEndPoint? EndPoint, string FrameworkFolder)
 {
     /// <summary>Reads the settings of the machine. A test has a pairing and an address of its own, because a PC has no such descriptor. The check of the keys is the same.</summary>
     internal static Func<ServiceContext, DevlinkSettings> Read { get; set; } = ReadMachine;
@@ -36,7 +36,12 @@ internal sealed record DevlinkSettings(PairingFile Pairing, IPEndPoint? EndPoint
 
     private static DevlinkSettings ReadMachine(ServiceContext context)
     {
-        using OwnedFd descriptor = context.TakeDescriptor(PairingFile.DescriptorName) ?? throw new InvalidOperationException("System has passed no pairing file on, so nobody could be let in.");
+        using OwnedFd? descriptor = context.TakeDescriptor(PairingFile.DescriptorName);
+        return new DevlinkSettings(descriptor is null ? null : ReadPairing(descriptor), null, FindFramework());
+    }
+
+    private static PairingFile ReadPairing(OwnedFd descriptor)
+    {
         byte[] content = new byte[PairingFile.MaxLength];
         int length = 0;
         using (FdLease lease = descriptor.Borrow())
@@ -46,7 +51,7 @@ internal sealed record DevlinkSettings(PairingFile Pairing, IPEndPoint? EndPoint
         if (length == content.Length) throw new InvalidDataException($"{PairingFile.FileName} is larger than {PairingFile.MaxLength} bytes.");
         try
         {
-            return new DevlinkSettings(PairingFile.Parse(content.AsSpan(0, length)), null, FindFramework());
+            return PairingFile.Parse(content.AsSpan(0, length));
         }
         finally
         {

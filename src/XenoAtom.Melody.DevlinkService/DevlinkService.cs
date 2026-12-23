@@ -6,6 +6,7 @@ using System.Reflection;
 using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Services.Devlink;
 
 namespace XenoAtom.Melody.DevlinkService;
 
@@ -25,7 +26,7 @@ internal sealed class DevlinkService(ServiceContext context) : IDevlink, IServic
 
     private DevlinkSettings _settings = null!;
     private FileStore _files = null!;
-    private DevlinkServer _server = null!;
+    private DevlinkServer? _server;
     private Task<DeviceAssembly[]> _assemblies = null!;
     private (string Owner, long Start, TimeSpan Duration)? _claim;
 
@@ -34,18 +35,26 @@ internal sealed class DevlinkService(ServiceContext context) : IDevlink, IServic
         _settings = DevlinkSettings.Read(context);
         _assemblies = Task.Run(_settings.ReadAssemblies, cancellationToken);
         _files = await Task.Run(() => new FileStore(context.StateDirectory, context.Time), cancellationToken);
-        _server = new DevlinkServer(_settings, _files, context.Melody.OpenTransportAsync, context.Log);
-        await Task.Run(() => _server.StartAsync(cancellationToken), cancellationToken);
-        context.Log.Info($"The paired PC can reach {_settings.Pairing.Name} on port {_server.EndPoint.Port}.");
-        _settings.OnListening?.Invoke(_server);
+        if (_settings.Pairing is null)
+        {
+            // No failure of the service: it would end System, whose target needs this service, and nobody can reach the machine anyway.
+            context.Log.Warn($"This machine is not paired with a PC, so nobody can reach it. A virtual machine gets the pairing from QEMU, with -fw_cfg name={PairingFile.FirmwareName}, and a real machine has {PairingFile.InstalledPath}.");
+            return;
+        }
+
+        var server = new DevlinkServer(_settings, _files, context.Melody.OpenTransportAsync, context.Log);
+        _server = server;
+        await Task.Run(() => server.StartAsync(cancellationToken), cancellationToken);
+        context.Log.Info($"The paired PC can reach {_settings.Pairing.Name} on port {server.EndPoint.Port}.");
+        _settings.OnListening?.Invoke(server);
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => Task.Run(() => _server.StopAsync(cancellationToken), cancellationToken);
+    public Task StopAsync(CancellationToken cancellationToken) => _server is { } server ? Task.Run(() => server.StopAsync(cancellationToken), cancellationToken) : Task.CompletedTask;
 
     public async Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken)
     {
         string version = typeof(MelodySharedFrameworkInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
-        return new DeviceInfo(_settings.Pairing.Name, version, Environment.GetEnvironmentVariable("MELODY_GENERATION") ?? string.Empty, MelodySharedFrameworkInfo.DefaultFrameworkName,
+        return new DeviceInfo(_settings.Pairing?.Name ?? Environment.MachineName, version, Environment.GetEnvironmentVariable("MELODY_GENERATION") ?? string.Empty, MelodySharedFrameworkInfo.DefaultFrameworkName,
             Path.GetFileName(_settings.FrameworkFolder), await _assemblies, GetTimeLeft() is { } left ? new DeviceClaim(true, _claim!.Value.Owner, left) : null);
     }
 

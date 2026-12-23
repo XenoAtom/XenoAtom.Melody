@@ -41,7 +41,7 @@ A new project, `XenoAtom.Melody.Image.Development`, extends `XenoAtom.Melody.Ima
 
 - `dev` uses it by default, and `XenoAtom.Melody.TestImage` extends it.
 - `Contracts = ["*"]` is every contract with every permission. In an image without `[DevelopmentImage]` it is the error `PLAN009`.
-- `Required` means that the service runs and listens, not that a PC is connected. A missing cable does not make an image bad.
+- `Required` means that the service runs and listens, not that a PC is connected. A missing cable does not make an image bad, and neither does a machine that is not paired.
 - `melody.devlink` uses Kestrel. The builder adds `shared/Microsoft.AspNetCore.App` (26 MiB) when a service of the image names it in its `runtimeconfig.json`. `RewriteModuleRuntimeConfig` keeps this second framework, which it refuses today.
 
 ### Who may connect: two keys
@@ -62,7 +62,7 @@ This was tried with Kestrel on musl and a client on Windows: the paired PC gets 
 -fw_cfg name=opt/org.xenoatom.melody/pairing,file=<folder of the VM>/pairing.json
 ```
 
-In the VM it is `/sys/firmware/qemu_fw_cfg/by_name/opt/org.xenoatom.melody/pairing/raw`. Only root can read it (tried). PID 1 loads the driver `qemu_fw_cfg` when the device exists. System reads the file, or `/melody/pairing.json` on a real machine, and passes it as the descriptor `pairing` (`KernelRight.ReadPairing`). Without it, `melody.devlink` is `Failed` with this reason.
+In the VM it is `/sys/firmware/qemu_fw_cfg/by_name/opt/org.xenoatom.melody/pairing/raw`. Only root can read it (tried). PID 1 loads the driver `qemu_fw_cfg` when the device exists. System reads the file, or `/melody/pairing.json` on a real machine, and passes it as the descriptor `pairing` (`KernelRight.ReadPairing`). Without it, `melody.devlink` listens nowhere and says why. It is no failure: that would end System, because the target needs this service.
 
 **What somebody without the key can cost the machine is limited:** 64 connections, 16 of them from one address, 5 s and 128 KiB each. A new connection always gets a place, and takes it from the address with the most connections. An address that has shown the key loses none to the others, so nobody else can keep the paired PC out. Handshakes have no limit of their own, because it would also slow down the PC: whoever makes as many as possible uses the one processor of the grant. The PC then needs about 0.2 s for a new connection (tried with 340 handshakes per second).
 
@@ -268,7 +268,7 @@ The test without a network card (plan 7) and those that look at the time before 
 
 - [ ] All tests pass, and the whole run is not longer than 6 minutes on a PC with 32 logical processors.
 - [ ] **A changed service runs less than 2 s after its build**, a new System less than 5 s. Both figures are printed by the tests and written in the document.
-- [ ] An agent that only knows the MCP server finds out why a broken `test.probe` does not run, and deploys a corrected one.
+- [x] An agent that only knows the MCP server finds out why a broken service does not run, and deploys a corrected one. A child session did it with `sample.hello` in 15 calls. What had slowed it down is corrected.
 
 ## Parts for sub-sessions
 

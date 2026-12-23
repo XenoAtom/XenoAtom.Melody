@@ -130,6 +130,17 @@ public sealed class MelodyDeviceTests
         Assert.AreEqual("still here", await machine.Device.Open<IEcho>().EchoAsync("still here"));
     }
 
+    /// <summary>The target of the image requires this service, so its failure would end System.</summary>
+    [TestMethod]
+    public async Task AMachineWithoutAPairing_ListensNowhere_AndItsServiceDoesNotFail()
+    {
+        await using PairedMachine machine = await PairedMachine.StartWithoutPairingAsync();
+
+        Assert.IsNull(machine.Server);
+        Assert.HasCount(1, PairedMachine.GetLog("This machine is not paired with a PC, so nobody can reach it."));
+        Assert.AreEqual(Environment.MachineName, (await machine.Machine.Open<IDevlink>().GetDeviceAsync(CancellationToken.None)).Name);
+    }
+
     [TestMethod]
     public async Task AnotherComputer_GetsNothingFromThePC()
     {
