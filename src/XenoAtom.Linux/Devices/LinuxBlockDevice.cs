@@ -6,12 +6,15 @@ namespace XenoAtom.Linux.Devices;
 
 /// <summary>
 /// Typed Linux block-device <c>ioctl(2)</c> helpers (<c>linux/fs.h</c>: <c>BLKGETSIZE64</c>,
-/// <c>BLKSSZGET</c>, <c>BLKFLSBUF</c>, and <c>BLKRRPART</c>) for disk sizing, cache flushing,
+/// <c>BLKSSZGET</c>, <c>BLKROGET</c>, <c>BLKFLSBUF</c>, and <c>BLKRRPART</c>) for disk sizing, cache flushing,
 /// and kernel partition-table re-reading on <c>x86_64</c> and <c>aarch64</c>.
 /// </summary>
 public static unsafe class LinuxBlockDevice
 {
     private const byte BlkIoctlType = 0x12;
+
+    /// <summary><c>BLKROGET</c> (<c>_IO(0x12, 94)</c>): query whether the device is read-only (<c>int*</c>).</summary>
+    public static readonly uint BlkRoGet = LinuxIoctl.Io(BlkIoctlType, 94);
 
     /// <summary><c>BLKRRPART</c> (<c>_IO(0x12, 95)</c>): ask the kernel to re-read the partition table.</summary>
     public static readonly uint BlkRrPart = LinuxIoctl.Io(BlkIoctlType, 95);
@@ -46,6 +49,18 @@ public static unsafe class LinuxBlockDevice
         int sectorSize = 0;
         nint raw = LinuxSyscall.Syscall3(LinuxSyscallId.Ioctl, fd.RawFd, (nint)BlkSszGet, (nint)(&sectorSize));
         return LinuxError.TryGetError(raw, out LinuxError err) ? err : LinuxResult<int>.Success(sectorSize);
+    }
+
+    /// <summary>
+    /// Queries whether nothing can be written to the block device referenced by <paramref name="fd"/> via <c>BLKROGET</c>.
+    /// </summary>
+    /// <param name="fd">Open block device file descriptor.</param>
+    /// <returns><see langword="true"/> for a read-only device, or a <see cref="LinuxError"/>.</returns>
+    public static LinuxResult<bool> IsReadOnly(BorrowedFd fd)
+    {
+        int isReadOnly = 0;
+        nint raw = LinuxSyscall.Syscall3(LinuxSyscallId.Ioctl, fd.RawFd, (nint)BlkRoGet, (nint)(&isReadOnly));
+        return LinuxError.TryGetError(raw, out LinuxError err) ? err : LinuxResult<bool>.Success(isReadOnly != 0);
     }
 
     /// <summary>
