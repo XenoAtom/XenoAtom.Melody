@@ -64,6 +64,8 @@ This was tried with Kestrel on musl and a client on Windows: the paired PC gets 
 
 In the VM it is `/sys/firmware/qemu_fw_cfg/by_name/opt/org.xenoatom.melody/pairing/raw`. Only root can read it (tried). The driver `qemu_fw_cfg` is loaded by `melody.devices` when the device exists. System reads the file, or `/melody/pairing.json` on a real machine, and passes it as the descriptor `pairing` (`KernelRight.ReadPairing`). Without it, `melody.devlink` is `Failed` with this reason.
 
+**What somebody without the key can cost the machine is limited:** 64 connections, 16 of them from one address, 5 s and 128 KiB each. A new connection always gets a place, and takes it from the address with the most connections. An address that has shown the key loses none to the others, so nobody else can keep the paired PC out. Handshakes have no limit of their own, because it would also slow down the PC: whoever makes as many as possible uses the one processor of the grant. The PC then needs about 0.2 s for a new connection (tried with 340 handshakes per second).
+
 > [!WARNING]
 > This access is full control of the machine. In QEMU the port is open on `127.0.0.1` only.
 
