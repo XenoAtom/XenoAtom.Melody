@@ -75,6 +75,7 @@ public sealed class DisplaySandboxTests
         SandboxMachine.Shell("chown 0:27 /dev/dri/card* && chmod 660 /dev/dri/card*");
 
         // The kernel, melody.input, melody.display and the app, each as in the image.
+        using var modules = new LoadedModules();
         using var touchpad = new UinputTouchpad("melody touchpad");
         await using SandboxedService inputService = await StartInputAsync(machine, "melody touchpad");
         IInput input = await inputService.OpenAsync<IInput>("melody.input", ["melody.input/read", "melody.input/inject"]);
