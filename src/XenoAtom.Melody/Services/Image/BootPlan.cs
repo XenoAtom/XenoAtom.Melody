@@ -80,8 +80,8 @@ public sealed record BootPlan
         if (DefaultTarget is null || !Targets.ContainsKey(DefaultTarget)) return $"The target '{DefaultTarget}' does not exist.";
         foreach ((string name, PlannedTarget target) in Targets)
         {
-            if (target is null) return $"The target {name} is null.";
-            if (Array.Find(target.Services, id => id is null || Find(id) is null) is { } unknown) return $"The target {name} has the service '{unknown}', which does not exist.";
+            if (target is null || Array.IndexOf(target.Services, null) >= 0 || Array.IndexOf(target.Required, null) >= 0) return $"The target {name} is null, or has a value that is null.";
+            if (Array.Find(target.Services, id => Find(id) is null) is { } unknown) return $"The target {name} has the service '{unknown}', which does not exist.";
             if (Array.Find(target.Required, id => !target.Services.Contains(id)) is { } missing) return $"The target {name} requires '{missing}', which it does not have.";
         }
         return null;

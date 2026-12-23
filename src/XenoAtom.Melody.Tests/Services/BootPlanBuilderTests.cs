@@ -228,6 +228,8 @@ public sealed class BootPlanBuilderTests
     [DataRow("\"path\": \"services/a.a\"", "\"path\": \"\"", "'' is not the path of a folder.")]
     [DataRow("\"id\": \"a.a\"", "\"id\": \"a\"", "'a' is not a valid name.")]
     [DataRow("\"id\": \"a.a\"", "\"id\": \"a.b\"", "The target main has the service 'a.a', which does not exist.")]
+    [DataRow("        \"a.a\"", "        null", "The target main is null, or has a value that is null.")]
+    [DataRow("      \"services\": [", "      \"required\": [null], \"services\": [", "The target main is null, or has a value that is null.")]
     [DataRow("\"start\": \"demand\"", "\"start\": 1", "boot-plan.json cannot be read")]
     [DataRow("\"start\": \"demand\"", "\"start\": \"demand\", \"later\": true", "boot-plan.json cannot be read")]
     public void WrongPlan_IsRefusedWithTheReason(string text, string replacement, string message)
