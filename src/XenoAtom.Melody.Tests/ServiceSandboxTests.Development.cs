@@ -197,6 +197,7 @@ public sealed partial class ServiceSandboxTests
             using OwnedFd connection = service.Process.SandboxAccess.AcceptHotReload().ThrowIfError();
             using OwnedFd diagnostics = service.Process.SandboxAccess.ConnectDiagnostics(service.Process.Pid);
             Assert.AreEqual(networks + 1, Count(CloneFlags.NewNet));
+            Assert.IsGreaterThan(descriptors + 1, CountDescriptors(), "At least the process and the folder for diagnostics.");
 
             // Once by its own end, and otherwise as after a crash.
             if (i == 0) service.Process.StopAndReap(s_timeout);
@@ -214,7 +215,10 @@ public sealed partial class ServiceSandboxTests
         CollectionAssert.AreEqual(Array.Empty<string>(), next.Mounts(ComponentSupervisor.DiagnosticsDirectory));
 
         static int Count(CloneFlags type) => ComponentFileViewTests.ListNamespaces(type).Length;
-        static int CountDescriptors() => Directory.GetFileSystemEntries("/proc/self/fd").Length;
+
+        // Processes, namespaces and the roots of detached mounts. The test runner has others, which come and go. A socket of Hot Reload would keep its network.
+        static int CountDescriptors() => Directory.GetFileSystemEntries("/proc/self/fd").Select(static path => new FileInfo(path).LinkTarget ?? "")
+            .Count(static target => target == "/" || target.Contains("pidfd", StringComparison.Ordinal) || target.StartsWith("net:", StringComparison.Ordinal) || target.StartsWith("mnt:", StringComparison.Ordinal));
     }
 
     [TestMethod]
