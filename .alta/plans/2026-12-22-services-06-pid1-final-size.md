@@ -176,7 +176,7 @@ PID 1 passes the target in the variable `MELODY_TARGET`, and in `rescue` also th
 
 **`setup`** is the first boot. PID 1 mounts a `tmpfs` on `/melody`. `SetupRunner` in System calls `PrepareDiskAsync` with the disk of `melody.install`, writes the progress to `/dev/console`, and sends `restart` to PID 1. PID 1 ends System, mounts the new partition, creates its folders, and starts System with its normal target. When the disk must not be touched, System says why and stays as it is.
 
-**`rescue`** replaces the console. System writes the reason and what to do on `/dev/console`. The screen has no other program then. It does not start `MelodySystemHost`. When the disk cannot be mounted, `/melody` is a `tmpfs`. PID 1 confirms nothing and counts no failure of a generation in this mode, and a restart tries the normal target again.
+**`rescue`** replaces the console. System writes the reason and what to do on `/dev/console`. The screen has no other program then. It does not start `MelodySystemHost`. When the disk cannot be mounted, `/melody` is a `tmpfs`. PID 1 confirms nothing and counts no failure of a generation in this mode, and a restart tries the normal target again. "Has ended 3 times" means three failures in a row, by the rule of plan 9 (`02-boot-and-self-hosting.md`, "Generations and Recovery").
 
 To leave it, `melody.services` gets one more method. PID 1 then forgets the failures of this generation and tries it again:
 

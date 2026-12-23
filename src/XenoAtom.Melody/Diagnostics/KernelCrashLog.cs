@@ -125,13 +125,9 @@ public sealed class KernelCrashLog
         if (!mount.Succeeded) return $"pstore cannot be mounted: {mount.Error}";
         if (!Directory.Exists("/sys/firmware/efi")) return "the machine did not boot with UEFI";
 
-        string path = $"/lib/modules/{kernelRelease}/{EfiModule}";
-        string? file = new[] { path, path + ".gz", path + ".zst", path + ".xz" }.FirstOrDefault(File.Exists);
-        if (file is null) return "the kernel has no efi-pstore module";
-
         // Alpine disables it by default.
-        LinuxResult loaded = modules.LoadFile(file, "pstore_disable=0");
-        return loaded.IsSuccess || loaded.Error == LinuxError.FileExists ? null : $"efi-pstore cannot be loaded: {loaded.Error}";
+        LinuxResult loaded = modules.LoadFromKernel(kernelRelease, EfiModule, "pstore_disable=0");
+        return loaded.IsSuccess ? null : $"efi-pstore cannot be loaded: {loaded.Error}";
     }
 
     /// <summary>

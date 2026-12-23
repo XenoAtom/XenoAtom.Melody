@@ -4,9 +4,20 @@
  * See license.txt file in the project root for full license information.
  *
  * Freestanding UEFI chainloader for XenoAtom.Melody (x86_64 & aarch64).
- * Reads /EFI/BOOT/melody-boot.cfg from the boot ESP, exposes the initramfs via
- * Linux's EFI_LOAD_FILE2_PROTOCOL (LINUX_EFI_INITRD_MEDIA_GUID), and launches
- * the CONFIG_EFI_STUB Linux kernel via BS->LoadImage + BS->StartImage.
+ *
+ * The disk has two copies of the system, A and B. On the ESP:
+ *
+ *   /melody/default       its first letter names the copy that starts, A or B
+ *   /melody/machine.cfg   optional: cmdline=, what belongs to this machine
+ *   /melody/<a|b>/boot.cfg  kernel=, initrd=, cmdline=. Without it the copy does not exist.
+ *
+ * A firmware variable can order one start of the other copy. It is deleted before that
+ * copy starts, so any reset, for any reason, brings the default back.
+ *
+ * The initramfs is exposed via Linux's EFI_LOAD_FILE2_PROTOCOL (LINUX_EFI_INITRD_MEDIA_GUID),
+ * and the CONFIG_EFI_STUB kernel is launched via BS->LoadImage + BS->StartImage.
+ *
+ * An update never replaces this program, so it is the one part without a second copy.
  */
 
 #include <stddef.h>
@@ -39,9 +50,19 @@ typedef void *EFI_HANDLE;
 #define EFI_NATIVE_INTERFACE      0U
 #define EFI_FILE_MODE_READ        0x0000000000000001ULL
 
+/* A start that hangs before the kernel takes over ends with a reset. Each copy gets the whole time,
+ * because the kernel before it can have used it, or stopped the timer. ExitBootServices stops it.
+ * Codes up to 0xFFFF belong to the firmware. */
+#define START_TIMEOUT_SECONDS     300U
+#define START_TIMEOUT_CODE        0x10000ULL
+
 #define MAX_CONFIG_BYTES          16384U
 #define MAX_PATH_CHARS            256U
 #define MAX_CMDLINE_CHARS         2048U
+/* boot.cfg and machine.cfg together leave room for what start_copy adds with the longest reason, so
+ * whether a copy starts never depends on the reason. SystemDiskLayout.MaxCommandLineLength is one less. */
+#define MAX_CONFIG_CMDLINE_CHARS  (MAX_CMDLINE_CHARS + 1U - \
+    sizeof(" melody.esp=00000000-0000-0000-0000-000000000000 melody.copy=A,fallback"))
 #define MAX_KERNEL_BYTES          (128ULL * 1024ULL * 1024ULL)
 #define MAX_INITRD_BYTES          (256ULL * 1024ULL * 1024ULL)
 
@@ -75,6 +96,16 @@ typedef struct {
     VENDOR_DEVICE_PATH       Vendor;
     EFI_DEVICE_PATH_PROTOCOL End;
 } __attribute__((packed)) LINUX_INITRD_DEVICE_PATH;
+
+typedef struct {
+    EFI_DEVICE_PATH_PROTOCOL Header;
+    uint32_t                 PartitionNumber;
+    uint64_t                 PartitionStart;
+    uint64_t                 PartitionSize;
+    uint8_t                  Signature[16]; /* the GUID of the partition */
+    uint8_t                  PartitionFormat;
+    uint8_t                  SignatureType; /* 2: a GUID */
+} __attribute__((packed)) HARDDRIVE_DEVICE_PATH;
 
 typedef struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL;
 struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
@@ -153,6 +184,35 @@ struct EFI_BOOT_SERVICES {
 };
 
 typedef struct {
+    EFI_TABLE_HEADER Hdr;
+
+    /* Time Services */
+    void *GetTime;
+    void *SetTime;
+    void *GetWakeupTime;
+    void *SetWakeupTime;
+
+    /* Virtual Memory Services */
+    void *SetVirtualAddressMap;
+    void *ConvertPointer;
+
+    /* Variable Services */
+    EFI_STATUS (EFIAPI *GetVariable)(
+        const CHAR16 *VariableName,
+        const EFI_GUID *VendorGuid,
+        uint32_t *Attributes,
+        UINTN *DataSize,
+        void *Data);
+    void *GetNextVariableName;
+    EFI_STATUS (EFIAPI *SetVariable)(
+        const CHAR16 *VariableName,
+        const EFI_GUID *VendorGuid,
+        uint32_t Attributes,
+        UINTN DataSize,
+        const void *Data);
+} EFI_RUNTIME_SERVICES;
+
+typedef struct {
     EFI_TABLE_HEADER                 Hdr;
     CHAR16                          *FirmwareVendor;
     uint32_t                         FirmwareRevision;
@@ -162,7 +222,7 @@ typedef struct {
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
     EFI_HANDLE                       StandardErrorHandle;
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *StdErr;
-    void                            *RuntimeServices;
+    EFI_RUNTIME_SERVICES            *RuntimeServices;
     EFI_BOOT_SERVICES               *BootServices;
     UINTN                            NumberOfTableEntries;
     void                            *ConfigurationTable;
@@ -242,7 +302,11 @@ struct EFI_LOAD_FILE2_PROTOCOL {
  * UEFI 2.10 64-bit ABI on both targets, including the flexible FILE_INFO name. */
 _Static_assert(sizeof(void *) == 8 && sizeof(L""[0]) == 2, "64-bit UEFI with short wchar required");
 _Static_assert(sizeof(EFI_GUID) == 16 && sizeof(LINUX_INITRD_DEVICE_PATH) == 24, "device path ABI");
-_Static_assert(offsetof(EFI_SYSTEM_TABLE, BootServices) == 96, "system table ABI");
+_Static_assert(sizeof(HARDDRIVE_DEVICE_PATH) == 42, "hard drive path ABI");
+_Static_assert(offsetof(EFI_SYSTEM_TABLE, RuntimeServices) == 88 &&
+               offsetof(EFI_SYSTEM_TABLE, BootServices) == 96, "system table ABI");
+_Static_assert(offsetof(EFI_RUNTIME_SERVICES, GetVariable) == 72 &&
+               offsetof(EFI_RUNTIME_SERVICES, SetVariable) == 88, "variable ABI");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, AllocatePool) == 64, "pool ABI");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, HandleProtocol) == 152, "protocol ABI");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, LoadImage) == 200, "image ABI");
@@ -271,6 +335,12 @@ static const EFI_GUID gEfiLoadFile2ProtocolGuid = {
     0x4006C0C1U, 0xFCB3U, 0x403EU, { 0x99U, 0x6DU, 0x4AU, 0x6CU, 0x87U, 0x24U, 0xE0U, 0x6DU }
 };
 
+/* The order to start one copy once: its letter, then the GUID of the partition of its ESP. */
+static const CHAR16 gBootOnceName[] = L"MelodyBootOnce";
+static const EFI_GUID gBootOnceVendorGuid = {
+    0x6D656C6FU, 0x6479U, 0x4F53U, { 0x9BU, 0x1EU, 0x5AU, 0x2CU, 0x7EU, 0x8FU, 0x9AU, 0x01U }
+};
+
 static const LINUX_INITRD_DEVICE_PATH gLinuxInitrdDevicePath = {
     .Vendor = {
         .Header = { 0x04U, 0x03U, (uint16_t)sizeof(VENDOR_DEVICE_PATH) },
@@ -289,10 +359,16 @@ typedef struct {
     CHAR16 KernelPath[MAX_PATH_CHARS];
     CHAR16 InitrdPath[MAX_PATH_CHARS];
     CHAR16 Cmdline[MAX_CMDLINE_CHARS];
-    CHAR16 FallbackKernelPath[MAX_PATH_CHARS];
-    CHAR16 FallbackInitrdPath[MAX_PATH_CHARS];
-    CHAR16 FallbackCmdline[MAX_CMDLINE_CHARS];
 } MELODY_BOOT_CONFIG;
+
+typedef struct {
+    EFI_HANDLE                      Image;
+    EFI_SYSTEM_TABLE               *SystemTable;
+    EFI_FILE_PROTOCOL              *Root;
+    const EFI_DEVICE_PATH_PROTOCOL *EspPath;
+    size_t                          EspPathLength; /* without its end node */
+    uint8_t                         EspGuid[16];
+} MELODY_LOADER;
 
 void *memcpy(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
@@ -355,6 +431,14 @@ static void print_hex64(EFI_SYSTEM_TABLE *st, uint64_t val) {
     print_ascii(st, out);
 }
 
+static void print_error(EFI_SYSTEM_TABLE *st, const char *message, EFI_STATUS status) {
+    print_ascii(st, "[melody_boot] ");
+    print_ascii(st, message);
+    print_ascii(st, ": ");
+    print_hex64(st, status);
+    print_ascii(st, "\n");
+}
+
 static size_t str16_len(const CHAR16 *s) {
     size_t n = 0;
     while (s[n] != 0) {
@@ -379,9 +463,11 @@ static int copy_config_value(const char *src, size_t len, CHAR16 *dst, size_t ca
     if (path && src[0] != '/' && src[0] != '\\') return 0;
 
     size_t component = 0;
+    int quoted = 0;
     for (size_t i = 0; i < len; i++) {
         uint8_t c = (uint8_t)src[i];
         if (c < ' ' || c > '~') return 0;
+        if (c == '"') quoted = !quoted;
         if (path) {
             if (c == '/' || c == '\\') {
                 if (i && (component == i || src[i - 1] == '.' || src[i - 1] == ' ')) return 0;
@@ -394,6 +480,7 @@ static int copy_config_value(const char *src, size_t len, CHAR16 *dst, size_t ca
         dst[i] = c;
     }
     if (path && (component == len || src[len - 1] == '.')) return 0;
+    if (quoted) return 0; /* It would hide the arguments that start_copy adds. */
     dst[len] = 0;
     return 1;
 }
@@ -449,21 +536,11 @@ static EFI_STATUS parse_boot_config(const uint8_t *data, size_t len, MELODY_BOOT
         } else if (ascii_eq_n(key, key_len, "initrd")) {
             valid = copy_config_value(val, val_len, cfg->InitrdPath, MAX_PATH_CHARS, 1);
         } else if (ascii_eq_n(key, key_len, "cmdline")) {
-            valid = copy_config_value(val, val_len, cfg->Cmdline, MAX_CMDLINE_CHARS, 0);
-        } else if (ascii_eq_n(key, key_len, "kernel.fallback")) {
-            valid = copy_config_value(val, val_len, cfg->FallbackKernelPath, MAX_PATH_CHARS, 1);
-        } else if (ascii_eq_n(key, key_len, "initrd.fallback")) {
-            valid = copy_config_value(val, val_len, cfg->FallbackInitrdPath, MAX_PATH_CHARS, 1);
-        } else if (ascii_eq_n(key, key_len, "cmdline.fallback")) {
-            valid = copy_config_value(val, val_len, cfg->FallbackCmdline, MAX_CMDLINE_CHARS, 0);
+            valid = copy_config_value(val, val_len, cfg->Cmdline, MAX_CONFIG_CMDLINE_CHARS, 0);
         } else {
             return EFI_INVALID_PARAMETER;
         }
         if (!valid) return EFI_INVALID_PARAMETER;
-    }
-    if (!cfg->KernelPath[0] || !cfg->InitrdPath[0] ||
-        (!cfg->FallbackKernelPath[0] && (cfg->FallbackInitrdPath[0] || cfg->FallbackCmdline[0]))) {
-        return EFI_INVALID_PARAMETER;
     }
     return EFI_SUCCESS;
 }
@@ -532,61 +609,45 @@ static EFI_STATUS read_esp_file(
     return EFI_SUCCESS;
 }
 
-static EFI_DEVICE_PATH_PROTOCOL *build_file_device_path(
-    EFI_BOOT_SERVICES *bs,
-    const EFI_DEVICE_PATH_PROTOCOL *dev_dp,
-    const CHAR16 *file_path)
-{
-    if (!dev_dp || !file_path || !file_path[0]) return NULL;
-    size_t dev_len = 0;
-    const uint8_t *p = (const uint8_t *)dev_dp;
-    for (size_t index = 0; ; index++) {
-        if (index >= 128) return NULL;
-        const EFI_DEVICE_PATH_PROTOCOL *node = (const EFI_DEVICE_PATH_PROTOCOL *)p;
+/* Finds the GUID of the partition in the device path of the ESP. Returns 0 when it is not on a GPT disk. */
+static int read_esp_path(const EFI_DEVICE_PATH_PROTOCOL *path, MELODY_LOADER *loader) {
+    const uint8_t *p = (const uint8_t *)path;
+    size_t length = 0;
+    int found = 0;
+    for (size_t index = 0; index < 128; index++) {
+        const EFI_DEVICE_PATH_PROTOCOL *node = (const EFI_DEVICE_PATH_PROTOCOL *)(p + length);
         if (node->Type == 0x7FU) {
-            if (node->SubType != 0xFFU || node->Length != sizeof(*node)) return NULL;
-            break;
+            loader->EspPath = path;
+            loader->EspPathLength = length;
+            return found && node->SubType == 0xFFU && node->Length == sizeof(*node);
         }
-        if (node->Length < sizeof(*node) || dev_len + node->Length > 0xFFFFU) return NULL;
-        dev_len += node->Length;
-        p += node->Length;
+        if (node->Length < sizeof(*node) || length + node->Length > 0xFFFFU) return 0;
+        if (node->Type == 0x04U && node->SubType == 0x01U && node->Length == sizeof(HARDDRIVE_DEVICE_PATH)) {
+            const HARDDRIVE_DEVICE_PATH *partition = (const HARDDRIVE_DEVICE_PATH *)node;
+            found = partition->SignatureType == 2U;
+            memcpy(loader->EspGuid, partition->Signature, sizeof(loader->EspGuid));
+        }
+        length += node->Length;
     }
+    return 0;
+}
 
-    size_t path_chars = str16_len(file_path) + 1;
-    size_t fp_node_len = sizeof(EFI_DEVICE_PATH_PROTOCOL) + path_chars * sizeof(CHAR16);
-    if (fp_node_len > 0xFFFFU) {
-        return NULL;
-    }
-    size_t total_len = dev_len + fp_node_len + sizeof(EFI_DEVICE_PATH_PROTOCOL);
+static EFI_DEVICE_PATH_PROTOCOL *build_file_device_path(const MELODY_LOADER *loader, const CHAR16 *file_path) {
+    size_t path_size = (str16_len(file_path) + 1) * sizeof(CHAR16); /* at most MAX_PATH_CHARS */
+    EFI_DEVICE_PATH_PROTOCOL file = { 0x04U, 0x04U, (uint16_t)(sizeof(file) + path_size) }; /* MEDIA_FILEPATH_DP */
 
     uint8_t *out = NULL;
-    EFI_STATUS st = bs->AllocatePool(EFI_LOADER_DATA, total_len, (void **)&out);
-    if (EFI_IS_ERROR(st) || !out) {
-        return NULL;
-    }
+    EFI_STATUS st = loader->SystemTable->BootServices->AllocatePool(
+        EFI_LOADER_DATA, loader->EspPathLength + file.Length + sizeof(gLinuxInitrdDevicePath.End), (void **)&out);
+    if (EFI_IS_ERROR(st) || !out) return NULL;
 
-    size_t off = 0;
-    if (dev_len > 0) {
-        memcpy(out, dev_dp, dev_len);
-        off += dev_len;
-    }
-
-    EFI_DEVICE_PATH_PROTOCOL fp_hdr;
-    fp_hdr.Type = 0x04U;    /* MEDIA_DEVICE_PATH */
-    fp_hdr.SubType = 0x04U; /* MEDIA_FILEPATH_DP */
-    fp_hdr.Length = (uint16_t)fp_node_len;
-    memcpy(out + off, &fp_hdr, sizeof(fp_hdr));
-    off += sizeof(fp_hdr);
-
-    memcpy(out + off, file_path, path_chars * sizeof(CHAR16));
-    off += path_chars * sizeof(CHAR16);
-
-    EFI_DEVICE_PATH_PROTOCOL end_hdr;
-    end_hdr.Type = 0x7FU;
-    end_hdr.SubType = 0xFFU;
-    end_hdr.Length = (uint16_t)sizeof(end_hdr);
-    memcpy(out + off, &end_hdr, sizeof(end_hdr));
-
+    uint8_t *end = out;
+    memcpy(end, loader->EspPath, loader->EspPathLength);
+    end += loader->EspPathLength;
+    memcpy(end, &file, sizeof(file));
+    memcpy(end + sizeof(file), file_path, path_size);
+    end += file.Length;
+    memcpy(end, &gLinuxInitrdDevicePath.End, sizeof(gLinuxInitrdDevicePath.End));
     return (EFI_DEVICE_PATH_PROTOCOL *)out;
 }
 
@@ -617,20 +678,31 @@ static EFI_STATUS EFIAPI melody_initrd_load_file(
     return EFI_SUCCESS;
 }
 
-/* A published protocol must not point into a transient boot attempt's stack frame.
- * Its function pointer also gives the PE image a real relocation on both targets. */
+/* The published protocols outlive one attempt to start a copy, so they are static.
+ * The function pointer also gives the PE image a real relocation on both targets. */
 static MELODY_INITRD_LOADER gInitrdLoader = { .Protocol = { .LoadFile = melody_initrd_load_file } };
 static EFI_HANDLE gInitrdHandle;
 
-static EFI_STATUS try_boot_entry(
-    EFI_HANDLE image_handle,
-    EFI_SYSTEM_TABLE *st,
-    EFI_FILE_PROTOCOL *root,
-    const EFI_DEVICE_PATH_PROTOCOL *esp_dp,
-    const CHAR16 *kernel_path,
-    const CHAR16 *initrd_path,
-    const CHAR16 *cmdline)
-{
+static EFI_STATUS publish_initrd(EFI_BOOT_SERVICES *bs) {
+    EFI_STATUS status = bs->InstallProtocolInterface(&gInitrdHandle, &gEfiDevicePathProtocolGuid,
+                                                     EFI_NATIVE_INTERFACE, (void *)&gLinuxInitrdDevicePath);
+    if (EFI_IS_ERROR(status)) return status;
+    status = bs->InstallProtocolInterface(&gInitrdHandle, &gEfiLoadFile2ProtocolGuid,
+                                          EFI_NATIVE_INTERFACE, &gInitrdLoader.Protocol);
+    if (EFI_IS_ERROR(status))
+        bs->UninstallProtocolInterface(gInitrdHandle, &gEfiDevicePathProtocolGuid, (void *)&gLinuxInitrdDevicePath);
+    return status;
+}
+
+static void withdraw_initrd(EFI_BOOT_SERVICES *bs) {
+    bs->UninstallProtocolInterface(gInitrdHandle, &gEfiLoadFile2ProtocolGuid, &gInitrdLoader.Protocol);
+    bs->UninstallProtocolInterface(gInitrdHandle, &gEfiDevicePathProtocolGuid, (void *)&gLinuxInitrdDevicePath);
+    gInitrdHandle = NULL;
+}
+
+/* Returns only when the files cannot be used, or when the firmware or the kernel refuses them. */
+static void start_kernel(const MELODY_LOADER *loader, const MELODY_BOOT_CONFIG *cfg) {
+    EFI_SYSTEM_TABLE *st = loader->SystemTable;
     EFI_BOOT_SERVICES *bs = st->BootServices;
     uint8_t *kernel_buf = NULL;
     UINTN kernel_size = 0;
@@ -638,101 +710,152 @@ static EFI_STATUS try_boot_entry(
     UINTN initrd_size = 0;
     EFI_DEVICE_PATH_PROTOCOL *kernel_dp = NULL;
     EFI_HANDLE kernel_handle = NULL;
-    int initrd_installed = 0;
 
-    EFI_STATUS status = read_esp_file(bs, root, kernel_path, MAX_KERNEL_BYTES, &kernel_buf, &kernel_size);
-    if (EFI_IS_ERROR(status)) {
-        print_ascii(st, "[melody_boot] Failed to read kernel image: ");
-        print_hex64(st, status);
-        print_ascii(st, "\n");
-        return status;
-    }
+    const char *step = "Failed to read the kernel";
+    EFI_STATUS status = read_esp_file(bs, loader->Root, cfg->KernelPath, MAX_KERNEL_BYTES, &kernel_buf, &kernel_size);
+    if (EFI_IS_ERROR(status)) goto cleanup;
 
-    status = read_esp_file(bs, root, initrd_path, MAX_INITRD_BYTES, &initrd_buf, &initrd_size);
-    if (EFI_IS_ERROR(status)) {
-        print_ascii(st, "[melody_boot] Failed to read initramfs image: ");
-        print_hex64(st, status);
-        print_ascii(st, "\n");
-        goto cleanup;
-    }
-
-    kernel_dp = build_file_device_path(bs, esp_dp, kernel_path);
-    if (!kernel_dp) {
-        status = EFI_LOAD_ERROR;
-        goto cleanup;
-    }
-
-    status = bs->InstallProtocolInterface(&gInitrdHandle, &gEfiDevicePathProtocolGuid,
-                                          EFI_NATIVE_INTERFACE, (void *)&gLinuxInitrdDevicePath);
+    step = "Failed to read the initramfs";
+    status = read_esp_file(bs, loader->Root, cfg->InitrdPath, MAX_INITRD_BYTES, &initrd_buf, &initrd_size);
     if (EFI_IS_ERROR(status)) goto cleanup;
     gInitrdLoader.Data = initrd_buf;
     gInitrdLoader.Size = initrd_size;
-    status = bs->InstallProtocolInterface(&gInitrdHandle, &gEfiLoadFile2ProtocolGuid,
-                                          EFI_NATIVE_INTERFACE, &gInitrdLoader.Protocol);
-    if (EFI_IS_ERROR(status)) {
-        print_ascii(st, "[melody_boot] Failed to install Linux initrd LoadFile2 protocol.\n");
-        goto cleanup;
-    }
-    initrd_installed = 1;
 
-    status = bs->LoadImage(0, image_handle, kernel_dp, kernel_buf, kernel_size, &kernel_handle);
-    if (EFI_IS_ERROR(status) || !kernel_handle) {
-        if (!EFI_IS_ERROR(status)) status = EFI_LOAD_ERROR;
-        print_ascii(st, "[melody_boot] BS->LoadImage failed for Linux EFI stub: ");
-        print_hex64(st, status);
-        print_ascii(st, "\n");
-        goto cleanup;
-    }
+    step = "The firmware refuses the kernel";
+    status = EFI_LOAD_ERROR;
+    kernel_dp = build_file_device_path(loader, cfg->KernelPath);
+    if (!kernel_dp) goto cleanup;
+    status = bs->LoadImage(0, loader->Image, kernel_dp, kernel_buf, kernel_size, &kernel_handle);
+    if (EFI_IS_ERROR(status) || !kernel_handle) goto cleanup;
 
-    bs->FreePool(kernel_buf);
-    kernel_buf = NULL;
+    step = "Could not set the kernel command line";
     EFI_LOADED_IMAGE_PROTOCOL *kernel_img = NULL;
     status = bs->HandleProtocol(kernel_handle, &gEfiLoadedImageProtocolGuid, (void **)&kernel_img);
-    if (EFI_IS_ERROR(status) || !kernel_img) {
-        if (!EFI_IS_ERROR(status)) status = EFI_LOAD_ERROR;
-        print_ascii(st, "[melody_boot] Could not set kernel load options.\n");
-        goto cleanup;
-    }
-    kernel_img->LoadOptions = (void *)cmdline;
-    kernel_img->LoadOptionsSize = (uint32_t)((str16_len(cmdline) + 1) * sizeof(CHAR16));
+    if (EFI_IS_ERROR(status) || !kernel_img) goto cleanup;
+    kernel_img->LoadOptions = (void *)cfg->Cmdline;
+    kernel_img->LoadOptionsSize = (uint32_t)((str16_len(cfg->Cmdline) + 1) * sizeof(CHAR16));
+    bs->FreePool(kernel_buf);
+    kernel_buf = NULL;
 
-    print_ascii(st, "[melody_boot] Starting Melody Linux EFI stub...\n");
+    step = "The kernel returned";
     status = bs->StartImage(kernel_handle, NULL, NULL);
-    /* Returning applications are unloaded by StartImage. A successful OS handoff never returns. */
-    kernel_handle = NULL;
-    print_ascii(st, "[melody_boot] Linux EFI stub returned: ");
-    print_hex64(st, status);
-    print_ascii(st, "\n");
+    kernel_handle = NULL; /* StartImage unloads an application that returns. A kernel that starts never returns. */
 
 cleanup:
-    if (kernel_handle) {
-        bs->UnloadImage(kernel_handle);
+    print_error(st, step, status);
+    gInitrdLoader.Data = NULL;
+    gInitrdLoader.Size = 0;
+    if (kernel_handle) bs->UnloadImage(kernel_handle);
+    if (kernel_dp) bs->FreePool(kernel_dp);
+    if (initrd_buf) bs->FreePool(initrd_buf);
+    if (kernel_buf) bs->FreePool(kernel_buf);
+}
+
+static EFI_STATUS read_config(const MELODY_LOADER *loader, const CHAR16 *path, MELODY_BOOT_CONFIG *cfg) {
+    EFI_BOOT_SERVICES *bs = loader->SystemTable->BootServices;
+    uint8_t *data;
+    UINTN size;
+    cfg->KernelPath[0] = cfg->InitrdPath[0] = cfg->Cmdline[0] = 0;
+    EFI_STATUS status = read_esp_file(bs, loader->Root, path, MAX_CONFIG_BYTES, &data, &size);
+    if (EFI_IS_ERROR(status)) return status;
+    status = parse_boot_config(data, size, cfg);
+    bs->FreePool(data);
+    return status;
+}
+
+/* Returns 0 when the command line gets too long. */
+static int append(CHAR16 *cmdline, const CHAR16 *text) {
+    size_t length = str16_len(cmdline);
+    size_t added = str16_len(text);
+    if (length + added >= MAX_CMDLINE_CHARS) return 0;
+    memcpy(cmdline + length, text, (added + 1) * sizeof(CHAR16));
+    return 1;
+}
+
+/* The usual text of a GUID. Its first three numbers are little-endian. */
+static void format_guid(const uint8_t guid[16], CHAR16 text[37]) {
+    static const uint8_t order[16] = { 3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < 16; i++) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) *text++ = L'-';
+        *text++ = (CHAR16)hex[guid[order[i]] >> 4];
+        *text++ = (CHAR16)hex[guid[order[i]] & 0xFU];
     }
-    if (gInitrdHandle) {
-        EFI_STATUS removed = EFI_SUCCESS;
-        if (initrd_installed)
-            removed = bs->UninstallProtocolInterface(gInitrdHandle, &gEfiLoadFile2ProtocolGuid, &gInitrdLoader.Protocol);
-        gInitrdLoader.Data = NULL;
-        gInitrdLoader.Size = 0;
-        if (!EFI_IS_ERROR(removed))
-            removed = bs->UninstallProtocolInterface(gInitrdHandle, &gEfiDevicePathProtocolGuid, (void *)&gLinuxInitrdDevicePath);
-        if (EFI_IS_ERROR(removed)) {
-            print_ascii(st, "[melody_boot] Failed to remove initrd protocol; suppressing fallback.\n");
-            status = removed;
-        } else {
-            gInitrdHandle = NULL;
-        }
+    *text = 0;
+}
+
+/* Starts copy A or B. 'why' ends the argument that tells PID 1 about it. Returns only when the copy cannot start. */
+static void start_copy(const MELODY_LOADER *loader, char letter, const CHAR16 *why) {
+    static MELODY_BOOT_CONFIG cfg;
+    static MELODY_BOOT_CONFIG machine;
+    EFI_SYSTEM_TABLE *st = loader->SystemTable;
+    CHAR16 path[] = L"\\melody\\?\\boot.cfg";
+    CHAR16 name[] = L"?";
+    CHAR16 guid[37];
+    path[8] = (CHAR16)(letter - 'A' + 'a');
+    name[0] = (CHAR16)letter;
+    format_guid(loader->EspGuid, guid);
+
+    st->BootServices->SetWatchdogTimer(START_TIMEOUT_SECONDS, START_TIMEOUT_CODE, 0, NULL);
+    print_ascii(st, letter == 'A' ? "[melody_boot] Starting copy A\n" : "[melody_boot] Starting copy B\n");
+    EFI_STATUS status = read_config(loader, path, &cfg);
+    if (!EFI_IS_ERROR(status) && (!cfg.KernelPath[0] || !cfg.InitrdPath[0] || !cfg.Cmdline[0])) status = EFI_LOAD_ERROR;
+    if (EFI_IS_ERROR(status)) {
+        print_error(st, "This copy has no valid boot.cfg", status);
+        return;
     }
-    if (kernel_dp) {
-        bs->FreePool(kernel_dp);
+
+    /* A machine.cfg that is damaged or too long must not keep both copies from starting. */
+    status = read_config(loader, L"\\melody\\machine.cfg", &machine);
+    if (!EFI_IS_ERROR(status) && str16_len(cfg.Cmdline) + 1 + str16_len(machine.Cmdline) >= MAX_CONFIG_CMDLINE_CHARS)
+        status = EFI_BUFFER_TOO_SMALL;
+    if (EFI_IS_ERROR(status)) machine.Cmdline[0] = 0;
+    if (EFI_IS_ERROR(status) && status != EFI_NOT_FOUND) print_error(st, "Ignored machine.cfg", status);
+
+    if ((machine.Cmdline[0] && (!append(cfg.Cmdline, L" ") || !append(cfg.Cmdline, machine.Cmdline))) ||
+        !append(cfg.Cmdline, L" melody.esp=") || !append(cfg.Cmdline, guid) ||
+        !append(cfg.Cmdline, L" melody.copy=") || !append(cfg.Cmdline, name) || !append(cfg.Cmdline, why)) {
+        print_error(st, "The kernel command line is too long", EFI_INVALID_PARAMETER);
+        return;
     }
-    if (initrd_buf) {
-        bs->FreePool(initrd_buf);
+
+    start_kernel(loader, &cfg);
+}
+
+/* A missing or wrong file means A. */
+static char read_default(const MELODY_LOADER *loader) {
+    EFI_BOOT_SERVICES *bs = loader->SystemTable->BootServices;
+    uint8_t *data;
+    UINTN size;
+    if (EFI_IS_ERROR(read_esp_file(bs, loader->Root, L"\\melody\\default", MAX_CONFIG_BYTES, &data, &size))) return 'A';
+    char letter = data[0] == 'B' ? 'B' : 'A';
+    bs->FreePool(data);
+    return letter;
+}
+
+/* Returns the letter of an order for this disk, after its deletion, or 0. An order that stays
+ * would start a broken copy for ever, so it does not count. */
+static char take_boot_once(const MELODY_LOADER *loader) {
+    EFI_RUNTIME_SERVICES *rs = loader->SystemTable->RuntimeServices;
+    uint8_t order[1 + sizeof(loader->EspGuid)];
+    UINTN size = sizeof(order);
+    uint32_t attributes = 0;
+    if (!rs || EFI_IS_ERROR(rs->GetVariable(gBootOnceName, &gBootOnceVendorGuid, &attributes, &size, order)) ||
+        size != sizeof(order)) return 0;
+    for (size_t i = 0; i < sizeof(loader->EspGuid); i++) {
+        if (order[1 + i] != loader->EspGuid[i]) return 0; /* The order is for another disk. */
     }
-    if (kernel_buf) {
-        bs->FreePool(kernel_buf);
+
+    EFI_STATUS status = rs->SetVariable(gBootOnceName, &gBootOnceVendorGuid, attributes, 0, NULL);
+    if (!EFI_IS_ERROR(status)) {
+        uint8_t left[sizeof(order)];
+        size = sizeof(left);
+        if (rs->GetVariable(gBootOnceName, &gBootOnceVendorGuid, &attributes, &size, left) == EFI_NOT_FOUND)
+            return (char)order[0];
+        status = EFI_LOAD_ERROR;
     }
-    return EFI_IS_ERROR(status) ? status : EFI_LOAD_ERROR;
+    print_error(loader->SystemTable, "Ignored the order to start a copy once: it cannot be deleted", status);
+    return 0;
 }
 
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
@@ -741,85 +864,46 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     }
 
     EFI_BOOT_SERVICES *bs = SystemTable->BootServices;
-    bs->SetWatchdogTimer(0, 0, 0, NULL);
-
     print_ascii(SystemTable, "[melody_boot] XenoAtom.Melody UEFI loader starting...\n");
 
+    MELODY_LOADER loader = { .Image = ImageHandle, .SystemTable = SystemTable };
     EFI_LOADED_IMAGE_PROTOCOL *loaded = NULL;
-    EFI_STATUS status = bs->HandleProtocol(ImageHandle, &gEfiLoadedImageProtocolGuid, (void **)&loaded);
-    if (EFI_IS_ERROR(status) || !loaded || !loaded->DeviceHandle) {
-        print_ascii(SystemTable, "[melody_boot] Failed to resolve EFI_LOADED_IMAGE_PROTOCOL.\n");
-        return EFI_IS_ERROR(status) ? status : EFI_LOAD_ERROR;
-    }
-
     EFI_DEVICE_PATH_PROTOCOL *esp_dp = NULL;
-    status = bs->HandleProtocol(loaded->DeviceHandle, &gEfiDevicePathProtocolGuid, (void **)&esp_dp);
-    if (EFI_IS_ERROR(status) || !esp_dp) return EFI_IS_ERROR(status) ? status : EFI_LOAD_ERROR;
-
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *sfs = NULL;
-    status = bs->HandleProtocol(loaded->DeviceHandle, &gEfiSimpleFileSystemProtocolGuid, (void **)&sfs);
-    if (EFI_IS_ERROR(status) || !sfs || !sfs->OpenVolume) {
-        print_ascii(SystemTable, "[melody_boot] Failed to open boot ESP filesystem protocol.\n");
-        return EFI_IS_ERROR(status) ? status : EFI_LOAD_ERROR;
-    }
-
-    EFI_FILE_PROTOCOL *root = NULL;
-    status = sfs->OpenVolume(sfs, &root);
-    if (EFI_IS_ERROR(status) || !root) {
-        print_ascii(SystemTable, "[melody_boot] OpenVolume failed.\n");
-        return EFI_IS_ERROR(status) ? status : EFI_LOAD_ERROR;
-    }
-
-    static const CHAR16 kConfigPath[] = L"\\EFI\\BOOT\\melody-boot.cfg";
-    uint8_t *cfg_buf = NULL;
-    UINTN cfg_size = 0;
-    MELODY_BOOT_CONFIG *cfg = NULL;
-    status = bs->AllocatePool(EFI_LOADER_DATA, sizeof(MELODY_BOOT_CONFIG), (void **)&cfg);
-    if (EFI_IS_ERROR(status) || !cfg) {
-        root->Close(root);
-        return EFI_IS_ERROR(status) ? status : EFI_LOAD_ERROR;
-    }
-    memset(cfg, 0, sizeof(*cfg));
-
-    status = read_esp_file(bs, root, kConfigPath, MAX_CONFIG_BYTES, &cfg_buf, &cfg_size);
-    if (status == EFI_NOT_FOUND) {
-        print_ascii(SystemTable, "[melody_boot] Config not found; using default /melody paths.\n");
-        static const CHAR16 kernel[] = L"\\melody\\vmlinuz";
-        static const CHAR16 initrd[] = L"\\melody\\initramfs.cpio.zst";
-        memcpy(cfg->KernelPath, kernel, sizeof(kernel));
-        memcpy(cfg->InitrdPath, initrd, sizeof(initrd));
-        status = EFI_SUCCESS;
-    } else if (!EFI_IS_ERROR(status)) {
-        status = parse_boot_config(cfg_buf, cfg_size, cfg);
-        bs->FreePool(cfg_buf);
-    }
-    if (EFI_IS_ERROR(status)) {
-        print_ascii(SystemTable, "[melody_boot] Invalid or unreadable melody-boot.cfg: ");
-        print_hex64(SystemTable, status);
-        print_ascii(SystemTable, "\n");
-        bs->FreePool(cfg);
-        root->Close(root);
+    EFI_STATUS status = bs->HandleProtocol(ImageHandle, &gEfiLoadedImageProtocolGuid, (void **)&loaded);
+    if (!EFI_IS_ERROR(status) && loaded)
+        status = bs->HandleProtocol(loaded->DeviceHandle, &gEfiDevicePathProtocolGuid, (void **)&esp_dp);
+    if (!EFI_IS_ERROR(status) && esp_dp)
+        status = bs->HandleProtocol(loaded->DeviceHandle, &gEfiSimpleFileSystemProtocolGuid, (void **)&sfs);
+    if (!EFI_IS_ERROR(status) && sfs)
+        status = sfs->OpenVolume(sfs, &loader.Root);
+    if (EFI_IS_ERROR(status) || !loader.Root) {
+        if (!EFI_IS_ERROR(status)) status = EFI_LOAD_ERROR;
+        print_error(SystemTable, "Failed to open the EFI system partition", status);
         return status;
     }
 
-    if (!cfg->Cmdline[0]) {
-#if defined(__aarch64__)
-        static const CHAR16 def_cmd[] = L"console=ttyAMA0 rdinit=/init melody.os=auto";
-#else
-        static const CHAR16 def_cmd[] = L"console=ttyS0 rdinit=/init melody.os=auto";
-#endif
-        memcpy(cfg->Cmdline, def_cmd, sizeof(def_cmd));
+    if (!read_esp_path(esp_dp, &loader)) {
+        status = EFI_UNSUPPORTED; /* PID 1 finds the disk by the GUID of this partition. */
+        print_error(SystemTable, "This is not a partition of a GPT disk", status);
+    } else if (EFI_IS_ERROR(status = publish_initrd(bs))) {
+        print_error(SystemTable, "Failed to install the Linux initrd LoadFile2 protocol", status);
+    } else {
+        char first = read_default(&loader);
+        char other = first == 'A' ? 'B' : 'A';
+        int refused = 0;
+        if (take_boot_once(&loader) == other) {
+            start_copy(&loader, other, L",trial");
+            refused = 1;
+        }
+        start_copy(&loader, first, refused ? L",fallback" : L"");
+        start_copy(&loader, other, L",only");
+
+        print_ascii(SystemTable, "[melody_boot] No copy of Melody can start.\n");
+        withdraw_initrd(bs);
+        status = EFI_LOAD_ERROR;
     }
 
-    status = try_boot_entry(ImageHandle, SystemTable, root, esp_dp, cfg->KernelPath, cfg->InitrdPath, cfg->Cmdline);
-    if (EFI_IS_ERROR(status) && !gInitrdHandle && cfg->FallbackKernelPath[0] != 0) {
-        print_ascii(SystemTable, "[melody_boot] Primary boot failed; trying fallback entry...\n");
-        const CHAR16 *fb_initrd = cfg->FallbackInitrdPath[0] != 0 ? cfg->FallbackInitrdPath : cfg->InitrdPath;
-        const CHAR16 *fb_cmd = cfg->FallbackCmdline[0] != 0 ? cfg->FallbackCmdline : cfg->Cmdline;
-        status = try_boot_entry(ImageHandle, SystemTable, root, esp_dp, cfg->FallbackKernelPath, fb_initrd, fb_cmd);
-    }
-
-    bs->FreePool(cfg);
-    root->Close(root);
+    loader.Root->Close(loader.Root);
     return status;
 }

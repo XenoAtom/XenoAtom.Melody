@@ -266,6 +266,16 @@ public static unsafe class LinuxFs
     public static LinuxResult SyncFs(BorrowedFd fd) =>
         LinuxResult.FromRaw(LinuxSyscall.Syscall1(LinuxSyscallId.SyncFs, fd.RawFd));
 
+    /// <summary>
+    /// Drops what the page cache has of a file via <c>posix_fadvise(2)</c>, so that the next read comes from the disk. What is not
+    /// written yet stays: call <see cref="Fsync"/> before.
+    /// </summary>
+    public static LinuxResult DropCache(BorrowedFd fd)
+    {
+        const int dontNeed = 4; // POSIX_FADV_DONTNEED, for the whole file: offset 0 and length 0
+        return LinuxResult.FromRaw(LinuxSyscall.Syscall4(LinuxSyscallId.Fadvise64, fd.RawFd, 0, 0, dontNeed));
+    }
+
     /// <summary>Changes the process working directory to <paramref name="dirFd"/> via <c>fchdir(2)</c>.</summary>
     public static LinuxResult Fchdir(BorrowedFd dirFd) =>
         LinuxResult.FromRaw(LinuxSyscall.Syscall1(LinuxSyscallId.Fchdir, dirFd.RawFd));

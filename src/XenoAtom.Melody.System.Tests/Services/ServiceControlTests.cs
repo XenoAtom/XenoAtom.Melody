@@ -119,10 +119,7 @@ public sealed class ServiceControlTests
             await using var machine = new Machine(isReal);
             OwnedFd[] sent = [.. Enumerable.Range(0, descriptors).Select(_ => machine.Sockets.CreateOther())];
             await machine.Process.SendAsync(new JsonRpcMessage(Encoding.UTF8.GetBytes(text), sent), default);
-            while (await machine.Process.ReceiveAsync(100_000, default) is not null)
-            {
-                // System tells the process why.
-            }
+            await machine.ReadToEndAsync();
             string? reason = await machine.GetEndAsync();
             Assert.IsNotNull(reason);
             Assert.StartsWith(Violation, reason);
@@ -274,6 +271,15 @@ public sealed class ServiceControlTests
             _process.Start();
             return _process.GetClient<IMelodySystem>();
         }
+
+        /// <summary>Reads what System tells the process, until the end of the connection.</summary>
+        internal Task ReadToEndAsync() => Task.Run(async () =>
+        {
+            // A receive goes on on the loop of the process. The test must not: it waits for the end of this loop.
+            while (await Process.ReceiveAsync(100_000, default) is not null)
+            {
+            }
+        });
 
         internal async Task CloseProcessAsync(JsonRpcException? reason) => await _process!.CloseAsync(reason);
 

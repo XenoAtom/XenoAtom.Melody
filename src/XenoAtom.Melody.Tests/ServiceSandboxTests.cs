@@ -447,7 +447,7 @@ public sealed class ServiceSandboxTests
     public void KeyboardThatIsConnectedAgain_AppearsInARunningService()
     {
         const string Connect = "echo -n atkbd > /sys/bus/serio/devices/serio0/drvctl", Remove = "echo -n none > /sys/bus/serio/devices/serio0/drvctl";
-        Shell("rm -rf /dev/input && insmod /tests/evdev.ko");
+        Shell("rm -rf /dev/input && modprobe evdev");
         try
         {
             // The reason for the file in DeviceClass.OpenDirectory: the directory of the kernel goes with its last device.
