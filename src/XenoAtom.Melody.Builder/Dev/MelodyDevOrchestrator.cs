@@ -243,7 +243,7 @@ internal sealed record MelodyLaunch(QemuLaunchPlan Plan, QemuUefiFirmware? Firmw
 
 /// <summary>
 /// End-to-end orchestrator for <c>melody-builder dev</c>: fetches pinned substrate artifacts,
-/// cross-builds Stage 1 NativeAOT <c>/init</c> and <c>libxenoatom_linux.so</c> with cached Zig,
+/// cross-builds Stage 1 NativeAOT <c>/init</c> and <c>libxenoatom_melody_linux.so</c> with cached Zig,
 /// publishes Stage 2 CoreCLR (<c>Melody.System</c> + the services and apps of the image), packs the <c>.NET 11</c>
 /// runtime into a single self-contained initramfs, ensures QEMU is installed, and boots a live VM.
 /// </summary>
@@ -663,7 +663,7 @@ public static class MelodyDevOrchestrator
 
     /// <summary>
     /// Builds the complete dev <c>vmlinuz</c>, <c>initramfs.cpio.zst</c>, EROFS and optional UEFI disk
-    /// (Alpine rootfs + compressed modules + <c>libxenoatom_linux.so</c> + NativeAOT <c>/init</c> +
+    /// (Alpine rootfs + compressed modules + <c>libxenoatom_melody_linux.so</c> + NativeAOT <c>/init</c> +
     /// <c>.NET 11</c> runtime + Stage 2 <c>Melody.System</c> + the services and apps of the image).
     /// </summary>
     /// <exception cref="InvalidDataException">The image has mistakes, for example a service without a grant. The message has all of them.</exception>
@@ -770,9 +770,9 @@ public static class MelodyDevOrchestrator
             WriteGenerationLabel(stage2.SystemDirectory, options.GenerationLabel);
         }
 
-        // 2. Cross-build freestanding libxenoatom_linux.so
-        var shimSourceDir = Path.Combine(repoRoot, "src", "native", "xenoatom_linux");
-        var shimPath = Path.Combine(outDir, "libxenoatom_linux.so");
+        // 2. Cross-build freestanding libxenoatom_melody_linux.so
+        var shimSourceDir = Path.Combine(repoRoot, "src", "native", "xenoatom_melody_linux");
+        var shimPath = Path.Combine(outDir, "libxenoatom_melody_linux.so");
         await NativeShimBuilder.BuildAsync(new NativeShimBuildOptions
         {
             SourceDirectory = shimSourceDir,
@@ -783,7 +783,7 @@ public static class MelodyDevOrchestrator
         }, cancellationToken).ConfigureAwait(false);
 
         // 3. Build production split layout:
-        //    - Tiny boot initramfs (initramfs.cpio.zst): /init + libxenoatom_linux.so + minimal Stage 1 ELF closure
+        //    - Tiny boot initramfs (initramfs.cpio.zst): /init + libxenoatom_melody_linux.so + minimal Stage 1 ELF closure
         //      + compressed kernel modules (including erofs.ko.gz).
         //    - Read-only demand-paged EROFS OS image (melody-os.erofs), the complete root after early boot: mountpoints, /etc,
         //      full /usr (Alpine runtime libs + .NET 11 + XenoAtom.Melody.App/<ver>/), all kernel modules (hotplug), the

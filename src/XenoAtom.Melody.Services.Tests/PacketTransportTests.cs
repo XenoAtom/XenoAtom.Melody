@@ -6,9 +6,9 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Net;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
+using XenoAtom.Melody.Linux.Net;
 using SocketType = System.Net.Sockets.SocketType;
 
 namespace XenoAtom.Melody.Services.Tests;

@@ -380,7 +380,7 @@ artifacts-dotnet-releaser/
 # XenoAtom.Melody build/cache outputs
 .melody-cache/
 out/
-src/native/xenoatom_linux/out/
+src/native/xenoatom_melody_linux/out/
 
 # Settings of one checkout (src/Directory.Build.props)
 src/Local.props

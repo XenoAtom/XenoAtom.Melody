@@ -6,7 +6,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.Time.Testing;
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Services.Testing;
 
 namespace XenoAtom.Melody.Services.Tests;

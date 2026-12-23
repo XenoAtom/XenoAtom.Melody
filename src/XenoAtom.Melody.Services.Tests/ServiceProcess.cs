@@ -3,11 +3,11 @@
 // See license.txt file in the project root for full license information.
 
 using System.Runtime.InteropServices;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.Net;
-using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.Net;
+using XenoAtom.Melody.Linux.Process;
 using XenoAtom.Melody.Services.Control;
 
 namespace XenoAtom.Melody.Services.Tests;
@@ -41,7 +41,7 @@ internal sealed class ServiceProcess : TestSystem
         {
             ExecutablePath = DotNetPath,
             Arguments = [DotNetPath, assembly],
-            Environment = ["DOTNET_EnableDiagnostics=0", "DOTNET_EnableWriteXorExecute=1", "PATH=/usr/bin:/bin", $"XENOATOM_LINUX_SHIM_PATH={Environment.GetEnvironmentVariable("XENOATOM_LINUX_SHIM_PATH")}", $"{LogServiceWriter.SocketEnvironmentVariable}={LogFd}", .. environment],
+            Environment = ["DOTNET_EnableDiagnostics=0", "DOTNET_EnableWriteXorExecute=1", "PATH=/usr/bin:/bin", $"XENOATOM_MELODY_LINUX_SHIM_PATH={Environment.GetEnvironmentVariable("XENOATOM_MELODY_LINUX_SHIM_PATH")}", $"{LogServiceWriter.SocketEnvironmentVariable}={LogFd}", .. environment],
             FdMappings = [new(input.Fd, 0), new(BorrowedFd.FromRaw(1), 1), new(BorrowedFd.FromRaw(2), 2), new(lease.Fd, MelodyHost.ControlFd), new(logLease.Fd, LogFd)],
         });
         Assert.IsTrue(_process.IsSuccess, $"{_process.FailedStage}: {_process.Error}");

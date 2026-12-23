@@ -5,11 +5,11 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.Process;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services.Tests;
 
@@ -120,7 +120,7 @@ public sealed class CrashSandboxTests
         using var pattern = new CorePattern();
         long start = Stopwatch.GetTimestamp();
         Shell($"kill -SEGV {service.Supervised.Pid}; sleep 0.3; kill -SEGV {service.Supervised.Pid}"); // .NET goes on after the first signal of another process.
-        XenoAtom.Linux.Process.ProcessExitStatus status = await service.WaitForExitAsync();
+        XenoAtom.Melody.Linux.Process.ProcessExitStatus status = await service.WaitForExitAsync();
         TimeSpan time = Stopwatch.GetElapsedTime(start);
         TestContext.WriteLine($"The service ended {time.TotalMilliseconds:0} ms after the signal: {status}.");
         Assert.AreNotEqual(0, status.ExitCode);

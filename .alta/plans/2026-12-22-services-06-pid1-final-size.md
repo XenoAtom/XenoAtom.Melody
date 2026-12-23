@@ -208,7 +208,7 @@ Task StartGenerationAsync(string? generation, CancellationToken cancellationToke
 
 ### Runtime async for PID 1
 
-The last step. The property `MelodyRuntimeAsync=false` disappears from `XenoAtom.Linux`, `XenoAtom.Melody` and `XenoAtom.Melody.Bootstrap`. The main thread of PID 1 only starts a thread for `BootstrapController.RunAsync` and waits (see rule 3 of the overview).
+The last step. The property `MelodyRuntimeAsync=false` disappears from `XenoAtom.Melody.Linux`, `XenoAtom.Melody` and `XenoAtom.Melody.Bootstrap`. The main thread of PID 1 only starts a thread for `BootstrapController.RunAsync` and waits (see rule 3 of the overview).
 
 ## Steps
 

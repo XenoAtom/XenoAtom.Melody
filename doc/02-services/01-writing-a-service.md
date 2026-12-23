@@ -435,7 +435,7 @@ return $"{await name}: {await now}";
 
 ### File descriptors
 
-An open file, a socket or shared memory travels as an `OwnedFd` (`XenoAtom.Linux`). The contract says how many one call can carry: `[MelodyContract("…", 1, MaxAttachments = 1)]`.
+An open file, a socket or shared memory travels as an `OwnedFd` (`XenoAtom.Melody.Linux`). The contract says how many one call can carry: `[MelodyContract("…", 1, MaxAttachments = 1)]`.
 
 - **As a parameter**, the descriptor still belongs to the caller. The method gets a copy, and disposes it.
 - **As a result**, it goes to the caller for good, who disposes it. The service must not use it any more.

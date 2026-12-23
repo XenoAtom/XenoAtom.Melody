@@ -3,8 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System.Buffers;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Net;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Net;
 
 namespace XenoAtom.Melody.Devices;
 

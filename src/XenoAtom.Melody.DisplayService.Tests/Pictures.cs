@@ -3,8 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System.Runtime.InteropServices;
-using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Graphics;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.DisplayService.Tests;
 

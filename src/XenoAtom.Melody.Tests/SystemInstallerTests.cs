@@ -4,8 +4,8 @@
 
 using System.Runtime.InteropServices;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Firmware;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Firmware;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Storage;
 

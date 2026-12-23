@@ -180,7 +180,7 @@ The operation `update` of the development channel (`MelodyGuestChannelClient.Upd
 The variable needs one new class:
 
 ```csharp
-// XenoAtom.Linux/Firmware/EfiVariables.cs, on /sys/firmware/efi/efivars
+// XenoAtom.Melody.Linux/Firmware/EfiVariables.cs, on /sys/firmware/efi/efivars
 public static LinuxResult<byte[]> Read(string name, Guid vendor);
 public static LinuxResult Write(string name, Guid vendor, ReadOnlySpan<byte> value);   // Attributes 7: kept, visible to the loader
 public static LinuxResult Delete(string name, Guid vendor);
@@ -203,7 +203,7 @@ public static LinuxResult Delete(string name, Guid vendor);
 - [x] 3. **The harness.** `VmFirmware`, overlays, kept variables, a second disk. First test: `Starts_from_its_own_disk`.
 - [x] 4. **A generation belongs to its image.** `GenerationStore` gets the id and the folder of the image. Delete what the table names. The test `Goes_back_when_a_new_generation_fails` of plan 1 becomes `A_failing_System_ends_in_recovery`: the console shows the reason.
 - [x] 5. **PID 1 chooses, tries and confirms.** `BootConfig.Copy`, `ResolveOsImageDevice`, `LeaveTrial`, `ConfirmCurrent`, `trial.json`, `rollback`. `EfiVariables` with a test on Melody's kernel.
-- [x] 6. **The watchdog.** `XenoAtom.Linux/Devices/Watchdog.cs`, the modules, the loop of PID 1. New values of `melody.test_crash`: `hang` (the loop of PID 1 stops) and `kernel` (a kernel panic after System is ready).
+- [x] 6. **The watchdog.** `XenoAtom.Melody.Linux/Devices/Watchdog.cs`, the modules, the loop of PID 1. New values of `melody.test_crash`: `hang` (the loop of PID 1 stops) and `kernel` (a kernel panic after System is ready).
 - [x] 7. **Writing a copy.** `SystemCopies.WriteOtherAsync`, the source "another disk", the operation `update`. Then the other boot tests.
 - [x] 8. **Documents.** `02-boot-and-self-hosting.md`: disk, loader, trial, watchdog, kernel parameters. `01-architecture.md`: the sentence on generations. `06-build-qemu-and-mcp.md`: UEFI in the boot tests. `07-open-questions.md`: what is answered.
 
@@ -242,7 +242,7 @@ Also on Windows: `SystemCopies` with a disk in a file, stopped after each write.
 | :--- | :---: | :--- |
 | Loader | 1 | `src/native/melody_boot` |
 | Disk and harness | 2, 3 | `XenoAtom.Melody.Builder/Disk`, `Qemu`, `XenoAtom.Melody.VmTests` |
-| PID 1 | 4, 5, 6 | `XenoAtom.Melody/Runtime`, `XenoAtom.Melody.Bootstrap`, `XenoAtom.Linux` |
+| PID 1 | 4, 5, 6 | `XenoAtom.Melody/Runtime`, `XenoAtom.Melody.Bootstrap`, `XenoAtom.Melody.Linux` |
 
 `SystemImageInfo` and the names on the disk come first. Step 7 needs all three parts.
 

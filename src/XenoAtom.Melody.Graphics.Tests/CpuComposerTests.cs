@@ -5,12 +5,12 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Graphics.Screens;
 using XenoAtom.Melody.Graphics.Surfaces;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.Graphics.Tests;
 
@@ -71,7 +71,7 @@ public sealed class CpuComposerTests
         Assert.IsFalse(target.AsSpan().ContainsAnyExcept((byte)0));
         using (FdLease lease = image.Buffer.Borrow())
         {
-            XenoAtom.Linux.FileSystem.LinuxFs.Statx(lease.Fd, [], XenoAtom.Linux.FileSystem.StatxAtFlags.EmptyPath, XenoAtom.Linux.FileSystem.StatxMask.BasicStats, out var state).ThrowIfError("statx");
+            XenoAtom.Melody.Linux.FileSystem.LinuxFs.Statx(lease.Fd, [], XenoAtom.Melody.Linux.FileSystem.StatxAtFlags.EmptyPath, XenoAtom.Melody.Linux.FileSystem.StatxMask.BasicStats, out var state).ThrowIfError("statx");
             Assert.AreEqual(0ul, state.Blocks);
         }
         image.Detach();

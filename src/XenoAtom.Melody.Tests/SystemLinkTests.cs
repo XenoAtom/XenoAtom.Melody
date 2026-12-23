@@ -3,9 +3,9 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Net;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
+using XenoAtom.Melody.Linux.Net;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Tests;

@@ -4,9 +4,9 @@
 
 using System.Net.Sockets;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Net;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.NetworkService;

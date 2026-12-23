@@ -15,7 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\XenoAtom.Melody.NetworkService\XenoAtom.Melody.NetworkService.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />
-    <Compile Include="..\XenoAtom.Linux.Tests\TestNetwork.cs" Link="TestNetwork.cs" />
+    <Compile Include="..\XenoAtom.Melody.Linux.Tests\TestNetwork.cs" Link="TestNetwork.cs" />
   </ItemGroup>
 
 </Project>

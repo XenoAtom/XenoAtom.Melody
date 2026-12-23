@@ -4,10 +4,10 @@
 
 using System.Runtime.InteropServices;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Devices;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.Firmware;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Devices;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.Firmware;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Storage;

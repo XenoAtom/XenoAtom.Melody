@@ -3,9 +3,9 @@
 // See license.txt file in the project root for full license information.
 
 using System.IO.Pipelines;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
 using XenoAtom.Qmp;
 
 namespace XenoAtom.Melody.DevlinkService;

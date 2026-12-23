@@ -4,9 +4,9 @@
 
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Time.Testing;
-using XenoAtom.Linux.Devices;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Linux.Devices;
 using XenoAtom.Melody.Services.Testing;
 using XenoAtom.Melody.Tests;
 using XenoAtom.Melody.TimeService.Tests;

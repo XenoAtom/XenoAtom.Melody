@@ -18,7 +18,7 @@
     <ProjectReference Include="..\XenoAtom.Melody.StorageService\XenoAtom.Melody.StorageService.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
-    <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Linux\XenoAtom.Melody.Linux.csproj" />
   </ItemGroup>
 
   <ItemGroup>

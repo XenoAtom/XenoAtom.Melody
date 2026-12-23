@@ -110,7 +110,7 @@ mount -t cgroup2 cgroup2 /sys/fs/cgroup; mount -t tracefs tracefs /sys/kernel/tr
 echo "+cpu +memory +pids +io" > /sys/fs/cgroup/cgroup.subtree_control
 ip link set lo up
 export DOTNET_ROOT=/usr/dotnet HOME=/root DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
-export XENOATOM_LINUX_SHIM_PATH=/tests/libxenoatom_linux.so MELODY_TEST_CGROUP_ROOT=/sys/fs/cgroup
+export XENOATOM_MELODY_LINUX_SHIM_PATH=/tests/libxenoatom_melody_linux.so MELODY_TEST_CGROUP_ROOT=/sys/fs/cgroup
 for test in /tests/*/; do
   name=$(basename "$test")
   echo "melody-tests: $name start"

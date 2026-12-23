@@ -1,0 +1,823 @@
+{
+  "schemaVersion": 1,
+  "provenance": {
+    "kernelVersion": "7.3",
+    "kernelTag": "v7.3",
+    "x86_64SyscallTableUrl": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/arch/x86/entry/syscalls/syscall_64.tbl?h=v7.3",
+    "aarch64SyscallTableUrl": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/scripts/syscall.tbl?h=v7.3",
+    "aarch64AbiMakefileUrl": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/arch/arm64/kernel/Makefile.syscalls?h=v7.3",
+    "refreshNotes": "Syscall tables are pinned verbatim from Linux v7.3 (matching Alpine v3.25 linux-lts 7.3.x; arch/x86/entry/syscalls/syscall_64.tbl and scripts/syscall.tbl). When upgrading the kernel baseline, refresh both .tbl files from the target Linux tag and re-extract struct layouts, ioctl encodings, and per-arch O_* open flags from architecture-specific Linux UAPI headers using CppAst.NET (clang -target x86_64-linux-gnu and -target aarch64-linux-gnu), then run 'XenoAtom.Melody.Linux.CodeGen verify --specs src/XenoAtom.Melody.Linux.CodeGen/Specs --repo .'."
+  },
+  "architectures": {
+    "x86_64": {
+      "linuxArch": "x86_64",
+      "csharpClassName": "X64",
+      "csharpEnumMember": "X64",
+      "pointerSize": 8,
+      "endianness": "little",
+      "syscallTable": "syscall_64.tbl",
+      "abis": [
+        "common",
+        "64"
+      ]
+    },
+    "aarch64": {
+      "linuxArch": "aarch64",
+      "csharpClassName": "Arm64",
+      "csharpEnumMember": "Arm64",
+      "pointerSize": 8,
+      "endianness": "little",
+      "syscallTable": "syscall_generic.tbl",
+      "abis": [
+        "common",
+        "64",
+        "renameat",
+        "rlimit",
+        "memfd_secret"
+      ]
+    }
+  },
+  "syscalls": [
+    { "name": "read", "csharpName": "Read", "category": "io" },
+    { "name": "write", "csharpName": "Write", "category": "io" },
+    { "name": "close", "csharpName": "Close", "category": "io" },
+    { "name": "fstat", "csharpName": "Fstat", "category": "filesystem" },
+    { "name": "lseek", "csharpName": "LSeek", "category": "io" },
+    { "name": "mmap", "csharpName": "Mmap", "category": "memory" },
+    { "name": "mprotect", "csharpName": "Mprotect", "category": "memory" },
+    { "name": "munmap", "csharpName": "Munmap", "category": "memory" },
+    { "name": "rt_sigaction", "csharpName": "RtSigAction", "category": "signal" },
+    { "name": "rt_sigprocmask", "csharpName": "RtSigProcMask", "category": "signal" },
+    { "name": "ioctl", "csharpName": "Ioctl", "category": "devices" },
+    { "name": "pread64", "csharpName": "PRead64", "category": "io" },
+    { "name": "pwrite64", "csharpName": "PWrite64", "category": "io" },
+    { "name": "readv", "csharpName": "ReadV", "category": "io" },
+    { "name": "writev", "csharpName": "WriteV", "category": "io" },
+    { "name": "pipe2", "csharpName": "Pipe2", "category": "io" },
+    { "name": "dup3", "csharpName": "Dup3", "category": "io" },
+    { "name": "getpid", "csharpName": "GetPid", "category": "process" },
+    { "name": "getppid", "csharpName": "GetPPid", "category": "process" },
+    { "name": "gettid", "csharpName": "GetTid", "category": "process" },
+    { "name": "getuid", "csharpName": "GetUid", "category": "security" },
+    { "name": "geteuid", "csharpName": "GetEuid", "category": "security" },
+    { "name": "getgid", "csharpName": "GetGid", "category": "security" },
+    { "name": "getegid", "csharpName": "GetEgid", "category": "security" },
+    { "name": "setresuid", "csharpName": "SetResUid", "category": "security" },
+    { "name": "setresgid", "csharpName": "SetResGid", "category": "security" },
+    { "name": "setgroups", "csharpName": "SetGroups", "category": "security" },
+    { "name": "setsid", "csharpName": "SetSid", "category": "process" },
+    { "name": "socket", "csharpName": "Socket", "category": "net" },
+    { "name": "connect", "csharpName": "Connect", "category": "net" },
+    { "name": "accept4", "csharpName": "Accept4", "category": "net" },
+    { "name": "sendto", "csharpName": "SendTo", "category": "net" },
+    { "name": "recvfrom", "csharpName": "RecvFrom", "category": "net" },
+    { "name": "sendmsg", "csharpName": "SendMsg", "category": "net" },
+    { "name": "recvmsg", "csharpName": "RecvMsg", "category": "net" },
+    { "name": "shutdown", "csharpName": "Shutdown", "category": "net" },
+    { "name": "bind", "csharpName": "Bind", "category": "net" },
+    { "name": "listen", "csharpName": "Listen", "category": "net" },
+    { "name": "socketpair", "csharpName": "SocketPair", "category": "net" },
+    { "name": "setsockopt", "csharpName": "SetSockOpt", "category": "net" },
+    { "name": "getsockopt", "csharpName": "GetSockOpt", "category": "net" },
+    { "name": "getpeername", "csharpName": "GetPeerName", "category": "net" },
+    { "name": "getsockname", "csharpName": "GetSockName", "category": "net" },
+    { "name": "clone3", "csharpName": "Clone3", "category": "process" },
+    { "name": "execveat", "csharpName": "ExecveAt", "category": "process" },
+    { "name": "exit_group", "csharpName": "ExitGroup", "category": "process" },
+    { "name": "waitid", "csharpName": "WaitId", "category": "process" },
+    { "name": "kill", "csharpName": "Kill", "category": "process" },
+    { "name": "uname", "csharpName": "Uname", "category": "process" },
+    { "name": "fcntl", "csharpName": "Fcntl", "category": "io" },
+    { "name": "fsync", "csharpName": "Fsync", "category": "filesystem" },
+    { "name": "fdatasync", "csharpName": "Fdatasync", "category": "filesystem" },
+    { "name": "syncfs", "csharpName": "SyncFs", "category": "filesystem" },
+    { "name": "fadvise64", "csharpName": "Fadvise64", "category": "filesystem" },
+    { "name": "ftruncate", "csharpName": "Ftruncate", "category": "filesystem" },
+    { "name": "getdents64", "csharpName": "GetDents64", "category": "filesystem" },
+    { "name": "chdir", "csharpName": "Chdir", "category": "filesystem" },
+    { "name": "fchdir", "csharpName": "Fchdir", "category": "filesystem" },
+    { "name": "openat", "csharpName": "OpenAt", "category": "filesystem" },
+    { "name": "renameat2", "csharpName": "RenameAt2", "category": "filesystem" },
+    { "name": "mkdirat", "csharpName": "MkdirAt", "category": "filesystem" },
+    { "name": "unlinkat", "csharpName": "UnlinkAt", "category": "filesystem" },
+    { "name": "symlinkat", "csharpName": "SymlinkAt", "category": "filesystem" },
+    { "name": "readlinkat", "csharpName": "ReadLinkAt", "category": "filesystem" },
+    { "name": "mount", "csharpName": "Mount", "category": "filesystem" },
+    { "name": "umount2", "csharpName": "Umount2", "category": "filesystem" },
+    { "name": "pivot_root", "csharpName": "PivotRoot", "category": "filesystem" },
+    { "name": "prctl", "csharpName": "Prctl", "category": "process" },
+    { "name": "prlimit64", "csharpName": "PRLimit64", "category": "process" },
+    { "name": "capget", "csharpName": "CapGet", "category": "security" },
+    { "name": "capset", "csharpName": "CapSet", "category": "security" },
+    { "name": "sysinfo", "csharpName": "SysInfo", "category": "process" },
+    { "name": "reboot", "csharpName": "Reboot", "category": "process" },
+    { "name": "unshare", "csharpName": "Unshare", "category": "process" },
+    { "name": "setns", "csharpName": "SetNs", "category": "process" },
+    { "name": "splice", "csharpName": "Splice", "category": "io" },
+    { "name": "copy_file_range", "csharpName": "CopyFileRange", "category": "io" },
+    { "name": "epoll_create1", "csharpName": "EpollCreate1", "category": "io" },
+    { "name": "epoll_ctl", "csharpName": "EpollCtl", "category": "io" },
+    { "name": "epoll_pwait2", "csharpName": "EpollPWait2", "category": "io" },
+    { "name": "ppoll", "csharpName": "PPoll", "category": "io" },
+    { "name": "eventfd2", "csharpName": "EventFd2", "category": "io" },
+    { "name": "timerfd_create", "csharpName": "TimerFdCreate", "category": "io" },
+    { "name": "timerfd_settime", "csharpName": "TimerFdSetTime", "category": "io" },
+    { "name": "timerfd_gettime", "csharpName": "TimerFdGetTime", "category": "io" },
+    { "name": "signalfd4", "csharpName": "SignalFd4", "category": "io" },
+    { "name": "memfd_create", "csharpName": "MemFdCreate", "category": "io" },
+    { "name": "getrandom", "csharpName": "GetRandom", "category": "security" },
+    { "name": "seccomp", "csharpName": "Seccomp", "category": "security" },
+    { "name": "statx", "csharpName": "Statx", "category": "filesystem" },
+    { "name": "pidfd_send_signal", "csharpName": "PidFdSendSignal", "category": "process" },
+    { "name": "io_uring_setup", "csharpName": "IoUringSetup", "category": "io" },
+    { "name": "io_uring_enter", "csharpName": "IoUringEnter", "category": "io" },
+    { "name": "io_uring_register", "csharpName": "IoUringRegister", "category": "io" },
+    { "name": "open_tree", "csharpName": "OpenTree", "category": "filesystem" },
+    { "name": "move_mount", "csharpName": "MoveMount", "category": "filesystem" },
+    { "name": "fsopen", "csharpName": "FsOpen", "category": "filesystem" },
+    { "name": "fsconfig", "csharpName": "FsConfig", "category": "filesystem" },
+    { "name": "fsmount", "csharpName": "FsMount", "category": "filesystem" },
+    { "name": "pidfd_open", "csharpName": "PidFdOpen", "category": "process" },
+    { "name": "close_range", "csharpName": "CloseRange", "category": "io" },
+    { "name": "openat2", "csharpName": "OpenAt2", "category": "filesystem" },
+    { "name": "mount_setattr", "csharpName": "MountSetAttr", "category": "filesystem" },
+    { "name": "landlock_create_ruleset", "csharpName": "LandlockCreateRuleset", "category": "security" },
+    { "name": "landlock_add_rule", "csharpName": "LandlockAddRule", "category": "security" },
+    { "name": "landlock_restrict_self", "csharpName": "LandlockRestrictSelf", "category": "security" },
+    { "name": "finit_module", "csharpName": "FinitModule", "category": "devices" },
+    { "name": "delete_module", "csharpName": "DeleteModule", "category": "devices" },
+    { "name": "fchmod", "csharpName": "Fchmod", "category": "filesystem" },
+    { "name": "fchown", "csharpName": "Fchown", "category": "filesystem" },
+    { "name": "fchmodat", "csharpName": "FchmodAt", "category": "filesystem" },
+    { "name": "fchmodat2", "csharpName": "FchmodAt2", "category": "filesystem" },
+    { "name": "fchownat", "csharpName": "FchownAt", "category": "filesystem" },
+    { "name": "init_module", "csharpName": "InitModule", "category": "devices" },
+    { "name": "kexec_file_load", "csharpName": "KexecFileLoad", "category": "process" },
+    { "name": "kexec_load", "csharpName": "KexecLoad", "category": "process" },
+    { "name": "chroot", "csharpName": "Chroot", "category": "filesystem" },
+    { "name": "fchroot", "csharpName": "Fchroot", "category": "filesystem" },
+    { "name": "fspick", "csharpName": "FsPick", "category": "filesystem" },
+    { "name": "open_tree_attr", "csharpName": "OpenTreeAttr", "category": "filesystem" },
+    { "name": "listns", "csharpName": "ListNs", "category": "process" },
+    { "name": "clone", "csharpName": "Clone", "category": "process" },
+    { "name": "ptrace", "csharpName": "Ptrace", "category": "process" },
+    { "name": "process_vm_readv", "csharpName": "ProcessVmReadV", "category": "process" },
+    { "name": "process_vm_writev", "csharpName": "ProcessVmWriteV", "category": "process" },
+    { "name": "process_madvise", "csharpName": "ProcessMadvise", "category": "memory" },
+    { "name": "process_mrelease", "csharpName": "ProcessMRelease", "category": "memory" },
+    { "name": "pidfd_getfd", "csharpName": "PidFdGetFd", "category": "process" },
+    { "name": "kcmp", "csharpName": "Kcmp", "category": "process" },
+    { "name": "move_pages", "csharpName": "MovePages", "category": "memory" },
+    { "name": "migrate_pages", "csharpName": "MigratePages", "category": "memory" },
+    { "name": "bpf", "csharpName": "Bpf", "category": "security" },
+    { "name": "perf_event_open", "csharpName": "PerfEventOpen", "category": "process" },
+    { "name": "userfaultfd", "csharpName": "UserFaultFd", "category": "memory" },
+    { "name": "add_key", "csharpName": "AddKey", "category": "security" },
+    { "name": "request_key", "csharpName": "RequestKey", "category": "security" },
+    { "name": "keyctl", "csharpName": "KeyCtl", "category": "security" },
+    { "name": "lsm_set_self_attr", "csharpName": "LsmSetSelfAttr", "category": "security" },
+    { "name": "personality", "csharpName": "Personality", "category": "process" },
+    { "name": "open_by_handle_at", "csharpName": "OpenByHandleAt", "category": "filesystem" },
+    { "name": "fanotify_init", "csharpName": "FanotifyInit", "category": "filesystem" },
+    { "name": "quotactl", "csharpName": "QuotaCtl", "category": "filesystem" },
+    { "name": "quotactl_fd", "csharpName": "QuotaCtlFd", "category": "filesystem" },
+    { "name": "swapon", "csharpName": "SwapOn", "category": "memory" },
+    { "name": "swapoff", "csharpName": "SwapOff", "category": "memory" },
+    { "name": "acct", "csharpName": "Acct", "category": "process" },
+    { "name": "syslog", "csharpName": "Syslog", "category": "process" },
+    { "name": "vhangup", "csharpName": "VHangup", "category": "process" },
+    { "name": "sethostname", "csharpName": "SetHostName", "category": "process" },
+    { "name": "setdomainname", "csharpName": "SetDomainName", "category": "process" },
+    { "name": "settimeofday", "csharpName": "SetTimeOfDay", "category": "process" },
+    { "name": "clock_settime", "csharpName": "ClockSetTime", "category": "process" },
+    { "name": "iopl", "csharpName": "Iopl", "category": "devices", "architecture": "x86_64" },
+    { "name": "ioperm", "csharpName": "IoPerm", "category": "devices", "architecture": "x86_64" },
+    { "name": "modify_ldt", "csharpName": "ModifyLdt", "category": "memory", "architecture": "x86_64" },
+    { "name": "adjtimex", "csharpName": "AdjTimex", "category": "process" }
+  ],
+  "nativeShimSyscalls": [
+    "read",
+    "write",
+    "close",
+    "rt_sigaction",
+    "rt_sigprocmask",
+    "getpid",
+    "sendto",
+    "socketpair",
+    "fcntl",
+    "chdir",
+    "getppid",
+    "setsid",
+    "getgroups",
+    "setgroups",
+    "setresuid",
+    "setresgid",
+    "capget",
+    "capset",
+    "prctl",
+    "setns",
+    "exit_group",
+    "waitid",
+    "ppoll",
+    "openat",
+    "dup3",
+    "pipe2",
+    "prlimit64",
+    "seccomp",
+    "execveat",
+    "pidfd_send_signal",
+    "clone3",
+    "close_range",
+    "landlock_restrict_self"
+  ],
+  "openFlags": [
+    { "name": "O_RDONLY", "x86_64": 0, "aarch64": 0, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_WRONLY", "x86_64": 1, "aarch64": 1, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_RDWR", "x86_64": 2, "aarch64": 2, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_CREAT", "x86_64": 64, "aarch64": 64, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_EXCL", "x86_64": 128, "aarch64": 128, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_NOCTTY", "x86_64": 256, "aarch64": 256, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_TRUNC", "x86_64": 512, "aarch64": 512, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_APPEND", "x86_64": 1024, "aarch64": 1024, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_NONBLOCK", "x86_64": 2048, "aarch64": 2048, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_DSYNC", "x86_64": 4096, "aarch64": 4096, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_DIRECT", "x86_64": 16384, "aarch64": 65536, "header": "arch/arm64/include/uapi/asm/fcntl.h", "archSpecific": true },
+    { "name": "O_LARGEFILE", "x86_64": 32768, "aarch64": 131072, "header": "arch/arm64/include/uapi/asm/fcntl.h", "archSpecific": true },
+    { "name": "O_DIRECTORY", "x86_64": 65536, "aarch64": 16384, "header": "arch/arm64/include/uapi/asm/fcntl.h", "archSpecific": true },
+    { "name": "O_NOFOLLOW", "x86_64": 131072, "aarch64": 32768, "header": "arch/arm64/include/uapi/asm/fcntl.h", "archSpecific": true },
+    { "name": "O_NOATIME", "x86_64": 262144, "aarch64": 262144, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_CLOEXEC", "x86_64": 524288, "aarch64": 524288, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_SYNC", "x86_64": 1052672, "aarch64": 1052672, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_PATH", "x86_64": 2097152, "aarch64": 2097152, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "__O_TMPFILE", "x86_64": 4194304, "aarch64": 4194304, "header": "uapi/asm-generic/fcntl.h" },
+    { "name": "O_TMPFILE", "x86_64": 4259840, "aarch64": 4210688, "header": "uapi/asm-generic/fcntl.h", "archSpecific": true }
+  ],
+  "ioctls": [
+    {
+      "name": "DMA_BUF_IOCTL_SYNC",
+      "direction": "Write",
+      "magic": "b",
+      "number": 0,
+      "payloadType": "struct dma_buf_sync",
+      "payloadSize": 8,
+      "encoded": 1074291200,
+      "header": "uapi/linux/dma-buf.h"
+    },
+    {
+      "name": "DMA_BUF_IOCTL_EXPORT_SYNC_FILE",
+      "direction": "ReadWrite",
+      "magic": "b",
+      "number": 2,
+      "payloadType": "struct dma_buf_export_sync_file",
+      "payloadSize": 8,
+      "encoded": 3221774850,
+      "header": "uapi/linux/dma-buf.h"
+    },
+    {
+      "name": "SYNC_IOC_MERGE",
+      "direction": "ReadWrite",
+      "magic": ">",
+      "number": 3,
+      "payloadType": "struct sync_merge_data",
+      "payloadSize": 48,
+      "encoded": 3224387075,
+      "header": "uapi/linux/sync_file.h"
+    },
+    {
+      "name": "SYNC_IOC_FILE_INFO",
+      "direction": "ReadWrite",
+      "magic": ">",
+      "number": 4,
+      "payloadType": "struct sync_file_info",
+      "payloadSize": 56,
+      "encoded": 3224911364,
+      "header": "uapi/linux/sync_file.h"
+    },
+    {
+      "name": "DRM_IOCTL_VERSION",
+      "direction": "ReadWrite",
+      "magic": "d",
+      "number": 0,
+      "payloadType": "struct drm_version",
+      "payloadSize": 64,
+      "encoded": 3225445376,
+      "header": "uapi/drm/drm.h"
+    },
+    {
+      "name": "DRM_IOCTL_GET_CAP",
+      "direction": "ReadWrite",
+      "magic": "d",
+      "number": 12,
+      "payloadType": "struct drm_get_cap",
+      "payloadSize": 16,
+      "encoded": 3222299660,
+      "header": "uapi/drm/drm.h"
+    },
+    {
+      "name": "DRM_IOCTL_PRIME_HANDLE_TO_FD",
+      "direction": "ReadWrite",
+      "magic": "d",
+      "number": 45,
+      "payloadType": "struct drm_prime_handle",
+      "payloadSize": 12,
+      "encoded": 3222037549,
+      "header": "uapi/drm/drm.h"
+    },
+    {
+      "name": "DRM_IOCTL_PRIME_FD_TO_HANDLE",
+      "direction": "ReadWrite",
+      "magic": "d",
+      "number": 46,
+      "payloadType": "struct drm_prime_handle",
+      "payloadSize": 12,
+      "encoded": 3222037550,
+      "header": "uapi/drm/drm.h"
+    },
+    {
+      "name": "DRM_IOCTL_MODE_CREATE_DUMB",
+      "direction": "ReadWrite",
+      "magic": "d",
+      "number": 178,
+      "payloadType": "struct drm_mode_create_dumb",
+      "payloadSize": 32,
+      "encoded": 3223348402,
+      "header": "uapi/drm/drm.h"
+    },
+    {
+      "name": "DRM_IOCTL_MODE_MAP_DUMB",
+      "direction": "ReadWrite",
+      "magic": "d",
+      "number": 179,
+      "payloadType": "struct drm_mode_map_dumb",
+      "payloadSize": 16,
+      "encoded": 3222299827,
+      "header": "uapi/drm/drm.h"
+    },
+    {
+      "name": "DRM_IOCTL_MODE_DESTROY_DUMB",
+      "direction": "ReadWrite",
+      "magic": "d",
+      "number": 180,
+      "payloadType": "struct drm_mode_destroy_dumb",
+      "payloadSize": 4,
+      "encoded": 3221513396,
+      "header": "uapi/drm/drm.h"
+    },
+    {
+      "name": "EVIOCGVERSION",
+      "direction": "Read",
+      "magic": "E",
+      "number": 1,
+      "payloadType": "int",
+      "payloadSize": 4,
+      "encoded": 2147763457,
+      "header": "uapi/linux/input.h"
+    },
+    {
+      "name": "EVIOCGID",
+      "direction": "Read",
+      "magic": "E",
+      "number": 2,
+      "payloadType": "struct input_id",
+      "payloadSize": 8,
+      "encoded": 2148025602,
+      "header": "uapi/linux/input.h"
+    },
+    {
+      "name": "EVIOCGRAB",
+      "direction": "Write",
+      "magic": "E",
+      "number": 144,
+      "payloadType": "int",
+      "payloadSize": 4,
+      "encoded": 1074021776,
+      "header": "uapi/linux/input.h"
+    },
+    {
+      "name": "PIDFD_GET_INFO",
+      "direction": "ReadWrite",
+      "magic": "\u00ff",
+      "number": 11,
+      "payloadType": "struct pidfd_info",
+      "payloadSize": 88,
+      "encoded": 3227057931,
+      "header": "uapi/linux/pidfd.h"
+    }
+  ],
+  "structs": [
+    {
+      "name": "struct open_how",
+      "csharpType": "XenoAtom.Melody.Linux.FileSystem.OpenHow",
+      "header": "uapi/linux/openat2.h",
+      "x86_64": { "size": 24, "alignment": 8, "fieldOffsets": { "flags": 0, "mode": 8, "resolve": 16 } },
+      "aarch64": { "size": 24, "alignment": 8, "fieldOffsets": { "flags": 0, "mode": 8, "resolve": 16 } }
+    },
+    {
+      "name": "struct statx_timestamp",
+      "csharpType": "XenoAtom.Melody.Linux.FileSystem.StatxTimestamp",
+      "header": "uapi/linux/stat.h",
+      "x86_64": { "size": 16, "alignment": 8 },
+      "aarch64": { "size": 16, "alignment": 8 }
+    },
+    {
+      "name": "struct statx",
+      "csharpType": "XenoAtom.Melody.Linux.FileSystem.StatxBuffer",
+      "header": "uapi/linux/stat.h",
+      "x86_64": { "size": 256, "alignment": 8, "fieldOffsets": { "stx_mask": 0, "stx_atime": 64, "stx_dev_major": 136, "stx_mnt_id": 144 } },
+      "aarch64": { "size": 256, "alignment": 8, "fieldOffsets": { "stx_mask": 0, "stx_atime": 64, "stx_dev_major": 136, "stx_mnt_id": 144 } }
+    },
+    {
+      "name": "struct mount_attr",
+      "csharpType": "XenoAtom.Melody.Linux.FileSystem.MountAttr",
+      "header": "uapi/linux/mount.h",
+      "x86_64": { "size": 32, "alignment": 8, "fieldOffsets": { "attr_set": 0, "userns_fd": 24 } },
+      "aarch64": { "size": 32, "alignment": 8, "fieldOffsets": { "attr_set": 0, "userns_fd": 24 } }
+    },
+    {
+      "name": "struct iovec",
+      "csharpType": "XenoAtom.Melody.Linux.IO.IoVec",
+      "header": "uapi/linux/uio.h",
+      "x86_64": { "size": 16, "alignment": 8 },
+      "aarch64": { "size": 16, "alignment": 8 }
+    },
+    {
+      "name": "struct __kernel_timespec",
+      "csharpType": "XenoAtom.Melody.Linux.IO.KernelTimespec",
+      "header": "uapi/linux/time_types.h",
+      "x86_64": { "size": 16, "alignment": 8 },
+      "aarch64": { "size": 16, "alignment": 8 }
+    },
+    {
+      "name": "struct __kernel_itimerspec",
+      "csharpType": "XenoAtom.Melody.Linux.IO.KernelITimerSpec",
+      "header": "uapi/linux/time_types.h",
+      "x86_64": { "size": 32, "alignment": 8 },
+      "aarch64": { "size": 32, "alignment": 8 }
+    },
+    {
+      "name": "struct __kernel_timex",
+      "csharpType": "XenoAtom.Melody.Linux.Time.KernelTimex",
+      "header": "uapi/linux/timex.h",
+      "x86_64": { "size": 208, "alignment": 8, "fieldOffsets": { "offset": 8, "maxerror": 24, "esterror": 32, "status": 40, "constant": 48, "time": 72, "tick": 88 } },
+      "aarch64": { "size": 208, "alignment": 8, "fieldOffsets": { "offset": 8, "maxerror": 24, "esterror": 32, "status": 40, "constant": 48, "time": 72, "tick": 88 } }
+    },
+    {
+      "name": "struct signalfd_siginfo",
+      "csharpType": "XenoAtom.Melody.Linux.IO.SignalFdSigInfo",
+      "header": "uapi/linux/signalfd.h",
+      "x86_64": { "size": 128, "alignment": 8 },
+      "aarch64": { "size": 128, "alignment": 8 }
+    },
+    {
+      "name": "struct epoll_event",
+      "csharpType": "XenoAtom.Melody.Linux.IO.EpollEventX64 / EpollEventArm64",
+      "header": "uapi/linux/eventpoll.h",
+      "archSpecific": true,
+      "x86_64": { "size": 12, "alignment": 1, "fieldOffsets": { "events": 0, "data": 4 } },
+      "aarch64": { "size": 16, "alignment": 8, "fieldOffsets": { "events": 0, "data": 8 } }
+    },
+    {
+      "name": "struct io_sqring_offsets",
+      "csharpType": "XenoAtom.Melody.Linux.IO.IoUringSqRingOffsets",
+      "header": "uapi/linux/io_uring.h",
+      "x86_64": { "size": 40, "alignment": 8, "fieldOffsets": { "user_addr": 32 } },
+      "aarch64": { "size": 40, "alignment": 8, "fieldOffsets": { "user_addr": 32 } }
+    },
+    {
+      "name": "struct io_cqring_offsets",
+      "csharpType": "XenoAtom.Melody.Linux.IO.IoUringCqRingOffsets",
+      "header": "uapi/linux/io_uring.h",
+      "x86_64": { "size": 40, "alignment": 8, "fieldOffsets": { "user_addr": 32 } },
+      "aarch64": { "size": 40, "alignment": 8, "fieldOffsets": { "user_addr": 32 } }
+    },
+    {
+      "name": "struct io_uring_params",
+      "csharpType": "XenoAtom.Melody.Linux.IO.IoUringParams",
+      "header": "uapi/linux/io_uring.h",
+      "x86_64": { "size": 120, "alignment": 8, "fieldOffsets": { "sq_off": 40, "cq_off": 80 } },
+      "aarch64": { "size": 120, "alignment": 8, "fieldOffsets": { "sq_off": 40, "cq_off": 80 } }
+    },
+    {
+      "name": "struct io_uring_sqe",
+      "csharpType": "XenoAtom.Melody.Linux.IO.IoUringSqe",
+      "header": "uapi/linux/io_uring.h",
+      "x86_64": { "size": 64, "alignment": 8, "fieldOffsets": { "opcode": 0, "fd": 4, "off": 8, "addr": 16, "len": 24, "user_data": 32, "buf_index": 40 } },
+      "aarch64": { "size": 64, "alignment": 8, "fieldOffsets": { "opcode": 0, "fd": 4, "off": 8, "addr": 16, "len": 24, "user_data": 32, "buf_index": 40 } }
+    },
+    {
+      "name": "struct io_uring_cqe",
+      "csharpType": "XenoAtom.Melody.Linux.IO.IoUringCqe",
+      "header": "uapi/linux/io_uring.h",
+      "x86_64": { "size": 16, "alignment": 8 },
+      "aarch64": { "size": 16, "alignment": 8 }
+    },
+    {
+      "name": "struct io_uring_probe_op",
+      "csharpType": "XenoAtom.Melody.Linux.IO.IoUringProbeOp",
+      "header": "uapi/linux/io_uring.h",
+      "x86_64": { "size": 8, "alignment": 4 },
+      "aarch64": { "size": 8, "alignment": 4 }
+    },
+    {
+      "name": "struct io_uring_probe",
+      "csharpType": "XenoAtom.Melody.Linux.IO.IoUringProbeHeader",
+      "header": "uapi/linux/io_uring.h",
+      "x86_64": { "size": 16, "alignment": 4 },
+      "aarch64": { "size": 16, "alignment": 4 }
+    },
+    {
+      "name": "struct clone_args",
+      "csharpType": "XenoAtom.Melody.Linux.Process.CloneArgs",
+      "header": "uapi/linux/sched.h",
+      "x86_64": { "size": 88, "alignment": 8, "fieldOffsets": { "flags": 0, "pidfd": 8, "exit_signal": 32, "cgroup": 80 } },
+      "aarch64": { "size": 88, "alignment": 8, "fieldOffsets": { "flags": 0, "pidfd": 8, "exit_signal": 32, "cgroup": 80 } }
+    },
+    {
+      "name": "struct pidfd_info",
+      "csharpType": "XenoAtom.Melody.Linux.Process.PidFdInfo",
+      "header": "uapi/linux/pidfd.h",
+      "x86_64": { "size": 88, "alignment": 8, "fieldOffsets": { "mask": 0, "cgroupid": 8, "pid": 16, "exit_code": 60, "coredump_mask": 64, "coredump_signal": 68, "coredump_code": 72, "supported_mask": 80 } },
+      "aarch64": { "size": 88, "alignment": 8, "fieldOffsets": { "mask": 0, "cgroupid": 8, "pid": 16, "exit_code": 60, "coredump_mask": 64, "coredump_signal": 68, "coredump_code": 72, "supported_mask": 80 } }
+    },
+    {
+      "name": "struct coredump_req",
+      "csharpType": "XenoAtom.Melody.Linux.Process.CoreDumpRequest",
+      "header": "uapi/linux/coredump.h",
+      "x86_64": { "size": 16, "alignment": 8, "fieldOffsets": { "size": 0, "size_ack": 4, "mask": 8 } },
+      "aarch64": { "size": 16, "alignment": 8, "fieldOffsets": { "size": 0, "size_ack": 4, "mask": 8 } }
+    },
+    {
+      "name": "struct coredump_ack",
+      "csharpType": "XenoAtom.Melody.Linux.Process.CoreDumpAck",
+      "header": "uapi/linux/coredump.h",
+      "x86_64": { "size": 16, "alignment": 8, "fieldOffsets": { "size": 0, "spare": 4, "mask": 8 } },
+      "aarch64": { "size": 16, "alignment": 8, "fieldOffsets": { "size": 0, "spare": 4, "mask": 8 } }
+    },
+    {
+      "name": "struct pollfd",
+      "csharpType": "XenoAtom.Melody.Linux.IO.PollFd",
+      "header": "uapi/asm-generic/poll.h",
+      "x86_64": { "size": 8, "alignment": 4, "fieldOffsets": { "fd": 0, "events": 4, "revents": 6 } },
+      "aarch64": { "size": 8, "alignment": 4, "fieldOffsets": { "fd": 0, "events": 4, "revents": 6 } }
+    },
+    {
+      "name": "struct siginfo",
+      "csharpType": "XenoAtom.Melody.Linux.Process.SigInfo",
+      "header": "uapi/asm-generic/siginfo.h",
+      "x86_64": { "size": 128, "alignment": 8 },
+      "aarch64": { "size": 128, "alignment": 8 }
+    },
+    {
+      "name": "struct rlimit64",
+      "csharpType": "XenoAtom.Melody.Linux.Process.RLimit64",
+      "header": "uapi/linux/resource.h",
+      "x86_64": { "size": 16, "alignment": 8 },
+      "aarch64": { "size": 16, "alignment": 8 }
+    },
+    {
+      "name": "struct sysinfo",
+      "csharpType": "XenoAtom.Melody.Linux.Process.LinuxSysInfo",
+      "header": "uapi/linux/sysinfo.h",
+      "x86_64": { "size": 112, "alignment": 8, "fieldOffsets": { "totalram": 32, "mem_unit": 104 } },
+      "aarch64": { "size": 112, "alignment": 8, "fieldOffsets": { "totalram": 32, "mem_unit": 104 } }
+    },
+    {
+      "name": "struct landlock_ruleset_attr",
+      "csharpType": "XenoAtom.Melody.Linux.Security.LandlockRulesetAttr",
+      "header": "uapi/linux/landlock.h",
+      "x86_64": { "size": 48, "alignment": 8, "fieldOffsets": { "handled_access_fs": 0, "handled_access_net": 8, "scoped": 16, "quiet_access_fs": 24, "quiet_access_net": 32, "quiet_scoped": 40 } },
+      "aarch64": { "size": 48, "alignment": 8, "fieldOffsets": { "handled_access_fs": 0, "handled_access_net": 8, "scoped": 16, "quiet_access_fs": 24, "quiet_access_net": 32, "quiet_scoped": 40 } }
+    },
+    {
+      "name": "struct landlock_path_beneath_attr",
+      "csharpType": "XenoAtom.Melody.Linux.Security.LandlockPathBeneathAttr",
+      "header": "uapi/linux/landlock.h",
+      "x86_64": { "size": 12, "alignment": 1, "fieldOffsets": { "allowed_access": 0, "parent_fd": 8 } },
+      "aarch64": { "size": 12, "alignment": 1, "fieldOffsets": { "allowed_access": 0, "parent_fd": 8 } }
+    },
+    {
+      "name": "struct landlock_net_port_attr",
+      "csharpType": "XenoAtom.Melody.Linux.Security.LandlockNetPortAttr",
+      "header": "uapi/linux/landlock.h",
+      "x86_64": { "size": 16, "alignment": 8, "fieldOffsets": { "port": 8 } },
+      "aarch64": { "size": 16, "alignment": 8, "fieldOffsets": { "port": 8 } }
+    },
+    {
+      "name": "struct sock_filter",
+      "csharpType": "XenoAtom.Melody.Linux.Security.SockFilter",
+      "header": "uapi/linux/filter.h",
+      "x86_64": { "size": 8, "alignment": 4 },
+      "aarch64": { "size": 8, "alignment": 4 }
+    },
+    {
+      "name": "struct sock_fprog",
+      "csharpType": "XenoAtom.Melody.Linux.Security.SockFprog",
+      "header": "uapi/linux/filter.h",
+      "x86_64": { "size": 16, "alignment": 8, "fieldOffsets": { "filter": 8 } },
+      "aarch64": { "size": 16, "alignment": 8, "fieldOffsets": { "filter": 8 } }
+    },
+    {
+      "name": "struct seccomp_data",
+      "csharpType": "XenoAtom.Melody.Linux.Security.SeccompData",
+      "header": "uapi/linux/seccomp.h",
+      "x86_64": { "size": 64, "alignment": 8 },
+      "aarch64": { "size": 64, "alignment": 8 }
+    },
+    {
+      "name": "struct __user_cap_header_struct",
+      "csharpType": "XenoAtom.Melody.Linux.Security.CapUserHeader",
+      "header": "uapi/linux/capability.h",
+      "x86_64": { "size": 8, "alignment": 4 },
+      "aarch64": { "size": 8, "alignment": 4 }
+    },
+    {
+      "name": "struct __user_cap_data_struct",
+      "csharpType": "XenoAtom.Melody.Linux.Security.CapUserData",
+      "header": "uapi/linux/capability.h",
+      "x86_64": { "size": 12, "alignment": 4 },
+      "aarch64": { "size": 12, "alignment": 4 }
+    },
+    {
+      "name": "struct sockaddr_un",
+      "csharpType": "XenoAtom.Melody.Linux.Net.SockAddrUn",
+      "header": "uapi/linux/un.h",
+      "x86_64": { "size": 110, "alignment": 2 },
+      "aarch64": { "size": 110, "alignment": 2 }
+    },
+    {
+      "name": "struct ucred",
+      "csharpType": "XenoAtom.Melody.Linux.Net.UCred",
+      "header": "linux/socket.h",
+      "x86_64": { "size": 12, "alignment": 4 },
+      "aarch64": { "size": 12, "alignment": 4 }
+    },
+    {
+      "name": "struct user_msghdr",
+      "csharpType": "XenoAtom.Melody.Linux.Net.MsgHdr",
+      "header": "linux/socket.h",
+      "x86_64": { "size": 56, "alignment": 8, "fieldOffsets": { "msg_iov": 16, "msg_control": 32, "msg_flags": 48 } },
+      "aarch64": { "size": 56, "alignment": 8, "fieldOffsets": { "msg_iov": 16, "msg_control": 32, "msg_flags": 48 } }
+    },
+    {
+      "name": "struct cmsghdr",
+      "csharpType": "XenoAtom.Melody.Linux.Net.CMsgHdr",
+      "header": "linux/socket.h",
+      "x86_64": { "size": 16, "alignment": 8, "fieldOffsets": { "cmsg_level": 8, "cmsg_type": 12 } },
+      "aarch64": { "size": 16, "alignment": 8, "fieldOffsets": { "cmsg_level": 8, "cmsg_type": 12 } }
+    },
+    {
+      "name": "struct sockaddr_nl",
+      "csharpType": "XenoAtom.Melody.Linux.Net.SockAddrNl",
+      "header": "uapi/linux/netlink.h",
+      "x86_64": { "size": 12, "alignment": 4 },
+      "aarch64": { "size": 12, "alignment": 4 }
+    },
+    {
+      "name": "struct nlmsghdr",
+      "csharpType": "XenoAtom.Melody.Linux.Net.NlMsgHdr",
+      "header": "uapi/linux/netlink.h",
+      "x86_64": { "size": 16, "alignment": 4 },
+      "aarch64": { "size": 16, "alignment": 4 }
+    },
+    {
+      "name": "struct nlmsgerr",
+      "csharpType": "XenoAtom.Melody.Linux.Net.NlMsgError",
+      "header": "uapi/linux/netlink.h",
+      "x86_64": { "size": 20, "alignment": 4 },
+      "aarch64": { "size": 20, "alignment": 4 }
+    },
+    {
+      "name": "struct ifinfomsg",
+      "csharpType": "XenoAtom.Melody.Linux.Net.IfInfoMsg",
+      "header": "uapi/linux/rtnetlink.h",
+      "x86_64": { "size": 16, "alignment": 4 },
+      "aarch64": { "size": 16, "alignment": 4 }
+    },
+    {
+      "name": "struct ifaddrmsg",
+      "csharpType": "XenoAtom.Melody.Linux.Net.IfAddrMsg",
+      "header": "uapi/linux/if_addr.h",
+      "x86_64": { "size": 8, "alignment": 4 },
+      "aarch64": { "size": 8, "alignment": 4 }
+    },
+    {
+      "name": "struct ifa_cacheinfo",
+      "csharpType": "XenoAtom.Melody.Linux.Net.IfaCacheInfo",
+      "header": "uapi/linux/if_addr.h",
+      "x86_64": { "size": 16, "alignment": 4 },
+      "aarch64": { "size": 16, "alignment": 4 }
+    },
+    {
+      "name": "struct rtmsg",
+      "csharpType": "XenoAtom.Melody.Linux.Net.RtMsg",
+      "header": "uapi/linux/rtnetlink.h",
+      "x86_64": { "size": 12, "alignment": 4 },
+      "aarch64": { "size": 12, "alignment": 4 }
+    },
+    {
+      "name": "struct rtattr",
+      "csharpType": "XenoAtom.Melody.Linux.Net.RtAttr",
+      "header": "uapi/linux/rtnetlink.h",
+      "x86_64": { "size": 4, "alignment": 2 },
+      "aarch64": { "size": 4, "alignment": 2 }
+    },
+    {
+      "name": "struct input_event",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.InputEvent",
+      "header": "uapi/linux/input.h",
+      "x86_64": { "size": 24, "alignment": 8 },
+      "aarch64": { "size": 24, "alignment": 8 }
+    },
+    {
+      "name": "struct input_absinfo",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.EvdevAbsInfo",
+      "header": "uapi/linux/input.h",
+      "x86_64": { "size": 24, "alignment": 4 },
+      "aarch64": { "size": 24, "alignment": 4 }
+    },
+    {
+      "name": "struct input_id",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.EvdevInputId",
+      "header": "uapi/linux/input.h",
+      "x86_64": { "size": 8, "alignment": 2 },
+      "aarch64": { "size": 8, "alignment": 2 }
+    },
+    {
+      "name": "struct drm_version",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.DrmVersion",
+      "header": "uapi/drm/drm.h",
+      "x86_64": { "size": 64, "alignment": 8, "fieldOffsets": { "name_len": 16, "name": 24 } },
+      "aarch64": { "size": 64, "alignment": 8, "fieldOffsets": { "name_len": 16, "name": 24 } }
+    },
+    {
+      "name": "struct drm_get_cap",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.DrmGetCap",
+      "header": "uapi/drm/drm.h",
+      "x86_64": { "size": 16, "alignment": 8 },
+      "aarch64": { "size": 16, "alignment": 8 }
+    },
+    {
+      "name": "struct drm_mode_create_dumb",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.DrmModeCreateDumb",
+      "header": "uapi/drm/drm_mode.h",
+      "x86_64": { "size": 32, "alignment": 8 },
+      "aarch64": { "size": 32, "alignment": 8 }
+    },
+    {
+      "name": "struct drm_mode_map_dumb",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.DrmModeMapDumb",
+      "header": "uapi/drm/drm_mode.h",
+      "x86_64": { "size": 16, "alignment": 8 },
+      "aarch64": { "size": 16, "alignment": 8 }
+    },
+    {
+      "name": "struct drm_mode_destroy_dumb",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.DrmModeDestroyDumb",
+      "header": "uapi/drm/drm_mode.h",
+      "x86_64": { "size": 4, "alignment": 4 },
+      "aarch64": { "size": 4, "alignment": 4 }
+    },
+    {
+      "name": "struct drm_prime_handle",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.DrmPrimeHandle",
+      "header": "uapi/drm/drm.h",
+      "x86_64": { "size": 12, "alignment": 4 },
+      "aarch64": { "size": 12, "alignment": 4 }
+    },
+    {
+      "name": "struct dma_buf_sync",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.DmaBufSync",
+      "header": "uapi/linux/dma-buf.h",
+      "x86_64": { "size": 8, "alignment": 8 },
+      "aarch64": { "size": 8, "alignment": 8 }
+    },
+    {
+      "name": "struct dma_buf_export_sync_file",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.DmaBufExportSyncFile",
+      "header": "uapi/linux/dma-buf.h",
+      "x86_64": { "size": 8, "alignment": 4 },
+      "aarch64": { "size": 8, "alignment": 4 }
+    },
+    {
+      "name": "struct sync_merge_data",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.SyncMergeData",
+      "header": "uapi/linux/sync_file.h",
+      "x86_64": { "size": 48, "alignment": 4, "fieldOffsets": { "fd2": 32 } },
+      "aarch64": { "size": 48, "alignment": 4, "fieldOffsets": { "fd2": 32 } }
+    },
+    {
+      "name": "struct sync_fence_info",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.SyncFenceInfo",
+      "header": "uapi/linux/sync_file.h",
+      "x86_64": { "size": 80, "alignment": 8, "fieldOffsets": { "driver_name": 32, "timestamp_ns": 72 } },
+      "aarch64": { "size": 80, "alignment": 8, "fieldOffsets": { "driver_name": 32, "timestamp_ns": 72 } }
+    },
+    {
+      "name": "struct sync_file_info",
+      "csharpType": "XenoAtom.Melody.Linux.Devices.SyncFileInfo",
+      "header": "uapi/linux/sync_file.h",
+      "x86_64": { "size": 56, "alignment": 8, "fieldOffsets": { "num_fences": 40, "sync_fence_info": 48 } },
+      "aarch64": { "size": 56, "alignment": 8, "fieldOffsets": { "num_fences": 40, "sync_fence_info": 48 } }
+    }
+  ]
+}

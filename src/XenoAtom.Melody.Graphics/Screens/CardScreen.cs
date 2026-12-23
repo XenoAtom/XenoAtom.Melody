@@ -4,10 +4,10 @@
 
 using System.Runtime.InteropServices;
 using XenoAtom.Interop;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Graphics.Drm;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.Graphics.Screens;
 

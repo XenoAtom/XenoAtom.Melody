@@ -213,7 +213,7 @@ public sealed class DevWorkflowTests
             File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.System"), [0x7F, (byte)'E', (byte)'L', (byte)'F']);
             File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.System.pdb"), [9]);
             File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.System.xml"), [9]);
-            File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Linux.dll"), [4, 5]);
+            File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.Linux.dll"), [4, 5]);
             File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.dll"), [6, 7]);
             File.WriteAllText(Path.Combine(sysDir, "XenoAtom.Melody.System.runtimeconfig.json"),
                 """{"runtimeOptions":{"tfm":"net11.0","framework":{"name":"Microsoft.NETCore.App","version":"11.0.0"},"configProperties":{"System.GC.Server":true}}}""");
@@ -224,13 +224,13 @@ public sealed class DevWorkflowTests
                   "targets": {
                     ".NETCoreApp,Version=v11.0/linux-musl-x64": {
                       "XenoAtom.Melody.System/1.0.0": { "dependencies": { "XenoAtom.Melody": "1.0.0" }, "runtime": { "XenoAtom.Melody.System.dll": {} } },
-                      "XenoAtom.Linux/1.0.0": { "runtime": { "XenoAtom.Linux.dll": { "assemblyVersion": "1.2.0.0", "fileVersion": "1.2.3.0" } } },
+                      "XenoAtom.Melody.Linux/1.0.0": { "runtime": { "XenoAtom.Melody.Linux.dll": { "assemblyVersion": "1.2.0.0", "fileVersion": "1.2.3.0" } } },
                       "XenoAtom.Melody/1.0.0": { "runtime": { "XenoAtom.Melody.dll": { "assemblyVersion": "0.1.0.0", "fileVersion": "0.1.0.0" } } }
                     }
                   },
                   "libraries": {
                     "XenoAtom.Melody.System/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
-                    "XenoAtom.Linux/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
+                    "XenoAtom.Melody.Linux/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
                     "XenoAtom.Melody/1.0.0": { "type": "project", "serviceable": false, "sha512": "" }
                   }
                 }
@@ -243,7 +243,7 @@ public sealed class DevWorkflowTests
             Assert.AreEqual("XenoAtom.Melody.App", fw.FrameworkName);
             StringAssert.StartsWith(fw.FrameworkVersion, "0.1.0-g");
             Assert.AreEqual("11.0.1", fw.ParentRuntimeVersion);
-            CollectionAssert.AreEquivalent(new[] { "XenoAtom.Linux.dll", "XenoAtom.Melody.dll" }, fw.SharedAssemblies.ToArray());
+            CollectionAssert.AreEquivalent(new[] { "XenoAtom.Melody.Linux.dll", "XenoAtom.Melody.dll" }, fw.SharedAssemblies.ToArray());
             Assert.IsTrue(initramfs.FileSystem.TryGetEntry($"/usr/dotnet/shared/XenoAtom.Melody.App/{fw.FrameworkVersion}/XenoAtom.Melody.App.runtimeconfig.json", out var fwRc));
             Assert.IsTrue(initramfs.FileSystem.TryGetEntry($"/usr/dotnet/shared/XenoAtom.Melody.App/{fw.FrameworkVersion}/XenoAtom.Melody.App.deps.json", out var fwDeps));
             StringAssert.Contains(System.Text.Encoding.UTF8.GetString((byte[])((UnixFile)fwRc).Content.Data!), "11.0.1");

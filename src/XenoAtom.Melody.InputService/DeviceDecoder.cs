@@ -3,11 +3,11 @@
 // See license.txt file in the project root for full license information.
 
 using System.Runtime.InteropServices;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Devices;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Devices;
 using InputEvent = XenoAtom.Melody.Contracts.InputEvent;
-using KernelEvent = XenoAtom.Linux.Devices.InputEvent;
+using KernelEvent = XenoAtom.Melody.Linux.Devices.InputEvent;
 
 namespace XenoAtom.Melody.InputService;
 

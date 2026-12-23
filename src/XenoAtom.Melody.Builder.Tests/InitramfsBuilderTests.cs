@@ -26,7 +26,7 @@ public sealed class InitramfsBuilderTests
 
         var builder = new InitramfsBuilder();
         builder.SetInitBinary(initBytes);
-        builder.SetNativeShim(shimBytes, "libxenoatom_linux.so.1");
+        builder.SetNativeShim(shimBytes, "libxenoatom_melody_linux.so.1");
         builder.AddBootModules("6.12.21-0-lts",
         [
             new PreparedKernelModule("virtio", "kernel/drivers/virtio/virtio.ko.gz", "kernel/drivers/virtio/virtio.ko", modBytes),
@@ -80,13 +80,13 @@ public sealed class InitramfsBuilderTests
         Assert.AreEqual((UnixFileMode)0x1ED, init.Entry.Mode);
         CollectionAssert.AreEqual(initBytes, init.Data);
 
-        // Verify /lib/libxenoatom_linux.so and SONAME symlink
-        Assert.IsTrue(entries.TryGetValue("lib/libxenoatom_linux.so", out var shim));
+        // Verify /lib/libxenoatom_melody_linux.so and SONAME symlink
+        Assert.IsTrue(entries.TryGetValue("lib/libxenoatom_melody_linux.so", out var shim));
         CollectionAssert.AreEqual(shimBytes, shim.Data);
 
-        Assert.IsTrue(entries.TryGetValue("lib/libxenoatom_linux.so.1", out var shimLink));
+        Assert.IsTrue(entries.TryGetValue("lib/libxenoatom_melody_linux.so.1", out var shimLink));
         Assert.AreEqual(CpioFileType.SymbolicLink, shimLink.Entry.FileType);
-        Assert.AreEqual("libxenoatom_linux.so", shimLink.Entry.LinkName);
+        Assert.AreEqual("libxenoatom_melody_linux.so", shimLink.Entry.LinkName);
 
         // Verify boot modules + load order list
         Assert.IsTrue(entries.TryGetValue("lib/modules/6.12.21-0-lts/kernel/drivers/virtio/virtio.ko", out var mod1));

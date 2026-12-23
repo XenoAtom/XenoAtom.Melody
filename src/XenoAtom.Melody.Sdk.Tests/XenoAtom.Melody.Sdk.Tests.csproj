@@ -24,7 +24,7 @@
 
   <ItemGroup>
     <!-- PackageTests packs them without a build. ServicePackageTests publishes System the same way, because its libraries are the shared framework of a machine. -->
-    <PackedProject Include="Linux;Melody.Contracts;Melody.Graphics;Melody.Remote;Melody.Services.Testing;Melody.System;Melody.Tool;Qmp" />
+    <PackedProject Include="Melody.Contracts;Melody.Graphics;Melody.Linux;Melody.Remote;Melody.Services.Testing;Melody.System;Melody.Tool;Qmp" />
     <ProjectReference Include="@(PackedProject->'..\XenoAtom.%(Identity)\XenoAtom.%(Identity).csproj')" ReferenceOutputAssembly="false" />
     <AssemblyMetadata Include="Configuration" Value="$(Configuration)" />
     <None Update="Packages.txt" CopyToOutputDirectory="PreserveNewest" />

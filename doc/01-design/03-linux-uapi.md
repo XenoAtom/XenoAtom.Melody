@@ -1,10 +1,10 @@
-# 03 — Modern Linux UAPI (`XenoAtom.Linux`)
+# 03 — Modern Linux UAPI (`XenoAtom.Melody.Linux`)
 
-`XenoAtom.Linux` exposes Linux kernel UAPI, inspired by rustix's raw-Linux backend. V1 supports **64-bit little-endian x86_64 and aarch64**. Its definitions come from Linux 7.3, the kernel Melody ships, and it probes features at runtime. “Modern” means FD-oriented APIs where available, not banning essential stable calls such as `read`, `write`, `mmap`, `futex`, or `ioctl`.
+`XenoAtom.Melody.Linux` exposes Linux kernel UAPI, inspired by rustix's raw-Linux backend. V1 supports **64-bit little-endian x86_64 and aarch64**. Its definitions come from Linux 7.3, the kernel Melody ships, and it probes features at runtime. “Modern” means FD-oriented APIs where available, not banning essential stable calls such as `read`, `write`, `mmap`, `futex`, or `ioctl`.
 
 ## ABI, Code Generation, and Ownership Rules
 
-- `XenoAtom.Linux.CodeGen` pins upstream Linux `v7.3` kernel syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (156 managed syscalls, three of them `x86_64` only, 33 native shim syscalls, per-arch `O_*` flags, 15 `_IOC` ioctl encodings, and 59 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Checked-in generated sources carry explicit `.g.*` filenames and top-of-file provenance headers (`src/XenoAtom.Linux/SyscallNumbers.g.cs`, `src/native/xenoatom_linux/arch_x86_64.g.h`, `src/native/xenoatom_linux/arch_aarch64.g.h`). Regenerate in place via `dotnet run --project src/XenoAtom.Linux.CodeGen -- generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .` and verify zero drift via `verify` / `XenoAtom.Linux.CodeGen.Tests`.
+- `XenoAtom.Melody.Linux.CodeGen` pins upstream Linux `v7.3` kernel syscall tables (`src/XenoAtom.Melody.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (156 managed syscalls, three of them `x86_64` only, 33 native shim syscalls, per-arch `O_*` flags, 15 `_IOC` ioctl encodings, and 59 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Checked-in generated sources carry explicit `.g.*` filenames and top-of-file provenance headers (`src/XenoAtom.Melody.Linux/SyscallNumbers.g.cs`, `src/native/xenoatom_melody_linux/arch_x86_64.g.h`, `src/native/xenoatom_melody_linux/arch_aarch64.g.h`). Regenerate in place via `dotnet run --project src/XenoAtom.Melody.Linux.CodeGen -- generate --specs src/XenoAtom.Melody.Linux.CodeGen/Specs --repo .` and verify zero drift via `verify` / `XenoAtom.Melody.Linux.CodeGen.Tests`.
 - Zero-initialize extensible structs; pass supported sizes and inspect returned masks. Query page size rather than assuming 4 KiB, especially on arm64.
 - Raw calls return a value or negative errno; recognize the kernel error range, not every pointer with its high bit set. `LinuxResult<T>` is a value type; throwing is opt-in.
 - Use a reference-owned FD (`OwnedFd`, `SafeHandle`-style lifetime), not a copyable owning struct. Borrowed FDs carry a scoped `FdLease`; prevent disposal/FD-number reuse while calls or async operations are active. Steady-state I/O and streaming paths pool buffers via `ArrayPool<byte>.Shared` to avoid large-object-heap allocations.
@@ -12,7 +12,7 @@
 
 ## Freestanding Native Shim
 
-`src/native/xenoatom_linux` builds `libxenoatom_linux.so` per CPU architecture (`-ffreestanding -nostdlib -fPIC -shared`, zero `DT_NEEDED`, versioned `XENOLINUX_1.0` symbol script). Because it imports no libc symbols, the same architecture binary works across musl and glibc images.
+`src/native/xenoatom_melody_linux` builds `libxenoatom_melody_linux.so` per CPU architecture (`-ffreestanding -nostdlib -fPIC -shared`, zero `DT_NEEDED`, versioned `XENOLINUX_1.0` symbol script). Because it imports no libc symbols, the same architecture binary works across musl and glibc images.
 
 | Export | Contract |
 | :--- | :--- |
@@ -22,7 +22,7 @@
 
 `-nostdlib -ffreestanding` is verified by `ElfInspector.AuditFreestandingShim` (zero `DT_NEEDED`, non-executable `PT_GNU_STACK`, `RELRO` + `BIND_NOW`, exact `XENOLINUX_1.0` exports).
 
-On Linux hosts, `XenoAtom.Linux.csproj` compiles `libxenoatom_linux.so` incrementally via its `BuildNativeLinuxShim` MSBuild target and copies/packs it under `runtimes/linux-<arch>/native/libxenoatom_linux.so` so `dotnet test` and NuGet consumers work with zero manual `LD_LIBRARY_PATH` setup. On Windows, macOS, and cross-arch image builds, `XenoAtom.Melody.Builder` cross-compiles the shim via cached Zig (`NativeShimBuilder`) and places it in `/lib/libxenoatom_linux.so` (with SONAME symlink `libxenoatom_linux.so.1`) inside the initramfs before disk mounts.
+On Linux hosts, `XenoAtom.Melody.Linux.csproj` compiles `libxenoatom_melody_linux.so` incrementally via its `BuildNativeLinuxShim` MSBuild target and copies/packs it under `runtimes/linux-<arch>/native/libxenoatom_melody_linux.so` so `dotnet test` and NuGet consumers work with zero manual `LD_LIBRARY_PATH` setup. On Windows, macOS, and cross-arch image builds, `XenoAtom.Melody.Builder` cross-compiles the shim via cached Zig (`NativeShimBuilder`) and places it in `/lib/libxenoatom_melody_linux.so` (with SONAME symlink `libxenoatom_melody_linux.so.1`) inside the initramfs before disk mounts.
 
 ## Safe Spawn Boundary
 
@@ -56,7 +56,7 @@ Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile
 - **Descendants:** The kill reaches the threads of the process, not the processes it started. Those stay in the cgroup of the component, which its supervisor kills. When Stage 2 ends, PID 1 kills every cgroup beneath `/sys/fs/cgroup/melody`, waits at most three seconds for all of them together, and removes them. Then it waits up to two seconds until the processes beneath `/sys/fs/cgroup/melody-last` have ended by themselves, and kills those that have not. It logs a failure and restarts Stage 2 anyway.
 - **`PR_SET_PDEATHSIG` is not used:** it follows the thread that spawned the child, and the .NET thread pool retires its threads.
 
-`XenoAtom.Linux` leaves these flags to the caller; without them, a child is a normal one that its parent reaps with `PidFd.WaitId`.
+`XenoAtom.Melody.Linux` leaves these flags to the caller; without them, a child is a normal one that its parent reaps with `PidFd.WaitId`.
 
 ### Core Dumps
 
@@ -100,7 +100,7 @@ Use `openat2` resolution flags in the caller's policy; the Linux layer must not 
 ### C# API Shape (Illustrative)
 
 ```csharp
-namespace XenoAtom.Linux;
+namespace XenoAtom.Melody.Linux;
 
 public readonly record struct LinuxError(int Code);
 public readonly struct LinuxResult<T> { public bool IsSuccess { get; } public T Value { get; } public LinuxError Error { get; } public T ThrowIfError(); }

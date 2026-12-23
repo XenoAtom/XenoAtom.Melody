@@ -6,9 +6,9 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
-using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.DevlinkService;
+using XenoAtom.Melody.Linux;
 
 namespace XenoAtom.Melody.Remote.Tests;
 

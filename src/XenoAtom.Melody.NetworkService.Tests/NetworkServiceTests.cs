@@ -5,9 +5,9 @@
 using System.Diagnostics;
 using System.Net;
 using Microsoft.Extensions.Time.Testing;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Net;
 using XenoAtom.Melody.Services.Testing;
 using static XenoAtom.Melody.NetworkService.Tests.DhcpServer;
 

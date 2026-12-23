@@ -3,9 +3,9 @@
 // See license.txt file in the project root for full license information.
 
 using System.Collections.Concurrent;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.Remote.Tests;
 

@@ -33,10 +33,10 @@
     <Project Path="../samples/Clock/Clock.Service/Clock.Service.csproj" />
     <Project Path="../samples/Clock/Clock.Tests/Clock.Tests.csproj" />
   </Folder>
-  <Project Path="XenoAtom.Linux/XenoAtom.Linux.csproj" />
-  <Project Path="XenoAtom.Linux.Tests/XenoAtom.Linux.Tests.csproj" />
-  <Project Path="XenoAtom.Linux.CodeGen/XenoAtom.Linux.CodeGen.csproj" />
-  <Project Path="XenoAtom.Linux.CodeGen.Tests/XenoAtom.Linux.CodeGen.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.Linux/XenoAtom.Melody.Linux.csproj" />
+  <Project Path="XenoAtom.Melody.Linux.Tests/XenoAtom.Melody.Linux.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.Linux.CodeGen/XenoAtom.Melody.Linux.CodeGen.csproj" />
+  <Project Path="XenoAtom.Melody.Linux.CodeGen.Tests/XenoAtom.Melody.Linux.CodeGen.Tests.csproj" />
   <Project Path="XenoAtom.Melody/XenoAtom.Melody.csproj" />
   <Project Path="XenoAtom.Melody.Tests/XenoAtom.Melody.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Services/XenoAtom.Melody.Services.csproj" />

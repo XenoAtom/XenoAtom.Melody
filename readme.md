@@ -13,8 +13,8 @@ The dashboard and the cube of `melody.demo` are two apps, each in a sandbox. The
 ## ✨ Architecture & Projects
 
 - **`src/native/melody_boot/`** — Freestanding UEFI chainloader (~24 KiB `BOOTX64.EFI` / `BOOTAA64.EFI` compiled via pinned Zig `0.14.0`, PE-audited via `LibObjectFile.PE`) handing `initramfs.cpio.zst` to Linux's `CONFIG_EFI_STUB` via `EFI_LOAD_FILE2_PROTOCOL`. It chooses between [two copies of the system](doc/01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) and tries a new one only once.
-- **`src/native/xenoatom_linux/`** — Freestanding (`-nostdlib`, zero `DT_NEEDED`) C/assembly Linux syscall & safe `clone3`+`execveat` spawn shim (`libxenoatom_linux.so`) for `x86_64` and `aarch64`.
-- **`XenoAtom.Linux`** (+ `XenoAtom.Linux.CodeGen`) — Linux kernel UAPI bindings (libc-independent, `XenoAtom.Linux.IO` / `.FileSystem` / `.Process` / `.Security` / `.Net` / `.Devices`, `io_uring`, Landlock ABI v1–v11, seccomp, `openat2`, `pidfd`, `memfd`, `SCM_RIGHTS`), verified against pinned Linux `v7.3` `.tbl` syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/`) with zero drift.
+- **`src/native/xenoatom_melody_linux/`** — Freestanding (`-nostdlib`, zero `DT_NEEDED`) C/assembly Linux syscall & safe `clone3`+`execveat` spawn shim (`libxenoatom_melody_linux.so`) for `x86_64` and `aarch64`.
+- **`XenoAtom.Melody.Linux`** (+ `XenoAtom.Melody.Linux.CodeGen`) — Linux kernel UAPI bindings (libc-independent, `XenoAtom.Melody.Linux.IO` / `.FileSystem` / `.Process` / `.Security` / `.Net` / `.Devices`, `io_uring`, Landlock ABI v1–v11, seccomp, `openat2`, `pidfd`, `memfd`, `SCM_RIGHTS`), verified against pinned Linux `v7.3` `.tbl` syscall tables (`src/XenoAtom.Melody.Linux.CodeGen/Specs/`) with zero drift.
 - **`XenoAtom.Melody`** — Core OS libraries: start of confined processes, boot plan with its checks, sealed `memfd` SPSC ring, atomic generation store & rollback, isolated offline build worker, prebuilt module loader & PnP `DeviceManager` with sysfs recovery after lost hotplug events, and pure-C# GPT.
 - **`XenoAtom.Melody.Bootstrap`** — Permanent NativeAOT PID 1 (`/init`) [switches to the read-only root](doc/01-design/02-boot-and-self-hosting.md#switch-to-the-read-only-root), mounts writable `/melody`, supervises Stage 2, [finds out why an earlier boot failed](doc/01-design/02-boot-and-self-hosting.md#failures-of-pid-1), goes back to the other copy of the system when [an update fails](doc/01-design/02-boot-and-self-hosting.md#a-copy-on-trial), feeds the [hardware watchdog](doc/01-design/02-boot-and-self-hosting.md#hangs), reaps orphans, and starts a [rescue mode or a console](doc/01-design/02-boot-and-self-hosting.md#setup-and-rescue-mode) when the normal system does not work.
 - **`XenoAtom.Melody.Services`** (+ `.Generators`, `.Testing`) & **`XenoAtom.Melody.Sdk`** — [Services in C#](doc/02-services/01-writing-a-service.md): an interface is the contract, a class is the service, the build writes its manifest, and a normal test runs it, also on Windows. The calls use `XenoAtom.JsonRpc`. `samples/Clock` is an example. `XenoAtom.Melody.Image` says which services an image has and [what each one can get](doc/02-services/02-service-manager.md).
@@ -41,7 +41,7 @@ Boot Melody OS in a single command on **Windows, Linux (Ubuntu/Debian/Alpine/Fed
 dotnet run --project src/XenoAtom.Melody.Builder -- dev
 ```
 
-This automatically fetches the pinned Alpine `v3.25` kernel/packages, `.NET 11` runtime, and Zig toolchain into `.melody-cache/`, cross-builds Stage 1 NativeAOT `/init` and `libxenoatom_linux.so`, builds the layered `XenoAtom.Melody.App` `.NET 11` shared framework, and Stage 2 (`Melody.System`) with its services and apps, emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~8 MiB zstd boot initramfs + demand-paged read-only EROFS OS rootfs), ensures QEMU is installed (`winget` / `apt-get` / `apk` / `dnf` / `brew`), and opens a `1280×720` QEMU display window with live serial output in your terminal.
+This automatically fetches the pinned Alpine `v3.25` kernel/packages, `.NET 11` runtime, and Zig toolchain into `.melody-cache/`, cross-builds Stage 1 NativeAOT `/init` and `libxenoatom_melody_linux.so`, builds the layered `XenoAtom.Melody.App` `.NET 11` shared framework, and Stage 2 (`Melody.System`) with its services and apps, emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~8 MiB zstd boot initramfs + demand-paged read-only EROFS OS rootfs), ensures QEMU is installed (`winget` / `apt-get` / `apk` / `dnf` / `brew`), and opens a `1280×720` QEMU display window with live serial output in your terminal.
 
 In another terminal, the command `melody` works with this machine. It shows its services and messages, and runs a new version of a service or of System without a new image:
 
@@ -92,7 +92,7 @@ With QEMU installed, this also [boots Melody in virtual machines](doc/01-design/
 Verify Linux `v7.3` syscall specs and pinned Alpine `v3.25` substrate hashes:
 
 ```sh
-dotnet run --project src/XenoAtom.Linux.CodeGen -c Release -- verify --specs src/XenoAtom.Linux.CodeGen/Specs --repo .
+dotnet run --project src/XenoAtom.Melody.Linux.CodeGen -c Release -- verify --specs src/XenoAtom.Melody.Linux.CodeGen/Specs --repo .
 dotnet run --project src/XenoAtom.Melody.Builder -c Release -- verify-lock
 ```
 

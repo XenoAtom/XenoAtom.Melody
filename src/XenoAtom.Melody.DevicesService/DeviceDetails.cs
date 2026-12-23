@@ -4,10 +4,10 @@
 
 using System.Globalization;
 using System.Text.RegularExpressions;
-using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Linux;
 
 namespace XenoAtom.Melody.DevicesService;
 

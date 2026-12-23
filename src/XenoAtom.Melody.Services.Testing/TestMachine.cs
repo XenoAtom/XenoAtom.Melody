@@ -5,8 +5,8 @@
 using System.Diagnostics;
 using System.Reflection;
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Services.Control;
 using XenoAtom.Melody.Services.Generated;
 

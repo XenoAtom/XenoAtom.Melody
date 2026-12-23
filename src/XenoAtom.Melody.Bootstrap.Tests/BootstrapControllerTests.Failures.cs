@@ -2,8 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Linux.Process;
 using XenoAtom.Melody.Tests;
 
 namespace XenoAtom.Melody.Bootstrap.Tests;

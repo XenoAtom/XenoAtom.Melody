@@ -5,9 +5,9 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
-using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Graphics.Screens;
 using XenoAtom.Melody.Graphics.Surfaces;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.DisplayService.Tests;
 

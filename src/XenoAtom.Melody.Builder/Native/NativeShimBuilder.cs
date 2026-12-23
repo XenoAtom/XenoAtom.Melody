@@ -16,17 +16,17 @@ using XenoAtom.Melody.Builder.Elf;
 namespace XenoAtom.Melody.Builder.Native;
 
 /// <summary>
-/// Options for cross-building the freestanding <c>libxenoatom_linux.so</c> native shim with Zig.
+/// Options for cross-building the freestanding <c>libxenoatom_melody_linux.so</c> native shim with Zig.
 /// </summary>
 public sealed class NativeShimBuildOptions
 {
     /// <summary>
-    /// Gets or sets the directory containing <c>src/native/xenoatom_linux</c> source files (<c>*.c</c>, <c>*.S</c>).
+    /// Gets or sets the directory containing <c>src/native/xenoatom_melody_linux</c> source files (<c>*.c</c>, <c>*.S</c>).
     /// </summary>
     public required string SourceDirectory { get; init; }
 
     /// <summary>
-    /// Gets or sets the output shared library file path (for example <c>out/x64/libxenoatom_linux.so</c>).
+    /// Gets or sets the output shared library file path (for example <c>out/x64/libxenoatom_melody_linux.so</c>).
     /// </summary>
     public required string OutputFilePath { get; init; }
 
@@ -43,9 +43,9 @@ public sealed class NativeShimBuildOptions
 
     /// <summary>
     /// Gets or sets the ELF <c>DT_SONAME</c> to embed into the compiled shared object.
-    /// Defaults to <c>libxenoatom_linux.so.1</c>.
+    /// Defaults to <c>libxenoatom_melody_linux.so.1</c>.
     /// </summary>
-    public string Soname { get; set; } = "libxenoatom_linux.so.1";
+    public string Soname { get; set; } = "libxenoatom_melody_linux.so.1";
 
     /// <summary>
     /// Gets or sets whether to run <see cref="ElfInspector.AuditFreestandingShim"/> on the produced binary.
@@ -55,7 +55,7 @@ public sealed class NativeShimBuildOptions
 }
 
 /// <summary>
-/// Result of cross-compiling and auditing <c>libxenoatom_linux.so</c>.
+/// Result of cross-compiling and auditing <c>libxenoatom_melody_linux.so</c>.
 /// </summary>
 /// <param name="OutputFilePath">Path to the built shared library.</param>
 /// <param name="ZigExecutablePath">Zig executable path used for the build.</param>
@@ -70,7 +70,7 @@ public sealed record NativeShimBuildResult(
     ElfAuditResult? ElfAudit);
 
 /// <summary>
-/// Cross-builds the freestanding <c>libxenoatom_linux.so</c> native shim using a locally installed Zig toolchain
+/// Cross-builds the freestanding <c>libxenoatom_melody_linux.so</c> native shim using a locally installed Zig toolchain
 /// (<c>zig cc -nostdlib -ffreestanding -fPIC -shared</c>) and audits the resulting ELF64 binary with <see cref="ElfInspector"/>.
 /// </summary>
 public static class NativeShimBuilder
@@ -121,7 +121,7 @@ public static class NativeShimBuilder
         string includeDirectory,
         string outputFilePath,
         TargetArchitecture architecture,
-        string soname = "libxenoatom_linux.so.1")
+        string soname = "libxenoatom_melody_linux.so.1")
     {
         ArgumentNullException.ThrowIfNull(sourceFiles);
         if (sourceFiles.Count == 0)
@@ -161,7 +161,7 @@ public static class NativeShimBuilder
             Path.GetFullPath(outputFilePath),
         };
 
-        var mapPath = Path.Combine(Path.GetFullPath(includeDirectory), "xenoatom_linux.map");
+        var mapPath = Path.Combine(Path.GetFullPath(includeDirectory), "xenoatom_melody_linux.map");
         if (File.Exists(mapPath))
         {
             args.Add($"-Wl,--version-script={mapPath}");

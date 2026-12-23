@@ -5,7 +5,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
+using XenoAtom.Melody.Linux;
 
 namespace XenoAtom.Melody.Services;
 

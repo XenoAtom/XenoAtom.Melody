@@ -6,7 +6,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Text;
-using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Linux.Process;
 
 namespace XenoAtom.Melody.CrashService;
 

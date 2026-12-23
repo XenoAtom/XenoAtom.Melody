@@ -4,8 +4,8 @@
 
 using XenoAtom.JsonRpc;
 using XenoAtom.Interop;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Graphics.Surfaces;
 

@@ -3,8 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.SystemHost;

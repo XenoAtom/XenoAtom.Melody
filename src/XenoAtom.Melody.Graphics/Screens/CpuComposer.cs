@@ -5,10 +5,10 @@
 using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Graphics.Surfaces;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.Graphics.Screens;
 

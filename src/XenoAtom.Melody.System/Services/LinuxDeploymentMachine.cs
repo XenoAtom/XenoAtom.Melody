@@ -4,11 +4,11 @@
 
 using Microsoft.Win32.SafeHandles;
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 

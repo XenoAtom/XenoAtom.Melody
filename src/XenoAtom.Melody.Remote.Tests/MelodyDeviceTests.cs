@@ -12,10 +12,10 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Microsoft.Extensions.Time.Testing;
-using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.DevlinkService;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Services.Devlink;
 
 namespace XenoAtom.Melody.Remote.Tests;

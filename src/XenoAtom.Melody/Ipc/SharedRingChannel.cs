@@ -4,9 +4,9 @@
 
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.IO;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.Ipc;
 

@@ -5,11 +5,11 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using XenoAtom.Graphics;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Graphics.Drm;
 using XenoAtom.Melody.Graphics.Screens;
 using XenoAtom.Melody.Graphics.Surfaces;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.Graphics.Tests;
 

@@ -5,8 +5,8 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
-using XenoAtom.Linux.Devices;
-using XenoAtom.Linux.IO;
+using XenoAtom.Melody.Linux.Devices;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.Surfaces.Tests;
 

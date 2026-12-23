@@ -3,8 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System.Globalization;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
 
 namespace XenoAtom.Melody.Diagnostics;
 

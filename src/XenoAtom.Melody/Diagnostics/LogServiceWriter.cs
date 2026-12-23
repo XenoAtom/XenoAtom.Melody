@@ -4,10 +4,10 @@
 
 using System.Buffers.Binary;
 using System.Globalization;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Net;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
+using XenoAtom.Melody.Linux.Net;
 
 namespace XenoAtom.Melody.Diagnostics;
 

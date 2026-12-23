@@ -3,10 +3,10 @@
 // See license.txt file in the project root for full license information.
 
 using Stopwatch = System.Diagnostics.Stopwatch;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
+using XenoAtom.Melody.Linux.Process;
 
 namespace XenoAtom.Melody.CrashService;
 

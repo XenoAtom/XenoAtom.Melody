@@ -4,11 +4,11 @@
 
 using System.Runtime.InteropServices;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Devices;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.IO;
-using KernelEvent = XenoAtom.Linux.Devices.InputEvent;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Devices;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.IO;
+using KernelEvent = XenoAtom.Melody.Linux.Devices.InputEvent;
 
 namespace XenoAtom.Melody.Services.Tests;
 

@@ -5,10 +5,10 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Net;
-using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
+using XenoAtom.Melody.Linux.Net;
+using XenoAtom.Melody.Linux.Process;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.SystemHost;

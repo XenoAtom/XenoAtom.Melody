@@ -18,7 +18,7 @@
     <!-- For a provider with the generated code of a service. -->
     <ProjectReference Include="..\XenoAtom.Melody.Services.Generators\XenoAtom.Melody.Services.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
-    <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Linux\XenoAtom.Melody.Linux.csproj" />
   </ItemGroup>
 
   <ItemGroup>

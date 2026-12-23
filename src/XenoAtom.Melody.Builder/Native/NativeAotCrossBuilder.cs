@@ -213,7 +213,7 @@ public static class NativeAotCrossBuilder
 
     /// <summary>
     /// Validates that <paramref name="programBytes"/> is a dynamically linked Linux musl PIE ELF64 binary
-    /// capable of loading <c>libxenoatom_linux.so</c> via <c>dlopen</c>.
+    /// capable of loading <c>libxenoatom_melody_linux.so</c> via <c>dlopen</c>.
     /// </summary>
     /// <param name="programBytes">Raw ELF bytes.</param>
     /// <param name="architecture">Expected CPU architecture.</param>
@@ -230,7 +230,7 @@ public static class NativeAotCrossBuilder
         if (!string.Equals(elf.Interpreter, expectedInterp, StringComparison.Ordinal))
         {
             throw new InvalidDataException(
-                $"Built program must be dynamically linked against '{expectedInterp}' so dlopen(libxenoatom_linux.so) works (got '{elf.Interpreter ?? "<static>"}').");
+                $"Built program must be dynamically linked against '{expectedInterp}' so dlopen(libxenoatom_melody_linux.so) works (got '{elf.Interpreter ?? "<static>"}').");
         }
 
         var expectedLibc = GetMuslLibcSoname(architecture);

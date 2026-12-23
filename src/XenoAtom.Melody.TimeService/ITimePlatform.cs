@@ -3,7 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Net;
-using XenoAtom.Linux;
+using XenoAtom.Melody.Linux;
 
 namespace XenoAtom.Melody.TimeService;
 

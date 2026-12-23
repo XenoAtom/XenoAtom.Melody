@@ -5,8 +5,8 @@
 using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
 using XenoAtom.Melody.Services.Devlink;
 
 namespace XenoAtom.Melody.DevlinkService;

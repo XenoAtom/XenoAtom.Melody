@@ -5,10 +5,10 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.IO;
+using XenoAtom.Melody.Linux.Process;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.CrashService.Tests;
@@ -36,7 +36,7 @@ internal sealed class CrashingProcess : IDisposable
         using FdLease input = nothing.Borrow();
         string dotnet = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", "dotnet"));
         List<string> environment = ["DOTNET_EnableDiagnostics=0", "DOTNET_EnableWriteXorExecute=1", "PATH=/usr/bin:/bin"];
-        foreach (string name in new[] { "XENOATOM_LINUX_SHIM_PATH", "MELODY_TEST_CGROUP_ROOT" }) environment.Add($"{name}={Environment.GetEnvironmentVariable(name)}");
+        foreach (string name in new[] { "XENOATOM_MELODY_LINUX_SHIM_PATH", "MELODY_TEST_CGROUP_ROOT" }) environment.Add($"{name}={Environment.GetEnvironmentVariable(name)}");
         if (reports is not null) environment.AddRange(GetReportVariables(reports));
         _process = LinuxSpawn.Spawn(new SpawnOptions
         {

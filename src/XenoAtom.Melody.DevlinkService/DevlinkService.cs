@@ -4,8 +4,8 @@
 
 using System.Net.Sockets;
 using System.Reflection;
-using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services.Devlink;
 

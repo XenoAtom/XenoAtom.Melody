@@ -1,0 +1,66 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <Description>Modern Linux UAPI bindings and safe process launcher for XenoAtom.Melody</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="XenoAtom.Melody.Linux.Tests" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <_NativeShimDir>$(MSBuildThisFileDirectory)..\native\xenoatom_melody_linux</_NativeShimDir>
+    <_NativeShimSourceFile>$(_NativeShimDir)\xenoatom_melody_linux.c</_NativeShimSourceFile>
+    <_NativeShimMapFile>$(_NativeShimDir)\xenoatom_melody_linux.map</_NativeShimMapFile>
+    <_NativeShimArch>$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)</_NativeShimArch>
+    <_NativeShimRid Condition="'$(_NativeShimArch)' == 'X64'">linux-x64</_NativeShimRid>
+    <_NativeShimRid Condition="'$(_NativeShimArch)' == 'Arm64'">linux-arm64</_NativeShimRid>
+    <_NativeShimCompiler Condition="Exists('/usr/bin/cc')">/usr/bin/cc</_NativeShimCompiler>
+    <_NativeShimCompiler Condition="'$(_NativeShimCompiler)' == '' AND Exists('/usr/bin/gcc')">/usr/bin/gcc</_NativeShimCompiler>
+    <_NativeShimCompiler Condition="'$(_NativeShimCompiler)' == '' AND Exists('/usr/bin/clang')">/usr/bin/clang</_NativeShimCompiler>
+    <_ShouldBuildNativeLinuxShim Condition="'$(BuildNativeLinuxShim)' != 'false' AND $([MSBuild]::IsOSPlatform('Linux')) AND '$(_NativeShimRid)' != '' AND '$(_NativeShimCompiler)' != '' AND Exists('$(_NativeShimSourceFile)')">true</_ShouldBuildNativeLinuxShim>
+    <_NativeShimOutputDir>$(MSBuildProjectDirectory)\obj\native\$(_NativeShimRid)</_NativeShimOutputDir>
+    <_NativeShimOutputPath>$(_NativeShimOutputDir)\libxenoatom_melody_linux.so</_NativeShimOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(_ShouldBuildNativeLinuxShim)' == 'true'">
+    <_NativeShimInputs Include="$(_NativeShimSourceFile)" />
+    <_NativeShimInputs Include="$(_NativeShimDir)\xenoatom_melody_linux.h" />
+    <_NativeShimInputs Include="$(_NativeShimDir)\arch_x86_64.g.h" />
+    <_NativeShimInputs Include="$(_NativeShimDir)\arch_aarch64.g.h" />
+    <_NativeShimInputs Include="$(_NativeShimMapFile)" />
+    <Content Include="$(_NativeShimOutputPath)">
+      <Link>runtimes\$(_NativeShimRid)\native\libxenoatom_melody_linux.so</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <Pack>true</Pack>
+      <PackagePath>runtimes/$(_NativeShimRid)/native/libxenoatom_melody_linux.so</PackagePath>
+      <Visible>false</Visible>
+    </Content>
+  </ItemGroup>
+
+  <Target Name="BuildNativeLinuxShim"
+          BeforeTargets="AssignTargetPaths;GetCopyToOutputDirectoryItems;CopyFilesToOutputDirectory;_GetPackageFiles"
+          Condition="'$(_ShouldBuildNativeLinuxShim)' == 'true'"
+          Inputs="@(_NativeShimInputs)"
+          Outputs="$(_NativeShimOutputPath)">
+    <MakeDir Directories="$(_NativeShimOutputDir)" />
+    <Exec Command="$(_NativeShimCompiler) -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -nostdlib -fPIC -shared -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fvisibility=hidden -Wl,-soname,libxenoatom_melody_linux.so.1 -Wl,-z,noexecstack -Wl,-z,relro -Wl,-z,now -Wl,--build-id=none -Wl,--no-undefined -Wl,--version-script=&quot;$(_NativeShimMapFile)&quot; -o &quot;$(_NativeShimOutputPath)&quot; &quot;$(_NativeShimSourceFile)&quot;" />
+  </Target>
+
+  <ItemGroup>
+    <PackageReference Include="MinVer">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+</Project>

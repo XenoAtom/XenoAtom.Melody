@@ -6,7 +6,7 @@
 flowchart BT
     K["Prebuilt Linux 7.3 kernel + matching modules / firmware"]
     N["Native substrate: libc, .NET support libs, Vulkan / Mesa / DRM"]
-    L["XenoAtom.Linux + freestanding syscall / spawn shim"]
+    L["XenoAtom.Melody.Linux + freestanding syscall / spawn shim"]
     I["XenoAtom.Interop: native graphics APIs"]
     M["XenoAtom.Melody: capabilities, IPC, runtime, devices"]
     G["XenoAtom.Melody.Graphics: DRM/KMS, composition"]
@@ -56,13 +56,13 @@ Keep one primary feed and an alternate-libc compatibility job. APIs/IL stay port
 
 ## Implemented Projects
 
-All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatible>true</IsAotCompatible>` on libraries and zero warnings (`-warnaserror`). `XenoAtom.Linux` and `XenoAtom.Qmp` remain independent of Melody.
+All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatible>true</IsAotCompatible>` on libraries and zero warnings (`-warnaserror`). `XenoAtom.Melody.Linux` and `XenoAtom.Qmp` remain independent of Melody.
 
 | Project / Area | Responsibility |
 | :--- | :--- |
-| `src/native/xenoatom_linux` | Freestanding (`-nostdlib`, zero `DT_NEEDED`) C/assembly syscall & safe-spawn shim (`libxenoatom_linux.so`) for `x86_64` and `aarch64`; compiled incrementally by `XenoAtom.Linux.csproj` on Linux and cross-compiled via cached Zig in `XenoAtom.Melody.Builder` |
-| `XenoAtom.Linux` / `.Tests` | Linux UAPI with runtime feature probing, owned FDs (`OwnedFd`), safe spawn, `io_uring`, Landlock, seccomp, netlink, DRM/evdev bindings, ABI and Linux integration tests |
-| `XenoAtom.Linux.CodeGen` / `.Tests` | Spec-driven generator & drift verifier (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`, `uapi-spec.json` pinned to Linux `v7.3`) validating managed and native syscalls, ioctls, and UAPI struct layouts |
+| `src/native/xenoatom_melody_linux` | Freestanding (`-nostdlib`, zero `DT_NEEDED`) C/assembly syscall & safe-spawn shim (`libxenoatom_melody_linux.so`) for `x86_64` and `aarch64`; compiled incrementally by `XenoAtom.Melody.Linux.csproj` on Linux and cross-compiled via cached Zig in `XenoAtom.Melody.Builder` |
+| `XenoAtom.Melody.Linux` / `.Tests` | Linux UAPI with runtime feature probing, owned FDs (`OwnedFd`), safe spawn, `io_uring`, Landlock, seccomp, netlink, DRM/evdev bindings, ABI and Linux integration tests |
+| `XenoAtom.Melody.Linux.CodeGen` / `.Tests` | Spec-driven generator & drift verifier (`src/XenoAtom.Melody.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`, `uapi-spec.json` pinned to Linux `v7.3`) validating managed and native syscalls, ioctls, and UAPI struct layouts |
 | `XenoAtom.Melody` / `.Tests` | Core OS libraries: the start of confined processes, the boot plan with its checks, sealed `memfd` SPSC ring, atomic generation store, [the two copies of the system](02-boot-and-self-hosting.md#two-copies-of-the-system) on a disk, offline build worker, and `DeviceManager` / `ModuleLoader` |
 | `XenoAtom.Melody.Services` / `.Tests` | What the author of a service uses: attributes, `ServiceContext`, `MelodyHost`, the event loop, and contracts over `SOCK_SEQPACKET` with `XenoAtom.JsonRpc`. See [Writing a Service](../02-services/01-writing-a-service.md). `samples/Clock` is an example. |
 | `XenoAtom.Melody.Sdk` / `.Tests` | MSBuild SDK of a service: the settings, the references, the task that writes `service.json` from the compiled assembly, the two targets with which `dotnet run` finds the machines and starts `melody run`, and what [`dotnet pack`](../02-services/01-writing-a-service.md#7-as-a-package) puts into the package of a service. `samples/Clock` uses it. |
@@ -99,8 +99,8 @@ Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only 
 
 | Assembly | Namespaces |
 | :--- | :--- |
-| `XenoAtom.Linux` | Root: errors/FD ownership; `.FileSystem`, `.IO`, `.Process`, `.Security`, `.Net`, `.Devices` |
-| `XenoAtom.Linux.CodeGen` | Root: spec models, syscall `.tbl` parser, C#/C emitters, drift verifier |
+| `XenoAtom.Melody.Linux` | Root: errors/FD ownership; `.FileSystem`, `.IO`, `.Process`, `.Security`, `.Net`, `.Devices` |
+| `XenoAtom.Melody.Linux.CodeGen` | Root: spec models, syscall `.tbl` parser, C#/C emitters, drift verifier |
 | `XenoAtom.Melody` | `.Capabilities`, `.Ipc`, `.Runtime`, `.Devices`, `.Storage`, `.Diagnostics`, `.Services` (also what the image declares, `boot-plan.json` and `policy.json`) |
 | `XenoAtom.Melody.Services` | Root: what a service uses; `.Control`: the contracts between System and the process of a service; `.Generated`: for generated code |
 | `XenoAtom.Melody.Contracts` | Root: all contracts and their types |
@@ -108,13 +108,13 @@ Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only 
 | `XenoAtom.Melody.Graphics` | Root: pixel formats; `.Drm`: cards and modes; `.Surfaces`: images of apps; `.Screens`: ways to the screen |
 | Host tools (`Builder`, `Qmp`) | Match assembly names (`XenoAtom.Melody.Builder.{Alpine,Cache,Dev,Disk,Elf,Image,Initramfs,Kernel,Native,Packaging,Qemu,Runtime,Substrate}`) |
 
-Use JSON + source-generated `System.Text.Json` for manifests; no extra configuration parser. There is no library for the network: programs use the sockets of .NET, and `XenoAtom.Linux.Net` covers Unix sockets, uevents and rtnetlink.
+Use JSON + source-generated `System.Text.Json` for manifests; no extra configuration parser. There is no library for the network: programs use the sockets of .NET, and `XenoAtom.Melody.Linux.Net` covers Unix sockets, uevents and rtnetlink.
 
 ## Dependency and Trust Policy
 
 | Scope | Policy |
 | :--- | :--- |
-| Managed OS runtime | Microsoft BCL (`Microsoft.NETCore.App`) + layered `XenoAtom.Melody.App` shared framework (`XenoAtom.Linux`, `XenoAtom.Melody`, `XenoAtom.Melody.Services`, `XenoAtom.Melody.Contracts`, `XenoAtom.JsonRpc`, `XenoAtom.Logging`). The libraries for graphics belong to the services and apps that draw. No unreviewed third-party dependencies |
+| Managed OS runtime | Microsoft BCL (`Microsoft.NETCore.App`) + layered `XenoAtom.Melody.App` shared framework (`XenoAtom.Melody.Linux`, `XenoAtom.Melody`, `XenoAtom.Melody.Services`, `XenoAtom.Melody.Contracts`, `XenoAtom.JsonRpc`, `XenoAtom.Logging`). The libraries for graphics belong to the services and apps that draw. No unreviewed third-party dependencies |
 | Services and apps | Part of a generation, in `services/<id>/`: only their entry `.dll`, `service.json`, `.runtimeconfig.json` (referencing `XenoAtom.Melody.App`), trimmed `.deps.json`, and the libraries that the shared framework does not have. Installing one on a running system has no plan yet |
 | Optional guest SDK | Pinned `.NET 11.0.101` Linux musl SDK (optional developer workload for opt-in `melody.mode=selfhost` builds; omitted from standard runtime-only OS images) |
 | Native substrate | Pinned Alpine Linux `v3.25` packages (`substrate.lock.json`): `linux-lts` / `linux-virt` `7.3.10-r0`, `musl 1.2.6`, `libgcc`/`libstdc++ 15.2.0`, `icu 78.3`, `openssl 3.5.10`, `sqlite-libs 3.54.1`, `mesa 26.3.2`, `llvm23-libs 23.1.6`, `libdrm 2.4.134`, `vulkan-loader 1.4.360` |

@@ -25,7 +25,7 @@
     <InternalsVisibleTo Include="XenoAtom.Melody.StorageService.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.System" />
     <InternalsVisibleTo Include="XenoAtom.Melody.System.Tests" />
-    <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Linux\XenoAtom.Melody.Linux.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
     <!-- The package has it, so that a service gets both together. This project does not use it. -->
     <ProjectReference Include="..\XenoAtom.Melody.Services.Generators\XenoAtom.Melody.Services.Generators.csproj" ReferenceOutputAssembly="false" OutputItemType="GeneratorForPackage" PrivateAssets="all" />

@@ -4,9 +4,9 @@
 
 using System.Runtime.InteropServices;
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.Graphics.Surfaces;
 

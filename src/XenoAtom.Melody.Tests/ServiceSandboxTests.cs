@@ -5,16 +5,16 @@
 using System.Diagnostics;
 using System.Net;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Devices;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Net;
-using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Devices;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.IO;
+using XenoAtom.Melody.Linux.Net;
+using XenoAtom.Melody.Linux.Process;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
-using ProcessExitStatus = XenoAtom.Linux.Process.ProcessExitStatus;
+using ProcessExitStatus = XenoAtom.Melody.Linux.Process.ProcessExitStatus;
 using Sockets = System.Net.Sockets;
 
 namespace XenoAtom.Melody.Tests;
@@ -48,8 +48,8 @@ public sealed partial class ServiceSandboxTests
             Assert.Inconclusive("Set MELODY_TEST_CGROUP_ROOT in an isolated Linux test VM running as root.");
 
         // The sandbox does not pass on where the library is, so the probe has its own.
-        string library = Path.Combine(AppContext.BaseDirectory, "libxenoatom_linux.so");
-        if (!File.Exists(library)) File.Copy(Environment.GetEnvironmentVariable("XENOATOM_LINUX_SHIM_PATH")!, library);
+        string library = Path.Combine(AppContext.BaseDirectory, "libxenoatom_melody_linux.so");
+        if (!File.Exists(library)) File.Copy(Environment.GetEnvironmentVariable("XENOATOM_MELODY_LINUX_SHIM_PATH")!, library);
 
         string name = $"sandbox-{Guid.NewGuid():N}";
         _cgroups = $"{parent}/{name}";

@@ -3,10 +3,10 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Process;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services.Control;
 using XenoAtom.Melody.Services.Tests;
@@ -146,8 +146,8 @@ public sealed class LogServiceProcessTests
 
         // In the sandbox of System, with a state directory on a full disk.
         string name = $"full-{Guid.NewGuid():N}", state = $"/{name}";
-        string folder = Path.GetDirectoryName(typeof(LogService).Assembly.Location)!, library = Path.Combine(folder, "libxenoatom_linux.so");
-        if (!File.Exists(library)) File.Copy(Environment.GetEnvironmentVariable("XENOATOM_LINUX_SHIM_PATH")!, library);
+        string folder = Path.GetDirectoryName(typeof(LogService).Assembly.Location)!, library = Path.Combine(folder, "libxenoatom_melody_linux.so");
+        if (!File.Exists(library)) File.Copy(Environment.GetEnvironmentVariable("XENOATOM_MELODY_LINUX_SHIM_PATH")!, library);
         var manifest = new ServiceManifest { Id = "melody.log", Version = "1.0.0", Entry = Path.GetFileName(typeof(LogService).Assembly.Location), Start = ServiceStart.Boot, Use = new() { State = true } };
         Run("mkdir", state);
         Run("mount", "-t", "tmpfs", "-o", "size=16k,mode=755", "tmpfs", state);

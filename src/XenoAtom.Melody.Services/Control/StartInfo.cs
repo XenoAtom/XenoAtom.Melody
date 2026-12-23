@@ -4,7 +4,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using XenoAtom.Linux;
+using XenoAtom.Melody.Linux;
 
 namespace XenoAtom.Melody.Services.Control;
 

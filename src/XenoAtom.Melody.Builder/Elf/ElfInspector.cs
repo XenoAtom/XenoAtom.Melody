@@ -260,7 +260,7 @@ public static class ElfInspector
     }
 
     /// <summary>
-    /// Audits a freestanding native shim (such as <c>libxenoatom_linux.so</c>) to prove:
+    /// Audits a freestanding native shim (such as <c>libxenoatom_melody_linux.so</c>) to prove:
     /// shared object (<c>ET_DYN</c>), no <c>PT_INTERP</c>, zero <c>DT_NEEDED</c> libraries,
     /// zero strong undefined dynamic symbols (zero libc imports), and an explicit non-executable <c>PT_GNU_STACK</c>.
     /// </summary>

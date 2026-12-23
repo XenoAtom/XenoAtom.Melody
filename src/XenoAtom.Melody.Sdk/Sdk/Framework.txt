@@ -1,7 +1,7 @@
 XenoAtom.JsonRpc.dll
-XenoAtom.Linux.dll
 XenoAtom.Logging.dll
 XenoAtom.Melody.Contracts.dll
+XenoAtom.Melody.Linux.dll
 XenoAtom.Melody.Services.dll
 XenoAtom.Melody.dll
-libxenoatom_linux.so
+libxenoatom_melody_linux.so

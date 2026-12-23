@@ -3,14 +3,14 @@
 // See license.txt file in the project root for full license information.
 
 using XenoAtom.Graphics;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Graphics;
 using XenoAtom.Melody.Graphics.Drm;
 using XenoAtom.Melody.Graphics.Screens;
 using XenoAtom.Melody.Graphics.Surfaces;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.DisplayService;
 

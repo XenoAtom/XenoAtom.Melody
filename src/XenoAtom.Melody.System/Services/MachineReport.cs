@@ -6,10 +6,10 @@ using System.Globalization;
 using System.Reflection;
 using System.Text;
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Storage;
 

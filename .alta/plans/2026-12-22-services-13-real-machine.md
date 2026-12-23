@@ -114,7 +114,7 @@ sequenceDiagram
 - `PrepareOptions` of plan 6 gets `bool WithSystem`, for the four partitions of plan 9. The disk of a VM has only the first and the last one, because QEMU brings the image.
 - `SystemInstaller` has the running copy as its source, and the new disk as its target. It shares `SystemCopyWriter` with `SystemCopies` of plan 9. The disk starts only after everything on it was read and compared, and an interrupted installation goes on without erasing the disk again.
 - `InstallToDiskAsync(string disk)`, in `IUpdate` for the tool and in `IPackages` for System, does for a new disk what `InstallImageAsync` and `WriteOtherCopyAsync` do for the other copy.
-- **The firmware gets an entry**, because many PCs start the loader at the default path only from a stick. `EfiBootEntry` in `XenoAtom.Linux/Firmware/` writes `Boot####` and puts it first in `BootOrder`, both with the vendor GUID `8be4df61-93ca-11d2-aa0d-00e098032b8c`:
+- **The firmware gets an entry**, because many PCs start the loader at the default path only from a stick. `EfiBootEntry` in `XenoAtom.Melody.Linux/Firmware/` writes `Boot####` and puts it first in `BootOrder`, both with the vendor GUID `8be4df61-93ca-11d2-aa0d-00e098032b8c`:
 
 | Bytes | Content of `Boot####` |
 | :--- | :--- |

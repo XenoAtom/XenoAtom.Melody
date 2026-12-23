@@ -5,8 +5,8 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
 using XenoAtom.Melody.Packaging;
 
 namespace XenoAtom.Melody.UpdateService.Tests;

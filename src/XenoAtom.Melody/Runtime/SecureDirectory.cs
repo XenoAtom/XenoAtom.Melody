@@ -6,8 +6,8 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
 
 namespace XenoAtom.Melody.Runtime;
 

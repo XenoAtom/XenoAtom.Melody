@@ -6,9 +6,9 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Process;
-using XenoAtom.Linux.Tests;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Process;
+using XenoAtom.Melody.Linux.Tests;
 
 namespace XenoAtom.Melody.NetworkService.Tests;
 

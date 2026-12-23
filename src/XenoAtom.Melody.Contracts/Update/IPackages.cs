@@ -3,7 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text.Json.Serialization;
-using XenoAtom.Linux;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Packaging;
 
 namespace XenoAtom.Melody.Contracts;

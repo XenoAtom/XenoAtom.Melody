@@ -49,7 +49,7 @@
 
   <!-- The test projects that also run as root on the kernel of Melody. LinuxTestImage takes their output, so they are built first. -->
   <ItemGroup>
-    <LinuxTestProject Include="..\XenoAtom.Linux.Tests\XenoAtom.Linux.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.Linux.Tests\XenoAtom.Melody.Linux.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Tests\XenoAtom.Melody.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Services.Tests\XenoAtom.Melody.Services.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Bootstrap.Tests\XenoAtom.Melody.Bootstrap.Tests.csproj" />

@@ -17,7 +17,7 @@ namespace XenoAtom.Melody.Sdk.Tests;
 [TestClass]
 public sealed class ServicePackageTests
 {
-    private const string Framework = "XenoAtom.Melody.App", OldFramework = "0.1.0-g01234567", NewFramework = "0.1.0-gfedcba98", Shim = "libxenoatom_linux.so", Native = "runtimes/linux-musl-x64/native/libtest.so";
+    private const string Framework = "XenoAtom.Melody.App", OldFramework = "0.1.0-g01234567", NewFramework = "0.1.0-gfedcba98", Shim = "libxenoatom_melody_linux.so", Native = "runtimes/linux-musl-x64/native/libtest.so";
 
     private static readonly string[] s_quiet = ["-nologo", "-nodeReuse:false", "-warnaserror"];
 

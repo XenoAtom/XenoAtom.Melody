@@ -3,8 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
-using XenoAtom.Linux;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Linux;
 
 #pragma warning disable MEL003 // It runs in the steps of the DeviceWorker, which are not on the loop.
 

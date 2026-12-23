@@ -5,9 +5,9 @@
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.SystemHost;

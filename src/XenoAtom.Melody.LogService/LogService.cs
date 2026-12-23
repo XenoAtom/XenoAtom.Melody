@@ -3,11 +3,11 @@
 // See license.txt file in the project root for full license information.
 
 using System.Runtime.CompilerServices;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
+using XenoAtom.Melody.Linux.Process;
 using LogQuery = XenoAtom.Melody.Contracts.LogQuery;
 using LogSource = XenoAtom.Melody.Contracts.LogSource;
 

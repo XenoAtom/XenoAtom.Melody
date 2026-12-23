@@ -2,9 +2,9 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using XenoAtom.Linux.Devices;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.IO;
+using XenoAtom.Melody.Linux.Devices;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.IO;
 using XenoAtom.Melody.Services.Tests;
 using static XenoAtom.Melody.InputService.Tests.Waiting;
 using InputEvent = XenoAtom.Melody.Contracts.InputEvent;

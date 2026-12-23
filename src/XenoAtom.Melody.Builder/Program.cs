@@ -117,8 +117,8 @@ public static class Program
         var verifyCheckCache = false;
 
         // build-shim options
-        var shimSourceDir = Path.Combine(Path.GetDirectoryName(lockPath) ?? Directory.GetCurrentDirectory(), "src", "native", "xenoatom_linux");
-        var shimOutput = Path.Combine(Directory.GetCurrentDirectory(), "out", "libxenoatom_linux.so");
+        var shimSourceDir = Path.Combine(Path.GetDirectoryName(lockPath) ?? Directory.GetCurrentDirectory(), "src", "native", "xenoatom_melody_linux");
+        var shimOutput = Path.Combine(Directory.GetCurrentDirectory(), "out", "libxenoatom_melody_linux.so");
         string? zigPath = null;
 
         // dev, usb and build options
@@ -605,7 +605,7 @@ public static class Program
                     return 0;
                 }
             },
-            new Command("build-shim", "Cross-compile libxenoatom_linux.so using Zig and audit ELF64 properties")
+            new Command("build-shim", "Cross-compile libxenoatom_melody_linux.so using Zig and audit ELF64 properties")
             {
                 new CommandUsage(),
                 _,
@@ -639,7 +639,7 @@ public static class Program
                 { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
                 { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
                 { "image-project=", imageProjectHelp, v => imageProject = v },
-                { "skip-shim", "Skip cross-building libxenoatom_linux.so", v => skipShim = v is not null },
+                { "skip-shim", "Skip cross-building libxenoatom_melody_linux.so", v => skipShim = v is not null },
                 { "init=", "Path to Stage 1 /init binary {PATH}", v => initBinaryPath = v },
                 { "efi-loader=", "Path to UEFI fallback loader binary {PATH}", v => efiLoaderPath = v },
                 { "nupkg-dir=", "Optional local directory containing locked .nupkg files to pack guest sources {DIR}", v => localNuGetDir = v },
@@ -720,8 +720,8 @@ public static class Program
 
                     if (!skipShim)
                     {
-                        shimSourceDir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(lockPath))!, "src", "native", "xenoatom_linux");
-                        var builtShimPath = Path.Combine(outputDir, "libxenoatom_linux.so");
+                        shimSourceDir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(lockPath))!, "src", "native", "xenoatom_melody_linux");
+                        var builtShimPath = Path.Combine(outputDir, "libxenoatom_melody_linux.so");
                         var toolsDir = Path.Combine(Path.GetFullPath(cacheDir), "tools");
                         var resolvedZig = await ZigProvisioner.EnsureCachedZigAsync(zigPath, lockPath, cacheDir, toolsDir, offline, logger, cancellationToken).ConfigureAwait(false);
                         await NativeShimBuilder.BuildAsync(new NativeShimBuildOptions

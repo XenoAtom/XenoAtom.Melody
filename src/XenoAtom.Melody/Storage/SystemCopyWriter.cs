@@ -6,9 +6,9 @@ using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Devices;
-using XenoAtom.Linux.FileSystem;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Devices;
+using XenoAtom.Melody.Linux.FileSystem;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Storage;

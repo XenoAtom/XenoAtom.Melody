@@ -6,8 +6,8 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Threading.Channels;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Net;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Net;
 
 namespace XenoAtom.Melody.NetworkService.Tests;
 

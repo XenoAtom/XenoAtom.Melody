@@ -6,10 +6,10 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Net;
-using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
+using XenoAtom.Melody.Linux.Net;
+using XenoAtom.Melody.Linux.Process;
 using SocketType = System.Net.Sockets.SocketType;
 
 namespace XenoAtom.Melody.NetworkService;

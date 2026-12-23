@@ -135,7 +135,7 @@ sequenceDiagram
 **The service keeps an empty network.** Today `clone3` creates the network namespace together with the process. Now System creates it before, for this case only:
 
 ```csharp
-// XenoAtom.Linux/Net/NetworkNamespace.cs. Both methods work on a thread of their own that ends afterwards:
+// XenoAtom.Melody.Linux/Net/NetworkNamespace.cs. Both methods work on a thread of their own that ends afterwards:
 // a thread that has changed its namespace must never go back to the thread pool.
 public sealed class NetworkNamespace : IDisposable
 {
@@ -143,7 +143,7 @@ public sealed class NetworkNamespace : IDisposable
     public T Run<T>(Func<T> action);                  // setns, action, end of the thread
 }
 
-// XenoAtom.Linux/Net/LoopbackSocket.cs: a listening socket on 127.0.0.1, in the network of the thread
+// XenoAtom.Melody.Linux/Net/LoopbackSocket.cs: a listening socket on 127.0.0.1, in the network of the thread
 public static LinuxResult<OwnedFd> Listen(ushort port = 0, int backlog = 8);
 ```
 
@@ -190,7 +190,7 @@ For agents, `melody mcp` gets `service_trace(service, seconds, restart)`: it run
 ## Steps
 
 - [x] 1. **Settings for development.** `DevelopmentLaunch` and `HotReloadSettings` in `XenoAtom.Melody/Services/Image/`, the variables in the launcher of System, the folder for the diagnostics, the three openings of the sandbox, `IDeploy.RestartForDiagnosticsAsync`. Tests that a service of the image gets none of it.
-- [x] 2. **`NetworkNamespace`** in `XenoAtom.Linux/Net/`, and the launcher that uses it.
+- [x] 2. **`NetworkNamespace`** in `XenoAtom.Melody.Linux/Net/`, and the launcher that uses it.
 - [x] 3. **The tunnel:** `TunnelRequest`, `OpenTunnelAsync` for `HotReload` and `Diagnostics`, `/tunnel` in `XenoAtom.Melody.DevlinkService`, `MelodyDevice.OpenTunnelAsync`.
 - [x] 4. **Hot Reload:** `melody run`, the capability in `Run.targets`, the loop in the guide.
 - [x] 5. **Profilers:** `melody diagnostics`, `service_trace`.

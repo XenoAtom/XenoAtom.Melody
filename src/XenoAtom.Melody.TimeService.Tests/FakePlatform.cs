@@ -6,7 +6,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
-using XenoAtom.Linux;
+using XenoAtom.Melody.Linux;
 
 namespace XenoAtom.Melody.TimeService.Tests;
 

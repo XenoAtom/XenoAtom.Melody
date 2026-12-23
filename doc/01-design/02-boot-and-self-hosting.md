@@ -535,7 +535,7 @@ In every boot mode Stage 1 makes the system image the **read-only root** before 
 ```mermaid
 flowchart TD
     Root["/ (read-only EROFS: raw melody-os or GPT MelodyOS-A/B)"]
-    Root --> Lib["/lib (ld-musl, libxenoatom_linux.so, modules/, firmware/ with --hardware)"]
+    Root --> Lib["/lib (ld-musl, libxenoatom_melody_linux.so, modules/, firmware/ with --hardware)"]
     Root --> Etc["/etc, /sbin/mke2fs+mkfs.fat"]
     Root --> Usr["/usr"]
     Root --> MntOs["/mnt/os (the same image, without the mounts that cover it)"]
@@ -570,7 +570,7 @@ With no separate OS image, a complete initramfs (`melody-builder build --with-ma
 
 | Mountpoint | Source / Backing | FS Type | Flags / Size | Ownership & Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| `/` | raw `melody-os.erofs`, or GPT `MelodyOS-A` or `MelodyOS-B` | `erofs` | `ro,nosuid,nodev` (~392 MiB on disk) | Immutable OS image, demand-paged from block storage: `/usr` (native libraries, shared data, pinned `.NET 11` runtime, content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/`), `/lib` (`ld-musl`, `libxenoatom_linux.so`, every packed kernel module for hotplug, and `firmware/` with `--hardware`), pinned `/sbin/{mke2fs,e2fsck,mkfs.fat,fsck.fat}`, and `/etc/{passwd,group,ssl,mke2fs.conf}` (zero `/bin/sh`) |
+| `/` | raw `melody-os.erofs`, or GPT `MelodyOS-A` or `MelodyOS-B` | `erofs` | `ro,nosuid,nodev` (~392 MiB on disk) | Immutable OS image, demand-paged from block storage: `/usr` (native libraries, shared data, pinned `.NET 11` runtime, content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/`), `/lib` (`ld-musl`, `libxenoatom_melody_linux.so`, every packed kernel module for hotplug, and `firmware/` with `--hardware`), pinned `/sbin/{mke2fs,e2fsck,mkfs.fat,fsck.fat}`, and `/etc/{passwd,group,ssl,mke2fs.conf}` (zero `/bin/sh`) |
 | `/proc` | kernel | `proc` | `nodev,nosuid,noexec` | Process & kernel status, `/proc/cmdline` |
 | `/sys` | kernel | `sysfs` | `nodev,nosuid,noexec` | Hardware topology, `MODALIAS`, `/sys/block/*/serial` |
 | `/sys/firmware/efi/efivars` *(started by the boot loader)* | firmware | `efivarfs` | `nodev,nosuid,noexec` | Variables of the firmware, with the order to [start the other copy once](#which-copy-starts) |

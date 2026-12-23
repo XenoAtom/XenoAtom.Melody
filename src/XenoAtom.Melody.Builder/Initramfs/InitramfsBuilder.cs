@@ -259,20 +259,20 @@ public sealed class InitramfsBuilder
     }
 
     /// <summary>
-    /// Installs the freestanding native shim (<c>libxenoatom_linux.so</c>) into <c>/lib/libxenoatom_linux.so</c>
+    /// Installs the freestanding native shim (<c>libxenoatom_melody_linux.so</c>) into <c>/lib/libxenoatom_melody_linux.so</c>
     /// along with its versioned SONAME symlink if specified.
     /// </summary>
     /// <param name="shimBytes">Raw ELF shared object bytes.</param>
-    /// <param name="soname">Optional SONAME symlink name (defaults to <c>libxenoatom_linux.so.1</c>).</param>
-    public void SetNativeShim(byte[] shimBytes, string? soname = "libxenoatom_linux.so.1")
+    /// <param name="soname">Optional SONAME symlink name (defaults to <c>libxenoatom_melody_linux.so.1</c>).</param>
+    public void SetNativeShim(byte[] shimBytes, string? soname = "libxenoatom_melody_linux.so.1")
     {
         ArgumentNullException.ThrowIfNull(shimBytes);
         if (soname is not null && (string.IsNullOrWhiteSpace(soname) ||
             soname.IndexOfAny(['/', '\\', '\0', '\r', '\n']) >= 0 || soname is "." or ".."))
             throw new ArgumentException("SONAME must be a single filename.", nameof(soname));
-        AddOrReplaceFile("/lib/libxenoatom_linux.so", shimBytes, Mode0755);
+        AddOrReplaceFile("/lib/libxenoatom_melody_linux.so", shimBytes, Mode0755);
 
-        if (!string.IsNullOrWhiteSpace(soname) && !string.Equals(soname, "libxenoatom_linux.so", StringComparison.Ordinal))
+        if (!string.IsNullOrWhiteSpace(soname) && !string.Equals(soname, "libxenoatom_melody_linux.so", StringComparison.Ordinal))
         {
             var linkPath = "/lib/" + soname;
             if (FileSystem.TryGetEntry(linkPath, out var existing))
@@ -280,7 +280,7 @@ public sealed class InitramfsBuilder
                 existing.Delete();
             }
 
-            var link = FileSystem.CreateSymbolicLink(linkPath, "libxenoatom_linux.so", createIntermediateDirectories: true);
+            var link = FileSystem.CreateSymbolicLink(linkPath, "libxenoatom_melody_linux.so", createIntermediateDirectories: true);
             link.Mode = Mode0777;
         }
     }

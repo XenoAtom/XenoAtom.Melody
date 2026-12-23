@@ -5,11 +5,11 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.IO;
+using XenoAtom.Melody.Linux.Net;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Tests;
 

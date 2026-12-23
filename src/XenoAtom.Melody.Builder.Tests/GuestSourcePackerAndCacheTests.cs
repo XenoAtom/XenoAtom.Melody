@@ -131,8 +131,8 @@ public sealed class GuestSourcePackerAndCacheTests
     {
         var args = NativeShimBuilder.BuildCompileArguments(
             ["shim.c", "syscall_x64.S"],
-            "/src/native/xenoatom_linux",
-            "/out/libxenoatom_linux.so",
+            "/src/native/xenoatom_melody_linux",
+            "/out/libxenoatom_melody_linux.so",
             TargetArchitecture.X64);
 
         Assert.AreEqual("cc", args[0]);
@@ -146,8 +146,8 @@ public sealed class GuestSourcePackerAndCacheTests
 
         var armArgs = NativeShimBuilder.BuildCompileArguments(
             ["shim.c"],
-            "/src/native/xenoatom_linux",
-            "/out/libxenoatom_linux.so",
+            "/src/native/xenoatom_melody_linux",
+            "/out/libxenoatom_melody_linux.so",
             TargetArchitecture.Arm64);
         CollectionAssert.Contains(armArgs.ToArray(), "aarch64-linux-musl");
     }

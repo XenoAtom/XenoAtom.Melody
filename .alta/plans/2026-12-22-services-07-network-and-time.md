@@ -128,7 +128,7 @@ It speaks SNTP (RFC 4330), one server at a time. Servers: the setting `servers`,
 
 This corrects the clock of a VM after the PC has slept. Nothing tells the service that the machine stood still: `CLOCK_BOOTTIME` stands still too, and no service sees the hardware clock. So it can take until the next question, 34 minutes at most.
 
-Both calls to the kernel are new in `XenoAtom.Linux`:
+Both calls to the kernel are new in `XenoAtom.Melody.Linux`:
 
 ```csharp
 public static class SystemClock
@@ -205,7 +205,7 @@ There is no firewall. A port is open only when the image has granted it to a ser
 
 - [x] 1. **Settings and name.** `UseSettingAttribute`, `SettingAttribute`, `PLAN008`, `StartInfo.Settings`, `ServiceContext.GetSetting`, both methods of `IServices`, `melody.set` (a list in `BootConfig`), `melody.name`. `TestMachine.StartAsync` accepts settings.
 - [x] 2. **QEMU and harness.** `VmNetwork`, forwarded ports, `vm.GetPort`, `vm.SetCableAsync`, `VmOptions.StartTime`, `vm.GetHardwareClockAsync`, `dev --network`. The probes of plan 5 get the actions `resolve`, `echo` (a TCP server), `answer-names` (a DNS server for one name) and `add-address`. `test.granted` has the network, and `test.probe` stays without it. With `melody.test_crash=service-signals`, a file in the state directory of `test.granted` kills or stops one of the two new services.
-- [x] 3. **`XenoAtom.Linux`.** `RtNetlinkConnection` sends requests and reads answers of several packets (`NLM_F_DUMP`): lists of cards, addresses and routes, `SetUp`, `ReplaceAddress`, `RemoveAddress`, `ReplaceRoute`, `RemoveRoute`. `RtNetlinkEvents` tells that cards, addresses or routes have changed. Both are apart from `RtNetlink`, which is part of PID 1. New: `Time/SystemClock.cs`.
+- [x] 3. **`XenoAtom.Melody.Linux`.** `RtNetlinkConnection` sends requests and reads answers of several packets (`NLM_F_DUMP`): lists of cards, addresses and routes, `SetUp`, `ReplaceAddress`, `RemoveAddress`, `ReplaceRoute`, `RemoveRoute`. `RtNetlinkEvents` tells that cards, addresses or routes have changed. Both are apart from `RtNetlink`, which is part of PID 1. New: `Time/SystemClock.cs`.
 - [x] 4. **Image.** `resolv.conf` and `hosts` in `/etc`, the kernel right `ManageNetwork`, the directory in `/run`, the view of services with `[UseNetwork]`. The time of the image: `SOURCE_DATE_EPOCH`, or the last commit of the repository with the image project. It is in `boot-plan.json`, and a service reads it as `context.ImageTime`.
 - [x] 5. **`XenoAtom.Melody.NetworkService`** with `DhcpMessage`, `DhcpClient`, `NetworkService`, and the contract in `XenoAtom.Melody.Contracts/Network`.
 - [x] 6. **`XenoAtom.Melody.TimeService`** with `SntpMessage`, `ClockFilter`, `TimeService`, and the contract in `XenoAtom.Melody.Contracts/Time`.
@@ -248,8 +248,8 @@ After step 1:
 
 | Part | Steps | Files |
 | :--- | :---: | :--- |
-| Network | 3 (netlink), 5 | `XenoAtom.Linux/Net/Rt*.cs`, `XenoAtom.Melody.NetworkService`, `XenoAtom.Melody.Contracts/Network`, tests |
-| Time | 3 (clock), 6 | `XenoAtom.Linux/Time`, `XenoAtom.Melody.TimeService`, `XenoAtom.Melody.Contracts/Time`, tests |
+| Network | 3 (netlink), 5 | `XenoAtom.Melody.Linux/Net/Rt*.cs`, `XenoAtom.Melody.NetworkService`, `XenoAtom.Melody.Contracts/Network`, tests |
+| Time | 3 (clock), 6 | `XenoAtom.Melody.Linux/Time`, `XenoAtom.Melody.TimeService`, `XenoAtom.Melody.Contracts/Time`, tests |
 | QEMU | 2 | `XenoAtom.Melody.Builder/Qemu`, `XenoAtom.Melody.Builder/Dev`, `XenoAtom.Melody.VmTests`, `XenoAtom.Melody.ProbeService` |
 
 The time service is developed with a fake `INetwork`, so nobody waits. Steps 4, 7 and 8 stay with the owner.

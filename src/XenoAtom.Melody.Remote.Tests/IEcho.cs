@@ -4,7 +4,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
-using XenoAtom.Linux;
+using XenoAtom.Melody.Linux;
 
 namespace XenoAtom.Melody.Remote.Tests;
 

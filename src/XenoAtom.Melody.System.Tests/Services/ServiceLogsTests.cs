@@ -4,9 +4,9 @@
 
 using System.Runtime.CompilerServices;
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.SystemHost;
 using LogQuery = XenoAtom.Melody.Contracts.LogQuery;

@@ -226,7 +226,7 @@ public sealed record ServiceExplanation(ServiceStatus Status, string? Reason, st
 | **Devices** | A device file is read-only, without `ioctl`, and a directory is mounted `nodev` | See below |
 | **A fixed group** | `<component>-<guid>` directly under the root | `system/<service>`, and `melody-last/melody.log-0`. `CgroupManager` accepts one `/`. The group of the previous instance is removed before the next start. `CrashReporter.ParseComponent` reads the component from this name and changes with it. |
 
-**Capabilities**, in `src/native/xenoatom_linux/xenoatom_linux.c`. The step that already drops them does this when `keep_caps_mask` is not 0:
+**Capabilities**, in `src/native/xenoatom_melody_linux/xenoatom_melody_linux.c`. The step that already drops them does this when `keep_caps_mask` is not 0:
 
 1. `prctl(PR_SET_KEEPCAPS, 1)` before `setresuid`.
 2. `capset` with permitted, effective and inheritable = the permitted ones of today ∩ mask. `setresuid` has cleared the effective ones, so the mask must not be combined with them.
@@ -373,7 +373,7 @@ Step 1 comes first, by the owner of the plan. Then:
 | Part | Steps | Files |
 | :--- | :---: | :--- |
 | Image | 2 | `XenoAtom.Melody.Builder`, `XenoAtom.Melody.Image` |
-| Sandbox | 3 | `src/native/xenoatom_linux`, `XenoAtom.Linux/Process`, `XenoAtom.Melody/Runtime/{ComponentSupervisor,ComponentFileView,KernelRights,DeviceClasses}.cs` |
+| Sandbox | 3 | `src/native/xenoatom_melody_linux`, `XenoAtom.Melody.Linux/Process`, `XenoAtom.Melody/Runtime/{ComponentSupervisor,ComponentFileView,KernelRights,DeviceClasses}.cs` |
 | Manager | 4 | `XenoAtom.Melody.System/Services/ServiceManager*.cs` and tests |
 | Log service | 7 | `XenoAtom.Melody.LogService`, `XenoAtom.Melody.Contracts/Logs` |
 

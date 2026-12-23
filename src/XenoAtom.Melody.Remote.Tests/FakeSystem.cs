@@ -3,9 +3,9 @@
 // See license.txt file in the project root for full license information.
 
 using System.Runtime.CompilerServices;
-using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
 
 namespace XenoAtom.Melody.Remote.Tests;
 

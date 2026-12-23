@@ -1,6 +1,6 @@
-XenoAtom.Linux
 XenoAtom.Melody
 XenoAtom.Melody.Contracts
+XenoAtom.Melody.Linux
 XenoAtom.Melody.Remote
 XenoAtom.Melody.Sdk
 XenoAtom.Melody.Services

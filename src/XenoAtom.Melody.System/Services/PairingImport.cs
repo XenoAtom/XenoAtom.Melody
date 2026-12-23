@@ -2,9 +2,9 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services.Devlink;
 using XenoAtom.Melody.Storage;

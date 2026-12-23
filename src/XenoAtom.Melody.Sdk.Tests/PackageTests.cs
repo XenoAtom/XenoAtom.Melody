@@ -48,7 +48,7 @@ public sealed class PackageTests
             // What they need of Melody is published too.
             foreach (string dependency in package.Descendants().Where(static element => element.Name.LocalName == "dependency").Select(static element => (string)element.Attribute("id")!))
             {
-                if (dependency.StartsWith("XenoAtom.Melody", StringComparison.Ordinal) || dependency is "XenoAtom.Linux" or "XenoAtom.Qmp") Assert.Contains(dependency, names, Get(package, "id"));
+                if (dependency.StartsWith("XenoAtom.Melody", StringComparison.Ordinal) || dependency is "XenoAtom.Qmp") Assert.Contains(dependency, names, Get(package, "id"));
             }
         }
 

@@ -4,11 +4,11 @@
 
 using System.Text;
 using Microsoft.Win32.SafeHandles;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.Security;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Services.Devlink;
 

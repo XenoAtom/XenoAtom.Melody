@@ -5,10 +5,10 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Net;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Net;
 
 namespace XenoAtom.Melody.NetworkService;
 

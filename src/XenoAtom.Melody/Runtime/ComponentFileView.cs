@@ -3,11 +3,11 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.Security;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Runtime;

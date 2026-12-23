@@ -15,7 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\XenoAtom.Melody.Graphics\XenoAtom.Melody.Graphics.csproj" />
-    <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Linux\XenoAtom.Melody.Linux.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj" />
   </ItemGroup>
 

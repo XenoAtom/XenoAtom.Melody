@@ -5,7 +5,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Services;
 
 [assembly: JsonRpcAttachment(typeof(OwnedFd), typeof(OwnedFdConverter))]

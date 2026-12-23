@@ -4,9 +4,9 @@
 
 using System.Net;
 using System.Net.Sockets;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Time;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
+using XenoAtom.Melody.Linux.Time;
 
 namespace XenoAtom.Melody.TimeService;
 

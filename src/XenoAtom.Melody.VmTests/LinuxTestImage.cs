@@ -56,7 +56,7 @@ internal static class LinuxTestImage
         echo "+cpu +memory +pids +io" > /sys/fs/cgroup/cgroup.subtree_control
         ip link set lo up
         export DOTNET_ROOT=/usr/dotnet HOME=/root DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
-        export XENOATOM_LINUX_SHIM_PATH=/tests/libxenoatom_linux.so MELODY_TEST_CGROUP_ROOT=/sys/fs/cgroup
+        export XENOATOM_MELODY_LINUX_SHIM_PATH=/tests/libxenoatom_melody_linux.so MELODY_TEST_CGROUP_ROOT=/sys/fs/cgroup
         for test in /tests/*/; do
           name=$(basename "$test")
           echo "melody-tests: $name start"
@@ -130,7 +130,7 @@ internal static class LinuxTestImage
         AddSdk(builder.FileSystem, await cache.EnsureArtifactAsync(sdk.Url, sdk.Sha256, sdk.Sha512, cancellationToken));
 
         foreach (var project in Projects) AddProject(builder, project);
-        builder.AddOrReplaceFile("/tests/libxenoatom_linux.so", await File.ReadAllBytesAsync(Path.Combine(melodyFolder, "libxenoatom_linux.so"), cancellationToken), InitramfsBuilder.Mode0755);
+        builder.AddOrReplaceFile("/tests/libxenoatom_melody_linux.so", await File.ReadAllBytesAsync(Path.Combine(melodyFolder, "libxenoatom_melody_linux.so"), cancellationToken), InitramfsBuilder.Mode0755);
 
         builder.AddOrReplaceFile("/init", Encoding.UTF8.GetBytes(InitScript.ReplaceLineEndings("\n")), InitramfsBuilder.Mode0755);
 

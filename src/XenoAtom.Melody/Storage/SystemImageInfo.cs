@@ -5,7 +5,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using XenoAtom.Linux;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Storage;

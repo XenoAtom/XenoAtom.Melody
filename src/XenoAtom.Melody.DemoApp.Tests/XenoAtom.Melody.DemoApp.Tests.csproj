@@ -12,13 +12,13 @@
   <ItemGroup>
     <PackageReference Include="MSTest" />
     <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
-    <Using Include="XenoAtom.JsonRpc;XenoAtom.Linux;XenoAtom.Melody.Contracts;XenoAtom.Melody.Services;XenoAtom.Melody.Surfaces.Tests" />
+    <Using Include="XenoAtom.JsonRpc;XenoAtom.Melody.Linux;XenoAtom.Melody.Contracts;XenoAtom.Melody.Services;XenoAtom.Melody.Surfaces.Tests" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\XenoAtom.Melody.DemoApp\XenoAtom.Melody.DemoApp.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
-    <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Linux\XenoAtom.Melody.Linux.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -3,12 +3,12 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Process;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.IO;
+using XenoAtom.Melody.Linux.Process;
 using XenoAtom.Melody.Packaging;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;

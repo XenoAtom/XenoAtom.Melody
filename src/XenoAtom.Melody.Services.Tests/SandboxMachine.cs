@@ -4,11 +4,11 @@
 
 using System.Buffers;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Net;
-using XenoAtom.Linux.Process;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Net;
+using XenoAtom.Melody.Linux.Process;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services.Control;
 using Command = System.Diagnostics.Process;
@@ -29,8 +29,8 @@ internal sealed class SandboxMachine : IDisposable
             Assert.Inconclusive("Set MELODY_TEST_CGROUP_ROOT in an isolated Linux test VM running as root.");
 
         // The sandbox does not pass on where the library is, so each service finds it in its folder.
-        string library = Path.Combine(AppContext.BaseDirectory, "libxenoatom_linux.so");
-        if (!File.Exists(library)) File.Copy(Environment.GetEnvironmentVariable("XENOATOM_LINUX_SHIM_PATH")!, library);
+        string library = Path.Combine(AppContext.BaseDirectory, "libxenoatom_melody_linux.so");
+        if (!File.Exists(library)) File.Copy(Environment.GetEnvironmentVariable("XENOATOM_MELODY_LINUX_SHIM_PATH")!, library);
 
         string name = $"sandbox-{Guid.NewGuid():N}";
         _cgroups = $"{parent}/{name}";

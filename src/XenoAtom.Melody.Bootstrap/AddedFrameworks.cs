@@ -3,9 +3,9 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
 using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
 
 namespace XenoAtom.Melody.Bootstrap;
 

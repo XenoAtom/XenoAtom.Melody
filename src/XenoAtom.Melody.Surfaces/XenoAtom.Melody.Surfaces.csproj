@@ -15,7 +15,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.Surfaces.Tests" />
-    <Using Include="XenoAtom.JsonRpc;XenoAtom.Linux;XenoAtom.Logging;XenoAtom.Melody.Contracts;XenoAtom.Melody.Services" />
+    <Using Include="XenoAtom.JsonRpc;XenoAtom.Melody.Linux;XenoAtom.Logging;XenoAtom.Melody.Contracts;XenoAtom.Melody.Services" />
     <ProjectReference Include="..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services\XenoAtom.Melody.Services.csproj" />
   </ItemGroup>

@@ -5,10 +5,10 @@
 using System.Buffers;
 using System.IO.Compression;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.Devices;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.IO;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Devices;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.Devices;
 

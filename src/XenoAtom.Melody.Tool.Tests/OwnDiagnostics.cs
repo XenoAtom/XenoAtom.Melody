@@ -5,7 +5,7 @@
 using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
-using XenoAtom.Linux;
+using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Remote.Tests;
 
 namespace XenoAtom.Melody.Tool.Tests;

@@ -4,8 +4,8 @@
 
 using System.Text.Json.Serialization;
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Linux;
 
 namespace XenoAtom.Melody.Services.Tests;
 

@@ -3,10 +3,10 @@
 // See license.txt file in the project root for full license information.
 
 using System.Runtime.InteropServices;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.FileSystem;
+using XenoAtom.Melody.Linux.Net;
 using XenoAtom.Melody.Probe;
 
 namespace XenoAtom.Melody.ProbeService;
