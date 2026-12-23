@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.Net;
 using XenoAtom.Linux.Process;
 using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Capabilities;
@@ -70,6 +71,8 @@ public sealed partial class ComponentSupervisor
         OwnedFd? nullDevice = null;
         OwnedFd? kernelLog = null;
         OwnedFd? reports = null;
+        SandboxAccess? access = null;
+        NetworkNamespace? network = null;
         ComponentFileView? files = null;
         var mounts = new List<ViewMount>();
         SpawnResult? child = null;
@@ -84,7 +87,9 @@ public sealed partial class ComponentSupervisor
 
             AddServiceMounts(spec, devices, mounts);
             reports = AddReportFolder(rights.UserId, mounts);
-            files = ComponentFileView.Create(component, cgroup.Fd, mounts, rights.Network);
+            if (spec.Development is not null) access = OpenDevelopment(spec, mounts, out network);
+            ushort hotReloadPort = access?.HotReloadPort ?? 0;
+            files = ComponentFileView.Create(component, cgroup.Fd, mounts, rights.Network, hotReloadPort);
             nullDevice = OpenNullDevice();
             if (spec.WritesErrorsToKernelLog) KernelLog.OpenWriter().TryGetValue(out kernelLog);
 
@@ -100,22 +105,27 @@ public sealed partial class ComponentSupervisor
             SpawnOptions options = BuildSpawnOptionsCore(component, LinuxRuntimeInfo.CurrentArchitecture, cgroup.Fd, ruleset.Fd, mountNamespace.Fd, component.Environment, descriptors);
             options.KeepCapabilitiesMask = KernelRights.GetCapabilities(rights.Kernel);
             options.SupplementaryGroups = [.. devices.SelectMany(static device => device.Groups).Distinct()];
-            options.SeccompFilter = SeccompProfiles.BuildServiceProfile(LinuxRuntimeInfo.CurrentArchitecture, rights);
-            if (rights.Network is not null) options.CloneFlags &= ~CloneFlags.NewNet;
+            options.SeccompFilter = SeccompProfiles.BuildServiceProfile(LinuxRuntimeInfo.CurrentArchitecture, rights, spec.Development);
+            options.Environment = BuildServiceEnvironment(spec, hotReloadPort);
 
-            child = SpawnOrThrow(options);
-            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, cgroupPath, groups) { MemoryKillsBefore = memoryKills, ReportFolder = reports };
+            // The process gets the network of the thread that starts it: the one of the machine, or the empty one that exists already.
+            if (rights.Network is not null || network is not null) options.CloneFlags &= ~CloneFlags.NewNet;
+
+            child = network is null ? SpawnOrThrow(options) : network.Run(() => SpawnOrThrow(options));
+            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, cgroupPath, groups) { MemoryKillsBefore = memoryKills, ReportFolder = reports, SandboxAccess = access };
         }
         catch
         {
             child?.Dispose();
             reports?.Dispose();
+            access?.Dispose();
             throw;
         }
         finally
         {
             foreach (ViewMount mount in mounts) mount.Tree.Dispose();
             files?.Dispose();
+            network?.Dispose();
             nullDevice?.Dispose();
             kernelLog?.Dispose();
             cgroupFd?.Dispose();
@@ -127,18 +137,7 @@ public sealed partial class ComponentSupervisor
     {
         ResourceLimits limits = spec.Rights.Limits;
         var quota = new ResourceQuota(limits.MemoryMiB!.Value * 1024L * 1024L, limits.CpuPercent!.Value, limits.Processes!.Value, limits.OpenFiles!.Value);
-        var environment = new Dictionary<string, string>(spec.Environment, StringComparer.Ordinal)
-        {
-            ["DOTNET_ROOT"] = DotnetRoot,
-            ["HOME"] = TemporaryDirectory,
-            ["TMPDIR"] = TemporaryDirectory,
-            ["MELODY_COMPONENT"] = spec.Id,
-        };
-        DotnetCrashFiles.AddVariables(environment, DotnetCrashFiles.ServiceFolder);
-        environment.Remove(LogServiceWriter.SocketEnvironmentVariable);
-        if (spec.Log is not null) environment[LogServiceWriter.SocketEnvironmentVariable] = ServiceLogFd.ToString(CultureInfo.InvariantCulture);
-
-        string folder = $"{ServicesDirectory}/{spec.Id}";
+        string folder = GetServiceFolder(spec);
         const string Program = DotnetRoot + "/dotnet";
         return new ComponentLaunchSpec
         {
@@ -146,13 +145,31 @@ public sealed partial class ComponentSupervisor
                 new Dictionary<string, ResolvedDirectoryGrant>(), new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
             ExecutablePath = Program,
             Arguments = [Program, $"{folder}/{spec.Entry}"],
-            Environment = environment,
+            Environment = CreateServiceVariables(spec),
             Uid = spec.Rights.UserId,
             Gid = spec.Rights.UserId,
             WorkingDirectory = folder,
             OutlivesParent = spec.OutlivesParent,
         };
     }
+
+    private static Dictionary<string, string> CreateServiceVariables(ServiceLaunchSpec spec)
+    {
+        var variables = new Dictionary<string, string>(spec.Environment, StringComparer.Ordinal)
+        {
+            ["DOTNET_ROOT"] = DotnetRoot,
+            ["HOME"] = TemporaryDirectory,
+            ["TMPDIR"] = TemporaryDirectory,
+            ["MELODY_COMPONENT"] = spec.Id,
+        };
+        DotnetCrashFiles.AddVariables(variables, DotnetCrashFiles.ServiceFolder);
+        variables.Remove(LogServiceWriter.SocketEnvironmentVariable);
+        if (spec.Log is not null) variables[LogServiceWriter.SocketEnvironmentVariable] = ServiceLogFd.ToString(CultureInfo.InvariantCulture);
+        return variables;
+    }
+
+    /// <summary>Gets the path of the folder in the process of the service.</summary>
+    private static string GetServiceFolder(ServiceLaunchSpec spec) => $"{ServicesDirectory}/{spec.Id}";
 
     private void AddServiceMounts(ServiceLaunchSpec spec, DeviceClass[] devices, List<ViewMount> mounts)
     {
@@ -163,15 +180,11 @@ public sealed partial class ComponentSupervisor
         using (OwnedFd folder = OpenWithoutLinks(spec.Folder, OpenFlags.Path | OpenFlags.Directory).ThrowIfError($"open '{spec.Folder}'"))
         using (FdLease lease = folder.Borrow())
         {
-            mounts.Add(new ViewMount($"{ServicesDirectory}/{spec.Id}", ComponentFileView.CloneTree(lease.Fd, spec.Folder, recursive: false),
+            mounts.Add(new ViewMount(GetServiceFolder(spec), ComponentFileView.CloneTree(lease.Fd, spec.Folder, recursive: false),
                 MapDirectoryRightsToLandlock(DirectoryRights.Read | DirectoryRights.List | DirectoryRights.Execute)));
         }
 
-        // Its pages count as memory of the service. With half of the limit, a full /tmp is an error for the service and not its end.
-        long size = rights.Limits.MemoryMiB!.Value * 1024L * 1024L / 2;
-        string user = rights.UserId.ToString(CultureInfo.InvariantCulture);
-        mounts.Add(new ViewMount(TemporaryDirectory, ComponentFileView.CreateFileSystem("tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev | MountAttrFlags.NoExec,
-            ("mode", "0700"), ("uid", user), ("gid", user), ("size", size.ToString(CultureInfo.InvariantCulture))), readWrite));
+        mounts.Add(new ViewMount(TemporaryDirectory, CreateTemporaryFiles(rights), readWrite));
 
         if (rights.State)
         {
@@ -222,6 +235,23 @@ public sealed partial class ComponentSupervisor
         AddDevices(rights, devices, mounts);
     }
 
+    /// <summary>Creates a file system in memory for the temporary files of a service.</summary>
+    private static OwnedFd CreateTemporaryFiles(ServiceRights rights)
+    {
+        // Its pages count as memory of the service. With half of the limit, a full one is an error for the service and not its end.
+        long size = rights.Limits.MemoryMiB!.Value * 1024L * 1024L / 2;
+        string user = rights.UserId.ToString(CultureInfo.InvariantCulture);
+        return ComponentFileView.CreateFileSystem("tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev | MountAttrFlags.NoExec,
+            ("mode", "0700"), ("uid", user), ("gid", user), ("size", size.ToString(CultureInfo.InvariantCulture)));
+    }
+
+    /// <summary>Opens the root of a file system that System has just created, to read it after the process and its view have gone.</summary>
+    private static OwnedFd OpenRoot(OwnedFd tree, string operation)
+    {
+        using FdLease lease = tree.Borrow();
+        return LinuxFs.OpenAt2(lease.Fd, "."u8, OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec)).ThrowIfError(operation);
+    }
+
     /// <summary>Adds the folder for the report that .NET writes when the process crashes. It is a file system of its own, so System can read it after the process and its view have gone.</summary>
     /// <returns>The folder, open to read.</returns>
     private static OwnedFd AddReportFolder(uint userId, List<ViewMount> mounts)
@@ -230,8 +260,7 @@ public sealed partial class ComponentSupervisor
         OwnedFd tree = ComponentFileView.CreateFileSystem("tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev | MountAttrFlags.NoExec,
             ("mode", "0700"), ("uid", user), ("gid", user), ("size", "1048576"), ("nr_inodes", "64"));
         mounts.Add(new ViewMount(DotnetCrashFiles.ServiceFolder, tree, MapDirectoryRightsToLandlock(DirectoryRights.ReadWrite)));
-        using FdLease lease = tree.Borrow();
-        return LinuxFs.OpenAt2(lease.Fd, "."u8, OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec)).ThrowIfError("open the folder for crash reports");
+        return OpenRoot(tree, "open the folder for crash reports");
     }
 
     private static void AddDevices(ServiceRights rights, DeviceClass[] devices, List<ViewMount> mounts)

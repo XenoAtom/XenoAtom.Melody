@@ -25,7 +25,7 @@ namespace XenoAtom.Melody.Tests;
 /// </summary>
 [TestClass]
 [DoNotParallelize] // The tests share the devices, the ports and a setting of the kernel.
-public sealed class ServiceSandboxTests
+public sealed partial class ServiceSandboxTests
 {
     private const string Allowed = "0", NotPermitted = "1" /* EPERM */, NotFound = "2" /* ENOENT */, BadDescriptor = "9" /* EBADF */, Denied = "13" /* EACCES */, NoTerminal = "25" /* ENOTTY */, ReadOnlyFiles = "30" /* EROFS */, NoOption = "92" /* ENOPROTOOPT */;
     private const int WriteOnly = 1, CreateFile = 0x40 | WriteOnly; // O_CREAT
@@ -1164,7 +1164,7 @@ public sealed class ServiceSandboxTests
         }
     }
 
-    private Service Start(ServiceRequests use, uint userId = UserId, string? folder = null, string? entry = null, string group = Group, bool outlivesParent = false, Dictionary<string, string>? environment = null, ResourceLimits? limits = null, bool hasLog = true, bool isLogService = false)
+    private Service Start(ServiceRequests use, uint userId = UserId, string? folder = null, string? entry = null, string group = Group, bool outlivesParent = false, Dictionary<string, string>? environment = null, ResourceLimits? limits = null, bool hasLog = true, bool isLogService = false, DevelopmentLaunch? development = null)
     {
         // The rights of the image, computed as System does it.
         entry ??= "XenoAtom.Melody.Tests.dll";
@@ -1187,7 +1187,7 @@ public sealed class ServiceSandboxTests
             SupervisedProcess process = _supervisor.StartService(new()
             {
                 Id = Id, Folder = folder ?? AppContext.BaseDirectory.TrimEnd('/'), Entry = entry, Rights = rights, Control = controlOfService, Log = hasLog && !isLogService ? logOfService : null,
-                WritesErrorsToKernelLog = isLogService, Group = group, Environment = environment ?? [], OutlivesParent = outlivesParent,
+                WritesErrorsToKernelLog = isLogService, Group = group, Environment = environment ?? [], OutlivesParent = outlivesParent, Development = development,
             });
             return new Service(process, control, controlOfService, log, logOfService, Stopwatch.GetElapsedTime(start));
         }

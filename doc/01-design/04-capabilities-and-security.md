@@ -128,6 +128,19 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 
 `ServiceSandboxTests` starts a program in this sandbox on the kernel of Melody and checks each refusal, and that the same operation works with the grant. A start takes about 5 ms until the program runs.
 
+### What Development Opens
+
+A service that a developer works on has the sandbox that it will have when it is installed, so a missing right shows while it is written. Hot Reload, profilers and debuggers need three openings. They are a part of `ServiceLaunchSpec` (`Development`) and of no manifest and no grant, so a service cannot ask for them:
+
+| | Every service | During development |
+| :--- | :--- | :--- |
+| Diagnostics of .NET | Off | On. Their socket and pipes are in `/run/melody/diagnostics/<id>`, the only folder where Landlock allows them. It is a file system of its own for each process, and also its `TMPDIR`. The kernel removes it with the process, also after a crash |
+| `listen` | Only with a granted port | Allowed, because the diagnostics listen on a Unix socket |
+| TCP | Only with the network | With Hot Reload, one port on `127.0.0.1`. Without the right to the network, the service still has a network of its own: System creates it before the process, listens in it, and Landlock allows only this port |
+
+- **System has the other end** of each opening as a descriptor (`SandboxAccess`), because a service could put a link at each path that it can write. It closes them with the process.
+- **A service with the network** shares the loopback device with others. System gives only connections of the user of the service to the developer. During development, such a service can also listen on a random port (see *Ports* above).
+
 ### Kernel Rights
 
 A service has no capability and no directory of the kernel, unless the policy of the image grants a `KernelRight` to it. Each right is one row in `KernelRights.cs`:

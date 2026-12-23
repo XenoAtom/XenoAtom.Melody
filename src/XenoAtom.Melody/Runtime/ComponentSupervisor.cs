@@ -194,10 +194,14 @@ public static class SeccompProfiles
     /// it may only read, and with sockets only for what the sandbox controls. Landlock knows the ports of TCP and UDP. Every other protocol
     /// could receive without a granted port, or reach what no other part of the sandbox restricts, such as a virtual machine host over vsock.
     /// </summary>
-    internal static SeccompFilter BuildServiceProfile(LinuxArchitecture architecture, ServiceRights rights)
+    /// <param name="architecture">The architecture of the machine.</param>
+    /// <param name="rights">The rights of the service.</param>
+    /// <param name="development">What development opens in addition, or <see langword="null"/> for a normal start.</param>
+    internal static SeccompFilter BuildServiceProfile(LinuxArchitecture architecture, ServiceRights rights, DevelopmentLaunch? development = null)
     {
-        // Without a bound port, listen opens a random one, and Landlock does not see it.
-        ReadOnlySpan<LinuxSyscallId> denied = rights.Network is { Listen.Length: > 0 } ? [] : [LinuxSyscallId.Listen];
+        // Without a bound port, listen opens a random one, and Landlock does not see it. During development, .NET listens on a Unix socket for the
+        // profilers, and the filter cannot see the difference.
+        ReadOnlySpan<LinuxSyscallId> denied = rights.Network is { Listen.Length: > 0 } || development is not null ? [] : [LinuxSyscallId.Listen];
         LinuxSyscallId[] allowed = [.. rights.Kernel.SelectMany(static right => KernelRights.Get(right).Syscalls)];
 
         const ushort Load = 0x20, JumpIfEqual = 0x15, And = 0x54, Return = 0x06;
@@ -213,6 +217,22 @@ public static class SeccompProfiles
         [
             SockFilter.Stmt(Load, Family),
             SockFilter.Jump(JumpIfEqual, 1 /* AF_UNIX */, 0, 1),
+            SockFilter.Stmt(Return, Allow),
+            SockFilter.Stmt(Return, denial),
+        ];
+        // For Hot Reload in a service without network. TCP reaches only the empty network of the service.
+        ReadOnlySpan<SockFilter> onlyUnixAndTcp =
+        [
+            SockFilter.Stmt(Load, Family),
+            SockFilter.Jump(JumpIfEqual, 1 /* AF_UNIX */, 8, 0),
+            SockFilter.Jump(JumpIfEqual, 2 /* AF_INET */, 1, 0),
+            SockFilter.Jump(JumpIfEqual, 10 /* AF_INET6 */, 0, 7),
+            SockFilter.Stmt(Load, Type),
+            SockFilter.Stmt(And, 0xF),
+            SockFilter.Jump(JumpIfEqual, 1 /* SOCK_STREAM */, 0, 4),
+            SockFilter.Stmt(Load, Protocol),
+            SockFilter.Jump(JumpIfEqual, 0, 1, 0),
+            SockFilter.Jump(JumpIfEqual, 6 /* IPPROTO_TCP */, 0, 1),
             SockFilter.Stmt(Return, Allow),
             SockFilter.Stmt(Return, denial),
         ];
@@ -283,7 +303,7 @@ public static class SeccompProfiles
         // Every class whose drivers do not know the difference is always to write, so this is only about input.
         ReadOnlySpan<SockFilter> devices = Array.Exists(rights.Devices, static device => !device.ReadWrite) ? [SockFilter.Jump(JumpIfEqual, ioctl, 0, (byte)readOnlyInput.Length), .. readOnlyInput] : [];
 
-        ReadOnlySpan<SockFilter> sockets = rights.Network is null ? onlyUnix : network;
+        ReadOnlySpan<SockFilter> sockets = rights.Network is not null ? network : development is { HotReload: not null } ? onlyUnixAndTcp : onlyUnix;
         return Build(architecture, allowed, denied,
         [
             SockFilter.Jump(JumpIfEqual, socket, 0, (byte)sockets.Length),
@@ -812,6 +832,9 @@ public sealed class SupervisedProcess : IDisposable
     /// <summary>Gets whether the kernel has killed a process of the group since the start, because the group had reached its memory limit. Otherwise nobody could tell this from another <c>SIGKILL</c>.</summary>
     internal bool HasUsedAllMemory() => CgroupManager.CountMemoryKills(CgroupPath) > MemoryKillsBefore;
 
+    /// <summary>Gets the way into the sandbox, or <see langword="null"/> for every process that was started normally. This object owns it.</summary>
+    internal SandboxAccess? SandboxAccess { get; init; }
+
     /// <summary>Sets the folder into which .NET writes a report when the process crashes. This object owns it.</summary>
     internal OwnedFd? ReportFolder { init => _reportFolder = value; }
 
@@ -870,6 +893,7 @@ public sealed class SupervisedProcess : IDisposable
         }
 
         TakeReportFolder()?.Dispose();
+        SandboxAccess?.Dispose();
         _pidFd?.Dispose();
     }
 }
