@@ -170,14 +170,14 @@ public class ServiceCrashesTests
         await machine.UntilAsync(() => machine.Calls.Count == 2);
         CollectionAssert.AreEqual(new[] { "CoreDump melody.system 5", "exit test.app 7 6" }, machine.Calls);
         await machine.UntilIdleAsync();
-        Assert.IsEmpty(machine.Files.Left);
+        Assert.AreEqual("gone", machine.Files.Left.Single().Path);
     }
 
     [TestMethod]
     [DataRow("find")]
     [DataRow("open")]
     [DataRow("open-linux")]
-    public async Task EarlierCrash_ThatCannotBeRead_IsKeptAndRetried(string operation)
+    public async Task EarlierCrash_ThatCannotBeRead_StaysAndHoldsUpNothing(string operation)
     {
         using var logs = new TestLog();
         await using var machine = new Machine();
@@ -186,19 +186,16 @@ public class ServiceCrashesTests
             ? new LinuxException(LinuxError.IOError, "open crash")
             : new IOException("The disk cannot be read now.");
         machine.Files.FailFind = operation == "find";
-        await machine.StartServiceAsync();
-        await machine.UntilAsync(() => logs.Entries.Any(entry => entry.Message.Contains("cannot be read", StringComparison.Ordinal)));
-        await machine.UntilWaitingAsync();
-        await machine.Harness.SettleAsync();
+        await machine.EndAsync(7, SigAbrt, hasReport: false);
+        await machine.ConfirmBootAsync();
 
-        Assert.HasCount(1, machine.Files.Left, "A read failure is not an acknowledgement from the crash service.");
-        Assert.IsEmpty(machine.Calls);
-        machine.Files.ReadFailure = null;
-        await machine.Harness.AdvanceAsync(ServiceCrashes.RetryDelay);
-        await machine.UntilAsync(() => machine.Calls.Count == 1);
+        await machine.StartServiceAsync();
+        await machine.UntilAsync(() => machine.Calls.Count == 2);
         await machine.UntilIdleAsync();
-        Assert.AreEqual("CoreDump melody.system 5", machine.Calls[0]);
-        Assert.IsEmpty(machine.Files.Left);
+
+        CollectionAssert.AreEqual(new[] { "exit test.app 7 6", "confirmed" }, machine.Calls);
+        Assert.HasCount(1, machine.Files.Left, "The next System may be able to read it.");
+        Assert.ContainsSingle(entry => entry.Message.Contains("cannot be read", StringComparison.Ordinal), logs.Entries);
     }
 
     [TestMethod]

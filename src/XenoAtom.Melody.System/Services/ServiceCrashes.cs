@@ -282,8 +282,8 @@ internal sealed class ServiceCrashes : IDisposable
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            Log.Error(exception, "What an earlier System has left when it crashed cannot be read.");
-            throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, exception.Message, exception);
+            Log.Error(exception, "What an earlier System has left when it crashed cannot be read. It stays for the next one.");
+            return [];
         }
     }
 
@@ -292,8 +292,8 @@ internal sealed class ServiceCrashes : IDisposable
     {
         if (crash.File is { } file)
         {
-            await PassFileAsync(service, crash, file.Kind, () => _files.Open(file));
-            await DeleteAsync(file);
+            // One that cannot be read stays for the next System. What comes after it must not wait: the kernel panics count until the service knows that this boot works.
+            if (await PassFileAsync(service, crash, file.Kind, () => _files.Open(file))) await DeleteAsync(file);
             return;
         }
 
@@ -306,7 +306,8 @@ internal sealed class ServiceCrashes : IDisposable
         if (crash.Signal is { } signal) await TryAsync(crash, () => service.AddExitAsync(crash.Component, crash.ProcessId, signal, crash.Time));
     }
 
-    private static async Task PassFileAsync(ICrash service, Crash crash, CrashFile kind, Func<OwnedFd?> open)
+    /// <returns><see langword="false"/> when the file cannot be read.</returns>
+    private static async Task<bool> PassFileAsync(ICrash service, Crash crash, CrashFile kind, Func<OwnedFd?> open)
     {
         OwnedFd? file;
         try
@@ -316,15 +317,12 @@ internal sealed class ServiceCrashes : IDisposable
         catch (Exception exception) when (exception is LinuxException or IOException or UnauthorizedAccessException)
         {
             Log.Warn($"What {crash.Component} (pid {crash.ProcessId}) has left when it crashed cannot be read: {exception.Message}");
-            // An earlier System's file is deleted only after the service has taken it, or when it is already gone.
-            if (crash.File is not null && exception is not FileNotFoundException and not DirectoryNotFoundException &&
-                (exception is not LinuxException linux || linux.Error != LinuxError.NoSuchFileOrDirectory))
-                throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, exception.Message, exception);
-            return;
+            return false;
         }
 
-        if (file is null) return;
+        if (file is null) return true;
         using (file) await TryAsync(crash, () => service.AddFileAsync(kind, crash.Component, crash.ProcessId, file));
+        return true;
     }
 
     /// <summary>Calls the service. When it refuses for good, there is nothing to wait for.</summary>
