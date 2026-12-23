@@ -4,10 +4,13 @@
 
 using System.Buffers;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
-using XenoAtom.Logging;
+using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
 using XenoAtom.Melody.Diagnostics;
 using static XenoAtom.Interop.sqlite;
+using LogSource = XenoAtom.Melody.Contracts.LogSource;
 
 namespace XenoAtom.Melody.LogService;
 
@@ -18,8 +21,19 @@ namespace XenoAtom.Melody.LogService;
 /// <param name="Kernel">The release of the kernel.</param>
 /// <param name="RetryDelayMs">How long to wait after the database could not be opened.</param>
 /// <param name="CopyDirectory">Where PID 1 keeps the kernel logs of the last boots, or <see langword="null"/>.</param>
-internal sealed record LogStoreOptions(string Directory, long MaxBytes, string BootId, string Kernel, long RetryDelayMs = 10_000, string? CopyDirectory = null)
+/// <param name="Version">The version of the log service.</param>
+internal sealed record LogStoreOptions(string Directory, long MaxBytes, string BootId, string Kernel, long RetryDelayMs = 10_000, string? CopyDirectory = null, string Version = "")
 {
+    private const long MaxDiskBytes = 256 * 1024 * 1024;
+    private const long MaxMemoryBytes = 16 * 1024 * 1024;
+
+    /// <summary>Gets the size to keep in a directory, which is less when its file system is in memory.</summary>
+    internal static long GetMaxBytes(string directory) => LimitToFileSystem(directory, IsInMemory(directory) ? MaxMemoryBytes : MaxDiskBytes);
+
+    // Only a file system on a block device has a major number.
+    private static bool IsInMemory(string directory) => LinuxRuntimeInfo.IsSupportedLinuxTarget &&
+        LinuxFs.Statx(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(directory), StatxAtFlags.None, StatxMask.BasicStats, out StatxBuffer stat).IsSuccess && stat.DevMajor == 0;
+
     /// <summary>
     /// Limits <paramref name="maxBytes"/> to a tenth of the file system. SQLite needs free space even to delete messages, so a log
     /// that filled the disk by itself could not make room for new ones.
@@ -46,13 +60,13 @@ internal sealed class StoredSource(LogSource source)
 }
 
 /// <summary>
-/// The messages of all processes in one SQLite database.
+/// The messages of all processes in one SQLite database. Any thread can use it, but only one at a time.
 /// </summary>
 /// <remarks>
 /// No failure of the storage reaches the caller. Messages that cannot be written are counted, and the store tells how many once it
 /// works again. A damaged database is set aside, and a new one takes its place.
 /// </remarks>
-internal sealed class LogStore : IDisposable
+internal sealed partial class LogStore : IDisposable
 {
     internal const string FileName = "system.db";
     internal const string DamagedSuffix = ".damaged";
@@ -103,13 +117,14 @@ internal sealed class LogStore : IDisposable
     private readonly string _path;
     private readonly long _maxPages;
     private readonly List<StoredSource> _sources = [];
-    private readonly StoredSource _self;
     // The boots that have a copy of their kernel log. Their identifiers are valid GUIDs.
     private readonly List<string> _copiedBoots = [];
+    private readonly Queue<KernelLogCopyFile> _imports = [];
+    private IEnumerator<long>? _import;
     private readonly ArrayBufferWriter<byte> _json = new();
     private readonly Utf8JsonWriter _jsonWriter;
     private Database? _database;
-    private Statement? _insert, _pageCount, _freeCount, _deleteOldest;
+    private Statement? _insert, _pageCount, _freeCount, _deleteOldest, _lastId;
     private long _boot;
     private long _retryAt;
     private long _lost;
@@ -118,17 +133,23 @@ internal sealed class LogStore : IDisposable
     private bool _durable, _pendingError;
     private long? _flushedAt;
 
-    /// <summary>Opens the store. It also works, without storing anything, while the database cannot be opened.</summary>
+    /// <summary>Opens the store. It also works, without storing anything, while the database cannot be opened. The copies of PID 1 are not read yet: see <see cref="ImportNext"/>.</summary>
     internal LogStore(LogStoreOptions options)
     {
         _options = options;
         _jsonWriter = new Utf8JsonWriter(_json, new JsonWriterOptions { SkipValidation = true });
         _path = Path.Combine(options.Directory, FileName);
         _maxPages = Math.Max(options.MaxBytes / PageSize, 64);
-        _self = new StoredSource(new LogSource("melody.log", string.Empty, "melody-log", Environment.ProcessId));
-        _sources.Add(_self);
-        TryOpen();
+        Self = new StoredSource(new LogSource("melody.log", options.Version, "XenoAtom.Melody.LogService", Environment.ProcessId));
+        _sources.Add(Self);
+        TryOpen(importLater: true);
     }
+
+    /// <summary>The log service as a source.</summary>
+    internal StoredSource Self { get; }
+
+    /// <summary>The number of the last message that is stored for good.</summary>
+    internal long LastId { get; private set; }
 
     /// <summary>Messages wait for <see cref="Commit"/>.</summary>
     internal bool HasPending => _pending > 0 || _lost > 0;
@@ -212,6 +233,7 @@ internal sealed class LogStore : IDisposable
         _lost++;
     }
 
+    /// <summary>Adds a message that is not a record.</summary>
     internal void Add(StoredSource source, DateTime time, TimeSpan monotonicTime, LogLevel level, string logger, string text)
     {
         bool added = false;
@@ -275,7 +297,7 @@ internal sealed class LogStore : IDisposable
 
     /// <summary>Adds a message of the service itself.</summary>
     internal void AddOwn(LogLevel level, string text) =>
-        Add(_self, DateTime.UtcNow, TimeSpan.FromMilliseconds(Environment.TickCount64), level, "log", text);
+        Add(Self, DateTime.UtcNow, TimeSpan.FromMilliseconds(Environment.TickCount64), level, "log", text);
 
     /// <summary>Stores the messages added so far, then removes the oldest ones when there are too many.</summary>
     internal void Commit()
@@ -288,7 +310,7 @@ internal sealed class LogStore : IDisposable
             if (!_database!.InTransaction && (_lost == 0 || !Begin(LogLevel.Warn))) return;
             if (_lost > 0)
             {
-                Insert(_self, DateTime.UtcNow, TimeSpan.FromMilliseconds(Environment.TickCount64), LogLevel.Warn, "log",
+                Insert(Self, DateTime.UtcNow, TimeSpan.FromMilliseconds(Environment.TickCount64), LogLevel.Warn, "log",
                     string.Create(CultureInfo.InvariantCulture, $"{_lost} messages were lost: the log could not be written."));
             }
 
@@ -309,6 +331,7 @@ internal sealed class LogStore : IDisposable
             _lost = 0;
             _pending = 0;
             _pendingError = false;
+            ReadLastId();
             RemoveOldest();
         });
     }
@@ -328,58 +351,6 @@ internal sealed class LogStore : IDisposable
             _database.Execute("PRAGMA optimize");
         });
         Dispose();
-    }
-
-    /// <summary>Formats the latest messages of a boot, in the order of their time.</summary>
-    internal IEnumerable<string> Query(LogQuery query)
-    {
-        Commit();
-        var lines = new List<string>();
-        if (!Run(() => QueryCore(query, lines))) return ["The log cannot be read."];
-        return lines;
-    }
-
-    private void QueryCore(LogQuery query, List<string> lines)
-    {
-        // The attempt before may have failed halfway.
-        lines.Clear();
-        // The copy of an earlier boot can be stored after the start of this one.
-        using Statement boots = _database!.Prepare("SELECT id, started, kernel, ended FROM boot ORDER BY id = ? DESC, id DESC LIMIT 1 OFFSET ?")
-            .Bind(1, _boot).Bind(2, -(long)query.Boot);
-        if (query.Boot > 0 || !boots.Step())
-        {
-            lines.Add("The log has no such boot.");
-            return;
-        }
-
-        long boot = boots.GetInt64(0);
-        string state = boot == _boot ? "is running" : boots.GetText(3) is null ? "did not end normally" : "ended normally";
-        long started = boots.GetInt64(1);
-        string time = started >= -DateTime.UnixEpoch.Ticks / TimeSpan.TicksPerMicrosecond &&
-                      started <= (DateTime.MaxValue.Ticks - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMicrosecond
-            ? DateTime.UnixEpoch.AddTicks(started * TimeSpan.TicksPerMicrosecond).ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)
-            : "unknown time";
-        lines.Add($"The boot of {time} (kernel {boots.GetText(2)}) {state}.");
-
-        // The messages of one source are stored in the order of their time, but a whole backlog of the kernel can arrive after the
-        // newest error of another source. So take the latest ones of each source: an index gives them without reading the others.
-        using Statement messages = _database.Prepare($"""
-            SELECT l.monotonic, l.level, s.component, l.logger, l.event_id, l.text, l.exception
-            FROM source s CROSS JOIN log l
-            WHERE s.boot = ?1 AND l.id IN (
-                SELECT id FROM log WHERE source = s.id{(query.WarningsOnly ? " AND level >= 4" : "")}
-                ORDER BY id DESC LIMIT ?2)
-            ORDER BY l.monotonic DESC, l.id DESC LIMIT ?2
-            """).Bind(1, boot).Bind(2, Math.Clamp(query.Count, 1, 1000));
-        var found = new List<string>();
-        while (messages.Step())
-        {
-            found.Add(SystemLog.Format(messages.GetInt64(0) / 1000, (LogLevel)messages.GetInt64(1), messages.GetText(2)!, messages.GetText(3)!,
-                messages.GetText(4), messages.GetText(5)!, messages.GetText(6)));
-        }
-
-        found.Reverse();
-        lines.AddRange(found);
     }
 
     /// <summary>Closes the store without recording the end of the boot.</summary>
@@ -438,7 +409,7 @@ internal sealed class LogStore : IDisposable
         if (error.Code is SQLITE_CORRUPT or SQLITE_NOTADB) SetAside();
     }
 
-    private bool TryOpen()
+    private bool TryOpen(bool importLater = false)
     {
         if (_database is not null) return true;
         if (Environment.TickCount64 < _retryAt) return false;
@@ -447,6 +418,8 @@ internal sealed class LogStore : IDisposable
             try
             {
                 Open();
+                // Messages can already wait for a database that opens late. Those of the copies come first, because the store only has one number for all it has of the kernel log.
+                while (!importLater && HasImports) ImportCore();
                 return true;
             }
             catch (DatabaseException ex)
@@ -502,13 +475,11 @@ internal sealed class LogStore : IDisposable
         _freeCount = database.Prepare("PRAGMA freelist_count");
         _deleteOldest = database.Prepare("DELETE FROM log WHERE id <= (SELECT min(id) + (max(id) - min(id)) / 20 FROM log)");
 
-        // A restart may import enough old messages to trim every message of this boot. Protect its row and its sequence before
-        // importing, even if PID 1 could not create its copy. A new boot still gets its row after the older copies.
-        using (Statement current = database.Prepare("SELECT id FROM boot WHERE boot_id=?").Bind(1, _options.BootId))
-            current.StepOnce(out _boot);
+        _lastId = database.Prepare("SELECT max(id) FROM log");
+        ReadLastId();
 
         // Before the row of a new boot: a query for an earlier boot counts the rows.
-        ImportCopies();
+        FindCopies();
 
         // The service can start more than once in a boot.
         using (Statement boot = database.Prepare("""
@@ -526,33 +497,75 @@ internal sealed class LogStore : IDisposable
         foreach (StoredSource source in _sources) Register(source);
     }
 
-    // What PID 1 copied while no service stored it: a System that never started, or the last messages before a reboot. The copy of
-    // this boot has what the kernel may have overwritten since.
-    private void ImportCopies()
+    /// <summary>Copies of PID 1 wait for <see cref="ImportNext"/>. Until then, the messages of the kernel log must wait too.</summary>
+    internal bool HasImports => _imports.Count > 0;
+
+    /// <summary>
+    /// Adds a part of what PID 1 copied while no service stored it: a System that never started, or the last messages before a reboot. The copy of this boot has what the kernel may have
+    /// overwritten since.
+    /// </summary>
+    internal void ImportNext()
     {
-        _copiedBoots.Clear();
-        if (_options.CopyDirectory is null) return;
-        List<KernelLogCopyFile> copies = KernelLogCopyFile.List(_options.CopyDirectory, static error => Console.Error.WriteLine($"melody-log: {error}"));
-        _copiedBoots.AddRange(copies.Select(static copy => copy.Header.BootId));
-        // The limit can be lower than before, or the service ended after a commit.
-        RemoveOldest();
-        foreach (KernelLogCopyFile copy in copies.OrderBy(copy => copy.Header.BootId == _options.BootId))
+        Commit();
+        try
         {
-            try
-            {
-                Import(copy);
-            }
-            catch (Exception ex) when (ex is not DatabaseException { Code: SQLITE_CORRUPT or SQLITE_NOTADB })
-            {
-                // An old message must not prevent the new ones. The next start continues with this copy.
-                Report(ex);
-                if (_database!.InTransaction) _database.Execute("ROLLBACK");
-            }
+            if (TryOpen() && HasImports) ImportCore();
+        }
+        catch (DatabaseException ex)
+        {
+            Recover(ex);
         }
     }
 
-    private void Import(KernelLogCopyFile copy)
+    private void FindCopies()
     {
+        ForgetCopies();
+        if (_options.CopyDirectory is null) return;
+        List<KernelLogCopyFile> copies = KernelLogCopyFile.List(_options.CopyDirectory, static error => Console.Error.WriteLine($"melody.log: {error}"));
+        foreach (KernelLogCopyFile copy in copies.OrderBy(copy => copy.Header.BootId == _options.BootId))
+        {
+            KernelLogCopyHeader header = copy.Header;
+            _copiedBoots.Add(header.BootId);
+            _imports.Enqueue(copy);
+            if (header.BootId == _options.BootId) continue;
+            using Statement add = _database!.Prepare("INSERT INTO boot(boot_id, started, kernel) VALUES(?, ?, ?) ON CONFLICT DO NOTHING")
+                .Bind(1, header.BootId).Bind(2, ToMicroseconds(header.Started)).Bind(3, header.Kernel);
+            add.Step();
+        }
+    }
+
+    private void ForgetCopies()
+    {
+        _copiedBoots.Clear();
+        _imports.Clear();
+        _import?.Dispose();
+        _import = null;
+    }
+
+    private void ImportCore()
+    {
+        try
+        {
+            _import ??= Import(_imports.Peek()).GetEnumerator();
+            if (_import.MoveNext()) return;
+        }
+        catch (Exception ex) when (ex is not DatabaseException { Code: SQLITE_CORRUPT or SQLITE_NOTADB })
+        {
+            // An old message must not prevent the new ones. The next start continues with this copy.
+            Report(ex);
+            if (_database!.InTransaction) _database.Execute("ROLLBACK");
+        }
+
+        _import?.Dispose();
+        _import = null;
+        _imports.Dequeue();
+    }
+
+    /// <returns>After each part, the number up to which the messages are stored. Between two parts, no transaction is open.</returns>
+    private IEnumerable<long> Import(KernelLogCopyFile copy)
+    {
+        // The limit can be lower than before, or the service ended after a commit.
+        RemoveOldest();
         KernelLogCopyHeader header = copy.Header;
         long boot = 0, last = -1;
         using (Statement find = _database!.Prepare("SELECT id, kernel_sequence FROM boot WHERE boot_id=?").Bind(1, header.BootId))
@@ -563,22 +576,14 @@ internal sealed class LogStore : IDisposable
         foreach ((IReadOnlyList<KernelMessage> messages, long sequence, bool hasGap) in copy.Read(last))
         {
             // Everything of this copy is stored.
-            if (sequence <= last) return;
+            if (sequence <= last) yield break;
             _database.Execute("BEGIN IMMEDIATE");
-            if (boot == 0)
-            {
-                using Statement add = _database.Prepare("INSERT INTO boot(boot_id, started, kernel) VALUES(?, ?, ?)")
-                    .Bind(1, header.BootId).Bind(2, ToMicroseconds(header.Started)).Bind(3, header.Kernel);
-                add.Step();
-                boot = _database.LastInsertedId;
-            }
-
             // Only for this transaction: RemoveOldest also removes sources without messages.
             var sources = new Dictionary<LogSource, StoredSource>();
             if (hasGap)
             {
                 TimeSpan time = messages.Count > 0 ? messages[0].Time : TimeSpan.Zero;
-                Insert(GetSource(_self.Source), header.Started + time, time, LogLevel.Warn, "log", OverwrittenText);
+                Insert(GetSource(Self.Source), header.Started + time, time, LogLevel.Warn, "log", OverwrittenText);
             }
 
             foreach (KernelMessage message in messages)
@@ -589,7 +594,10 @@ internal sealed class LogStore : IDisposable
             using (Statement update = _database.Prepare("UPDATE boot SET kernel_sequence=? WHERE id=?").Bind(1, sequence).Bind(2, boot)) update.Step();
             _database.Execute("COMMIT");
             last = sequence;
+            if (boot == _boot) KernelSequence = sequence;
+            ReadLastId();
             RemoveOldest();
+            yield return last;
 
             StoredSource GetSource(LogSource source)
             {
@@ -604,11 +612,11 @@ internal sealed class LogStore : IDisposable
     private long FindOrAddSource(long boot, LogSource source)
     {
         using Statement find = _database!.Prepare("SELECT id FROM source WHERE boot=? AND component=? AND generation=? AND process=? AND pid=?")
-            .Bind(1, boot).Bind(2, source.Component).Bind(3, source.Generation).Bind(4, source.Process).Bind(5, source.ProcessId);
+            .Bind(1, boot).Bind(2, source.Component).Bind(3, source.Version).Bind(4, source.Process).Bind(5, source.ProcessId);
         if (find.StepOnce(out long id)) return id;
 
         using Statement add = _database.Prepare("INSERT INTO source(boot, component, generation, process, pid) VALUES(?, ?, ?, ?, ?)")
-            .Bind(1, boot).Bind(2, source.Component).Bind(3, source.Generation).Bind(4, source.Process).Bind(5, source.ProcessId);
+            .Bind(1, boot).Bind(2, source.Component).Bind(3, source.Version).Bind(4, source.Process).Bind(5, source.ProcessId);
         add.Step();
         return _database.LastInsertedId;
     }
@@ -675,6 +683,12 @@ internal sealed class LogStore : IDisposable
     // A share of the store and not a number of messages, whose size varies: the latest ones must stay.
     private void DeleteOldest() => _deleteOldest!.Step();
 
+    private void ReadLastId()
+    {
+        _lastId!.StepOnce(out long id);
+        LastId = id;
+    }
+
     private long UsedPages()
     {
         _pageCount!.StepOnce(out long pages);
@@ -714,7 +728,9 @@ internal sealed class LogStore : IDisposable
         _pageCount?.Dispose();
         _freeCount?.Dispose();
         _deleteOldest?.Dispose();
-        _insert = _pageCount = _freeCount = _deleteOldest = null;
+        _lastId?.Dispose();
+        _insert = _pageCount = _freeCount = _deleteOldest = _lastId = null;
+        ForgetCopies();
         _database?.Dispose();
         _database = null;
     }
@@ -722,6 +738,7 @@ internal sealed class LogStore : IDisposable
     // Only after the connection is closed. The write-ahead log belongs to the database: one without the other is damaged.
     private void SetAside()
     {
+        _epoch++;
         try
         {
             foreach (string suffix in (ReadOnlySpan<string>)["", "-wal"])
@@ -736,7 +753,7 @@ internal sealed class LogStore : IDisposable
         }
     }
 
-    private static void Report(Exception error) => Console.Error.WriteLine($"melody-log: {error.Message}");
+    private static void Report(Exception error) => Console.Error.WriteLine($"melody.log: {error.Message}");
 
     private static long ToMicroseconds(DateTime time) => (long)(time - DateTime.UnixEpoch).TotalMicroseconds;
 }

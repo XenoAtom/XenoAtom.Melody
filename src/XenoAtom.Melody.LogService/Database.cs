@@ -15,7 +15,7 @@ internal sealed class DatabaseException(int code, string message) : Exception($"
     public int Code { get; } = code & 0xFF;
 }
 
-/// <summary>The part of SQLite that the log needs: one connection, used by one thread.</summary>
+/// <summary>The part of SQLite that the log needs: one connection, used by one thread at a time.</summary>
 internal sealed unsafe class Database : IDisposable
 {
     /// <summary>The SQLite library of the system image. Tests use the one of their host.</summary>
@@ -120,12 +120,15 @@ internal sealed unsafe class Statement(Database database, sqlite3_stmt handle) :
         return error is null ? false : throw error;
     }
 
+    /// <summary>Ends a run before its last row. Until then, it keeps the database from removing what it reads.</summary>
+    internal void Reset() => _ = sqlite3_reset(_handle);
+
     /// <summary>Runs a statement of which only the first row matters.</summary>
     internal bool StepOnce(out long value)
     {
         bool found = Step();
         value = found ? GetInt64(0) : 0;
-        if (found) _ = sqlite3_reset(_handle);
+        if (found) Reset();
         return found;
     }
 
