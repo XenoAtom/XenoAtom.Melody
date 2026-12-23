@@ -40,11 +40,13 @@ public sealed class NuGetSignatureTests
     }
 
     [TestMethod]
-    public void PackageSignedByItsAuthorAndByNuGet_HasTheOwnersOfTheCountersignature()
+    public void PackageSignedByItsAuthorAndCountersignedByNuGet_IsNotBelieved()
     {
+        // The countersignature of nuget.org signs only the bytes of the author's signature, whose certificate the machine cannot check.
         NuGetSignatureCheck check = Check(File.ReadAllBytes(RealPackages.Find("mstest", "4.5.3")), NuGetSignature.Certificates);
 
-        CollectionAssert.Contains(check.Signer!.Owners, "Microsoft");
+        Assert.IsNull(check.Signer);
+        Assert.Contains("only countersigned", check.Problem ?? string.Empty);
     }
 
     [TestMethod]
@@ -121,8 +123,13 @@ public sealed class NuGetSignatureTests
     }
 
     [TestMethod]
-    public void PackageCountersignedLikeNuGet_IsAccepted() =>
-        CollectionAssert.AreEqual(new[] { "XenoAtom" }, Check(TestNuGetSigner.Sign(new TestPackage().Build(), ["XenoAtom"], byAuthor: true), s_known).Signer!.Owners);
+    public void PackageCountersignedLikeNuGet_IsNotBelieved()
+    {
+        NuGetSignatureCheck check = Check(TestNuGetSigner.Sign(new TestPackage().Build(), ["XenoAtom"], byAuthor: true), s_known);
+
+        Assert.IsNull(check.Signer);
+        Assert.Contains("only countersigned", check.Problem ?? string.Empty);
+    }
 
     [TestMethod]
     public void UnknownCertificate_IsNotNuGet()

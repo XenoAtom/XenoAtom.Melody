@@ -66,7 +66,8 @@ With the setting `strict=1`, `melody.update` refuses the PC as well, like a rele
 2. Hash (SHA-256) the file as it was before: everything up to this entry, the central directory without its record, and the end record with corrected count, size and offset.
 3. `SignedCms.CheckSignature(verifySignatureOnly: true)`. The signed text must contain this hash.
 4. The SHA-256 of the signer's certificate must be a known one of nuget.org. No authority and no date is looked at, so the clock does not matter.
-5. Read the signed attributes: repository (`1.3.6.1.4.1.311.84.2.1.1.1`) and owners (`1.3.6.1.4.1.311.84.2.1.1.2`). When the author has signed too, they are in the countersignature (`CounterSignerInfos`).
+5. Read the signed attributes: repository (`1.3.6.1.4.1.311.84.2.1.1.1`) and owners (`1.3.6.1.4.1.311.84.2.1.1.2`).
+6. A package that its author has signed is refused, also with a countersignature of nuget.org. The countersignature signs only the bytes of the author's signature, and the certificate of the author cannot be checked without authorities: a certificate made up for these bytes would make other content look signed (found by a review).
 
 > [!NOTE]
 > This was tried with four real packages, on Windows and on musl. It takes about 1 ms, one changed bit is refused, and it needs one more assembly, `System.Security.Cryptography.Pkcs` (325 KB). The certificates are published in [this list](https://api.nuget.org/v3-index/repository-signatures/5.0.0/index.json).

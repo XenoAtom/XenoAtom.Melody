@@ -28,7 +28,7 @@ internal sealed record NuGetSignatureCheck(NuGetSigner? Signer, string? Problem)
 /// </summary>
 /// <remarks>
 /// The signature is the entry <see cref="FileName"/>, last and not compressed. It signs a text with the SHA-256 of the package as it was before the entry was added. nuget.org signs it as the repository,
-/// or countersigns the signature of the author, and puts the owners of the package into the signed attributes.
+/// and puts the owners of the package into the signed attributes. A package that its author has signed is not believed: nuget.org then only countersigns the bytes of the author's signature.
 /// </remarks>
 internal static class NuGetSignature
 {
@@ -69,18 +69,21 @@ internal static class NuGetSignature
         byte[] signature = archive.ReadAll(entry, MaxSignatureLength);
 
         var cms = new SignedCms();
-        SignerInfo? signer;
+        SignerInfo signer;
         try
         {
             cms.Decode(signature);
             if (cms.Detached || cms.SignerInfos.Count != 1) throw new InvalidDataException("Its signature does not have exactly one signer.");
-            SignerInfo primary = cms.SignerInfos[0];
-            signer = IsRepository(primary) ? primary : FindRepositoryCountersigner(primary);
-            if (signer is null) return new(null, "it is signed by its author only, and not by nuget.org");
-
-            // The countersignature of nuget.org signs the signature of the author, which signs the content.
-            primary.CheckSignature(verifySignatureOnly: true);
-            if (signer != primary) signer.CheckSignature(verifySignatureOnly: true);
+            signer = cms.SignerInfos[0];
+            if (!IsRepository(signer))
+            {
+                // A countersignature signs only the bytes of the author's signature. Without authorities, the certificate of the author proves nothing,
+                // and anybody can make one whose key fits these bytes over other content.
+                return new(null, signer.CounterSignerInfos.Cast<SignerInfo>().Any(IsRepository)
+                    ? "it is signed by its author, and nuget.org has only countersigned this signature, which does not cover the content for a machine without authorities. Melody believes a package that nuget.org alone has signed"
+                    : "it is signed by its author only, and not by nuget.org");
+            }
+            signer.CheckSignature(verifySignatureOnly: true);
         }
         catch (CryptographicException exception)
         {
@@ -139,17 +142,6 @@ internal static class NuGetSignature
         {
             throw new InvalidDataException("Its signature has a damaged type.", exception);
         }
-    }
-
-    private static SignerInfo? FindRepositoryCountersigner(SignerInfo primary)
-    {
-        SignerInfo[] repositories = [.. primary.CounterSignerInfos.Cast<SignerInfo>().Where(IsRepository)];
-        return repositories.Length switch
-        {
-            0 => null,
-            1 => repositories[0],
-            _ => throw new InvalidDataException("Its signature has more than one countersignature of a repository."),
-        };
     }
 
     private static string? ReadText(SignerInfo signer, string oid)

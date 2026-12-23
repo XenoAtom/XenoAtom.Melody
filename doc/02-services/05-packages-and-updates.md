@@ -54,9 +54,11 @@ nuget.org signs every package, with the names of its owners in the signature, so
 1. `.signature.p7s` is the last entry of the zip file, and not compressed.
 2. The hash (SHA-256) of the file without this entry is the one in the signed text.
 3. The signature is valid, and the certificate of nuget.org that made it is one that Melody knows (those of 2018, 2021 and 2024, and those of `[PackageCertificate]`). No authority and no date is looked at, so the clock of the machine does not matter.
-4. The signature is for `https://api.nuget.org/v3/index.json`, and names the owners. When the author has signed too, the signature of nuget.org is the countersignature.
+4. The signature is for `https://api.nuget.org/v3/index.json`, and names the owners.
 
-A package signed by its author alone is refused. When several of its owners are trusted, the one with the highest level counts. The source of an installed package is `nuget.org/<owner>` or `pc`.
+A package that its author has signed is not believed, also when nuget.org has countersigned it: the countersignature covers only the bytes of the author's signature, and without authorities the certificate of the author proves nothing, so anybody could make one that fits these bytes over other content.
+
+When several of its owners are trusted, the one with the highest level counts. The source of an installed package is `nuget.org/<owner>` or `pc`.
 
 > [!NOTE]
 > nuget.org changes its certificate every few years. An image that does not know the new one refuses the packages signed with it, and says which certificate it is. The next version of Melody adds it, and `[PackageCertificate]` adds it before that.
