@@ -42,4 +42,18 @@ public sealed class SystemServicesTests
             return folder;
         }
     }
+
+    // The option of the kernel is for the normal system. PID 1 starts another mode because that one does not work.
+    [TestMethod]
+    [DataRow("", null, "desktop")]
+    [DataRow("melody.target=headless", null, "headless")]
+    [DataRow("melody.target=server", null, "desktop")]
+    [DataRow("melody.target=headless", "rescue", "rescue")]
+    [DataRow("melody.target=headless", "setup", null)]
+    public void Target_IsTheOneThatPid1AsksFor(string commandLine, string? asked, string? expected)
+    {
+        var plan = new BootPlan { DefaultTarget = "desktop", Targets = new() { ["desktop"] = new(), ["headless"] = new(), ["rescue"] = new() }, Services = [] };
+        BootTarget target = asked switch { null => BootTarget.Normal, "rescue" => BootTarget.Rescue("test"), _ => BootTarget.Setup("/dev/vda") };
+        Assert.AreEqual(expected, SystemServices.GetTarget(BootConfig.Parse(commandLine), plan, target));
+    }
 }

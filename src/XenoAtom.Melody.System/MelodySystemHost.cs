@@ -100,7 +100,7 @@ public sealed class MelodySystemHostOptions
 /// <see cref="GuestDevChannelHost"/> telemetry/sync/rebuild server, <see cref="DotNetSelfTestService"/>,
 /// confined <see cref="DemoAppLauncher"/>, and deterministic teardown (stopping children and dropping DRM master).
 /// </summary>
-public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
+public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposable
 {
     // The environment variable with the generation that PID 1 has started.
     private const string GenerationVariable = "MELODY_GENERATION";
@@ -129,7 +129,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
 
     private MelodyDiagnosticRenderer? _renderer;
     private InputManager? _inputManager;
-    private UeventMonitor? _ueventMonitor;
+    private InputDevices? _inputDevices;
     private LandlockDenialLog? _landlockDenials;
     private KernelFeatures _kernelFeatures;
     private IReadOnlyList<string> _displayFallbackReasons = [];
@@ -341,7 +341,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         _inputManager = new InputManager(swapchain.Width, swapchain.Height);
         if (_options.EnableLinuxInputDevices && LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
-            InitializeLinuxInput();
+            _inputDevices = new InputDevices(_inputManager, _frameInputScratch);
         }
 
         if (_options.LogLandlockDenials)
@@ -537,7 +537,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         }
 
         _frameInputScratch.Clear();
-        _ueventMonitor?.PollPendingEvents();
+        _inputDevices?.Poll();
         _landlockDenials?.Poll();
         if (_options.EnableLinuxInputDevices && LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
@@ -1119,51 +1119,6 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         }
     }
 
-    private void InitializeLinuxInput()
-    {
-        if (_inputManager is null)
-        {
-            return;
-        }
-
-        // The loop that polls it also draws the frames.
-        _ueventMonitor = new UeventMonitor { SubsystemFilter = "input", DrainTimeLimit = TimeSpan.FromMilliseconds(4) };
-        _ueventMonitor.DeviceChanged += change => _inputManager.HandleUeventChange(change, _frameInputScratch);
-        _ueventMonitor.EventsLost += ReconcileInputAfterLoss;
-
-        LinuxResult subRes = _ueventMonitor.Subscribe();
-        if (subRes.IsError)
-        {
-            InputLog.Warn($"NETLINK_KOBJECT_UEVENT subscribe failed ({subRes.Error}); falling back to static coldplug.");
-        }
-
-        // Subscribe-before-coldplug guarantees no missed hotplug devices.
-        _ueventMonitor.EnumerateSysfsColdplug(["input"]);
-
-        // Also attach any /dev/input/event* nodes not yet attached via sysfs coldplug.
-        if (Directory.Exists("/dev/input"))
-        {
-            try
-            {
-                foreach (string path in Directory.EnumerateFiles("/dev/input", "event*"))
-                {
-                    _inputManager.TryAttachDeviceNode(path);
-                }
-            }
-            catch (IOException)
-            {
-            }
-        }
-
-        InputLog.Info($"Input subsystem initialized ({_inputManager.DeviceCount} evdev device(s) attached).");
-    }
-
-    private void ReconcileInputAfterLoss(LinuxError cause)
-    {
-        DeviceInventoryChanges changes = _ueventMonitor!.EnumerateSysfsColdplug(["input"]);
-        InputLog.Warn($"Hotplug events were lost ({cause}). Read the input devices again from sysfs: {changes.Added} added, {changes.Changed} changed, {changes.Removed} removed, {_inputManager!.DeviceCount} evdev device(s) attached.");
-    }
-
     private Task EnsureTeardownAsync()
     {
         lock (_stateLock)
@@ -1276,8 +1231,8 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         // 3. Close input device FDs, Netlink uevent socket and Landlock trace.
         Cleanup(() => _inputManager?.Dispose());
         _inputManager = null;
-        Cleanup(() => _ueventMonitor?.Dispose());
-        _ueventMonitor = null;
+        Cleanup(() => _inputDevices?.Dispose());
+        _inputDevices = null;
         Cleanup(() => _landlockDenials?.Poll());
         Cleanup(() => _landlockDenials?.Dispose());
         _landlockDenials = null;

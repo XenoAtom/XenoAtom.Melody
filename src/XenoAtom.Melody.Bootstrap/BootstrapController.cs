@@ -62,8 +62,9 @@ public sealed class BootstrapControllerOptions
 /// <summary>
 /// Permanent Stage 1 PID 1 orchestration controller implementing early boot initialization,
 /// module loading, storage mount, self-hosting source hash check and isolated build,
-/// generation-bound readiness confirmation, automatic rollback, orphan reaping, clean shutdown,
-/// and immutable serial recovery console fallback.
+/// generation-bound readiness confirmation, automatic rollback, orphan reaping, and clean shutdown.
+/// What it cannot do itself, it leaves to the System of the image: preparing a disk (<c>setup</c>), and helping somebody to repair the machine (<c>rescue</c>). Only when that one fails too,
+/// or when there is none, it opens its own <see cref="RescueConsole"/>.
 /// </summary>
 public sealed class BootstrapController
 {
@@ -76,8 +77,13 @@ public sealed class BootstrapController
     // How often a wait of PID 1 tells the watchdog that it goes on.
     private static readonly TimeSpan WaitInterval = TimeSpan.FromSeconds(1);
 
-    // Boots in a row that ended with a kernel panic before the recovery console replaces another attempt.
-    private const int MaxFailedBoots = 2;
+    // Boots in a row that ended with a kernel panic before the rescue mode replaces another attempt. After one more, it is the console.
+    private const int MaxPanics = 3;
+
+    // Failures in a row of the System of the image, in the setup and the rescue mode, before the console replaces another attempt.
+    private const int MaxImageFailures = 3;
+
+    private const string AskedReason = "Asked on the kernel command line.";
 
     private readonly BootConfig _config;
     private readonly GenerationStore _generationStore;
@@ -85,7 +91,7 @@ public sealed class BootstrapController
     private static readonly Logger BootstrapLog = LogManager.GetLogger("bootstrap");
     private static readonly Logger BuildLog = LogManager.GetLogger("build");
     private static readonly Logger DevicesLog = LogManager.GetLogger("devices");
-    private static readonly Logger RecoveryLog = LogManager.GetLogger("recovery");
+    private static readonly Logger ConsoleLog = LogManager.GetLogger("console");
     private static readonly Logger SupervisorLog = LogManager.GetLogger("supervisor");
     private readonly TextReader _consoleInput;
     private readonly TextWriter _consoleOutput;
@@ -94,8 +100,17 @@ public sealed class BootstrapController
     private EarlySystemInitReport? _earlyInitReport;
     private DeviceManagerReport? _deviceManagerReport;
     private bool _rootEntered;
-    private bool _crashLoopReported;
+    private StorageUse _storage;
+    private bool _prepareGeneration;
+    private bool _panicsReported;
     private bool _imageConfirmed;
+    // The setup and the rescue mode go on, also with another System, until this one or somebody at the console asks for the normal system.
+    private BootTarget _target = BootTarget.Normal;
+    private RecoveryRequest _asked;
+    // The setup mode has asked for the normal system once. When the disk is still not prepared, another round would not help.
+    private bool _hasPrepared;
+    private int _imageFailures;
+    private string? _lastImageFailure;
     // The copy of the system has to prove that it works. Until then, any problem ends this boot, and the other copy starts.
     private bool _onTrial;
     private volatile int _shutdownRequested;
@@ -129,6 +144,7 @@ public sealed class BootstrapController
         _options = options ?? new BootstrapControllerOptions();
         _requestedShutdownCommand = _options.DefaultShutdownCommand;
         _onTrial = config.Copy?.Reason == BootCopyReason.Trial;
+        _asked = config.Recovery;
     }
 
     /// <summary>Gets the currently running Stage 2 generation ID, if any.</summary>
@@ -152,7 +168,7 @@ public sealed class BootstrapController
     }
 
     /// <summary>
-    /// Runs the full PID 1 bootstrap lifecycle until shutdown is requested or recovery exits.
+    /// Runs the full PID 1 bootstrap lifecycle until shutdown is requested or nobody can type in the console any more.
     /// </summary>
     /// <returns>The exit code (0 on clean shutdown).</returns>
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
@@ -178,95 +194,111 @@ public sealed class BootstrapController
     private async Task<int> RunCoreAsync(CancellationToken cancellationToken)
     {
         BootstrapLog.Info(BootEvents.Starting, $"Melody OS Stage 1 PID 1 starting (mode={_config.Mode}, prebuilt={_config.Prebuilt}, grace={_config.GraceSeconds}s, dev_channel={_config.DevChannelEnabled}).");
-
-        // Mount and prepare the generation once, including after a retry from the recovery console.
-        bool storageOk = false, prepareGeneration = false;
-        bool recoveryAsked = _config.StartInRecovery;
         while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
         {
             _platform.FeedWatchdog();
-            if (!storageOk)
-            {
-                storageOk = MountSystem();
-                prepareGeneration = storageOk;
-            }
-
             ReapOrphans();
 
-            // Selecting a pending generation spends one of its launch attempts, even if we never launch it.
-            GenerationLaunchDecision decision;
-            if (IsCrashLoop(MaxFailedBoots))
-            {
-                _crashLoopReported = true;
-                decision = new GenerationLaunchDecision(null, null, false, false, true,
-                    $"The last {_platform.PreviousPanics} boots ended with a kernel panic.");
-            }
-            else if (!storageOk)
-            {
-                decision = new GenerationLaunchDecision(null, null, false, false, true, _rootEntered
-                    ? "Storage is unavailable; refusing to launch from an unmounted tree."
-                    : "The system root is unavailable; staying in the initramfs.");
-            }
-            else if (recoveryAsked)
-            {
-                decision = new GenerationLaunchDecision(null, null, false, false, true, "Asked on the kernel command line.");
-            }
-            else
-            {
-                if (prepareGeneration)
-                {
-                    prepareGeneration = false;
-                    if (_config.CanSelfHostRebuild) await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
-                    else BootstrapLog.Info($"Booting prebuilt managed OS generation (mode={_config.Mode}).");
-                }
-
-                decision = _generationStore.SelectGenerationToLaunch(_options.RequiredSystemFiles);
-            }
-
-            BootstrapLog.Info(decision.Reason);
-
-            if (decision.EnterRecovery || decision.GenerationId is null || decision.GenerationDirectory is null)
-            {
-                if (!recoveryAsked && LeaveTrial(decision.Reason)) break;
-
-                // Whatever opened the console, who asked for it has seen it.
-                recoveryAsked = false;
-                RecoveryAction action = await EnterRecoveryConsoleAsync(decision.Reason, cancellationToken).ConfigureAwait(false);
-                if (action == RecoveryAction.Reboot)
-                {
-                    RequestShutdown(RebootCommand.Restart);
-                    break;
-                }
-
-                if (action == RecoveryAction.PowerOff)
-                {
-                    RequestShutdown(RebootCommand.PowerOff);
-                    break;
-                }
-
-                if (action == RecoveryAction.Exit)
-                {
-                    break;
-                }
-
-                // A successful installation already mounted the operator's disk. Do not mount the
-                // configured (possibly missing) device or another tmpfs over it.
-                if (action == RecoveryAction.Installed)
-                {
-                    storageOk = true;
-                    _platform.CopyKernelLog();
-                }
-
-                if (action is RecoveryAction.Installed or RecoveryAction.GenerationSelected) prepareGeneration = false;
-                if (action == RecoveryAction.RetryLaunch && storageOk) ForgetFailures();
-
-                continue;
-            }
-
-            await SuperviseGenerationOnceAsync(decision.GenerationId, decision.GenerationDirectory, cancellationToken).ConfigureAwait(false);
+            // Nothing comes next after a trial that has failed: the machine restarts.
+            if (await SelectStepAsync(cancellationToken).ConfigureAwait(false) is not { } step) break;
+            if (step.Launch is { } launch) await SuperviseAsync(launch, cancellationToken).ConfigureAwait(false);
+            else if (!await OpenConsoleAsync(step.ConsoleReason!, cancellationToken).ConfigureAwait(false)) break;
         }
 
         return 0;
+    }
+
+    // Decides what comes next: at the start of the machine, and each time after System or the console has ended. What has worked is never done again. From the new root, PID 1 could not read the
+    // devices or mount the image a second time.
+    private async Task<BootStep?> SelectStepAsync(CancellationToken cancellationToken)
+    {
+        if (!InitializeKernel()) return OpenConsole("The first file systems are not available.");
+
+        // Before the devices: a driver may be what brings the kernel down, and the rescue mode needs them too.
+        if (HasPanicked(MaxPanics + 1)) return OpenConsole($"{DescribePanics()} They count until a system works. 'retry' tries one, with all drivers.");
+        if (!EnterRoot()) return OpenConsole("The system root is not available, so PID 1 stays in the initramfs.");
+        if (!_target.IsNormal) return LaunchImage();
+
+        StorageResult storage = MountStorage();
+        RecoveryRequest asked = _asked;
+        _asked = RecoveryRequest.None;
+        if (asked == RecoveryRequest.Console) return new BootStep(null, AskedReason);
+        if (asked == RecoveryRequest.Rescue) _target = BootTarget.Rescue(AskedReason);
+        else if (HasPanicked(MaxPanics)) _target = BootTarget.Rescue(DescribePanics());
+        else if (storage.State != StorageState.Mounted)
+        {
+            _target = storage.State == StorageState.Failed ? BootTarget.Rescue(storage.Reason!)
+                : _hasPrepared ? BootTarget.Rescue($"The disk '{storage.Disk}' was prepared, but it still has no file system of Melody.")
+                : BootTarget.Setup(storage.Disk!);
+            if (LeaveTrial(_target.Reason ?? $"The disk '{storage.Disk}' has no file system of Melody.")) return null;
+        }
+        else
+        {
+            // Selecting a pending generation spends one of its launch attempts, even if we never launch it.
+            GenerationLaunchDecision decision = await SelectGenerationAsync(cancellationToken).ConfigureAwait(false);
+            BootstrapLog.Info(decision.Reason);
+            if (decision is { EnterRecovery: false, GenerationId: { } id, GenerationDirectory: { } directory }) return new BootStep(new SystemLaunch(id, directory, BootTarget.Normal), null);
+            _target = BootTarget.Rescue(decision.Reason);
+            if (LeaveTrial(decision.Reason)) return null;
+        }
+        return LaunchImage();
+    }
+
+    private BootStep? OpenConsole(string reason) => LeaveTrial(reason) ? null : new BootStep(null, reason);
+
+    // Setup and rescue always use the generation inside the read-only image. Nothing on the machine can change it.
+    private BootStep? LaunchImage()
+    {
+        if (_imageFailures >= MaxImageFailures) return OpenConsole($"The System of the image has failed {_imageFailures} times in a row in the {_target.Name} mode. {_lastImageFailure}{DescribeTarget()}");
+        try
+        {
+            if (_storage == StorageUse.Broken) DetachStorage();
+            if (_storage == StorageUse.None)
+            {
+                _platform.MountTemporaryStorage();
+                _storage = StorageUse.Memory;
+            }
+        }
+        catch (Exception ex)
+        {
+            BootstrapLog.Error(ex, "There is no /melody in the memory.");
+            return OpenConsole($"The {_target.Name} mode has no /melody: {ex.Message}{DescribeTarget()}");
+        }
+
+        if (_generationStore.ImageGenerationId is not { } id || !_generationStore.IsGenerationDirectoryValid(id, _options.RequiredSystemFiles))
+            return OpenConsole($"The image has no System for the {_target.Name} mode.{DescribeTarget()}");
+        if (_target.Disk is { } disk) SupervisorLog.Info(BootEvents.SetupStarted, $"Starting the setup mode, because '{disk}' has no file system of Melody.");
+        else SupervisorLog.Warn(BootEvents.RescueStarted, $"Starting the rescue mode: {_target.Reason}");
+        return new BootStep(new SystemLaunch(id, _generationStore.GetGenerationDirectory(id), _target), null);
+    }
+
+    private string DescribeTarget() => _target.Disk is { } disk ? $" The disk '{disk}' is not prepared." : $" Before that: {_target.Reason}";
+
+    private async Task<GenerationLaunchDecision> SelectGenerationAsync(CancellationToken cancellationToken)
+    {
+        if (_prepareGeneration)
+        {
+            _prepareGeneration = false;
+            if (_config.CanSelfHostRebuild) await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
+            else BootstrapLog.Info($"Booting prebuilt managed OS generation (mode={_config.Mode}).");
+        }
+
+        try
+        {
+            return _generationStore.SelectGenerationToLaunch(_options.RequiredSystemFiles);
+        }
+        catch (Exception ex)
+        {
+            return new GenerationLaunchDecision(null, null, false, false, EnterRecovery: true, SetStorageBroken(ex));
+        }
+    }
+
+    // The rescue mode then has its files in the memory.
+    private string SetStorageBroken(Exception exception)
+    {
+        BootstrapLog.Error(exception, "The boot record cannot be read or written.");
+        _storage = StorageUse.Broken;
+        return $"The disk does not work: {exception.Message}";
     }
 
     // A copy on trial neither tries again nor waits for somebody: the boot loader starts the other one after any reset.
@@ -324,37 +356,44 @@ public sealed class BootstrapController
 
     // A machine that restarts by itself after each failure would never show what is wrong. A trial restarts only once, and it can be
     // the way out: the failures before it are those of the other copy.
-    private bool IsCrashLoop(int failedBoots) =>
-        !_crashLoopReported && !_onTrial && _platform.PreviousPanics >= failedBoots;
+    private bool HasPanicked(int boots) => !_panicsReported && !_onTrial && _platform.PreviousPanics >= boots;
 
-    // Only advance after each step succeeds. In particular a retry after the pivot must never
-    // initialize devices or mount the OS image again from the new root.
-    private bool MountSystem()
+    private string DescribePanics() => $"The last {_platform.PreviousPanics} boots ended with a kernel panic.";
+
+    private bool InitializeKernel()
     {
+        if (_earlyInitReport is not null) return true;
         try
         {
-            if (_earlyInitReport is null)
+            EarlySystemInitReport early = _platform.InitializeEarlySystem(_config);
+            BootstrapLog.Info(BootEvents.EarlySystemReady, $"Kernel release='{early.KernelFeatures.KernelRelease}' landlock_abi={early.KernelFeatures.LandlockAbiVersion} seccomp={early.KernelFeatures.SeccompSupported} io_uring={early.KernelFeatures.IoUringSupported} entropy={early.EntropyReady} lo={early.LoopbackUp}");
+            foreach (string warning in early.Warnings)
             {
-                EarlySystemInitReport early = _platform.InitializeEarlySystem(_config);
-                BootstrapLog.Info(BootEvents.EarlySystemReady, $"Kernel release='{early.KernelFeatures.KernelRelease}' landlock_abi={early.KernelFeatures.LandlockAbiVersion} seccomp={early.KernelFeatures.SeccompSupported} io_uring={early.KernelFeatures.IoUringSupported} entropy={early.EntropyReady} lo={early.LoopbackUp}");
-                foreach (string warning in early.Warnings)
-                {
-                    BootstrapLog.Warn(warning);
-                }
-
-                if (early.Mounts.Any(static m => !m.Succeeded))
-                {
-                    // open_tree would otherwise clone an ordinary directory backed by the initramfs.
-                    BootstrapLog.Error("Required early filesystems are unavailable.");
-                    return false;
-                }
-
-                _earlyInitReport = early;
+                BootstrapLog.Warn(warning);
             }
 
-            // The boot after two failures stops below, with all devices. That one failed too, so stop before the devices.
-            if (IsCrashLoop(MaxFailedBoots + 1)) return false;
+            if (early.Mounts.Any(static m => !m.Succeeded))
+            {
+                // open_tree would otherwise clone an ordinary directory backed by the initramfs.
+                BootstrapLog.Error("Required early filesystems are unavailable.");
+                return false;
+            }
 
+            _earlyInitReport = early;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            BootstrapLog.Error(ex, "The kernel cannot be set up.");
+            return false;
+        }
+    }
+
+    private bool EnterRoot()
+    {
+        if (_rootEntered) return true;
+        try
+        {
             if (_deviceManagerReport is null)
             {
                 _deviceManagerReport = _platform.InitializeDeviceManager(_options.BootModulesListPath);
@@ -365,35 +404,54 @@ public sealed class BootstrapController
                 }
             }
 
-            bool wasEntered = _rootEntered;
-            _rootEntered = _rootEntered || _platform.EnterSystemRoot(_config);
-            if (!_rootEntered)
-            {
-                BootstrapLog.Error("The read-only system root is unavailable.");
-                return false;
-            }
-
-            if (!wasEntered) BootstrapLog.Info(BootEvents.RootEntered, "Entered the read-only system root.");
-            if (!_platform.MountPersistentStorage(_config)) return false;
-            BootstrapLog.Info(BootEvents.StorageMounted, "Mounted /melody.");
-            try
-            {
-                ReviewCopy();
-            }
-            catch (Exception ex)
-            {
-                // Only the log is poorer. The storage works.
-                BootstrapLog.Error(ex, "The last trial of a copy of the system cannot be read or closed.");
-            }
-
-            _platform.CopyKernelLog();
-            return true;
+            _rootEntered = _platform.EnterSystemRoot(_config);
+            if (_rootEntered) BootstrapLog.Info(BootEvents.RootEntered, "Entered the read-only system root.");
+            else BootstrapLog.Error("The read-only system root is unavailable.");
         }
         catch (Exception ex)
         {
-            BootstrapLog.Error(ex, "Mounting the system failed.");
-            return false;
+            BootstrapLog.Error(ex, "The system root cannot be entered.");
         }
+
+        return _rootEntered;
+    }
+
+    private StorageResult MountStorage()
+    {
+        if (_storage == StorageUse.Disk) return StorageResult.Mounted;
+        try
+        {
+            if (_storage != StorageUse.None) DetachStorage();
+            StorageResult result = _platform.MountPersistentStorage(_config);
+            if (result.State != StorageState.Mounted) return result;
+        }
+        catch (Exception ex)
+        {
+            BootstrapLog.Error(ex, "Mounting /melody failed.");
+            return StorageResult.Failed($"/melody cannot be mounted: {ex.Message}");
+        }
+
+        _storage = StorageUse.Disk;
+        _prepareGeneration = true;
+        BootstrapLog.Info(BootEvents.StorageMounted, "Mounted /melody.");
+        try
+        {
+            ReviewCopy();
+        }
+        catch (Exception ex)
+        {
+            // Only the log is poorer. The storage works.
+            BootstrapLog.Error(ex, "The last trial of a copy of the system cannot be read or closed.");
+        }
+
+        _platform.CopyKernelLog();
+        return StorageResult.Mounted;
+    }
+
+    private void DetachStorage()
+    {
+        _platform.DetachStorage();
+        _storage = StorageUse.None;
     }
 
     private async Task<bool> EnsureSourceGenerationBuiltAsync(CancellationToken cancellationToken)
@@ -452,12 +510,14 @@ public sealed class BootstrapController
         return true;
     }
 
-    private async Task SuperviseGenerationOnceAsync(string generationId, string generationDirectory, CancellationToken cancellationToken)
+    private async Task SuperviseAsync(SystemLaunch launch, CancellationToken cancellationToken)
     {
+        string generationId = launch.GenerationId;
+        bool isNormal = launch.Target.IsNormal;
         ISystemProcessHandle? process = null;
         try
         {
-            process = _platform.LaunchSystem(generationId, generationDirectory, _config);
+            process = _platform.LaunchSystem(launch, _config);
             Volatile.Write(ref _activeGenerationId, generationId);
             SupervisorLog.Info(BootEvents.SystemStarted, $"Spawned Stage 2 generation '{generationId}' (pid={process.Pid}); awaiting readiness within {_config.GraceSeconds}s.");
 
@@ -484,23 +544,31 @@ public sealed class BootstrapController
                     switch (message.Kind)
                     {
                         case SystemMessageKind.Ready when confirmed is null && message.Generation == generationId:
+                            confirmed = now;
+                            if (!isNormal)
+                            {
+                                // That it can help says nothing about the normal system.
+                                SupervisorLog.Info(BootEvents.SystemReady, $"The {launch.Target.Name} mode works.");
+                                break;
+                            }
+
                             _generationStore.ConfirmActiveGeneration(generationId);
                             // The earlier panics no longer count, although the crash service has not erased their logs yet.
-                            _crashLoopReported = true;
+                            _panicsReported = true;
                             ConfirmImage();
                             SupervisorLog.Info(BootEvents.SystemReady, $"Confirmed active generation '{generationId}' durably.");
-                            confirmed = now;
                             break;
 
                         case SystemMessageKind.Restart:
-                            SupervisorLog.Info($"Stage 2 generation '{generationId}' has stopped everything and asks for generation '{message.Generation}'.");
+                            SupervisorLog.Info($"Stage 2 generation '{generationId}' has stopped everything and asks for {(message.Generation is { } wanted ? $"generation '{wanted}'" : "the normal system")}.");
                             await StopAndCleanupAsync().ConfigureAwait(false);
-                            await PrepareNextAsync(generationId, message.Generation!, cancellationToken).ConfigureAwait(false);
+                            if (isNormal) await PrepareNextAsync(generationId, message.Generation ?? generationId, cancellationToken).ConfigureAwait(false);
+                            else LeaveTarget(message.Generation);
                             return;
 
                         case SystemMessageKind.Reboot or SystemMessageKind.PowerOff:
                             SupervisorLog.Info($"Stage 2 generation '{generationId}' has stopped everything and asks for: {message.ToString()}.");
-                            if (confirmed is not null && !ranWell) ForgetFailures();
+                            if (EndsRow()) ForgetFailures();
                             RequestShutdown(message.Kind == SystemMessageKind.Reboot ? RebootCommand.Restart : RebootCommand.PowerOff);
                             return;
                     }
@@ -516,14 +584,15 @@ public sealed class BootstrapController
                 {
                     SupervisorLog.Error(BootEvents.SystemFailed, failure);
                     if (isHanging) await AbortAsync(process).ConfigureAwait(false);
-                    if (!LeaveTrial(failure)) _generationStore.RecordLaunchFailure(generationId, failure);
+                    RecordFailure(launch, failure);
                     return;
                 }
 
                 if (confirmed is { } since && !ranWell && now - since >= _options.HealthyAfter)
                 {
                     ranWell = true;
-                    ForgetFailures();
+                    if (isNormal) ForgetFailures();
+                    else _imageFailures = 0;
                 }
 
                 // Until then, nobody knows whether something stores the log.
@@ -537,8 +606,11 @@ public sealed class BootstrapController
             }
 
             // Clean shutdown requested while Stage 2 was healthy.
-            if (confirmed is not null && !ranWell && !process.TryPollExit(out _)) ForgetFailures();
+            if (EndsRow() && !process.TryPollExit(out _)) ForgetFailures();
             SupervisorLog.Info($"Stopping Stage 2 generation '{generationId}' for shutdown...");
+
+            // Somebody who ends the rescue mode has seen what is wrong, and gets the normal system at the next start.
+            bool EndsRow() => !isNormal || (confirmed is not null && !ranWell);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -547,7 +619,7 @@ public sealed class BootstrapController
         {
             string reason = $"Failed to launch generation '{generationId}': {ex.Message}";
             SupervisorLog.Error(BootEvents.SystemFailed, ex, reason);
-            if (!LeaveTrial(reason)) _generationStore.RecordLaunchFailure(generationId, reason);
+            RecordFailure(launch, reason);
         }
         finally
         {
@@ -578,6 +650,73 @@ public sealed class BootstrapController
         }
     }
 
+    private void RecordFailure(SystemLaunch launch, string reason)
+    {
+        if (LeaveTrial(reason)) return;
+        if (!launch.Target.IsNormal)
+        {
+            _imageFailures++;
+            _lastImageFailure = reason;
+            return;
+        }
+
+        try
+        {
+            _generationStore.RecordLaunchFailure(launch.GenerationId, reason);
+        }
+        catch (Exception ex)
+        {
+            // Without the record, the same generation would start for ever.
+            _target = BootTarget.Rescue($"{reason} {SetStorageBroken(ex)}");
+        }
+    }
+
+    // The setup or the rescue mode has ended because it was asked to. Without a generation, PID 1 chooses again as at the start of the machine.
+    private void LeaveTarget(string? next)
+    {
+        if (next is null)
+        {
+            ForgetFailures();
+        }
+        else
+        {
+            if (!TryStartNext(next))
+            {
+                SupervisorLog.Warn($"Generation '{next}' cannot start, so the {_target.Name} mode goes on: it is not there, or not complete.");
+                return;
+            }
+        }
+
+        _hasPrepared = _target.Disk is not null;
+        ReturnToNormal();
+        if (next is not null) _prepareGeneration = false;
+    }
+
+    private void ReturnToNormal()
+    {
+        _target = BootTarget.Normal;
+        _imageFailures = 0;
+        _panicsReported = true;
+        _prepareGeneration = true;
+        // The next step looks at the disk again.
+        if (_storage == StorageUse.Memory) _storage = StorageUse.Broken;
+    }
+
+    private bool TryStartNext(string generation)
+    {
+        try
+        {
+            // It may have been added just now, together with its framework.
+            _platform.ShowAddedFrameworks();
+            return _generationStore.TryStartNext(generation, _options.RequiredSystemFiles);
+        }
+        catch (Exception ex)
+        {
+            SupervisorLog.Error(ex, $"Generation '{generation}' cannot be chosen.");
+            return false;
+        }
+    }
+
     // Stage 2 has ended because it was asked to. Whatever goes wrong here is no failure of its generation, which can start again.
     private async Task PrepareNextAsync(string current, string next, CancellationToken cancellationToken)
     {
@@ -589,10 +728,7 @@ public sealed class BootstrapController
                 return;
             }
 
-            // It may have been added just now, together with its framework.
-            _platform.ShowAddedFrameworks();
-            if (_generationStore.TryStartNext(next, _options.RequiredSystemFiles)) return;
-            SupervisorLog.Warn($"Generation '{next}' cannot start, so generation '{current}' starts again: it is not there, or not complete.");
+            if (!TryStartNext(next)) SupervisorLog.Warn($"Generation '{next}' cannot start, so generation '{current}' starts again: it is not there, or not complete.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -611,7 +747,7 @@ public sealed class BootstrapController
         }
     }
 
-    // Only failures in a row count. Otherwise a machine that runs for years would stop in the recovery console one day.
+    // Only failures in a row count. Otherwise a machine that runs for years would stop in the rescue mode one day.
     private void ForgetFailures()
     {
         try
@@ -643,67 +779,56 @@ public sealed class BootstrapController
     }
 
     // First to the previous generation of this image, then to the other copy of the system.
-    private (RecoveryAction? Next, string Message) RollBack()
+    private (RescueAction? Next, string Message) RollBack()
     {
-        if (_generationStore.TryForceRollback(_options.RequiredSystemFiles)) return (RecoveryAction.GenerationSelected, "Rolled back boot record to previous known-good generation.");
+        if (_storage == StorageUse.Disk && _generationStore.TryForceRollback(_options.RequiredSystemFiles)) return (RescueAction.GenerationSelected, "The previous generation starts.");
         // Until confirmation is attempted, a reset alone leaves the trial, even without the disk or the firmware variables.
-        if (_onTrial) return (RecoveryAction.Reboot, $"Copy {SystemDiskLayout.GetOtherCopy(_config.Copy!.Letter)} of the system is the default one.");
+        if (_onTrial) return (RescueAction.Reboot, $"Copy {SystemDiskLayout.GetOtherCopy(_config.Copy!.Letter)} of the system is the default one. Restarting the machine.");
         (bool ordered, string message) = _platform.OrderOtherCopy(_config);
-        return (ordered ? RecoveryAction.Reboot : null, $"No valid previous generation is available. {message}");
+        return ordered ? (RescueAction.Reboot, $"{message} Restarting the machine.") : (null, $"There is no previous generation. {message}");
     }
 
-    private async Task<RecoveryAction> EnterRecoveryConsoleAsync(string reason, CancellationToken cancellationToken)
+    /// <returns><see langword="false"/> when the machine ends, or when nobody can type any more.</returns>
+    private async Task<bool> OpenConsoleAsync(string reason, CancellationToken cancellationToken)
     {
-        RecoveryLog.Warn(BootEvents.RecoveryEntered, $"Entering Stage 1 serial recovery console: {reason}");
-        var console = new RecoveryConsole(
-            _consoleInput,
-            _consoleOutput,
-            BuildStatusReport,
-            async ct =>
-            {
-                string? id = await ComputeSourceIdentityAsync().ConfigureAwait(false);
-                if (string.IsNullOrEmpty(id))
-                {
-                    return (false, "Source directory is missing or empty.");
-                }
-
-                BuildWorkerResult res = await WaitAsync(_platform.RunBuildAsync(id, ct)).ConfigureAwait(false);
-                if (!res.Succeeded)
-                {
-                    return (false, $"Rebuild failed ({res.DurationMs}ms): {SummarizeDiagnostics(res.Diagnostics)}");
-                }
-
-                _generationStore.RecordPendingGeneration(id);
-                return (true, $"Built and staged generation '{id}' in {res.DurationMs}ms.");
-            },
-            RollBack,
-            _platform.DescribeBlockDevices,
-            // No copy of the log: /melody changes meanwhile.
-            (disk, allowOverwrite, ct) => WaitAsync(Task.Run(() => _platform.InstallToDiskAsync(disk, allowOverwrite, ct), ct), copyLog: false),
-            _platform.DescribeLog)
+        ConsoleLog.Warn(BootEvents.ConsoleOpened, $"Opening the console of PID 1: {reason}");
+        var console = new RescueConsole(_consoleInput, _consoleOutput, BuildStatusReport, RollBack, _platform.DescribeLog)
         {
-            // The user may switch the machine off here.
+            // Somebody may switch the machine off here.
             BeforeInput = _platform.CopyKernelLog,
             // A keyboard can be plugged in now. After panics, the drivers may be what brings the kernel down.
             WaitForInput = read => WaitAsync(read, whileWaiting: _deviceManagerReport is null ? null : () => _platform.PollHotplugEvents()),
         };
+        RescueAction action = await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
+        if (action == RescueAction.Exit) return false;
 
-        return await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
+        // Whoever leaves the console has seen what is wrong.
+        if (action != RescueAction.GenerationSelected) ForgetFailures();
+        if (action is RescueAction.Reboot or RescueAction.PowerOff)
+        {
+            RequestShutdown(action == RescueAction.Reboot ? RebootCommand.Restart : RebootCommand.PowerOff);
+            return false;
+        }
+
+        _hasPrepared = false;
+        ReturnToNormal();
+        if (action == RescueAction.GenerationSelected) _prepareGeneration = false;
+        return true;
     }
 
     // It reads all sources.
     private Task<string?> ComputeSourceIdentityAsync() => WaitAsync(Task.Run(() => _platform.ComputeSourceIdentity(_config)));
 
     // Every wait of PID 1 for something that can take long. It feeds the watchdog and copies the kernel log on this same control flow,
-    // so the copies never run concurrently with an installation or a shutdown.
-    private async Task<T> WaitAsync<T>(Task<T> operation, bool copyLog = true, Action? whileWaiting = null)
+    // so the copies never run concurrently with a shutdown.
+    private async Task<T> WaitAsync<T>(Task<T> operation, Action? whileWaiting = null)
     {
-        await WaitAsync((Task)operation, copyLog, whileWaiting: whileWaiting).ConfigureAwait(false);
+        await WaitAsync((Task)operation, whileWaiting: whileWaiting).ConfigureAwait(false);
         return await operation.ConfigureAwait(false);
     }
 
     // With feedFor, an operation that never ends leads to a reset by the watchdog.
-    private async Task WaitAsync(Task operation, bool copyLog = true, TimeSpan? feedFor = null, Action? whileWaiting = null)
+    private async Task WaitAsync(Task operation, TimeSpan? feedFor = null, Action? whileWaiting = null)
     {
         TimeSpan copyInterval = _options.KernelLogCopyInterval;
         TimeSpan interval = copyInterval < WaitInterval ? copyInterval : WaitInterval;
@@ -720,7 +845,7 @@ public sealed class BootstrapController
 
             _platform.FeedWatchdog();
             whileWaiting?.Invoke();
-            if (!copyLog || Environment.TickCount64 - lastCopy < copyInterval.TotalMilliseconds) continue;
+            if (Environment.TickCount64 - lastCopy < copyInterval.TotalMilliseconds) continue;
             _platform.CopyKernelLog();
             lastCopy = Environment.TickCount64;
         }
@@ -734,6 +859,9 @@ public sealed class BootstrapController
         var sb = new StringBuilder();
         sb.AppendLine($"Mode: {_config.Mode} (prebuilt={_config.Prebuilt}, dev_channel={_config.DevChannelEnabled}, grace={_config.GraceSeconds}s)");
         if (_config.Copy is { } copy) sb.AppendLine($"Copy of the system:   {copy.Letter} ({copy.Reason})");
+        sb.AppendLine($"Target:               {_target.Name ?? "normal"} (failures={_imageFailures}/{MaxImageFailures})");
+        if (_target.Reason is { } reason) sb.AppendLine($"Reason:               {reason}");
+        sb.AppendLine($"/melody:              {_storage switch { StorageUse.Disk => "mounted", StorageUse.Memory => "in the memory", _ => "not mounted" }}");
         sb.AppendLine($"BootRecord corrupted: {corrupted}");
         sb.AppendLine($"Confirmed generation: {record.ConfirmedGenerationId ?? "(none)"} (failures={record.ConfirmedFailures})");
         sb.AppendLine($"Pending generation:   {record.PendingGenerationId ?? "(none)"} (attempts={record.PendingAttempts}/{_generationStore.MaxAttempts})");
@@ -771,5 +899,23 @@ public sealed class BootstrapController
 
         string trimmed = diagnostics.Trim();
         return trimmed.Length <= 512 ? trimmed : trimmed[^512..];
+    }
+
+    /// <summary>What starts next: System, or the console with its reason.</summary>
+    private sealed record BootStep(SystemLaunch? Launch, string? ConsoleReason);
+
+    private enum StorageUse
+    {
+        /// <summary>Nothing is mounted on <c>/melody</c>.</summary>
+        None,
+
+        /// <summary>What the configuration asks for: a disk, or a tmpfs without one.</summary>
+        Disk,
+
+        /// <summary>An empty tmpfs, because the disk cannot be used.</summary>
+        Memory,
+
+        /// <summary>Something is mounted that has to go, before anything uses <c>/melody</c> again.</summary>
+        Broken,
     }
 }

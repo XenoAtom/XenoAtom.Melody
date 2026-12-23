@@ -46,6 +46,7 @@ internal sealed class ServiceCrashes : IDisposable
     private CancellationTokenSource _processChanged = new();
     private Crash? _passing;
     private bool _hasSearched;
+    private readonly TaskCompletionSource _confirmationTaken = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _isBootConfirmed;
     private bool _isWorking;
     private bool _isSocketUsed;
@@ -102,6 +103,22 @@ internal sealed class ServiceCrashes : IDisposable
         if (!_hasCrashService || _isDisposed) return;
         _isBootConfirmed = true;
         _ = PassAllAsync();
+    }
+
+    /// <summary>As <see cref="ConfirmBoot"/>, and waits until the crash service knows it, because this process ends.</summary>
+    /// <param name="limit">How long it waits at most.</param>
+    internal async Task ConfirmBootAsync(TimeSpan limit)
+    {
+        if (!_hasCrashService || _isDisposed) return;
+        ConfirmBoot();
+        try
+        {
+            await _confirmationTaken.Task.WaitAsync(limit, _time);
+        }
+        catch (TimeoutException)
+        {
+            Log.Warn("The kernel panics of the boots before still count, because the crash service does not answer.");
+        }
     }
 
     /// <summary>Lets go of everything. What an earlier System has left stays on the disk.</summary>
@@ -242,6 +259,7 @@ internal sealed class ServiceCrashes : IDisposable
             {
                 await service.BootConfirmedAsync();
                 _isBootConfirmed = false;
+                _confirmationTaken.TrySetResult();
             }
             return null;
         }

@@ -5,6 +5,7 @@
 using System.Globalization;
 using System.Text;
 using XenoAtom.Linux;
+using XenoAtom.Linux.Devices;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Firmware;
 using XenoAtom.Linux.Process;
@@ -34,12 +35,10 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private readonly ComponentSupervisor _supervisor;
     private static readonly Logger BootstrapLog = LogManager.GetLogger("bootstrap");
     private static readonly Logger CrashLog = LogManager.GetLogger("crash");
-    private static readonly Logger InstallerLog = LogManager.GetLogger("installer");
     private static readonly Logger SupervisorLog = LogManager.GetLogger("supervisor");
     private readonly ModuleLoader _moduleLoader = new();
     private readonly EarlySystemInit _earlySystem = new();
     private readonly MachineWatchdog _watchdog = new();
-    private readonly WorkProgress _installerProgress = new();
     private readonly AddedFrameworks _frameworks = new(Path.Combine(MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultFrameworkName),
         RootFileSystem.ImagePath + Path.Combine(MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultFrameworkName),
         Path.Combine(MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultFrameworkName));
@@ -76,6 +75,13 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         EarlySystemInitReport report = _earlySystem.Initialize(bringUpLoopback: true);
         _kernelRelease = report.KernelFeatures.KernelRelease;
         _watchdogTimeout = config.WatchdogTimeout;
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            // Without it, the kernel restarts the machine at once, and nobody writes what is only in the memory. Now PID 1 gets SIGINT.
+            LinuxResult cadOff = LinuxProcess.Reboot(RebootCommand.CadOff);
+            if (cadOff.IsError) BootstrapLog.Warn($"Ctrl+Alt+Del restarts the machine without stopping it first: {cadOff.Error}.");
+        }
+
         if (!_isCrashLogReady && report.Mounts.All(static mount => mount.Succeeded))
         {
             _isCrashLogReady = true;
@@ -111,7 +117,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     /// <inheritdoc />
     public int PreviousPanics { get; private set; }
 
-    // Before the devices, like the log of a panic: the recovery console orders the other copy even when a driver brings the kernel down.
+    // Before the devices, like the log of a panic: the console orders the other copy even when a driver brings the kernel down.
     private void MountFirmwareVariables()
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
@@ -184,7 +190,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     {
         ArgumentNullException.ThrowIfNull(config);
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || config.Copy is not { } copy || EarlySystemInit.IsMountPoint("/melody")) return;
-        if (SystemCopies.FindDisk(BlockDeviceDiscovery.EnumerateDisks(), copy.EspPartition)?.DataDevicePath is not { } data || !MelodyInstaller.HasExt4Superblock(data)) return;
+        if (SystemCopies.FindDisk(BlockDeviceDiscovery.EnumerateDisks(), copy.EspPartition)?.DataDevicePath is not { } data || !BlockDeviceDiscovery.HasExt4Superblock(data)) return;
         _ = _moduleLoader.LoadFileSystem("ext4");
         MountStepResult mount = EarlySystemInit.MountBlockDevice(data, "/melody");
         if (!mount.Succeeded) BootstrapLog.Error($"The log of this boot is lost: '{data}' cannot be mounted: {mount.Error}.");
@@ -342,21 +348,25 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         return true;
     }
 
-    private bool MountStatelessStorage()
+    /// <inheritdoc />
+    public void MountTemporaryStorage()
     {
-        return FinishStorageMount(EarlySystemInit.MountVirtualFs("/melody", "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev));
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget) FinishStorageMount("tmpfs", EarlySystemInit.MountVirtualFs("/melody", "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev));
     }
 
-    private bool FinishStorageMount(MountStepResult mount)
+    private void FinishStorageMount(string device, MountStepResult mount)
     {
-        if (!mount.Succeeded)
-        {
-            BootstrapLog.Error($"Failed to mount {mount.FileSystemType} on {mount.TargetPath}: {mount.Error}");
-            return false;
-        }
-
+        if (!mount.Succeeded) throw new LinuxException(mount.Error, $"mount {device} on {mount.TargetPath}");
         AddImageContent();
-        return true;
+    }
+
+    /// <inheritdoc />
+    public void DetachStorage()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
+        // A mount that failed can have left nothing.
+        if (EarlySystemInit.IsMountPoint("/melody")) LinuxFs.Umount2("/melody"u8, UmountFlags.Detach).ThrowIfError("detach /melody");
+        _kernelLogCopy?.StartAgain();
     }
 
     // Nothing of the image is copied to /melody: its generation starts from the image, and its apps are only visible in /melody/apps.
@@ -471,135 +481,57 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
     }
 
-    /// <inheritdoc />
-    public bool MountPersistentStorage(BootConfig config)
-    {
-        ArgumentNullException.ThrowIfNull(config);
-
-        if (config.Copy is not null) LoadFatDrivers();
-        if (!string.IsNullOrWhiteSpace(config.InstallTarget))
-        {
-            return MountOrInstallTargetDisk(config);
-        }
-
-        if (string.IsNullOrWhiteSpace(config.RootDevice))
-        {
-            return !LinuxRuntimeInfo.IsSupportedLinuxTarget || MountStatelessStorage();
-        }
-
-        return MountExistingPersistentPartition(config.RootDevice);
-    }
-
-    /// <inheritdoc />
-    public string DescribeBlockDevices() =>
-        BlockDeviceDiscovery.FormatDiskTable(BlockDeviceDiscovery.EnumerateDisks());
-
-    /// <inheritdoc />
-    public async Task<(bool Succeeded, string Message)> InstallToDiskAsync(
-        string targetDiskPath,
-        bool allowOverwrite,
-        CancellationToken cancellationToken)
-    {
-        if (!Directory.Exists(ImageMelodyDirectory))
-        {
-            return (false, "Refusing to install: no OS image is mounted, so there is nothing to install.");
-        }
-
-        if (SelectInstallDisk(BlockDeviceDiscovery.EnumerateDisks(), targetDiskPath, _osImageDevice) is not { } disk ||
-            disk.DevicePath != targetDiskPath || disk.Inspection.HasStandaloneMelodyOsLayout ||
-            (_osImageDevice is not null && disk.Partitions.Contains(_osImageDevice)))
-        {
-            return (false, $"Refusing whole-disk install on '{targetDiskPath}': select a writable whole disk other than the boot disk.");
-        }
-
-        MelodyInstallResult result = await CreateInstaller().InstallAsync(new MelodyInstallOptions
-        {
-            TargetDiskPath = targetDiskPath,
-            AllowOverwriteExisting = allowOverwrite,
-            MountPoint = "/melody",
-        }, cancellationToken).ConfigureAwait(false);
-
-        if (result.Succeeded) AddImageContent();
-        return (result.Succeeded, result.Message);
-    }
-
-    private MelodyInstaller CreateInstaller() => new(
-        new LinuxInstallerCommandRunner(),
-        new LinuxInstallerStoragePlatform(
-            fs => _ = _moduleLoader.LoadFileSystem(fs),
-            () => PollHotplugEvents()))
-    {
-        OnProgress = _installerProgress.Report,
-    };
-
     // What the image has below the filesystem mounted on /melody: its generation and its apps.
     private const string ImageMelodyDirectory = RootFileSystem.ImagePath + "/melody";
 
-    private bool MountOrInstallTargetDisk(BootConfig config)
+    /// <inheritdoc />
+    public StorageResult MountPersistentStorage(BootConfig config)
     {
-        var selected = ResolveInstallTargetDisk(config.InstallTarget!);
-        if (selected is null)
-        {
-            InstallerLog.Error($"No unique writable whole disk for '{config.InstallTarget}'. Check 'disks' in recovery.");
-            return false;
-        }
-
-        string targetDisk = selected.DevicePath;
-        var inspection = selected.Inspection;
-        // Never translate 'auto' into permission to erase a disk, or force into a whole-disk
-        // reinstall of the standalone boot medium. A failed ext4 mount is never a format request.
-        bool force = config.InstallForce && !inspection.HasStandaloneMelodyOsLayout &&
-                     !string.Equals(config.InstallTarget, "auto", StringComparison.OrdinalIgnoreCase);
-        if (inspection.HasMelodyLayout && selected.DataDevicePath is { } dataPart && !force)
-        {
-            if (!WaitForBlockDeviceNode(dataPart, 3000))
-            {
-                InstallerLog.Error($"Detected MelodyData partition '{dataPart}' on '{targetDisk}', but its device node did not appear.");
-                return false;
-            }
-
-            if (MelodyInstaller.HasExt4Superblock(dataPart))
-            {
-                InstallerLog.Info($"Detected existing Melody GPT installation on '{targetDisk}'; mounting persistent '{dataPart}' on /melody.");
-                return MountExistingPersistentPartition(dataPart);
-            }
-
-            InstallerLog.Info($"Checking MelodyData partition '{dataPart}' before first-boot formatting...");
-            MelodyInstallResult result = WaitForInstaller(() => CreateInstaller().FormatExistingDataPartitionAsync(targetDisk, dataPart, mountPoint: "/melody"));
-            if (result.Succeeded) AddImageContent();
-            else InstallerLog.Error(result.Message);
-            return result.Succeeded;
-        }
-
-        if (inspection.HasStandaloneMelodyOsLayout)
-        {
-            InstallerLog.Info($"Standalone Melody UEFI disk '{targetDisk}' has no MelodyData partition; continuing in stateless tmpfs mode.");
-            return MountStatelessStorage();
-        }
-
-        if (inspection.Kind != DiskPartitionTableKind.Blank && !force)
-        {
-            InstallerLog.Error($"Target disk '{targetDisk}' is not blank ({inspection.Kind}); refusing automatic format. An overwrite requires an explicit disk and melody.install_force=1.");
-            return false;
-        }
-
-        InstallerLog.Info($"Running Melody Installer on '{targetDisk}' (blank={inspection.Kind == DiskPartitionTableKind.Blank}, force={force})...");
-        var (ok, message) = WaitForInstaller(() => InstallToDiskAsync(targetDisk, force, CancellationToken.None));
-        if (!ok)
-        {
-            InstallerLog.Error(message);
-        }
-
-        return ok;
+        ArgumentNullException.ThrowIfNull(config);
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return StorageResult.Mounted;
+        if (config.Copy is not null) LoadFatDrivers();
+        if (config.InstallTarget is { } target) return MountDisk(target);
+        if (config.RootDevice is { } device) return MountDataPartition(device);
+        MountTemporaryStorage();
+        return StorageResult.Mounted;
     }
 
-    // The installer reads a whole partition to prove that it is blank, which takes longer than the watchdog waits. It reports each part.
-    // After that, it only creates file systems, which takes seconds.
-    private T WaitForInstaller<T>(Func<Task<T>> install)
+    private StorageResult MountDisk(string target)
     {
-        Task<T> task = Task.Run(install);
-        _installerProgress.Wait(task, limit: TimeSpan.FromMinutes(10), interval: TimeSpan.FromSeconds(1), FeedWatchdog);
-        return task.GetAwaiter().GetResult();
+        if (ResolveInstallTargetDisk(target) is not { } disk) return StorageResult.Failed($"No disk, or more than one, can be the one of melody.install={target}.");
+        GptInspectionResult table = disk.Inspection;
+        if (table.HasMelodyLayout && table.MelodyDataPartition is { } data && disk.DataDevicePath is { } device)
+        {
+            if (!WaitForPartition(disk.DevicePath, device, data)) return StorageResult.Failed($"The kernel does not show the partition '{device}' as the table of '{disk.DevicePath}' describes it.");
+            // Also when the kernel command line still has melody.install_force=1. Each start would erase the disk again.
+            if (BlockDeviceDiscovery.HasExt4Superblock(device)) return MountDataPartition(device);
+        }
+        else if (table.HasStandaloneMelodyOsLayout)
+        {
+            BootstrapLog.Info($"The disk '{disk.DevicePath}' has no partition for the data of Melody, so it is lost when the machine ends.");
+            MountTemporaryStorage();
+            return StorageResult.Mounted;
+        }
+
+        return StorageResult.NotPrepared(disk.DevicePath);
+    }
+
+    // The kernel has read the table when it found the disk. If the disk has got another one since then, the device file can still be a part of what was there before.
+    private bool WaitForPartition(string disk, string device, GptPartitionRecord partition)
+    {
+        if (BlockDeviceDiscovery.IsPartitionOf(device, partition)) return true;
+        LinuxResult<OwnedFd> opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(disk), OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec));
+        if (opened.TryGetValue(out OwnedFd? file))
+        {
+            using (file)
+            using (FdLease lease = file.Borrow())
+            {
+                LinuxResult read = LinuxBlockDevice.ReReadPartitionTable(lease.Fd);
+                if (read.IsError) BootstrapLog.Warn($"The kernel does not read the partition table of '{disk}' again: {read.Error}.");
+            }
+        }
+
+        return WaitForBlockDeviceNode(device, 3000) && BlockDeviceDiscovery.IsPartitionOf(device, partition);
     }
 
     private bool WaitForBlockDeviceNode(string devicePath, int timeoutMs)
@@ -662,26 +594,18 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         return target;
     }
 
-    private bool MountExistingPersistentPartition(string devicePath)
+    private StorageResult MountDataPartition(string device)
     {
-        // Autoload the ext4 filesystem module and its softdeps (e.g. crc32c) via modules.alias + modules.softdep.
-        ModuleLoadReport fsReport = _moduleLoader.LoadFileSystem("ext4");
-        foreach (ModuleLoadItemResult item in fsReport.Items)
+        // With the modules that it needs, such as crc32c.
+        foreach (ModuleLoadItemResult item in _moduleLoader.LoadFileSystem("ext4").Items)
         {
-            if (!item.Loaded)
-            {
-                BootstrapLog.Warn($"Failed to load filesystem module '{item.ModulePath}': {item.Error}");
-            }
+            if (!item.Loaded) BootstrapLog.Warn($"The module '{item.ModulePath}' of the file system cannot be loaded: {item.Error}");
         }
 
-        if (!WaitForBlockDeviceNode(devicePath, 3000))
-        {
-            BootstrapLog.Error($"Timed out waiting for persistent device '{devicePath}'.");
-            return false;
-        }
-
-        MountStepResult mount = EarlySystemInit.MountBlockDevice(devicePath, "/melody", fsType: "ext4");
-        return FinishStorageMount(mount);
+        if (!WaitForBlockDeviceNode(device, 3000)) return StorageResult.Failed($"There is no device '{device}'.");
+        FinishStorageMount(device, EarlySystemInit.MountBlockDevice(device, "/melody", fsType: "ext4"));
+        BootstrapLog.Info($"The data of Melody is on '{device}'.");
+        return StorageResult.Mounted;
     }
 
     /// <inheritdoc />
@@ -746,12 +670,14 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     }
 
     /// <inheritdoc />
-    public ISystemProcessHandle LaunchSystem(string generationId, string generationDirectory, BootConfig config)
+    public ISystemProcessHandle LaunchSystem(SystemLaunch launch, BootConfig config)
     {
-        string entryDll = Path.Combine(generationDirectory, "XenoAtom.Melody.System.dll");
+        ArgumentNullException.ThrowIfNull(launch);
+        ArgumentNullException.ThrowIfNull(config);
+        string entryDll = Path.Combine(launch.GenerationDirectory, "XenoAtom.Melody.System.dll");
         var grant = new CapabilityGrant(
             componentId: "melody.system",
-            generationId: generationId,
+            generationId: launch.GenerationId,
             entry: "XenoAtom.Melody.System.dll",
             profile: IsolationProfile.System,
             network: NetworkIsolationMode.LoopbackOnly,
@@ -778,6 +704,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             },
         };
 
+        launch.Target.AddTo(env);
         Directory.CreateDirectory("/run/melody-system");
         PrepareCrashes(env);
 
@@ -787,7 +714,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         _devices?.Dispose();
         _devices = null;
 
-        // Leave PID 1's recovery streams alone. Map a devtmpfs console directly to the child,
+        // Leave the streams of PID 1's console alone. Map a devtmpfs console directly to the child,
         // even if open returned 0, 1 or 2. ComponentSupervisor supplies /dev/null without a console.
         using OwnedFd? console = OpenSystemConsole();
         using FdPin? pin = console?.Pin();
@@ -858,7 +785,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
 
         // waitid only returns orphans: the kernel reaps what Melody spawned (CLONE_AUTOREAP), so this never takes the exit
-        // status of Stage 2, a build worker or a formatter.
+        // status of Stage 2 or a build worker.
         int reaped = 0;
         while (reaped < 1024 && TryReapChild()) reaped++;
         return reaped;

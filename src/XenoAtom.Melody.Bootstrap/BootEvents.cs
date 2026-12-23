@@ -20,7 +20,9 @@ internal static class BootEvents
     internal static readonly LogEventId SystemStarted = new(7, "Boot.SystemStarted");
     internal static readonly LogEventId SystemReady = new(8, "Boot.SystemReady");
     internal static readonly LogEventId SystemFailed = new(9, "Boot.SystemFailed");
-    internal static readonly LogEventId RecoveryEntered = new(10, "Boot.RecoveryEntered");
+    internal static readonly LogEventId ConsoleOpened = new(10, "Boot.ConsoleOpened");
     internal static readonly LogEventId Fatal = new(11, "Boot.Fatal");
     internal static readonly LogEventId TrialFailed = new(12, "Boot.TrialFailed");
+    internal static readonly LogEventId SetupStarted = new(13, "Boot.SetupStarted");
+    internal static readonly LogEventId RescueStarted = new(14, "Boot.RescueStarted");
 }

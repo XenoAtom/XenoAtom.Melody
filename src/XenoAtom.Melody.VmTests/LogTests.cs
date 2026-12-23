@@ -18,7 +18,7 @@ public sealed class LogTests : VmTest
     [TestMethod]
     public async Task Stores_what_PID_1_said_before_the_disk()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await MelodyVm.StartAsync(new() { Disk = disk });
         await vm.Console.WaitForAsync("Confirmed active generation");
 
@@ -32,7 +32,7 @@ public sealed class LogTests : VmTest
     [TestMethod]
     public async Task Keeps_the_last_words_of_System()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-ready"] });
         await vm.Console.WaitForAsync("exited unexpectedly");
         await vm.Console.WaitForAsync("Confirmed active generation");
@@ -48,10 +48,10 @@ public sealed class LogTests : VmTest
     [TestMethod]
     public async Task Keeps_the_log_of_a_boot_without_System()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-start"] }))
         {
-            await vm.Console.WaitForAsync("melody-recovery> ");
+            await vm.Console.WaitForAsync(VmConsole.Prompt);
         } // Ends QEMU at once, like a power cut
 
         await using var again = await StartAgainAsync(disk);
@@ -59,7 +59,7 @@ public sealed class LogTests : VmTest
         var log = await again.LogsAsync(-1);
         AssertOnce(FirstMessage, log);
         Assert.Contains("Crashing Stage 2 as melody.test_crash=system-start asks", log);
-        AssertOnce("Entering Stage 1 serial recovery console", log);
+        AssertOnce("Opening the console of PID 1", log);
         Assert.Contains("did not end normally", log);
         AssertOnce(FirstMessage, await again.LogsAsync());
     }
@@ -67,11 +67,11 @@ public sealed class LogTests : VmTest
     [TestMethod]
     public async Task Does_not_end_a_boot_whose_System_is_not_ready_in_time()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-hang", "melody.grace_sec=1"] }))
         {
             await vm.Console.WaitForAsync("melody.log is ready");
-            await vm.Console.WaitForAsync("melody-recovery> ");
+            await vm.Console.WaitForAsync(VmConsole.Prompt);
         }
 
         await using var again = await StartAgainAsync(disk);
@@ -79,13 +79,13 @@ public sealed class LogTests : VmTest
         var log = await again.LogsAsync(-1);
         Assert.Contains("did not end normally", log);
         Assert.Contains("PID 1 ends this process: stop.", log);
-        AssertOnce("Entering Stage 1 serial recovery console", log);
+        AssertOnce("Opening the console of PID 1", log);
     }
 
     [TestMethod]
     public async Task Starts_the_log_service_again()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=services"] });
         await vm.Console.WaitForAsync(Failure);
         await vm.Console.WaitForAsync("melody.log is ready");

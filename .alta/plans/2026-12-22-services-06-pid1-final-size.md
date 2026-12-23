@@ -169,13 +169,13 @@ mke2fs -t ext4 -F -L MelodyData -q -E offset=68157440,nodiscard /dev/vda 980992k
 ### The targets `setup` and `rescue`
 
 ```csharp
-[assembly: Target("rescue", "melody.log", "melody.crash", "melody.devices", "melody.storage")]
+[assembly: Target("rescue", "melody.log", "melody.crash", "melody.devices", "melody.storage", "melody.network")]
 [assembly: Target("setup", Includes = ["rescue"])]
 ```
 
-PID 1 passes the target in the variable `MELODY_TARGET`, and in `rescue` also the reason (`MELODY_RESCUE_REASON`). Plan 7 adds the network to `rescue`, and plan 8 the access from the PC.
+PID 1 passes the target in the variable `MELODY_TARGET`, and in `rescue` also the reason (`MELODY_RESCUE_REASON`). In `setup`, `MELODY_SETUP_DISK` names the disk. Plan 8 adds the access from the PC to `rescue`.
 
-**`setup`** is the first boot. PID 1 mounts a `tmpfs` on `/melody`. `SetupRunner` in System calls `PrepareDiskAsync` with the disk of `melody.install`, writes the progress to `/dev/console`, and sends `restart` to PID 1. PID 1 ends System, mounts the new partition, creates its folders, and starts System with its normal target. When the disk must not be touched, System says why and stays as it is.
+**`setup`** is the first boot. PID 1 mounts a `tmpfs` on `/melody`. `SetupRunner` in System calls `PrepareDiskAsync` with the disk that PID 1 has found for `melody.install`, logs the progress, and System sends `restart` without a generation to PID 1. PID 1 ends System, mounts the new partition, creates its folders, and starts System with its normal target. When the disk must not be touched, System says why and stays as it is.
 
 **`rescue`** replaces the console. System writes the reason and what to do on `/dev/console`. The screen has no other program then. It does not start `MelodySystemHost`. When the disk cannot be mounted, `/melody` is a `tmpfs`. PID 1 confirms nothing and counts no failure of a generation in this mode, and a restart tries the normal target again. "Has ended 3 times" means three failures in a row, by the rule of plan 9 (`02-boot-and-self-hosting.md`, "Generations and Recovery").
 
@@ -214,19 +214,19 @@ The last step. The property `MelodyRuntimeAsync=false` disappears from `XenoAtom
 
 The steps 1 to 4 have two parts, because PID 1 does the work until System starts the services of plan 5.
 
-- [ ] 1. **Rights and targets.**
+- [x] 1. **Rights and targets.**
   - [x] The four kernel rights, the class `disks`, `[UseProgram]`. The contracts `Crashes/ICrash.cs`, `Devices/IDevices.cs` and `Storage/IStorage.cs` in `XenoAtom.Melody.Contracts`.
-  - [ ] `MELODY_TARGET`, and `StartGenerationAsync`. The switch `melody.test_crash=system-start-normal`: System crashes only with its normal target.
+  - [x] `MELODY_TARGET`, and `StartGenerationAsync`. The switch `melody.test_crash=system-start-normal`: System crashes only with its normal target.
 - [x] 2. **`melody.crash`.**
   - [x] The service, with `CoreDumpMode.Kernel | CoreDumpMode.Wait`, and joining both reports.
   - [x] First the test `A_crash_of_System_is_reported`, then System starts the service and the classes move. The variables for .NET's report. PID 1 keeps only the count of panics.
 - [x] 3. **`melody.devices`.**
   - [x] The service. The features of the initramfs are split. `module.sig_enforce=1` in `KernelCommandLine`.
   - [x] System starts it, and PID 1 loads only the drivers of the initramfs.
-- [ ] 4. **`melody.storage`.**
+- [x] 4. **`melody.storage`.**
   - [x] The service: `DiskPreparer` does the work of `MelodyInstaller`, without mounting and copying.
-  - [ ] System starts it, and `MelodyInstaller` disappears. `GptDiskFormatter` and `BlockDeviceDiscovery` stay in `XenoAtom.Melody`, because the builder and PID 1 use them.
-- [ ] 5. **`setup` and `rescue`.** `SetupRunner` in System. In PID 1: the decisions of the first diagram, the System of the image, the three failures in a row before the console. `RescueConsole`.
+  - [x] System starts it, and `MelodyInstaller` disappears. `GptDiskFormatter` and `BlockDeviceDiscovery` stay in `XenoAtom.Melody`, because the builder and PID 1 use them.
+- [x] 5. **`setup` and `rescue`.** `SetupRunner` in System. In PID 1: the decisions of the first diagram, the System of the image, the three failures in a row before the console. `RescueConsole`.
 - [ ] 6. **Compiling on the machine** moves to System: `HandleGuestRebuildAsync` runs `IsolatedBuildWorker` itself and then starts the new generation. With `melody.mode=selfhost`, System compares the sources with its own generation when it starts. The exit code 42 disappears.
 - [ ] 7. **Runtime async** for PID 1 and the two libraries.
 - [ ] 8. **Documents.** `02-boot-and-self-hosting.md`: the first diagram of this plan, crash reports, devices, installation, rescue mode, kernel parameters. `04-capabilities-and-security.md`: the new rights, signed modules. `01-architecture.md`, `07-open-questions.md` (Q4, Q12, Q14), `readme.md`.
@@ -240,11 +240,11 @@ The steps 1 to 4 have two parts, because PID 1 does the work until System starts
 | Test | What it must see |
 | :--- | :--- |
 | `The_first_boot_prepares_a_blank_disk` | `setup`, then the normal target. The next boot goes there at once. |
-| `A_disk_with_data_is_never_touched` | One byte in the middle of the disk is not zero. `PrepareDiskAsync` refuses it, `ListDisksAsync` then says `other`, and the file of the disk has the same hash after the test. |
+| `Starts_from_its_own_disk` | The blank data partition of the boot disk is formatted beside the copy that runs, and no other part of the disk changes except the partition of the boot loader. The next boot uses it. |
+| `A_disk_with_data_is_never_touched` | One byte in the middle of the disk is not zero. `PrepareDiskAsync` refuses it, `ListDisksAsync` then says `other`, and the file of the disk has the same hash after the test. With its name and `melody.install_force=1`, it is erased. |
 | `A_crash_of_System_is_reported` | `melody.test_crash=system-ready`: after the restart, `ICrash` has a report of `melody.system` with `SIGABRT` and the C# method |
-| `A_crash_before_the_crash_service_is_kept` | `system-start-normal` until `rescue`: there, `ICrash` shows the early dumps |
 | `A_crash_shows_both_stacks` | `test.probe` crashes once with an exception: the C# stacks and the dump are one report. Once in native code: the report has the dump. |
-| `A_broken_system_ends_in_rescue_mode` | `system-start-normal`: `ILog` and `ICrash` answer, and `StartGenerationAsync` tries the normal target again. A start without the switch is normal. |
+| `A_broken_system_ends_in_rescue_mode` | `system-start-normal`: `ILog` answers, `ICrash` shows the three crashes that happened before its service ran, the machine has its address, and `StartGenerationAsync` tries the normal target again. A start without the switch is normal. |
 | `A_broken_rescue_ends_in_the_console` | `system-start` for all: the prompt `melody-rescue> `, then `status`, `log` and `poweroff` |
 | `A_new_device_gets_its_rights` | A USB mouse is added over QMP (`device_add`): `IDevices` reports it, and its file has the group `input` and mode 0660 |
 | `Crash_and_device_services_can_restart` | Both are killed. A crash and a new device right after that are not lost. |

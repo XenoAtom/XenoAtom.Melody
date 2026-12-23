@@ -90,10 +90,11 @@ public sealed partial class BootstrapControllerTests
             ? new FakeSystemHandle(99, id, becomesReady: false) { IsAlive = true }.With(new(SystemMessageKind.Restart, id))
             : new FakeSystemHandle(100, id, becomesReady: false);
 
-        // Without the failures before, it gets three more attempts.
+        // Without the failures before, it gets three more attempts, and then the rescue mode has three.
         await boot.RunAsync("poweroff\n");
 
-        Assert.HasCount(4, boot.Platform.LaunchedGenerations);
+        Assert.HasCount(7, boot.Platform.LaunchedGenerations);
+        Assert.AreEqual(4, boot.Platform.Targets.Count(static target => target.IsNormal));
     }
 
     [TestMethod]
@@ -143,8 +144,8 @@ public sealed partial class BootstrapControllerTests
         Assert.IsTrue(systems.TrueForAll(static system => system.IsAborted));
         Assert.Contains("Generation 'os-1' has said nothing for 0 s.", SystemLog.FormatRecent(100));
         bool isTrial = copy == "B,trial";
-        Assert.HasCount(isTrial ? 1 : 3, systems);
-        Assert.AreEqual(isTrial, !console.Contains("RECOVERY CONSOLE", StringComparison.Ordinal));
+        Assert.HasCount(isTrial ? 1 : 6, systems, "The second three are the rescue mode.");
+        Assert.AreEqual(isTrial, !console.Contains("CONSOLE OF PID 1", StringComparison.Ordinal));
         Assert.AreEqual(isTrial ? RebootCommand.Restart : RebootCommand.PowerOff, boot.Platform.ExecutedReboot);
         Assert.AreEqual(isTrial ? SystemMessageKind.Reboot : SystemMessageKind.Stop, systems[0].StopReason);
     }

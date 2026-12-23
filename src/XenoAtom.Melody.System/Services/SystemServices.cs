@@ -29,6 +29,9 @@ internal sealed class SystemServices
     // The first pass of the devices service ends after 8 seconds at the latest.
     private static readonly TimeSpan s_devicesLimit = TimeSpan.FromSeconds(10);
 
+    // It stores the last kernel panics and erases them in the firmware. PID 1 gives System 15 seconds to end, and the services need up to 10 of them.
+    private static readonly TimeSpan s_confirmLimit = TimeSpan.FromSeconds(3);
+
     // Each connection of a service is one of them.
     private const int MaxOpenFiles = 65536;
 
@@ -38,6 +41,7 @@ internal sealed class SystemServices
     private readonly ConnectionBroker _broker;
     private readonly ServiceLogs _logs;
     private readonly ServiceCrashes _crashes;
+    private readonly SystemClient _system;
     private readonly LogReader _logReader;
     private readonly KeptDescriptors _kept = new();
     private readonly SystemReporter _reporter;
@@ -45,14 +49,16 @@ internal sealed class SystemServices
     private readonly ServiceSettings _settings;
     private readonly Action<SystemEnd> _end;
     private readonly GenerationStore _generations;
+    private readonly BootTarget _target;
     private RpcPort? _port;
     private volatile string? _nextGeneration;
 
-    private SystemServices(LaunchSettings settings, GenerationStore generations, TimeSpan confirmAfter, SystemLink? link, Action<SystemEnd> end)
+    private SystemServices(LaunchSettings settings, GenerationStore generations, BootTarget target, TimeSpan confirmAfter, SystemLink? link, Action<SystemEnd> end)
     {
         _link = link;
         _settings = settings.ServiceSettings;
         _generations = generations;
+        _target = target;
         // Whoever ends System may wait for a lock, and the loop goes on meanwhile.
         _end = reason => Task.Run(() => end(reason));
         ServiceSockets sockets = new LinuxSockets();
@@ -61,8 +67,9 @@ internal sealed class SystemServices
         _manager = new ServiceManager(settings.Plan, launcher, time, Random.Shared);
         _broker = new ConnectionBroker(settings.Plan, _manager, sockets, time);
         _logs = new ServiceLogs(settings.Plan, _manager, _broker, sockets, time);
-        _logReader = new LogReader(_manager, new SystemClient(_manager, _broker, sockets, time), time);
-        _crashes = new ServiceCrashes(settings.Plan, _manager, new SystemClient(_manager, _broker, sockets, time), new LinuxCrashFiles(), time);
+        _system = new SystemClient(_manager, _broker, sockets, time);
+        _logReader = new LogReader(_manager, _system, time);
+        _crashes = new ServiceCrashes(settings.Plan, _manager, _system, new LinuxCrashFiles(), time);
         launcher.Attach(_manager, _broker, _logs, _crashes, _kept);
         _reporter = new SystemReporter(_manager, Send, settings.GenerationId, confirmAfter, _end, time);
     }
@@ -71,19 +78,20 @@ internal sealed class SystemServices
     private bool Send(SystemMessage message)
     {
         if (_link is not null && !_link.TrySend(message)) return false;
-        if (message.Kind == SystemMessageKind.Ready) _crashes.ConfirmBoot();
+        if (message.Kind == SystemMessageKind.Ready && _target.IsNormal) _crashes.ConfirmBoot();
         return true;
     }
 
     /// <summary>Starts the target of the generation beside System.</summary>
     /// <param name="config">The parameters of the kernel.</param>
     /// <param name="generationId">The generation.</param>
+    /// <param name="target">What PID 1 asks for.</param>
     /// <param name="link">The link to PID 1, or <see langword="null"/> without PID 1.</param>
     /// <param name="end">Ends System, when PID 1, a service or a caller asks for it, or when the target cannot work. It is called from any thread, also more than once.</param>
     /// <returns>The services. They start in the background.</returns>
     /// <exception cref="IOException">A file of the generation cannot be read.</exception>
     /// <exception cref="InvalidDataException">A file of the generation is not valid.</exception>
-    internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId, SystemLink? link, Action<SystemEnd> end)
+    internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId, BootTarget target, SystemLink? link, Action<SystemEnd> end)
     {
         string folder = AppContext.BaseDirectory;
         var plan = new BootPlan { DefaultTarget = "none", Targets = new(StringComparer.Ordinal) { ["none"] = new() }, Services = [] };
@@ -105,10 +113,10 @@ internal sealed class SystemServices
         foreach (string parameter in config.IgnoredParameters) Log.Warn($"The kernel parameter '{parameter}' has no effect, because it is not valid.");
         ServiceSettings settings = ServiceSettings.Load(plan, config.Settings, ServiceSettings.FilePath);
 
-        var services = new SystemServices(new LaunchSettings(plan, policy, settings, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, config.ConfirmPeriod, link, end);
+        var services = new SystemServices(new LaunchSettings(plan, policy, settings, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, target, config.ConfirmPeriod, link, end);
         await services._manager.Loop.InvokeAsync(() =>
         {
-            services.Start(GetTarget(config, plan));
+            services.Start(GetTarget(config, plan, target));
             return Task.CompletedTask;
         }).ConfigureAwait(false);
         if (config.DevChannelEnabled) services.OpenPort();
@@ -132,6 +140,10 @@ internal sealed class SystemServices
 
     /// <summary>Reads the log as text. See <see cref="LogReader.ReadAsync"/>.</summary>
     internal Task<string> ReadLogAsync(int boot, bool warningsOnly, int count, CancellationToken cancellationToken) => _logReader.ReadAsync(boot, warningsOnly, count, cancellationToken);
+
+    /// <summary>Creates what prepares the disk of the machine.</summary>
+    /// <param name="config">The parameters of the kernel.</param>
+    internal SetupRunner CreateSetup(BootConfig config) => new(_manager, _system, config, TimeProvider.System);
 
     /// <summary>Gets whether PID 1 knows that the generation works.</summary>
     internal bool IsConfirmed => _reporter.IsReadySent;
@@ -196,16 +208,33 @@ internal sealed class SystemServices
     /// Stops all services: those that use others first, and the log service at the end. What still runs after 10 seconds is killed. The end of this process closes everything else.
     /// </summary>
     /// <param name="end">Why System ends. When the boot goes on, the log service does too until this process has ended, and does not write that the boot has ended.</param>
-    internal Task StopAsync(SystemEnd end) => _manager.Loop.InvokeAsync(() =>
+    internal Task StopAsync(SystemEnd end) => _manager.Loop.InvokeAsync(async () =>
     {
         _reporter.BeginEnd(end);
-        return _manager.StopAllAsync(_broker.GetPairs(), keepsLog: end is not (SystemEnd.Reboot or SystemEnd.PowerOff), CancellationToken.None);
+
+        // Somebody has seen that the machine does not start, so its next start is a new attempt. Without the disk, the panics would be lost.
+        if (!_target.IsNormal && end is SystemEnd.Reboot or SystemEnd.PowerOff && !IsInMemory()) await _crashes.ConfirmBootAsync(s_confirmLimit);
+        await _manager.StopAllAsync(_broker.GetPairs(), keepsLog: end is not (SystemEnd.Reboot or SystemEnd.PowerOff), CancellationToken.None);
     });
 
-    /// <summary>On the loop.</summary>
-    private void Start(string target)
+    // Whether what the services store is lost with the end of the machine.
+    private static bool IsInMemory()
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _generations, (message, by) =>
+        try
+        {
+            return new DriveInfo("/melody").DriveFormat == "tmpfs";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"The file system of /melody is not known: {exception.Message}");
+            return true;
+        }
+    }
+
+    /// <summary>On the loop.</summary>
+    private void Start(string? target)
+    {
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _generations, _target.IsNormal, (message, by) =>
         {
             Log.Info($"{by} has asked for: {message.ToString()}.");
             // Only the first end counts, so this is the generation of that one.
@@ -213,7 +242,7 @@ internal sealed class SystemServices
             _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff });
         }));
         _manager.Changed += () => _kept.CloseUnused(_manager.List());
-        _manager.StartTarget(target);
+        if (target is not null) _manager.StartTarget(target);
         _reporter.Start();
         if (_link is not null) _ = ReceiveAsync(_link);
     }
@@ -243,8 +272,20 @@ internal sealed class SystemServices
         }
     }
 
-    private static string GetTarget(BootConfig config, BootPlan plan)
+    /// <summary>Gets the name of the target that starts.</summary>
+    /// <param name="config">The parameters of the kernel.</param>
+    /// <param name="plan">The plan of the generation.</param>
+    /// <param name="asked">What PID 1 asks for.</param>
+    /// <returns>The name, or <see langword="null"/> when the image has not what PID 1 asks for. Then this process never gets ready, and PID 1 opens its console.</returns>
+    internal static string? GetTarget(BootConfig config, BootPlan plan, BootTarget asked)
     {
+        if (asked.Name is { } name)
+        {
+            if (plan.Targets.ContainsKey(name)) return name;
+            Log.Error($"The image has no target '{name}', so no service starts.");
+            return null;
+        }
+
         if (!config.RawParameters.TryGetValue(TargetParameter, out string? target) || plan.Targets.ContainsKey(target)) return target ?? plan.DefaultTarget;
         Log.Error($"The image has no target '{target}', which {TargetParameter} names. It starts '{plan.DefaultTarget}'.");
         return plan.DefaultTarget;

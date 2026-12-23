@@ -19,7 +19,7 @@ public sealed class ServiceTests : VmTest
     [TestMethod]
     public async Task A_service_gets_only_what_was_granted()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await StartAsync(disk);
         IServices services = vm.Open<IServices>();
         IProbe probe = vm.Open<IProbe>();
@@ -67,7 +67,7 @@ public sealed class ServiceTests : VmTest
     [TestMethod]
     public async Task A_crash_restarts_the_service()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await StartAsync(disk);
         IServices services = vm.Open<IServices>();
         IProbe probe = vm.Open<IProbe>();
@@ -103,7 +103,7 @@ public sealed class ServiceTests : VmTest
     [TestMethod]
     public async Task A_crash_shows_both_stacks()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await StartAsync(disk);
         IProbe probe = vm.Open<IProbe>();
         ICrash crashes = vm.Open<ICrash>();
@@ -134,7 +134,7 @@ public sealed class ServiceTests : VmTest
     [TestMethod]
     public async Task A_new_device_gets_its_rights()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await StartAsync(new VmOptions { Disk = disk, HasUsb = true });
         IDevices devices = vm.Open<IDevices>();
         await AssertHasNoUsbMouseAsync(devices);
@@ -145,7 +145,7 @@ public sealed class ServiceTests : VmTest
     [TestMethod]
     public async Task Crash_and_device_services_can_restart()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         // The end of the services comes 6 seconds after everything works, so all that the test needs then is ready.
         await using var vm = await StartAsync(new VmOptions { Disk = disk, HasUsb = true, KernelArguments = ["melody.test_crash=services", "melody.confirm_sec=5"] });
         IServices services = vm.Open<IServices>();
@@ -164,7 +164,7 @@ public sealed class ServiceTests : VmTest
     [TestMethod]
     public async Task System_survives_what_a_service_sends()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await StartAsync(disk);
         IServices services = vm.Open<IServices>();
         IProbe probe = vm.Open<IProbe>();
@@ -190,7 +190,7 @@ public sealed class ServiceTests : VmTest
     public async Task No_message_is_lost_when_the_log_service_crashes()
     {
         const int batch = 250, total = 10_000, afterwards = 2_000;
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         // The crash comes 6 seconds after everything works, so the first messages are certainly before it.
         await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, Disk = disk, KernelArguments = ["melody.test_crash=services", "melody.confirm_sec=5"] });
         await vm.Console.WaitForAsync("A PC can call the services over the development port.");
@@ -229,7 +229,7 @@ public sealed class ServiceTests : VmTest
     [TestMethod]
     public async Task The_power_button_ends_everything()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using (var vm = await StartAsync(disk))
         {
             await vm.Open<IProbe>().LogAsync("Before the end", 1, 1);
@@ -272,7 +272,7 @@ public sealed class ServiceTests : VmTest
     [TestMethod]
     public async Task A_System_that_hangs_is_replaced()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await StartAsync(disk, "melody.test_crash=system-freeze");
         await vm.Console.WaitForAsync("has said nothing for 30 s.");
         await vm.Console.WaitForAsync("Confirmed active generation");

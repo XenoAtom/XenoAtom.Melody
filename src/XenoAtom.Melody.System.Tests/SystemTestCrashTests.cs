@@ -36,6 +36,10 @@ public sealed class SystemTestCrashTests
     }
 
     [TestMethod]
+    public void TheRescueModeStartsWhenOnlyTheNormalSystemCrashes() =>
+        SystemTestCrash.CrashAtStart(BootConfig.Parse("melody.test_crash=system-start-normal"), "dev-1", isNormal: false); // The process of the tests is still there.
+
+    [TestMethod]
     public async Task AHangEndsWhenPid1StopsTheProcess()
     {
         using var stop = new CancellationTokenSource();

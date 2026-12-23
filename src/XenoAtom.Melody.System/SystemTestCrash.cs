@@ -9,7 +9,8 @@ namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>
 /// Crashes Stage 2 on purpose when <c>melody.test_crash=system-start</c> or <c>system-ready</c> asks, to check that PID 1 reports
-/// the crash and starts Stage 2 again or goes back to the previous generation. With <c>system-hang</c> it waits instead, to check that
+/// the crash and starts Stage 2 again or goes back to the previous generation. With <c>system-start-normal</c>, the setup and the rescue mode work. <c>system-ready</c> crashes only once per boot, and
+/// <c>system-ready-always</c> each time. With <c>system-hang</c> it waits instead, to check that
 /// PID 1 stops a Stage 2 that does not get ready, and with <c>system-freeze</c> it says nothing to PID 1 any more. With <c>services</c> it kills the log, crash and devices services, to check that nothing is lost until they run again,
 /// with <c>kernel</c> it brings the kernel down, to check that the next boot has the reason, and with <c>update-1</c> to <c>update-6</c>
 /// it stops an update after one of its steps, to cut the power there. With <c>service-signals</c>, a test says itself which service dies or hangs, and when.
@@ -25,11 +26,12 @@ internal static class SystemTestCrash
     private static readonly Logger Log = LogManager.GetLogger("system");
 
     /// <summary>
-    /// Crashes the process at once if <c>system-start</c> asks.
+    /// Crashes the process at once if <c>system-start</c> asks, or <c>system-start-normal</c> and this is the normal system.
     /// </summary>
-    public static void CrashAtStart(BootConfig config, string generationId)
+    public static void CrashAtStart(BootConfig config, string generationId, bool isNormal)
     {
         if (IsAsked(config, "system-start", generationId)) Crash("system-start");
+        if (isNormal && IsAsked(config, "system-start-normal", generationId)) Crash("system-start-normal");
     }
 
     /// <summary>
@@ -44,14 +46,14 @@ internal static class SystemTestCrash
 
     /// <summary>
     /// Crashes the process if <c>system-ready</c> asks, some services if <c>services</c> asks, or the kernel if <c>kernel</c>
-    /// asks, or freezes the process if <c>system-freeze</c> asks, one second after PID 1 was told that Stage 2 is ready, and once per boot.
+    /// asks, or freezes the process if <c>system-freeze</c> asks, one second after PID 1 was told that Stage 2 is ready. All but <c>system-ready-always</c> do it once per boot.
     /// </summary>
     public static async Task CrashWhenReadyAsync(BootConfig config, string generationId, Func<bool> isConfirmed, Action killServices, Action freeze, CancellationToken cancellationToken)
     {
-        if (!Array.Exists(["services", "kernel", "system-freeze", "system-ready"], crash => IsAsked(config, crash, generationId))) return;
+        if (!Array.Exists(["services", "kernel", "system-freeze", "system-ready", "system-ready-always"], crash => IsAsked(config, crash, generationId))) return;
         try
         {
-            if (!TryClaim(MarkerPath)) return;
+            if (config.TestCrash != "system-ready-always" && !TryClaim(MarkerPath)) return;
             while (!isConfirmed()) await Task.Delay(50, cancellationToken).ConfigureAwait(false);
             await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
         }
@@ -80,7 +82,7 @@ internal static class SystemTestCrash
                 File.WriteAllText("/proc/sysrq-trigger", "c");
                 break;
             default:
-                Crash("system-ready");
+                Crash(config.TestCrash!);
                 break;
         }
     }

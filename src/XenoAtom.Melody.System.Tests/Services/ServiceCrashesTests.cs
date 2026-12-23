@@ -224,6 +224,26 @@ public class ServiceCrashesTests
         Assert.HasCount(1, machine.Files.Left);
     }
 
+    // The end of the rescue mode ends the machine too, and what the kernel keeps would count again at the next start.
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Confirmation_BeforeTheEnd_HasALimit(bool answers)
+    {
+        await using var machine = new Machine();
+        await machine.StartServiceAsync();
+        var answer = new TaskCompletionSource();
+        machine.BeforeAnswer = answer.Task;
+        TimeSpan limit = TimeSpan.FromSeconds(3);
+        Task confirmation = await machine.RunAsync(() => machine.Crashes.ConfirmBootAsync(limit));
+        await machine.UntilAsync(() => machine.Calls.Count == 1);
+        Assert.AreEqual("confirmed", machine.Calls[0]);
+        Assert.IsFalse(confirmation.IsCompleted);
+        if (answers) answer.SetResult();
+        else await machine.Harness.AdvanceAsync(limit);
+        await confirmation.WaitAsync(ManagerHarness.Timeout);
+    }
+
     /// <summary>The real manager, broker and crashes. The crash service, the kernel and the disk are played.</summary>
     private sealed class Machine : ServiceMachine<ICrash>, ICrash
     {

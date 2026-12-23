@@ -55,6 +55,27 @@ public sealed class KernelLogCopyTests
         Check("zero", "one", "two");
     }
 
+    // PID 1 writes to a disk, then to the memory because the disk does not work, and then to the disk again.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void AnotherFileSystem_GetsAllRecords(bool hasOlderCopy)
+    {
+        var kernel = new FakeKernelLog();
+        KernelLogCopy copy = kernel.NewCopy(Copies);
+        kernel.Add("zero");
+        copy.Update();
+        string path = Directory.GetFiles(Copies).Single();
+        if (!hasOlderCopy) File.Delete(path);
+
+        copy.StartAgain();
+        copy.Update();
+        Check("zero");
+        kernel.Add("one");
+        copy.Update();
+        Check("zero", "one");
+    }
+
     [TestMethod]
     public void ACopyThatIsGoneOrTooLargeStartsAgain()
     {
@@ -63,7 +84,7 @@ public sealed class KernelLogCopyTests
         kernel.Add("zero");
         copy.Update();
 
-        // An installation mounts another disk.
+        // Another file system is mounted there.
         Directory.Delete(Copies, recursive: true);
         copy.Update();
         Check("zero");

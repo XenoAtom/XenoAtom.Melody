@@ -27,9 +27,9 @@ public sealed class CrashFileTests
         Write(folder, "core.0", 20);
         Write(folder, "other.7", 20);
 
-        CollectionAssert.AreEqual(new[] { 99, 98, 97, 96, 95 }, CoreDumpFiles.Find(folder).Select(static file => file.ProcessId).ToArray());
+        CollectionAssert.AreEqual(new[] { 99, 98, 97, 96, 95, 94 }, CoreDumpFiles.Find(folder).Select(static file => file.ProcessId).ToArray());
         CoreDumpFiles.Prepare(folder);
-        CollectionAssert.AreEqual(new[] { (Path.Combine(folder, "core.96"), 96), (Path.Combine(folder, "core.95"), 95) }, CoreDumpFiles.Find(folder).ToArray(), "There is room for one more.");
+        CollectionAssert.AreEqual(new[] { (Path.Combine(folder, "core.96"), 96), (Path.Combine(folder, "core.95"), 95), (Path.Combine(folder, "core.94"), 94) }, CoreDumpFiles.Find(folder).ToArray(), "The rescue mode finds the three crashes before it, with room for one more.");
         Assert.IsTrue(File.Exists(Path.Combine(folder, "other.7")));
     }
 

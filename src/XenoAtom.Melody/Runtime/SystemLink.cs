@@ -20,7 +20,7 @@ public enum SystemMessageKind
     /// <summary>Stage 2 and its required services have worked for a while, so PID 1 confirms the generation in the message.</summary>
     Ready,
 
-    /// <summary>Stage 2 has stopped everything. PID 1 starts the generation in the message.</summary>
+    /// <summary>Stage 2 has stopped everything. PID 1 starts the generation in the message. Without one, it chooses again as at the start of the machine: the disk is prepared, or somebody ends the rescue mode.</summary>
     Restart,
 
     /// <summary>From Stage 2: it has stopped everything, and the machine can restart. From PID 1: the machine restarts, so Stage 2 has to end.</summary>
@@ -35,7 +35,7 @@ public enum SystemMessageKind
 
 /// <summary>A message between PID 1 and Stage 2: a short text, such as <c>ready os-0123abcd</c>.</summary>
 /// <param name="Kind">What it says.</param>
-/// <param name="Generation">The generation, for <see cref="SystemMessageKind.Ready"/> and <see cref="SystemMessageKind.Restart"/>. Otherwise it is <see langword="null"/>.</param>
+/// <param name="Generation">The generation, always for <see cref="SystemMessageKind.Ready"/>, and possible for <see cref="SystemMessageKind.Restart"/>. Otherwise it is <see langword="null"/>.</param>
 public readonly record struct SystemMessage(SystemMessageKind Kind, string? Generation = null)
 {
     // In the order of the enumeration.
@@ -54,9 +54,12 @@ public readonly record struct SystemMessage(SystemMessageKind Kind, string? Gene
         string[] parts = text.Split(' ');
         int kind = Array.IndexOf(s_names, parts[0]);
         message = new SystemMessage((SystemMessageKind)kind, parts.Length == 2 ? parts[1] : null);
-        return kind >= 0 && message.Kind is SystemMessageKind.Ready or SystemMessageKind.Restart
-            ? parts.Length == 2 && GenerationStore.IsValidGenerationId(parts[1])
-            : kind >= 0 && parts.Length == 1;
+        return kind >= 0 && parts.Length switch
+        {
+            1 => message.Kind != SystemMessageKind.Ready,
+            2 => message.Kind is SystemMessageKind.Ready or SystemMessageKind.Restart && GenerationStore.IsValidGenerationId(parts[1]),
+            _ => false,
+        };
     }
 }
 

@@ -21,6 +21,19 @@ public enum MelodyBootMode
     SelfHost = 2,
 }
 
+/// <summary>What the kernel command line asks for in the place of the normal system.</summary>
+public enum RecoveryRequest
+{
+    /// <summary>Nothing: the normal system starts.</summary>
+    None,
+
+    /// <summary>The rescue mode (<c>melody.recovery=1</c>).</summary>
+    Rescue,
+
+    /// <summary>The console of PID 1 (<c>melody.recovery=console</c>).</summary>
+    Console,
+}
+
 /// <summary>
 /// Parsed Melody OS boot configuration derived from Linux <c>/proc/cmdline</c>.
 /// </summary>
@@ -75,7 +88,7 @@ public sealed class BootConfig
         bool efiCrashLogEnabled = true,
         string? testCrash = null,
         string? testCrashGeneration = null,
-        bool startInRecovery = false,
+        RecoveryRequest recovery = RecoveryRequest.None,
         BootCopy? copy = null,
         int watchdogSeconds = DefaultWatchdogSeconds,
         int confirmSeconds = DefaultConfirmSeconds,
@@ -97,7 +110,7 @@ public sealed class BootConfig
         EfiCrashLogEnabled = efiCrashLogEnabled;
         TestCrash = string.IsNullOrWhiteSpace(testCrash) ? null : testCrash;
         TestCrashGeneration = string.IsNullOrWhiteSpace(testCrashGeneration) ? null : testCrashGeneration;
-        StartInRecovery = startInRecovery;
+        Recovery = recovery;
         Copy = copy;
         WatchdogTimeout = TimeSpan.FromSeconds(watchdogSeconds <= 0 ? 0 : Math.Clamp(watchdogSeconds, MinWatchdogSeconds, MaxWatchdogSeconds));
         MachineName = IsMachineName(machineName) ? machineName! : DefaultMachineName;
@@ -154,12 +167,12 @@ public sealed class BootConfig
 
     /// <summary>
     /// Gets the optional Melody installer target disk (<c>melody.install=/dev/vda</c> or <c>melody.install=auto</c>).
-    /// When set, Stage 1 mounts an already-installed Melody GPT disk or runs <c>MelodyInstaller</c> on a blank disk.
+    /// PID 1 mounts its data partition. When there is none yet, System prepares the disk.
     /// </summary>
     public string? InstallTarget { get; }
 
     /// <summary>
-    /// Gets a value indicating whether <c>melody.install_force=1</c> was explicitly passed to allow wiping a named non-blank target disk. Automatic targets and standalone MelodyOS disks are never force-wiped.
+    /// Gets a value indicating whether <c>melody.install_force=1</c> was explicitly passed to allow wiping a named target disk that is not blank. An automatic target, the disk of the running image, and a disk that already has the data of Melody are never wiped.
     /// </summary>
     public bool InstallForce { get; }
 
@@ -184,7 +197,7 @@ public sealed class BootConfig
     /// <summary>
     /// Gets which crash the boot must have, to check what follows it (<c>melody.test_crash=</c>). With <c>managed</c> or
     /// <c>native</c>, PID 1 crashes instead of starting Stage 2. With <c>hang</c>, it stops there. With <c>system-start</c>, Stage 2
-    /// crashes before it is ready, each time. With <c>system-hang</c>, it never gets ready. With <c>system-ready</c>, it crashes one
+    /// crashes before it is ready, each time, and with <c>system-start-normal</c> only without <c>setup</c> and <c>rescue</c>. With <c>system-hang</c>, it never gets ready. With <c>system-ready</c>, it crashes one
     /// second after it is ready, once per boot. With <c>system-freeze</c>, it then hangs instead, with <c>services</c> it kills the
     /// log, crash and devices services, and with <c>kernel</c> it brings the kernel down. With <c>service-signals</c>, a test says itself
     /// which service dies or hangs. With <c>update-1</c> to <c>update-6</c>, it stops for ever after this step of an update.
@@ -198,10 +211,9 @@ public sealed class BootConfig
     public string? TestCrashGeneration { get; }
 
     /// <summary>
-    /// Gets a value indicating whether PID 1 opens its recovery console after it mounted <c>/melody</c>, before it starts a
-    /// generation (<c>melody.recovery=1</c>). The <c>retry</c> command continues the boot.
+    /// Gets what starts first in the place of the normal system (<c>melody.recovery=</c>), after PID 1 has tried to mount <c>/melody</c>. Whoever leaves it gets the normal system.
     /// </summary>
-    public bool StartInRecovery { get; }
+    public RecoveryRequest Recovery { get; }
 
     /// <summary>
     /// Gets the copy of the system that the boot loader started, or <see langword="null"/> when something else started the kernel,
@@ -306,7 +318,7 @@ public sealed class BootConfig
         bool efiCrashLog = true;
         string? testCrash = null;
         string? testCrashGeneration = null;
-        bool startInRecovery = false;
+        RecoveryRequest recovery = RecoveryRequest.None;
         int watchdogSec = DefaultWatchdogSeconds;
         string? machineName = null;
         var settings = new List<BootSetting>();
@@ -432,7 +444,7 @@ public sealed class BootConfig
                 case "melody.test_crash":
                     int separator = value.IndexOf(',');
                     string crash = separator < 0 ? value : value[..separator];
-                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-hang" or "system-ready" or "system-freeze" or "services" or "service-signals" or "kernel" ||
+                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-start-normal" or "system-hang" or "system-ready" or "system-ready-always" or "system-freeze" or "services" or "service-signals" or "kernel" ||
                         crash is ['u', 'p', 'd', 'a', 't', 'e', '-', >= '1' and <= '6'])
                     {
                         testCrash = crash;
@@ -474,7 +486,7 @@ public sealed class BootConfig
                     break;
 
                 case "melody.recovery":
-                    startInRecovery = ParseBoolFlag(value);
+                    recovery = value == "console" ? RecoveryRequest.Console : ParseBoolFlag(value) ? RecoveryRequest.Rescue : RecoveryRequest.None;
                     break;
 
                 case "melody.os":
@@ -502,7 +514,7 @@ public sealed class BootConfig
             efiCrashLogEnabled: efiCrashLog,
             testCrash: testCrash,
             testCrashGeneration: testCrashGeneration,
-            startInRecovery: startInRecovery,
+            recovery: recovery,
             copy: BootCopy.Parse(raw.GetValueOrDefault("melody.copy"), raw.GetValueOrDefault("melody.esp")),
             watchdogSeconds: watchdogSec,
             confirmSeconds: confirmSec,

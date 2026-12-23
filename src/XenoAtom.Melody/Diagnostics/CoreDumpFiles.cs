@@ -24,8 +24,10 @@ internal static class CoreDumpFiles
     /// <summary>The most bytes of a file. The registers and the names of the mapped files come first, and nobody reads the memory after them.</summary>
     internal const ulong MaxBytes = 16 * 1024 * 1024;
 
-    /// <summary>The most files, so that a System that crashes again and again does not fill the disk.</summary>
-    internal const int MaxCount = 3;
+    /// <summary>
+    /// The most files, so that a System that crashes again and again does not fill the disk. The rescue mode starts after three crashes, and has to find all of them, with room for one of its own.
+    /// </summary>
+    internal const int MaxCount = 4;
 
     private const string Prefix = "core.";
 

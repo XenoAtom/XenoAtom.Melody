@@ -21,7 +21,8 @@ public sealed partial class BootstrapControllerTests
     {
         ["early mounts"] = static platform => platform.OnEarlyMounts = static () => throw new IOException("the reason"),
         ["no root"] = static platform => platform.OnEnterSystemRoot = static () => false,
-        ["no disk"] = static platform => platform.OnMountPersistentStorage = static () => false,
+        ["no disk"] = static platform => platform.OnMountPersistentStorage = static () => NoDisk,
+        ["a blank disk"] = static platform => platform.OnMountPersistentStorage = static () => StorageResult.NotPrepared("/dev/vda"),
         ["a damaged disk"] = static platform => platform.OnMountPersistentStorage = static () => throw new IOException("the reason"),
         ["System does not start"] = static platform => platform.OnLaunchSystem = static (_, _) => throw new IOException("the reason"),
         ["System ends"] = static platform => platform.OnLaunchSystem = static (id, _) => new FakeSystemHandle(99, id, becomesReady: false),
@@ -37,11 +38,12 @@ public sealed partial class BootstrapControllerTests
         await using var boot = new CopyBoot("melody.copy=B,trial");
         Failures[failure](boot.Platform);
 
-        // Nobody answers the recovery console.
+        // Nobody answers the console.
         string console = await boot.RunAsync("");
 
         Assert.AreEqual(RebootCommand.Restart, boot.Platform.ExecutedReboot);
-        Assert.DoesNotContain("RECOVERY CONSOLE", console);
+        Assert.DoesNotContain("CONSOLE OF PID 1", console);
+        Assert.IsTrue(boot.Platform.Targets.TrueForAll(static target => target.IsNormal));
         Assert.AreEqual(1, boot.Platform.MountsForLog, "The other copy must find the reason on the disk.");
         Assert.AreEqual(0, boot.Platform.ConfirmedImages);
         Assert.AreEqual(0, boot.Store.LoadBootRecord(out _).ConfirmedFailures, "When this copy is tried again, it gets the same chance.");
@@ -59,11 +61,12 @@ public sealed partial class BootstrapControllerTests
         {
             await using var boot = new CopyBoot("melody.copy=" + copy);
             Failures[failure](boot.Platform);
+            boot.Platform.OnLaunchImage = static (id, _) => new FakeSystemHandle(99, id, becomesReady: false);
 
             string console = await boot.RunAsync("poweroff\n");
 
             Assert.AreEqual(RebootCommand.PowerOff, boot.Platform.ExecutedReboot, failure);
-            Assert.Contains("RECOVERY CONSOLE", console, failure);
+            Assert.Contains("CONSOLE OF PID 1", console, failure);
             Assert.AreEqual(0, boot.Platform.MountsForLog, failure);
         }
     }
@@ -76,12 +79,12 @@ public sealed partial class BootstrapControllerTests
         boot.Platform.OnConfirmImage = () => Assert.AreEqual("os-1", boot.Store.LoadBootRecord(out _).ConfirmedGenerationId);
         boot.Platform.OnLaunchSystem = static (id, _) => new FakeSystemHandle(99, id, becomesReady: true, exitAfterReadyCode: 1);
 
-        // System ends three times after it was ready, as in any other boot.
+        // System ends three times after it was ready, as in any other boot, and then in the rescue mode.
         string console = await boot.RunAsync("poweroff\n");
 
         Assert.AreEqual(1, boot.Platform.ConfirmedImages);
-        Assert.HasCount(3, boot.Platform.LaunchedGenerations);
-        Assert.Contains("RECOVERY CONSOLE", console);
+        Assert.HasCount(6, boot.Platform.LaunchedGenerations);
+        Assert.Contains("CONSOLE OF PID 1", console);
         Assert.AreEqual(RebootCommand.PowerOff, boot.Platform.ExecutedReboot);
     }
 
@@ -113,10 +116,10 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
-    public async Task A_trial_opens_the_recovery_console_when_somebody_asks_for_it()
+    public async Task A_trial_opens_the_console_when_somebody_asks_for_it()
     {
         using var logs = new TestLog();
-        await using var boot = new CopyBoot("melody.copy=B,trial melody.recovery=1");
+        await using var boot = new CopyBoot("melody.copy=B,trial melody.recovery=console");
         boot.Platform.OnLaunchSystem = static (id, _) => new FakeSystemHandle(99, id, becomesReady: false);
 
         string console = await boot.RunAsync("status\nretry\n");
@@ -130,7 +133,7 @@ public sealed partial class BootstrapControllerTests
     public async Task The_next_copy_tells_once_that_a_trial_failed()
     {
         using var logs = new TestLog();
-        await using var boot = new CopyBoot("melody.copy=A melody.recovery=1");
+        await using var boot = new CopyBoot("melody.copy=A melody.recovery=console");
         new SystemTrial('B', "os-2", new DateTimeOffset(2026, 12, 23, 10, 0, 0, TimeSpan.Zero)).Save(boot.Folder);
 
         await boot.RunAsync("poweroff\n");
@@ -139,7 +142,7 @@ public sealed partial class BootstrapControllerTests
         Assert.IsTrue(SystemTrial.Load(boot.Folder)!.Failed);
 
         using var laterLogs = new TestLog();
-        await using var again = new CopyBoot("melody.copy=A melody.recovery=1", boot.Folder);
+        await using var again = new CopyBoot("melody.copy=A melody.recovery=console", boot.Folder);
         await again.RunAsync("poweroff\n");
         Assert.DoesNotContain("did not pass its trial", SystemLog.FormatRecent(100));
     }
@@ -151,7 +154,7 @@ public sealed partial class BootstrapControllerTests
     public async Task A_copy_does_not_call_its_own_trial_a_failure(string copy, bool kept)
     {
         using var logs = new TestLog();
-        await using var boot = new CopyBoot($"melody.copy={copy} melody.recovery=1");
+        await using var boot = new CopyBoot($"melody.copy={copy} melody.recovery=console");
         new SystemTrial('B', "os-2", DateTimeOffset.UnixEpoch).Save(boot.Folder);
 
         await boot.RunAsync("poweroff\n");
@@ -169,7 +172,7 @@ public sealed partial class BootstrapControllerTests
     public async Task The_log_tells_why_a_copy_runs(string copy, string expected)
     {
         using var logs = new TestLog();
-        await using var boot = new CopyBoot($"melody.copy={copy} melody.recovery=1");
+        await using var boot = new CopyBoot($"melody.copy={copy} melody.recovery=console");
         await boot.RunAsync("poweroff\n");
         Assert.Contains(expected, SystemLog.FormatRecent(100));
     }
@@ -178,7 +181,7 @@ public sealed partial class BootstrapControllerTests
     public async Task Rollback_leaves_an_unconfirmed_trial_without_another_firmware_order()
     {
         using var logs = new TestLog();
-        await using var boot = new CopyBoot("melody.copy=B,trial melody.recovery=1");
+        await using var boot = new CopyBoot("melody.copy=B,trial melody.recovery=console");
         boot.Platform.OtherCopy = (false, "The firmware is unavailable.");
 
         string console = await boot.RunAsync("rollback\npoweroff\n");

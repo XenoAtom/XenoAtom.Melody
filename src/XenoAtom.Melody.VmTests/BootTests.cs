@@ -19,11 +19,14 @@ public sealed partial class BootTests : VmTest
     private const string SettingWithSpaces = "melody.set=\"sample.clock:text=good morning\"";
 
     [TestMethod]
-    public async Task Boots_a_blank_disk()
+    public async Task The_first_boot_prepares_a_blank_disk()
     {
         using var disk = VmDisk.CreateBlank();
         await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = [SettingWithSpaces] });
 
+        await vm.Console.WaitForAsync("Starting the setup mode, because ");
+        await vm.Console.WaitForAsync("The setup mode works.");
+        await vm.Console.WaitForAsync("asks for the normal system.");
         var generation = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
 
         if ((await VmImage.Default).GenerationId is { } built) Assert.AreEqual(built, generation);
@@ -34,8 +37,8 @@ public sealed partial class BootTests : VmTest
         AssertNameAndSetting(await vm.LogsAsync());
 
         await vm.ResetAsync();
-        await vm.Console.WaitForAsync("Detected existing Melody GPT installation");
         Assert.AreEqual(generation, (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value);
+        Assert.HasCount(2, vm.Console.Text.Split("Starting the setup mode"), "The second boot does not need it.");
     }
 
     [TestMethod]
@@ -45,7 +48,8 @@ public sealed partial class BootTests : VmTest
         using var other = await VmDisk.FromImageAsync(await VmImage.BuildAsync("update"));
         await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = other, KernelArguments = ["melody.grace_sec=50", SettingWithSpaces] });
 
-        // The disk with another version of Melody changes nothing.
+        // The data partition is blank, and formatted beside the copy that runs. The disk with another version of Melody changes nothing.
+        await vm.Console.WaitForAsync("Starting the setup mode, because ");
         await vm.Console.WaitForAsync("Copy A of the system runs.");
         var generation = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
 
@@ -53,8 +57,15 @@ public sealed partial class BootTests : VmTest
         var log = await vm.LogsAsync();
         Assert.Contains($"melody.grace_sec=50 {SettingWithSpaces} melody.esp=", log);
         AssertNameAndSetting(log);
+        DiskInfo[] disks = await vm.Open<IStorage>().ListDisksAsync();
+        Assert.AreEqual(DiskContent.Melody, disks.Single(static info => info.IsBootDisk).Content);
+
         await vm.ResetAsync();
         await vm.Console.WaitForAsync(ConfirmedGeneration());
+        Assert.HasCount(2, vm.Console.Text.Split("Starting the setup mode"), "The second boot does not need it.");
+        Assert.Contains("Starting the setup mode", await vm.LogsAsync(-1));
+        await vm.DisposeAsync();
+        await disk.AssertOnlyEspAndDataChangedAsync();
     }
 
     [TestMethod]
@@ -71,7 +82,7 @@ public sealed partial class BootTests : VmTest
     [TestMethod]
     public async Task Keeps_its_logs_after_a_power_cut()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk }))
         {
             await vm.Console.WaitForAsync("Confirmed active generation");
@@ -88,7 +99,7 @@ public sealed partial class BootTests : VmTest
     [TestMethod]
     public async Task A_crash_of_System_is_reported()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         CrashInfo crash;
         await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-ready"] }))
         {
@@ -110,24 +121,6 @@ public sealed partial class BootTests : VmTest
         CollectionAssert.AreEqual(new[] { crash }, await again.Open<ICrash>().ListAsync());
     }
 
-    [TestMethod]
-    public async Task A_failing_System_ends_in_recovery()
-    {
-        using var disk = VmDisk.CreateBlank();
-        string generation;
-        await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-start"] }))
-        {
-            for (var attempt = 1; attempt <= 3; attempt++) await vm.Console.WaitForAsync("exited before readiness");
-            generation = (await vm.Console.WaitForAsync(FailedGeneration())).Groups[1].Value;
-            await vm.Console.WaitForAsync("melody-recovery> ");
-            Assert.Contains($"Confirmed generation: {generation} (failures=3)", await vm.Console.RunAsync("status"));
-        }
-
-        // The limit belongs to a boot, and not to the record of the earlier one.
-        await using var again = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.max_attempts=4"] });
-        Assert.AreEqual(generation, (await again.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value);
-    }
-
     // The kernel shows the text that PID 1 and System read from /proc/cmdline.
     private static void AssertNameAndSetting(string log)
     {
@@ -138,9 +131,6 @@ public sealed partial class BootTests : VmTest
 
     [GeneratedRegex("Command line: (.*)")]
     private static partial Regex CommandLine();
-
-    [GeneratedRegex("Reason: Generation '([^']+)' exited before readiness")]
-    private static partial Regex FailedGeneration();
 
     [GeneratedRegex("Confirmed active generation '([^']+)'")]
     private static partial Regex ConfirmedGeneration();

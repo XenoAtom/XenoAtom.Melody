@@ -14,7 +14,7 @@ namespace XenoAtom.Melody.Bootstrap;
 
 /// <summary>
 /// The copy of the kernel log of this boot in <c>/melody</c>. It has what PID 1 says while Stage 2 does not store it: when Stage 2 never
-/// starts, in the recovery console, or just before a reboot.
+/// starts, in the console, or just before a reboot.
 /// </summary>
 /// <param name="directory">The directory of the copies. Only this process may write there: a link could make it write anywhere.</param>
 /// <param name="readerGroupId">The group that may read the copies, or <see langword="null"/> for none.</param>
@@ -50,10 +50,12 @@ internal sealed class KernelLogCopy(string directory, uint? readerGroupId, Kerne
     /// <exception cref="LinuxException">The directory is not one that this process owns, or the kernel log cannot be read.</exception>
     internal void Update()
     {
-        // An installation mounts another disk, which has no copy yet.
         if (_length is 0 or >= MaxAppendBytes || !File.Exists(_path)) Create();
         else Append();
     }
+
+    /// <summary>Another file system is mounted now. It has no copy, or an earlier one of this boot, which the next update replaces with all that the kernel still has.</summary>
+    internal void StartAgain() => _length = 0;
 
     private void Append()
     {

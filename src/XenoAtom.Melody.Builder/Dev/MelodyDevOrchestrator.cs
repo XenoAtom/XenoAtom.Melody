@@ -252,22 +252,14 @@ public static class MelodyDevOrchestrator
     private const string DevArguments = "melody.mode=dev melody.dev_channel=1 melody.name=melody-vm";
 
     /// <summary>
-    /// Minimal Alpine packages included in the tiny Stage 1 boot <c>initramfs.cpio.zst</c> so NativeAOT
-    /// <c>/init</c> and first-boot <c>MelodyInstaller</c> (<c>mke2fs</c>/<c>mkfs.fat</c>) run before/without
-    /// unpacking the full <c>/usr</c> OS payload into RAM.
+    /// The Alpine packages of the small <c>initramfs.cpio.zst</c>: only what the NativeAOT <c>/init</c> needs until it has mounted the
+    /// image, which has all others.
     /// </summary>
     private static readonly HashSet<string> BootInitramfsPackages = new(StringComparer.OrdinalIgnoreCase)
     {
         "musl",
         "libgcc",
         "ca-certificates-bundle",
-        "e2fsprogs",
-        "e2fsprogs-libs",
-        "dosfstools",
-        "libblkid",
-        "libuuid",
-        "libcom_err",
-        "libeconf",
     };
 
     /// <summary>
@@ -739,10 +731,10 @@ public static class MelodyDevOrchestrator
 
         // 3. Build production split layout:
         //    - Tiny boot initramfs (initramfs.cpio.zst): /init + libxenoatom_linux.so + minimal Stage 1 ELF closure
-        //      + installer tools (mke2fs/mkfs.fat) + compressed kernel modules (including erofs.ko.gz).
+        //      + compressed kernel modules (including erofs.ko.gz).
         //    - Read-only demand-paged EROFS OS image (melody-os.erofs), the complete root after early boot: mountpoints, /etc,
-        //      full /usr (Alpine runtime libs + .NET 11 + XenoAtom.Melody.App/<ver>/), all kernel modules (hotplug), installer
-        //      tools, prebuilt /melody/bin/gen-<id>/ + /melody/apps/melody.demo/ + optional GPU firmware.
+        //      full /usr (Alpine runtime libs + .NET 11 + XenoAtom.Melody.App/<ver>/), all kernel modules (hotplug), the
+        //      programs that format a disk, prebuilt /melody/bin/gen-<id>/ + /melody/apps/melody.demo/ + optional GPU firmware.
         var bootRootFs = new UnixInMemoryFileSystem();
         var bootInitramfs = new InitramfsBuilder(bootRootFs, initializeSkeleton: true);
 

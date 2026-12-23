@@ -42,7 +42,7 @@ Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile
 
 ### Process Lifetime
 
-`ComponentSupervisor`, `IsolatedBuildWorker` and `MelodyInstaller` start every process (Stage 2, apps, build workers, formatters) with three `clone3` flags of Linux 7.1, and fail with a clear error on an older kernel:[^autokill]
+`ComponentSupervisor` and `IsolatedBuildWorker` start every process (Stage 2, services, apps, build workers) with three `clone3` flags of Linux 7.1, and fail with a clear error on an older kernel:[^autokill]
 
 | Flag | Effect |
 | :--- | :--- |
