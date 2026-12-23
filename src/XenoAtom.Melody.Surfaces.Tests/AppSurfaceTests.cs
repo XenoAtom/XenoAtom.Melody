@@ -227,6 +227,79 @@ public sealed class AppSurfaceTests
     }
 
     [TestMethod]
+    public async Task Cursor_IsSentOnce_AndAgainToTheNextDisplay()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        FakeSurface surface = screen.Display.Surface!;
+        screen.Surface.SetCursor(CursorShape.Arrow); // It has this one already.
+        for (int i = 0; i < 3; i++) screen.Surface.SetCursor(CursorShape.Hand);
+        screen.Surface.SetCursor(CursorShape.Hidden);
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 2);
+        CollectionAssert.AreEqual(new[] { "Hand", "Hidden" }, surface.Cursors);
+
+        // The example of the documentation. The app draws the next one into the same array.
+        uint[] pixels = new uint[9 * 9];
+        Array.Fill(pixels, 0x80FF0000);
+        for (int i = 0; i < 3; i++) screen.Surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
+        pixels[0] = 0x01020304;
+        screen.Surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
+        screen.Surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 0, hotspotY: 4);
+        Array.Clear(pixels);
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 5);
+        AssertImage(surface.Cursors[2], 4, [0, 0, 0xFF, 0x80]);
+        AssertImage(surface.Cursors[3], 4, [4, 3, 2, 1]);
+        AssertImage(surface.Cursors[4], 0, [4, 3, 2, 1]);
+
+        await screen.Display.RestartAsync();
+        surface = screen.Display.Surface!;
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 1);
+        AssertImage(surface.Cursors[0], 0, [4, 3, 2, 1]);
+        screen.Surface.SetCursor(CursorShape.Wait);
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 2);
+        await screen.Display.RestartAsync();
+        surface = screen.Display.Surface!;
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 1);
+        Assert.AreEqual("Wait", surface.Cursors[0]);
+
+        static void AssertImage(object cursor, int hotspotX, byte[] firstPixel)
+        {
+            var image = (CursorImage)cursor;
+            Assert.AreEqual((9, 9, hotspotX, 4), (image.Width, image.Height, image.HotspotX, image.HotspotY));
+            CollectionAssert.AreEqual(firstPixel, image.Pixels[..4].ToArray());
+            CollectionAssert.AreEqual(new byte[] { 0, 0, 0xFF, 0x80 }, image.Pixels[^4..].ToArray());
+        }
+    }
+
+    [TestMethod]
+    public async Task Cursor_WithoutADisplay_IsForTheNextOne()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        for (int i = 0; i < 5; i++) screen.Display.Failures.Enqueue(new JsonRpcException(JsonRpcErrorCodes.Unavailable, "starts again"));
+        FakeSurface previous = screen.Display.Surface!;
+        await previous.EndAsync();
+        await screen.Display.WaitForAsync(() => screen.Display.OpenCount == 0);
+        screen.Surface.SetCursor(CursorShape.Text);
+        screen.Surface.SetCursor(CursorShape.Cross);
+        await screen.Display.WaitForAsync(() => screen.Display.Surface != previous && screen.Display.Surface!.Cursors.Count == 1);
+        Assert.AreEqual("Cross", screen.Display.Surface!.Cursors[0]);
+        Assert.IsEmpty(previous.Cursors);
+    }
+
+    [TestMethod]
+    public async Task WrongCursor_FailsAtOnce_AndTheLastOneStays()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        screen.Surface.SetCursor(CursorShape.Move);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => screen.Surface.SetCursor((CursorShape)99));
+        Assert.Contains("1 to 64 pixels", Assert.ThrowsExactly<ArgumentException>(() => screen.Surface.SetCursor(new uint[65], 65, 1, 0, 0)).Message);
+        Assert.Contains("outside of the cursor", Assert.ThrowsExactly<ArgumentException>(() => screen.Surface.SetCursor(new uint[4], 2, 2, 2, 0)).Message);
+        Assert.Contains("has 16 bytes, and not 12", Assert.ThrowsExactly<ArgumentException>(() => screen.Surface.SetCursor(new uint[3], 2, 2, 0, 0)).Message);
+        await screen.Display.RestartAsync();
+        await screen.Display.WaitForAsync(() => screen.Display.Surface!.Cursors.Count == 1);
+        Assert.AreEqual("Move", screen.Display.Surface!.Cursors[0]);
+    }
+
+    [TestMethod]
     public async Task Restart_DuringAFrame_ShowsTheFrameInTheNewDisplay()
     {
         await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());

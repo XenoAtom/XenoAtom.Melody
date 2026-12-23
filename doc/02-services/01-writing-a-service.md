@@ -627,8 +627,21 @@ using var swapchain = new MelodySwapchain(device, surface);
 - **The size** is the one of the screen, and it can change. The next frame has the new size, so ask the frame or the swapchain for it each time. An app that draws only after a change also draws after a `Resized`.
 - **The speed** is the one of the screen. An app behind another one waits in `BeginAsync` or `Acquire`, and uses no CPU time.
 - **Events:** each `SurfaceEvent` has one member that is set, such as `Key`, `Pointer` or `HasFocus`. `TryReadEvent` is for one loop that draws and reads. An app that draws only after a change reads with `ReadEventsAsync` in one task and draws in another, as [`DashboardApp`](../../src/XenoAtom.Melody.Dashboard/DashboardApp.cs) does.
-- **When the display starts again,** the surface connects by itself and shows the last image. The keys that were down go up, and the app sees at most a `Resized`.
+- **The cursor** is an arrow until the app chooses another one with `SetCursor`, see below. The app can call it with each event: when nothing changes, it sends nothing.
+- **When the display starts again,** the surface connects by itself and shows the last image and the last cursor. The keys that were down go up, and the app sees at most a `Resized`.
 - **At the end,** `CloseRequested` asks the app to end. `Escape` is a normal key.
+
+The app says what the cursor means, and the [display](06-display-and-input.md#the-cursor) decides how it looks. An app can also draw one:
+
+```csharp
+surface.SetCursor(isOverButton ? CursorShape.Hand : CursorShape.Arrow);
+surface.SetCursor(CursorShape.Hidden);
+
+// 0xAARRGGBB: a red square, half transparent. Its middle is the hotspot, which is where the user points.
+uint[] pixels = new uint[9 * 9];
+Array.Fill(pixels, 0x80FF0000);
+surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
+```
 
 ## Testing
 
