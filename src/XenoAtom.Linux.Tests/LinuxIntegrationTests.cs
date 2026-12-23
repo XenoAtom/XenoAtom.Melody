@@ -347,17 +347,20 @@ public sealed class LinuxIntegrationTests
 
         foreach (var (capacity, payloadSize) in new[] { (1, 4), (0, 4), (2, 1) })
         {
-            int before = Directory.GetFileSystemEntries("/proc/self/fd").Length;
             UnixSocket.SendMsg(aLease.Fd, "test"u8, [memoryLease.Fd, memoryLease.Fd]).ThrowIfError();
             var received = UnixSocket.RecvMsg(bLease.Fd, new byte[payloadSize], capacity);
             Assert.IsTrue(received.IsError);
-            Assert.IsTrue(SpinWait.SpinUntil(() => Directory.GetFileSystemEntries("/proc/self/fd").Length == before, TimeSpan.FromSeconds(30)), "The thread pool closes them.");
+            Assert.IsTrue(SpinWait.SpinUntil(static () => CountDescriptors() == 1, TimeSpan.FromSeconds(30)), "The thread pool closes them.");
         }
 
         UnixSocket.SendMsg(aLease.Fd, "test"u8, [memoryLease.Fd]).ThrowIfError();
         using var success = UnixSocket.RecvMsg(bLease.Fd, new byte[4], 1).ThrowIfError();
         using var receivedLease = success.ReceivedFds[0].Borrow();
         Assert.AreEqual((nint)1, LinuxIO.Fcntl(receivedLease.Fd, FcntlCommand.GetFd).ThrowIfError() & 1);
+        Assert.AreEqual(2, CountDescriptors());
+
+        // Only those of the file that is sent. The test runner has others, which come and go.
+        static int CountDescriptors() => Directory.GetFileSystemEntries("/proc/self/fd").Count(static path => new FileInfo(path).LinkTarget?.StartsWith("/memfd:receive-cleanup", StringComparison.Ordinal) == true);
     }
 
     [TestMethod]
