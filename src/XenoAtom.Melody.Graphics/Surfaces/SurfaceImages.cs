@@ -16,6 +16,7 @@ public sealed class SurfaceImages : IDisposable
     private readonly List<WaitingImage> _waiting = [];
     private AppImage[] _images = [];
     private int _nextNumber = 1;
+    private int _waitCount;
     private bool _isDisposed;
 
     internal SurfaceImages(SurfaceTable table, uint user)
@@ -97,7 +98,26 @@ public sealed class SurfaceImages : IDisposable
         return previous;
     }
 
-    /// <summary>Ends all images. One that is on the screen lives until the frame that shows it has ended.</summary>
+    /// <summary>Begins to wait until an image is finished.</summary>
+    /// <returns><see langword="false"/> if there are <see cref="SurfaceLimits.WaitsPerSurface"/> waits already.</returns>
+    public bool TryBeginWait()
+    {
+        ObjectDisposedException.ThrowIf(_isDisposed, this);
+        if (_waitCount >= _table.Limits.WaitsPerSurface) return false;
+        _waitCount++;
+        return true;
+    }
+
+    /// <summary>Ends a wait, also after <see cref="Dispose"/>.</summary>
+    public void EndWait()
+    {
+        _waitCount--;
+        RemoveFromTable();
+    }
+
+    /// <summary>
+    /// Ends all images. One that is on the screen lives until the frame that shows it has ended. The surface counts for its app until the last wait has ended, because a wait still has descriptors.
+    /// </summary>
     public void Dispose()
     {
         if (_isDisposed) return;
@@ -105,7 +125,12 @@ public sealed class SurfaceImages : IDisposable
         Detach();
         Current?.EndUse();
         Current = null;
-        _table.RemoveSurface(User);
+        RemoveFromTable();
+    }
+
+    private void RemoveFromTable()
+    {
+        if (_isDisposed && _waitCount == 0) _table.RemoveSurface(User);
     }
 
     private void Detach()

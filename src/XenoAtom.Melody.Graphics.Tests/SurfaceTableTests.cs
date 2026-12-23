@@ -122,6 +122,26 @@ public sealed class SurfaceTableTests
     }
 
     [TestMethod]
+    public void SurfaceThatHasEnded_CountsUntilItsLastWaitEnds()
+    {
+        SurfaceTable table = CreateTable(new SurfaceLimits { Surfaces = 1, WaitsPerSurface = 2 });
+        SurfaceImages surface = table.AddSurface(7);
+        Assert.IsTrue(surface.TryBeginWait());
+        Assert.IsTrue(surface.TryBeginWait());
+        Assert.IsFalse(surface.TryBeginWait());
+        surface.EndWait();
+        Assert.IsTrue(surface.TryBeginWait());
+
+        // Its waits still have descriptors.
+        surface.Dispose();
+        surface.EndWait();
+        Assert.ThrowsExactly<JsonRpcException>(() => table.AddSurface(7));
+        surface.EndWait();
+        table.AddSurface(7).Dispose();
+        Assert.AreEqual((0, 0, 0L), table.GetTotal());
+    }
+
+    [TestMethod]
     public void Images_AreShownInOrder_AndFreeAfterTheNext()
     {
         (SurfaceImages surface, List<int> free) = CreateSurface(3);

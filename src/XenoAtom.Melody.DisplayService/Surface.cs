@@ -11,13 +11,9 @@ namespace XenoAtom.Melody.DisplayService;
 /// <summary>A surface of an app. It ends with its connection, or when the app does something that the display cannot accept.</summary>
 internal sealed class Surface(DisplayService display, int id, ServiceCaller owner, string title, SurfaceImages images) : ISurface
 {
-    /// <summary>How many calls of <see cref="PresentAsync"/> can wait at the same time. Each one has the fence of the app and one of its buffer, also when its image has lost its place meanwhile.</summary>
-    private const int MaxWaitingCalls = 16;
-
     private readonly SurfaceEventQueue _events = new();
     private JsonRpcConnection? _connection;
     private JsonRpcException? _reason;
-    private int _waitingCalls;
     private bool _isAttaching;
     private bool _hasEnded;
 
@@ -70,11 +66,6 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
         {
             if (_hasEnded) return;
             BeginCall();
-            if (_waitingCalls >= MaxWaitingCalls)
-            {
-                End(new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"The surface already waits for {MaxWaitingCalls} images that are not finished."));
-                return;
-            }
             WaitingImage? waiting;
             try
             {
@@ -89,7 +80,11 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
 
             // When this image has waited before, it has lost its place, and the one behind it can be the next.
             display.OnImagesChanged(this);
-            _waitingCalls++;
+            if (!images.TryBeginWait())
+            {
+                End(new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"The surface already waits for {images.Table.Limits.WaitsPerSurface} images that are not finished."));
+                return;
+            }
             try
             {
                 // The connection waits for this call before it ends the surface, so an app that leaves has to end it.
@@ -114,7 +109,7 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
             }
             finally
             {
-                _waitingCalls--;
+                images.EndWait();
             }
 
             waiting.IsReady = true;
