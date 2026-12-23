@@ -53,6 +53,14 @@ public sealed class DevWorkflowTests
     }
 
     [TestMethod]
+    [DataRow("osx-arm64", "cc -target aarch64-macos -O2 -o wrapper wrapper.c")]
+    [DataRow("osx-x64", "cc -target x86_64-macos -O2 -o wrapper wrapper.c")]
+    [DataRow("linux-x64", "cc -O2 -o wrapper wrapper.c")]
+    [DataRow("win-x64", "cc -O2 -o wrapper wrapper.c")]
+    public void NativeAotCrossBuilder_WrapperDoesNotLinkWithTheSdkOfXcode(string hostRid, string expected)
+        => Assert.AreEqual(expected, string.Join(' ', NativeAotCrossBuilder.GetWrapperCompileArguments(hostRid, "wrapper.c", "wrapper")));
+
+    [TestMethod]
     public void NativeAotCrossBuilder_ExtractMuslSysrootFollowsSymlinks()
     {
         AuditRegressionTests.WithDirectory(root =>
