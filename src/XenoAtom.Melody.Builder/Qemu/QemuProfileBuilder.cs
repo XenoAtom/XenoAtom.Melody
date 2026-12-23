@@ -86,7 +86,7 @@ public enum QemuGpuMode
 public sealed record QemuVenusProbeResult(bool IsSupported, string Reason);
 
 /// <summary>
-/// Transport style used for private per-VM QMP, serial, and guest dev channels.
+/// Transport style used for private per-VM QMP and serial channels.
 /// </summary>
 public enum QemuControlTransport
 {

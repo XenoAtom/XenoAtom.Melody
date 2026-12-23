@@ -371,9 +371,8 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
     }
 
     /// <summary>
-    /// Runs the complete Stage 2 lifecycle: initializes subsystems, serves the optional
-    /// dev channel, executes the input/render loop until shutdown or <see cref="MelodySystemHostOptions.MaxFrames"/>,
-    /// and tears down all children and DRM master cleanly. When the shutdown was requested before, it only does the last step.
+    /// Runs the complete Stage 2 lifecycle: initializes subsystems, executes the input/render loop until shutdown or
+    /// <see cref="MelodySystemHostOptions.MaxFrames"/>, and tears down all children and DRM master cleanly. When the shutdown was requested before, it only does the last step.
     /// </summary>
     /// <param name="cancellationToken">Ends the host.</param>
     /// <returns>Why the host has ended.</returns>

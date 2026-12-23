@@ -140,7 +140,7 @@ public sealed class MelodyDevOptions
 
     /// <summary>
     /// Gets or sets whether to configure the built image for standard bare-metal mode (<c>melody.mode=standard</c>,
-    /// generation prefix <c>os</c>, dev channel disabled) instead of <c>melody.mode=dev</c>.
+    /// generation prefix <c>os</c>, no access from a PC) instead of <c>melody.mode=dev</c>.
     /// </summary>
     public bool StandardMode { get; set; }
 

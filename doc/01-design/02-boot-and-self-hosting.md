@@ -49,7 +49,7 @@ V1 uses a pinned distro kernel/module/firmware set. **No kernel/module compilati
 | Storage and display | Validate actual mount support and DRM/KMS capabilities, not merely `uname`. Keep serial recovery if disks, firmware, or graphics fail |
 | Clock | UTC RTC/virtual RTC initializes wall time. [`melody.time`](../02-services/03-network-and-time.md#the-time) corrects it from the network, and never lets it be earlier than the build of the image. Use monotonic clocks for deadlines |
 | Entropy | Provide kernel random devices; wait for initialized `getrandom` rather than inventing seeds. Include `virtio-rng` and its prebuilt driver in VM profiles |
-| Network | Bring up loopback through rtnetlink in profiles that need it. [`melody.network`](../02-services/03-network-and-time.md#the-network) gives the network cards their addresses, and nothing waits for it at the boot. QMP and virtio-serial do not require a guest network |
+| Network | Bring up loopback through rtnetlink in profiles that need it. [`melody.network`](../02-services/03-network-and-time.md#the-network) gives the network cards their addresses, and nothing waits for it at the boot. QMP and the serial console work without a network |
 
 ### Prebuilt Module Loading & Plug-and-Play Device Management
 
