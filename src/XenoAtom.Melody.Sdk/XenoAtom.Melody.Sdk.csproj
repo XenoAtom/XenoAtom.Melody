@@ -9,6 +9,7 @@
     <!-- <Project Sdk="XenoAtom.Melody.Sdk/1.0.0"> finds it. It has no library for a program. -->
     <PackageType>MSBuildSdk</PackageType>
     <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <!-- NU5100: only MSBuild loads the assembly. -->
     <NoWarn>$(NoWarn);NU5100</NoWarn>
@@ -16,12 +17,6 @@
 
   <PropertyGroup>
     <Description>MSBuild SDK for a service of Melody and for its contracts: it brings the library with its generator, writes what the service offers and asks for, and lets dotnet run deploy it</Description>
-    <Copyright>Alexandre Mutel</Copyright>
-    <NeutralLanguage>en-US</NeutralLanguage>
-    <Authors>Alexandre Mutel</Authors>
-    <PackageProjectUrl>https://github.com/xoofx/XenoAtom.Melody</PackageProjectUrl>
-    <PackageLicenseExpression>BSD-2-Clause</PackageLicenseExpression>
-    <PublishRepositoryUrl>true</PublishRepositoryUrl>
   </PropertyGroup>
 
   <ItemGroup>

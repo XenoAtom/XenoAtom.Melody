@@ -16,12 +16,6 @@
 
   <PropertyGroup>
     <Description>The command melody: see what a machine with Melody does, deploy a service to it, and call it, for people and for agents (MCP)</Description>
-    <Copyright>Alexandre Mutel</Copyright>
-    <NeutralLanguage>en-US</NeutralLanguage>
-    <Authors>Alexandre Mutel</Authors>
-    <PackageProjectUrl>https://github.com/xoofx/XenoAtom.Melody</PackageProjectUrl>
-    <PackageLicenseExpression>BSD-2-Clause</PackageLicenseExpression>
-    <PublishRepositoryUrl>true</PublishRepositoryUrl>
   </PropertyGroup>
 
   <ItemGroup>

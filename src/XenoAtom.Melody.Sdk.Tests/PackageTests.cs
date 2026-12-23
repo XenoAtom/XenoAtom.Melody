@@ -43,6 +43,7 @@ public sealed class PackageTests
         {
             Assert.AreEqual(s_packages.Version, Get(package, "version"), $"{Get(package, "id")} has a version of its own, because its project does not use MinVer.");
             Assert.AreEqual("BSD-2-Clause", Get(package, "license"), Get(package, "id"));
+            Assert.AreEqual("https://github.com/XenoAtom/XenoAtom.Melody", Get(package, "projectUrl"), Get(package, "id"));
 
             // What they need of Melody is published too.
             foreach (string dependency in package.Descendants().Where(static element => element.Name.LocalName == "dependency").Select(static element => (string)element.Attribute("id")!))
