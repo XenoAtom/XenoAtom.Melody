@@ -77,7 +77,7 @@ The address comes from the router and can change. So a machine says its name in 
 | `TXT` | `key=<SHA-256 of the public key>`, `version=…` |
 | `A`, `AAAA` | The addresses of the network card that was asked, with the link-local one |
 
-- **`melody.devlink` answers**, so a release image says nothing in the network. It uses `MdnsResponder` of the library `XenoAtom.Mdns`, which has [a plan of its own](2026-12-23-xenoatom-mdns.md), with the cards that `melody.network` names, on UDP port 5353: `[UseNetwork(Listen = [7700, 5353])]`, and the same in its grant.
+- **`melody.devlink` answers**, so a release image says nothing in the network. It uses `MdnsResponder` of the library [`XenoAtom.Mdns`](https://github.com/XenoAtom/XenoAtom.Mdns), with the cards that `melody.network` names, on UDP port 5353: `[UseNetwork(Listen = [7700, 5353])]`, and the same in its grant.
 - The host name contains a part of the key, so two machines with the same name do not collide. The library gives the second one another name in the network, such as `lab-pc (2)`, and the key tells which one is meant.
 - **On the PC**, `DeviceFinder` in `XenoAtom.Melody.Remote` asks with `MdnsBrowser` of the same library, on each network card and from a free port. It needs no service and no open port. Names from the network are cleaned before they are shown.
 - `MelodyDevice.ConnectAsync("lab-pc")` tries the last known address, and asks the network when there is no answer after 300 ms. **The key decides, not the name:** TLS refuses a machine with another key, as before.
@@ -150,7 +150,7 @@ A graphics card of Intel or AMD tests the most: images in the layout of the GPU,
 - [ ] 1. **Drivers and firmware.** The two features, the packages in the lock file, the processor updates, `--hardware`, `Problem` of a device, `melody hardware`.
 - [ ] 2. **A VM like a PC.** In `XenoAtom.Melody.VmTests`: `VmOptions.Card` (`igb`, `e1000e`, `rtl8139`, `usb-net`), `VmDisk.Bus` (`Usb`, `Nvme`, `Sata`), `VmOptions.SerialPort = false`, and `VmNetwork.Wire`: with `-netdev dgram` the test itself is the other end of the cable, and reads and writes the packets.
 - [ ] 3. **The stick:** `melody usb`, the pairing on the first partition, `machine.cfg`, `report.txt`.
-- [ ] 4. **Finding,** with `XenoAtom.Mdns`: the answer of `melody.devlink`, `DeviceFinder`, `melody devices`.
+- [ ] 4. **Finding,** with `XenoAtom.Mdns`: the answer of `melody.devlink`, `DeviceFinder`, `melody devices`. The library is written at the same time in its own repository. `XenoAtomMdnsPath` in `Local.props` uses it from a folder, as `XenoAtomJsonRpcPath` does for `XenoAtom.JsonRpc`. `main` gets this step when the package is on NuGet.
 - [ ] 5. **Installing:** `EfiBootEntry`, `SystemCopies.For`, the two methods, `melody setup`, the refusal in `contract_call`.
 - [ ] 6. **Who is connected**, and the second PC.
 - [ ] 7. **Documents.** New: `doc/02-services/08-real-machine.md`: what to prepare, the first start with a picture of each screen, what to do when something fails, and a table of tested machines, still empty. Changed: `06-build-qemu-and-mcp.md` (the stick), `02-boot-and-self-hosting.md` (initramfs), `04-capabilities-and-security.md` (what is visible in the network), `readme.md`.
