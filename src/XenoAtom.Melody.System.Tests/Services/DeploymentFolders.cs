@@ -29,11 +29,14 @@ internal sealed class DeploymentFolders : IDisposable
     /// <summary>Gets the files that the PC has sent, by their hash.</summary>
     internal Dictionary<string, byte[]> Stored { get; } = [];
 
-    internal DeploymentStorage CreateStorage()
+    internal DeploymentStorage CreateStorage() => new(Services, $"{Melody}/shared", ImageFrameworks, OpenGenerations());
+
+    /// <summary>Opens the generations as PID 1 does it.</summary>
+    internal GenerationStore OpenGenerations()
     {
         var generations = new GenerationStore($"{Melody}/bin");
         generations.UseImage($"{_root}/image/bin");
-        return new DeploymentStorage(Services, $"{Melody}/shared", ImageFrameworks, generations);
+        return generations;
     }
 
     /// <summary>Adds the generation of the image, with its framework.</summary>

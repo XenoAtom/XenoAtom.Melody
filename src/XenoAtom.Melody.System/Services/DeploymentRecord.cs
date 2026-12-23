@@ -31,6 +31,10 @@ internal sealed record DeploymentRecord
     /// <summary>Gets the latest deployment of a generation, or <see langword="null"/>.</summary>
     public RecordedGeneration? Generation { get; init; }
 
+    /// <summary>Gets whether there was a file that this System could not read, for example because the System before writes another format.</summary>
+    [JsonIgnore]
+    internal bool IsUnreadable { get; private init; }
+
     /// <summary>Reads the file. A damaged one must not keep System from starting, so it only costs what it says.</summary>
     /// <param name="folder">The folder of the file.</param>
     /// <param name="uptime">The time since the start of the kernel.</param>
@@ -50,7 +54,7 @@ internal sealed record DeploymentRecord
         {
             // Nobody can deploy ten times in a second, so such a number is not used yet.
             Log.Error($"{path} cannot be read, so nothing is known about earlier deployments: {exception.Message}");
-            return new DeploymentRecord { LastNumber = (int)Math.Min(uptime.TotalSeconds * 10, int.MaxValue / 2) };
+            return new DeploymentRecord { LastNumber = (int)Math.Min(uptime.TotalSeconds * 10, int.MaxValue / 2), IsUnreadable = true };
         }
     }
 

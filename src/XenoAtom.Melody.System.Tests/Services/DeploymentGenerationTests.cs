@@ -221,6 +221,34 @@ public sealed class DeploymentGenerationTests
         Assert.AreEqual(1001, await machine.DeployAsync(Clock), "A number that no deployment of this boot can have.");
     }
 
+    [TestMethod]
+    public async Task NewSystemThatCannotReadTheRecord_GoesBack()
+    {
+        // It has another format there, for example. So it does not know that the PC has to confirm it.
+        int number = await StartNewAsync();
+        string record = File.ReadAllText(_folders.Record);
+        File.WriteAllText(_folders.Record, record.Replace("\"format\": 1", "\"format\": 2"));
+        Assert.IsTrue(_folders.OpenGenerations().TryStartNext("new"));
+        await using (DeploymentMachine system = await StartAsync(_folders, "new"))
+        {
+            CollectionAssert.AreEqual(new[] { "image" }, system.Started);
+            await system.Harness.AdvanceAsync(100);
+            Assert.IsFalse(system.Deployments.CanBeReady.IsCompleted, "PID 1 must not learn that it works.");
+        }
+
+        // The previous System can read it.
+        File.WriteAllText(_folders.Record, record);
+        await using DeploymentMachine previous = await StartAsync(_folders, uptime: 100);
+        await previous.AssertUndoneAsync(number, "has crashed, or was not ready in time");
+
+        // Once it is confirmed, it needs nobody any more.
+        _folders.OpenGenerations().ConfirmActiveGeneration("new");
+        File.WriteAllText(_folders.Record, "");
+        await using DeploymentMachine confirmed = await StartAsync(_folders, "new", uptime: 200);
+        Assert.IsTrue(confirmed.Deployments.CanBeReady.IsCompleted);
+        Assert.IsEmpty(confirmed.Started);
+    }
+
     /// <summary>Deploys the generation <c>new</c>, and ends the System that has done it.</summary>
     private async Task<int> StartNewAsync()
     {

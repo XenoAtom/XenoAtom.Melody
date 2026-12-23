@@ -147,6 +147,47 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
+    public void ADeployedGenerationThatIsNotConfirmedDoesNotStartInTheNextBoot()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-deployed-").FullName;
+        try
+        {
+            CreateGeneration(root, "os-1");
+            GenerationStore boot = Start();
+            foreach (string id in (string[])["built", "deployed"]) CreateGeneration(boot.RootDirectory, id);
+            File.WriteAllText(Path.Combine(boot.GetGenerationDirectory("deployed"), GenerationStore.DeployedFileName), string.Empty);
+
+            // In the boot of the deployment, it has all its attempts. Then the power goes.
+            Assert.IsTrue(boot.TryStartNext("deployed", RequiredFiles));
+            for (int attempt = 0; attempt < 2; attempt++) Assert.AreEqual("deployed", boot.SelectGenerationToLaunch(RequiredFiles).GenerationId);
+            boot = Start();
+            GenerationLaunchDecision decision = boot.SelectGenerationToLaunch(RequiredFiles);
+            Assert.AreEqual(("os-1", true), (decision.GenerationId, decision.IsRollback));
+            StringAssert.Contains(boot.LoadBootRecord(out _).LastFailureReason, "'deployed'");
+            Assert.AreEqual("os-1", Start().SelectGenerationToLaunch(RequiredFiles).GenerationId);
+
+            // It is as any other one when somebody asks for it again, and after it was confirmed.
+            Assert.IsTrue(boot.TryStartNext("deployed", RequiredFiles));
+            Assert.AreEqual("deployed", boot.SelectGenerationToLaunch(RequiredFiles).GenerationId);
+            boot.ConfirmActiveGeneration("deployed");
+            Assert.AreEqual("deployed", Start().SelectGenerationToLaunch(RequiredFiles).GenerationId);
+
+            // One that the machine has built does not wait for a PC.
+            boot.RecordPendingGeneration("built");
+            Assert.AreEqual("built", Start().SelectGenerationToLaunch(RequiredFiles).GenerationId);
+
+            // Each boot reads what the one before has stored.
+            GenerationStore Start()
+            {
+                var store = new GenerationStore(Path.Combine(root, "bin"));
+                store.UseImage(root);
+                return store;
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public void InstallingAnAlreadyInstalledDirectoryDoesNotDeleteIt()
     {
         string root = Directory.CreateTempSubdirectory("melody-same-stage-").FullName;

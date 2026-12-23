@@ -21,8 +21,6 @@ internal static class DeploymentCheck
     /// <summary>The longest <c>service.json</c>.</summary>
     internal const int MaxManifestLength = 32 * 1024;
 
-    /// <summary>The file with which <see cref="DeploymentStorage"/> marks what was deployed.</summary>
-    internal const string MarkerFileName = ".deployed";
 
     private const long MiB = 1024 * 1024;
     private const int MaxPathLength = 512, MaxNameLength = 200, MaxOwnerLength = 200;
@@ -105,7 +103,7 @@ internal static class DeploymentCheck
         string? version = null;
         foreach (string path in files.Select(static file => file.Path))
         {
-            if (path.EndsWith("/" + MarkerFileName, StringComparison.OrdinalIgnoreCase)) return $"The file '{path}' belongs to System. Leave it out.";
+            if (path.EndsWith("/" + GenerationStore.DeployedFileName, StringComparison.OrdinalIgnoreCase)) return $"The file '{path}' belongs to System. Leave it out.";
             if (path.StartsWith(generation, StringComparison.Ordinal)) continue;
             string[] names = path.Split('/');
             if (!path.StartsWith(FrameworkFolder, StringComparison.Ordinal) || names.Length < 4)

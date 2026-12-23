@@ -46,6 +46,10 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
 
     private readonly string _frameworks = Path.Combine(sharedFolder, MelodySharedFrameworkInfo.DefaultFrameworkName);
 
+    /// <summary>Gets the generation to go back to while the one that runs is a deployed one on trial, otherwise <see langword="null"/>.</summary>
+    /// <param name="running">The generation that runs.</param>
+    internal string? FindGenerationBeforeTrial(string running) => generations.FindGenerationBeforeTrial(running);
+
     /// <summary>Gets the folder of a deployed service.</summary>
     /// <param name="service">The id of the service.</param>
     /// <param name="deployment">The number of the deployment.</param>
@@ -126,7 +130,7 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
 
         await Task.Run(() =>
         {
-            File.WriteAllText(Path.Combine(stagedGeneration, DeploymentCheck.MarkerFileName), string.Empty);
+            File.WriteAllText(Path.Combine(stagedGeneration, GenerationStore.DeployedFileName), string.Empty);
             RemoveOtherGeneration(id, running, stagedGeneration);
 
             // It compares all hashes of the manifest, also those of the framework, before the generation gets its name.
@@ -185,7 +189,7 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
     /// <summary>Gives a complete framework its name.</summary>
     private void Install(string staged, string final)
     {
-        File.WriteAllText(Path.Combine(staged, DeploymentCheck.MarkerFileName), string.Empty);
+        File.WriteAllText(Path.Combine(staged, GenerationStore.DeployedFileName), string.Empty);
         GenerationStore.FlushDirectoryTree(staged);
         CreateFolder(_frameworks);
         Directory.Move(staged, final);
@@ -225,7 +229,7 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
 
     private string[] FindGenerations() => Directory.Exists(generations.RootDirectory) ? Directory.GetDirectories(generations.RootDirectory, GenerationStore.GenerationPrefix + "*") : [];
 
-    private static bool IsDeployed(string folder) => File.Exists(Path.Combine(folder, DeploymentCheck.MarkerFileName));
+    private static bool IsDeployed(string folder) => File.Exists(Path.Combine(folder, GenerationStore.DeployedFileName));
 
     /// <summary>Gets the framework of a generation: an empty text when it uses none of its own, or <see langword="null"/> when nobody knows.</summary>
     private static string? ReadFrameworkVersion(string generation)

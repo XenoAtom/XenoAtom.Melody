@@ -98,6 +98,9 @@ public sealed class GenerationStore
     /// <summary>Directory prefix for immutable generation directories.</summary>
     public const string GenerationPrefix = "gen-";
 
+    /// <summary>The empty file with which System marks a folder that a PC has deployed: a generation, or its shared framework.</summary>
+    internal const string DeployedFileName = ".deployed";
+
     private static readonly HashSet<string> ExcludedSourceDirs = new(StringComparer.OrdinalIgnoreCase)
     {
         "bin",
@@ -110,6 +113,9 @@ public sealed class GenerationStore
 
     private readonly string _rootDirectory;
     private string? _imageGenerationDirectory;
+
+    // The generation that somebody has asked for since this process has started. PID 1 has one store for the whole boot.
+    private string? _askedFor;
 
     /// <summary>
     /// Initializes a new <see cref="GenerationStore"/> rooted at <paramref name="rootDirectory"/> (normally <c>/melody/bin</c>).
@@ -452,6 +458,7 @@ public sealed class GenerationStore
         if (isConfirmed) record.ConfirmedFailures = 0;
         record.LastFailureReason = null;
         SaveBootRecordAtomic(record);
+        _askedFor = generationId;
         return true;
     }
 
@@ -459,6 +466,10 @@ public sealed class GenerationStore
     /// Selects the next immutable generation to launch according to the durable boot record,
     /// incrementing attempt counters and performing automatic rollback when retries are exhausted.
     /// </summary>
+    /// <remarks>
+    /// A deployed generation is only pending in the boot in which somebody has asked for it. The PC had to confirm it, and after a power cut or
+    /// a restart by the watchdog nobody knows about that any more.
+    /// </remarks>
     /// <param name="requiredRelativeFiles">Optional list of required files inside the generation directory.</param>
     /// <returns>A <see cref="GenerationLaunchDecision"/> describing which generation to run or whether to enter recovery.</returns>
     public GenerationLaunchDecision SelectGenerationToLaunch(IReadOnlyList<string>? requiredRelativeFiles = null)
@@ -471,7 +482,8 @@ public sealed class GenerationStore
         if (!string.IsNullOrEmpty(record.PendingGenerationId))
         {
             bool validPending = IsGenerationDirectoryValid(record.PendingGenerationId, requiredRelativeFiles);
-            if (validPending && record.PendingAttempts < MaxAttempts)
+            bool isFromEarlierBoot = record.PendingGenerationId != _askedFor && IsDeployed(record.PendingGenerationId);
+            if (validPending && !isFromEarlierBoot && record.PendingAttempts < MaxAttempts)
             {
                 record.PendingAttempts++;
                 SaveBootRecordAtomic(record);
@@ -488,9 +500,10 @@ public sealed class GenerationStore
             string failedPending = record.PendingGenerationId;
             record.PendingGenerationId = null;
             record.PendingAttempts = 0;
-            record.LastFailureReason = validPending
-                ? $"Pending generation '{failedPending}' exceeded max attempts ({MaxAttempts}); rolling back."
-                : $"Pending generation '{failedPending}' directory is missing or invalid; rolling back.";
+            record.LastFailureReason =
+                !validPending ? $"Pending generation '{failedPending}' directory is missing or invalid; rolling back."
+                : isFromEarlierBoot ? $"Deployed generation '{failedPending}' was not confirmed before the machine restarted; rolling back."
+                : $"Pending generation '{failedPending}' exceeded max attempts ({MaxAttempts}); rolling back.";
             dirty = true;
             rolledBack = true;
         }
@@ -666,6 +679,17 @@ public sealed class GenerationStore
 
         return false;
     }
+
+    /// <summary>Gets the generation that PID 1 starts when a deployed one, which runs on trial, does not work.</summary>
+    /// <param name="running">The generation that runs.</param>
+    /// <returns>The confirmed generation, or <see langword="null"/> when <paramref name="running"/> is confirmed itself, or was not deployed.</returns>
+    internal string? FindGenerationBeforeTrial(string running)
+    {
+        string? confirmed = LoadBootRecord(out _).ConfirmedGenerationId;
+        return confirmed != running && IsDeployed(running) ? confirmed : null;
+    }
+
+    private bool IsDeployed(string generationId) => File.Exists(Path.Combine(GetGenerationDirectory(generationId), DeployedFileName));
 
     // Each step back forgets the generation it leaves, so the one inside the image is never left for another.
     private string? FindPreviousGeneration(BootRecord record, IReadOnlyList<string>? requiredRelativeFiles)

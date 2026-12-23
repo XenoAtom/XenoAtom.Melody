@@ -35,7 +35,9 @@ internal sealed partial class DeploymentManager
     {
         if (_record.Generation is not { } generation)
         {
-            _canBeReady.SetResult();
+            // Without the record, no PC can confirm this generation. So it must not stay.
+            if (_record.IsUnreadable && _storage.FindGenerationBeforeTrial(_generation) is { } previous) _ = StartPreviousAsync(previous, "it is on trial, and does not know for which deployment");
+            else _canBeReady.SetResult();
             return;
         }
 
@@ -118,20 +120,25 @@ internal sealed partial class DeploymentManager
         deployment.IsGoingBack = true;
         SetStep(deployment, UndoingStep);
         SetStage(GenerationStage.GoingBack, error);
-        Log.Error($"The generation '{_generation}' ends, and the previous one returns: {error}");
+        await StartPreviousAsync(_record.Generation!.Previous, error);
+
+        // The previous System tells the result. Until then nobody can deploy anything here.
+        await Task.Delay(Timeout.InfiniteTimeSpan, _time);
+        return error;
+    }
+
+    private async Task StartPreviousAsync(string previous, string error)
+    {
+        Log.Error($"The generation '{_generation}' ends, and '{previous}' returns: {error}");
         try
         {
-            await _machine.StartGenerationAsync(_record.Generation!.Previous);
+            await _machine.StartGenerationAsync(previous);
         }
         catch (Exception exception)
         {
             // PID 1 never learns that this generation works, so it goes back by itself after its own time.
             Log.Error(exception, "PID 1 cannot be asked for the previous generation.");
         }
-
-        // The previous System tells the result. Until then nobody can deploy anything here.
-        await Task.Delay(Timeout.InfiniteTimeSpan, _time);
-        return error;
     }
 
     /// <summary>Looks at the required services while a new generation is on trial.</summary>
