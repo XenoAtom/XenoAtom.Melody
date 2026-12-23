@@ -88,11 +88,11 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
                         Add(service, mistake.Code == PlanError.NoProvider ? $"{mistake} Install a package that offers it first, or a version of {service} that does not need it." : mistake.ToString());
                 }
 
-                // The image fits together by itself, so a package that replaces one of its services has broken it.
-                if (errors.Count == 0 && mistakes.Length > 0 && candidates.Find(static candidate => candidate.Replaced is not null) is { } replacing)
+                // The image fits together by itself, so a package has broken it: no plan with a mistake runs.
+                if (errors.Count == 0 && mistakes.Length > 0 && FindBreaking(plan.Plan, candidates, mistakes) is { } breaking)
                 {
-                    Add(replacing.Entry.Id, new PlanError(PlanError.WrongPackage, $"The services of the image do not work with {replacing.Entry.Id} {replacing.Entry.Version}, which replaces the one of the image: " +
-                        string.Join(' ', mistakes.Select(static mistake => mistake.ToString()))).ToString());
+                    Add(breaking.Entry.Id, new PlanError(PlanError.WrongPackage, $"The services of the image do not work with {breaking.Entry.Id} {breaking.Entry.Version}, which " +
+                        $"{(breaking.Replaced is null ? "offers a contract that they use" : "replaces the one of the image")}: {string.Join(' ', mistakes.Select(static mistake => mistake.ToString()))}").ToString());
                 }
                 if (errors.Count == 0) return new PackagePlan(plan, set, [.. leftOut.OrderBy(static package => package.Id, StringComparer.Ordinal)], rights);
             }
@@ -191,10 +191,15 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
 
         int uid = entry.User;
         ServiceEntry? replaced = image.Plan.Find(entry.Id);
+        if (replaced is not null && Irreplaceable.Contains(entry.Id))
+            return Error(PlanError.WrongPackage, $"No package can replace {entry.Id}: without it, nobody could take the package back, or the PC could not reach the machine. A new image brings another version of it.");
+
+        // Also where the image has none, as a release image without the door of the PC.
+        const string OnlyTheImage = "only an image brings the service that installs packages, and those through which the PC reaches the machine.";
+        if (Irreplaceable.Contains(entry.Id)) return Error(PlanError.WrongPackage, $"No package can be {entry.Id}: {OnlyTheImage}");
+        if (Array.Find(files.Manifest.Provides, static offer => Irreplaceable.Contains(offer.Contract)) is { } door) return Error(PlanError.WrongPackage, $"No package can offer {door.Contract}: {OnlyTheImage}");
         if (replaced is not null)
         {
-            if (Irreplaceable.Contains(entry.Id))
-                return Error(PlanError.WrongPackage, $"No package can replace {entry.Id}: without it, nobody could take the package back, or the PC could not reach the machine. A new image brings another version of it.");
             if (image.Plan.Targets.FirstOrDefault(target => target.Value.Required.Contains(entry.Id)) is { Value: not null } required)
                 return Error(PlanError.WrongPackage, $"No package can replace {entry.Id}, because the target {required.Key} requires it, and System ends when it fails. A new image brings another version of it.");
             if (FindRequiredUser(image.Plan, entry.Id) is { } user)
@@ -243,6 +248,19 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
         });
         ServicePolicy policy = image.Policy with { Rules = [.. image.Policy.Rules.Where(rule => !candidates.Exists(candidate => candidate.Entry.Id == rule.Id)).Concat(rules).OrderBy(static rule => rule.Id, StringComparer.Ordinal)] };
         return new DeploymentPlan(plan, policy, null);
+    }
+
+    /// <summary>
+    /// Finds the package that the mistakes of a plan come from, whose services do not name one: the first that offers a contract that a service of a mistake uses, else the first that replaces a
+    /// service of the image, else the last one. So each round leaves one out, and the image alone is left at worst.
+    /// </summary>
+    private static Candidate? FindBreaking(BootPlan plan, List<Candidate> candidates, PlanError[] mistakes)
+    {
+        ServiceEntry[] named = [.. mistakes.SelectMany(static mistake => mistake.Services).Distinct().Select(plan.Find).OfType<ServiceEntry>()];
+        return candidates.Find(candidate => candidate.Replaced is null && Array.Exists(candidate.Files.Manifest.Provides,
+                offer => Array.Exists(named, service => Array.Exists(service.Manifest.Use.Contracts, request => request.Contract == offer.Contract))))
+            ?? candidates.Find(static candidate => candidate.Replaced is not null)
+            ?? candidates.LastOrDefault();
     }
 
     /// <summary>Finds a required service that needs another one, through the conditions that it waits for or the contracts that it cannot do without, also through others.</summary>

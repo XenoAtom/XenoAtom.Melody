@@ -191,6 +191,29 @@ public sealed class PackagePlanTests
     }
 
     [TestMethod]
+    public void PackageThatOffersAContractOfTheImageInAnotherWay_IsLeftOut()
+    {
+        // sample.log can use sample.extra 1.2 when somebody offers it, and the image does not.
+        DeploymentPlan image = CreateImage(logNeeds: """ "use": { "contracts": [{ "contract": "sample.extra", "version": "1.2", "optional": true }] }""");
+        PackageEntry extra = Add("sample.extra", """ "provides": [{ "contract": "sample.extra", "version": "1.0", "hash": "" }]""");
+        PackagePlan plan = Create(image, extra);
+        StringAssert.StartsWith(plan.LeftOut.Single().Reason, "PLAN012: The services of the image do not work with sample.extra 1.0.0, which offers a contract that they use: PLAN005: sample.log needs sample.extra 1.2");
+        Assert.IsEmpty(plan.Installed.FindErrors());
+        Assert.IsNull(plan.Installed.Plan.Find("sample.extra"));
+    }
+
+    [TestMethod]
+    public void PackageWithTheNameOfADoor_IsLeftOut_AlsoWhereTheImageHasNone()
+    {
+        PackageEntry door = Add("melody.devlink", accepted: ["provide:melody.devlink"]);
+        PackageEntry contract = Add("sample.door", """ "provides": [{ "contract": "melody.devlink", "version": "1.0", "hash": "" }]""", accepted: ["provide:melody.devlink"]);
+        PackagePlan plan = Create(CreateImage(), door, contract);
+        Assert.AreEqual(2, plan.LeftOut.Length);
+        StringAssert.StartsWith(plan.LeftOut[0].Reason, "PLAN012: No package can be melody.devlink: only an image brings the service that installs packages, and those through which the PC reaches the machine.");
+        StringAssert.StartsWith(plan.LeftOut[1].Reason, "PLAN012: No package can offer melody.devlink: only an image brings the service that installs packages, and those through which the PC reaches the machine.");
+    }
+
+    [TestMethod]
     public void FilesThatCannotBeRead_LeaveThePackageOut()
     {
         PackageEntry zone = new("sample.zone", "1.0.0", new string('a', 64), PackageEntry.FirstUser, Owner, []);
