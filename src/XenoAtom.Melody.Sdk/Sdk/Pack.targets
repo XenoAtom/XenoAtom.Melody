@@ -4,7 +4,7 @@
 
       melody/service.json       What the service offers and asks for, as the build wrote it
       melody/contracts/         The description of each contract that the service offers
-      melody/app/               The program, without the assemblies of Framework.txt, which each machine has
+      melody/app/               The program, without the files of Framework.txt, which each machine has
 
     See doc/02-services/01-writing-a-service.md. Only a service imports this file.
   -->

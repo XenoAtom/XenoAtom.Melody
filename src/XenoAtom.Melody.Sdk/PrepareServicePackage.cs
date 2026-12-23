@@ -21,7 +21,7 @@ public sealed class PrepareServicePackage : Task
     [Required]
     public string Manifest { get; set; } = "";
 
-    /// <summary>Gets or sets the file with the names of the assemblies that each machine has, one on each line.</summary>
+    /// <summary>Gets or sets the file with the names of the assemblies and native libraries that each machine has, one on each line.</summary>
     [Required]
     public string FrameworkList { get; set; } = "";
 

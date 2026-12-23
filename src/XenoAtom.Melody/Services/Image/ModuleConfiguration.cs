@@ -77,7 +77,7 @@ internal static class ModuleConfiguration
 
     /// <summary>Removes the assemblies that the framework provides, and lets .NET take those that replace one of the framework.</summary>
     /// <param name="content">The <c>.deps.json</c> of the build.</param>
-    /// <param name="provided">The names of the files that the framework provides.</param>
+    /// <param name="provided">The paths of the files that were left out, because the machine provides them.</param>
     /// <param name="replaced">The names of the files that the module has instead of those of the framework.</param>
     /// <exception cref="InvalidDataException">The file is not an object, or does not name a file that replaces one of the framework.</exception>
     /// <exception cref="JsonException">The file is not JSON.</exception>
@@ -114,7 +114,11 @@ internal static class ModuleConfiguration
         // Tells whether nothing is left of the library.
         bool RemoveProvided(JsonObject assets)
         {
-            if (assets["runtime"] is not JsonObject { Count: > 0 } runtime) return false;
+            // The files for one platform, by their path, such as runtimes/linux-x64/native/libshared.so.
+            string[] targets = [.. (assets["runtimeTargets"] as JsonObject ?? []).Select(static target => target.Key).Where(provided.Contains)];
+            foreach (string target in targets) ((JsonObject)assets["runtimeTargets"]!).Remove(target);
+
+            if (assets["runtime"] is not JsonObject { Count: > 0 } runtime) return targets.Length > 0 && IsEmpty(assets);
             foreach (KeyValuePair<string, JsonNode?> asset in runtime.ToArray())
             {
                 string file = Path.GetFileName((string?)(asset.Value as JsonObject)?["localPath"] is { Length: > 0 } local ? local : asset.Key);
@@ -131,8 +135,10 @@ internal static class ModuleConfiguration
                 }
             }
             if (runtime.Count == 0) assets.Remove("runtime");
-            return assets.All(static group => group.Key == "dependencies" || group.Value is null or JsonObject { Count: 0 });
+            return IsEmpty(assets);
         }
+
+        static bool IsEmpty(JsonObject assets) => assets.All(static group => group.Key == "dependencies" || group.Value is null or JsonObject { Count: 0 });
 
         static string GetName(string library) => library.Split('/')[0];
     }

@@ -77,7 +77,7 @@ internal static class ServicePackage
     /// <summary>Writes the files of the package.</summary>
     /// <param name="manifestPath">The <c>service.json</c> of the build.</param>
     /// <param name="files">The files of the program: the path below its folder, and where the file is now.</param>
-    /// <param name="framework">The names of the assemblies that each machine has.</param>
+    /// <param name="framework">The names of the assemblies and native libraries that each machine has.</param>
     /// <param name="folder">The folder for the result. What it contains is deleted.</param>
     /// <returns>The paths below the folder, with <c>/</c>.</returns>
     /// <exception cref="ManifestException">The program cannot run on a machine. The message tells why.</exception>
@@ -101,7 +101,7 @@ internal static class ServicePackage
         foreach ((string file, string description) in ReadDescriptions(manifest, program)) result.Add($"contracts/{file}", Encoding.UTF8.GetBytes(description));
 
         var paths = new HashSet<string>(program.Keys, StringComparer.OrdinalIgnoreCase);
-        var provided = new HashSet<string>(paths.Where(shared.Contains), StringComparer.OrdinalIgnoreCase);
+        var provided = new HashSet<string>(paths.Where(path => IsShared(path, shared)), StringComparer.OrdinalIgnoreCase);
         foreach (KeyValuePair<string, string> file in program)
         {
             string path = file.Key;
@@ -128,6 +128,9 @@ internal static class ServicePackage
         }
         return [.. result.Keys];
     }
+
+    /// <summary>Gets whether the machine has a file. .NET would prefer a native library of the package, which then could be older than the assembly of the machine that calls it.</summary>
+    private static bool IsShared(string path, HashSet<string> shared) => shared.Contains(path) || (path.StartsWith("runtimes/", StringComparison.OrdinalIgnoreCase) && shared.Contains(Path.GetFileName(path)));
 
     /// <summary>Finds the source of each file, and refuses what a package cannot have.</summary>
     private static Dictionary<string, string> Collect(IEnumerable<(string Path, string Source)> files)

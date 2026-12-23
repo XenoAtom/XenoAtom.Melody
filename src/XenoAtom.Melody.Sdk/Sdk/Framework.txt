@@ -11,3 +11,4 @@ XenoAtom.Melody.Contracts.dll
 XenoAtom.Melody.Graphics.dll
 XenoAtom.Melody.Services.dll
 XenoAtom.Melody.dll
+libxenoatom_linux.so

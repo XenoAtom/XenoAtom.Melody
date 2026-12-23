@@ -270,7 +270,7 @@ Sample.Clock.1.2.0.nupkg
 - **The id of the package is the id of the service.** Leave `<PackageId>` out: `sample.clock` becomes `Sample.Clock`. When the name of the assembly is the id, as `XenoAtom.Clock` for `xenoatom.clock`, its spelling is used. Upper and lower case make no difference.
 - **`<Version>` is the version of both.** Write three numbers, such as `1.2.0` or `1.2.0-beta.1`, because NuGet changes `1.2` into `1.2.0`.
 - **One package is for all machines**, x64 and ARM64. So the project has no `<RuntimeIdentifier>`. A native library comes from its NuGet package, in `runtimes/<rid>/native`.
-- `app/` has what `dotnet publish` would write, without symbols and without the assemblies that each machine has, such as `XenoAtom.Melody.Services`. The program runs with the ones of the machine, also after an update of its image. [`Framework.txt`](../../src/XenoAtom.Melody.Sdk/Sdk/Framework.txt) lists them.
+- `app/` has what `dotnet publish` would write, without symbols and without the libraries that each machine has, such as `XenoAtom.Melody.Services`. The program runs with the ones of the machine, also after an update of its image. [`Framework.txt`](../../src/XenoAtom.Melody.Sdk/Sdk/Framework.txt) lists them.
 - The program needs no other package on the machine. Programs that call the service need its contracts, so pack `Clock.Contracts` too: it is a normal library.
 
 The projects in `samples/` have `<IsPackable>false</IsPackable>`. To try it with the clock, add `-p:IsPackable=true`.

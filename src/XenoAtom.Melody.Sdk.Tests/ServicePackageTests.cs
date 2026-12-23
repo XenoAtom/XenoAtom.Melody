@@ -17,7 +17,7 @@ namespace XenoAtom.Melody.Sdk.Tests;
 [TestClass]
 public sealed class ServicePackageTests
 {
-    private const string Framework = "XenoAtom.Melody.App", OldFramework = "0.1.0-g01234567", NewFramework = "0.1.0-gfedcba98", Native = "runtimes/linux-musl-x64/native/libtest.so";
+    private const string Framework = "XenoAtom.Melody.App", OldFramework = "0.1.0-g01234567", NewFramework = "0.1.0-gfedcba98", Shim = "libxenoatom_linux.so", Native = "runtimes/linux-musl-x64/native/libtest.so";
 
     private static readonly string[] s_quiet = ["-nologo", "-nodeReuse:false", "-warnaserror"];
 
@@ -138,7 +138,7 @@ public sealed class ServicePackageTests
         }
 
         using var dotnet = new PrivateDotNet();
-        string[] framework = [.. ReadFrameworkList().Select(static name => Path.Combine(s_system, name))];
+        string[] framework = [.. ReadFrameworkList().Where(static name => name != Shim).Select(static name => Path.Combine(s_system, name))];
         foreach (string version in new[] { OldFramework, "1.0.0", "2.3.0-g89abcdef" })
         {
             string added = dotnet.AddFramework(Framework, version, framework);
@@ -165,8 +165,10 @@ public sealed class ServicePackageTests
     public void FrameworkList_IsWhatAMachineHas()
     {
         // As MelodySharedFrameworkPacker of the builder does it.
-        string[] assemblies = [.. Directory.EnumerateFiles(s_system, "*.dll").Select(static path => Path.GetFileName(path)).Where(static name => name != "XenoAtom.Melody.System.dll").Order(StringComparer.Ordinal)];
-        Assert.AreSequenceEqual(assemblies, ReadFrameworkList(), $"The shared framework {Framework} has changed. Write the same names into src/XenoAtom.Melody.Sdk/Sdk/Framework.txt: 'dotnet pack' of a service leaves them out.");
+        IEnumerable<string> assemblies = Directory.EnumerateFiles(s_system, "*.dll").Select(static path => Path.GetFileName(path)).Where(static name => name != "XenoAtom.Melody.System.dll");
+        // The image has this one in /lib. Only a build on Linux compiles it, so it is not always in the output.
+        IEnumerable<string> native = Directory.EnumerateFiles(s_system, "*.so", SearchOption.AllDirectories).Select(static path => Path.GetFileName(path)).Append(Shim).Distinct();
+        Assert.AreSequenceEqual(assemblies.Concat(native).Order(StringComparer.Ordinal), ReadFrameworkList(), $"The shared framework {Framework} has changed. Write the same names into src/XenoAtom.Melody.Sdk/Sdk/Framework.txt: 'dotnet pack' of a service leaves them out.");
     }
 
     [TestMethod]
@@ -239,6 +241,7 @@ public sealed class ServicePackageTests
             Add($"{native}.nuspec", $"""<package><metadata><id>{native}</id><version>1.0.0</version><authors>Test</authors><description>Test</description></metadata></package>""");
             Add("lib/net11.0/_._", "");
             Add(Native, "native code");
+            Add($"runtimes/linux-musl-x64/native/{Shim}", "The machine has it, so it is left out.");
 
             void Add(string name, string content)
             {
