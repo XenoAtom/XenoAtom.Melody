@@ -17,6 +17,7 @@ using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
 using XenoAtom.UnixTools.Erofs;
 
@@ -177,7 +178,7 @@ public sealed class StandaloneUefiBootTests
 
         using var diskStream = new MemoryStream();
         var options = DiskImageBuilderTests.CreateStandaloneOptions(erofsStream.ToArray());
-        options.KernelCommandLine = "console=ttyS0 rdinit=/init melody.os=auto melody.install=auto";
+        options.ImageInfo = options.ImageInfo! with { CommandLine = "console=ttyS0 rdinit=/init melody.os=auto melody.install=auto" };
         var result = DiskImageBuilder.BuildToStream(diskStream, options);
 
         Assert.IsTrue(result.HasOsPartition);
@@ -299,13 +300,14 @@ public sealed class StandaloneUefiBootTests
     {
         using var output = new MemoryStream();
         var options = new DiskImageBuildOptions { EfiLoaderBytes = [1] };
+        SystemImageInfo info = DiskImageBuilderTests.CreateStandaloneOptions([1]).ImageInfo!;
         foreach (string value in new[] { "é", "line\0break", "line\nbreak", new string('x', 2048) })
         {
-            options.KernelCommandLine = value;
+            options.ImageInfo = info with { CommandLine = value };
             Assert.ThrowsExactly<ArgumentException>(() => DiskImageBuilder.BuildToStream(output, options));
         }
 
-        options.KernelCommandLine = null;
+        options.ImageInfo = null;
         foreach (string path in new[] { "/" + new string('i', 255), "/melody/A/BOOT.CFG", "/melody/Default" })
         {
             options.ExtraEspFiles[path] = [42];
@@ -411,6 +413,10 @@ public sealed class StandaloneUefiBootTests
         var arm64Cmd = MelodyDevOrchestrator.BuildStandaloneUefiCommandLine(arm64StatelessUsb);
         Assert.AreEqual("console=tty0 console=ttyAMA0 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1 loglevel=3 melody.mode=standard melody.os=auto", arm64Cmd);
         Assert.IsFalse(MelodyDevOrchestrator.ShouldIncludeUefiDataPartition(arm64StatelessUsb));
+
+        // An image for no disk in particular finds the data on the one that gets it with an update.
+        var image = new MelodyDevOptions { LockPath = "", CacheDirectory = "", OutputDirectory = Path.GetTempPath() };
+        StringAssert.EndsWith(MelodyDevOrchestrator.BuildStandaloneUefiCommandLine(image), " melody.os=auto melody.install=auto");
 
         Assert.AreEqual(0, await Program.Main(["usb", "--help"]));
         Assert.AreEqual(1, await Program.Main(["usb", "--stateless", "--disk-size", "256"]));

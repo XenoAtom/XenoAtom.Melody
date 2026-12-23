@@ -90,14 +90,10 @@ public sealed class DiskImageBuildOptions
     public byte[]? InitramfsBytes { get; set; }
 
     /// <summary>
-    /// Gets or sets the description of the image, written as <c>image.json</c> of copy A. An OS image needs it.
+    /// Gets or sets the description of the image, written as <c>image.json</c> of copy A. An OS image needs it. Its kernel command line
+    /// is also written into the settings of copy A for the loader (<c>/melody/a/boot.cfg</c>), which gets a default one without it.
     /// </summary>
     public SystemImageInfo? ImageInfo { get; set; }
-
-    /// <summary>
-    /// Gets or sets optional kernel command line written into the settings of copy A for the loader (<c>/melody/a/boot.cfg</c>).
-    /// </summary>
-    public string? KernelCommandLine { get; set; }
 
     /// <summary>
     /// Gets or sets optional extra files to write into the FAT32 ESP, keyed by Unix-style absolute path (e.g. <c>/loader/loader.conf</c>).
@@ -299,15 +295,7 @@ public static class DiskImageBuilder
         if (hasOs && options.ImageInfo is null)
             throw new ArgumentException("An OS image requires its description.", nameof(options));
 
-        var cmdline = options.KernelCommandLine ?? GetDefaultCommandLine(options.Architecture);
-        if (options.KernelCommandLine is null && hasOs)
-        {
-            cmdline += " melody.os=auto";
-            if (options.BlankDataPartitionSizeBytes > 0 || options.DataPartitionImageStream is not null ||
-                !string.IsNullOrWhiteSpace(options.DataPartitionImagePath))
-                cmdline += " melody.install=auto";
-        }
-        var configBytes = SystemDiskLayout.CreateBootConfig(NewCopy, cmdline);
+        var configBytes = SystemDiskLayout.CreateBootConfig(NewCopy, options.ImageInfo?.CommandLine ?? GetDefaultCommandLine(options.Architecture));
         var defaultBytes = SystemDiskLayout.CreateDefaultFile(NewCopy);
         var imageInfoBytes = options.ImageInfo?.ToJson();
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { efiPath, DefaultPath, ConfigPath, ImageInfoPath, KernelPath, InitramfsPath };

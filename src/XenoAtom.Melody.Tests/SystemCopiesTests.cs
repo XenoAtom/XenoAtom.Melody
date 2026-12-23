@@ -181,7 +181,6 @@ public sealed class SystemCopiesTests
 
         CollectionAssert.AreEqual(Enum.GetValues<SystemCopyStep>(), steps);
         AssertComplete('B', "os-2");
-        Assert.AreEqual("quiet of-os-2", SystemDiskLayout.ReadCommandLine(File.ReadAllBytes(GetPath('B', SystemDiskLayout.BootConfigFileName))));
         CollectionAssert.AreEquivalent(
             new[] { "boot.cfg", "image.json", "initramfs.cpio.zst", "vmlinuz" },
             Directory.GetFiles(GetPath('B', "")).Select(Path.GetFileName).ToArray());
@@ -260,6 +259,7 @@ public sealed class SystemCopiesTests
     [TestMethod]
     [DataRow("architecture")]
     [DataRow("size")]
+    [DataRow("sum of the sizes")]
     [DataRow("command line")]
     public async Task Nothing_changes_when_a_version_does_not_fit(string problem)
     {
@@ -267,7 +267,8 @@ public sealed class SystemCopiesTests
         var image = new TestImage("os-2");
         if (problem == "architecture") image.Image = image.Image with { Architecture = image.Image.Architecture == "x64" ? "arm64" : "x64" };
         if (problem == "size") image.Image = image.Image with { Os = image.Image.Os with { Length = PartitionSize + 1 } };
-        if (problem == "command line") image.CommandLine = "quiet\nkernel=/other";
+        if (problem == "sum of the sizes") image.Image = image.Image with { Kernel = image.Image.Kernel with { Length = long.MaxValue }, Initramfs = image.Image.Initramfs with { Length = long.MaxValue } };
+        if (problem == "command line") image.Image = image.Image with { CommandLine = "quiet\nkernel=/other" };
 
         using (SystemCopies copies = Open('A', afterChange: () => Assert.Fail("Something was written.")))
         {
@@ -335,14 +336,14 @@ public sealed class SystemCopiesTests
         using (SystemDiskSource source = OpenSource("melody.recovery=1"))
         {
             Assert.AreEqual("os-2", source.Image.Generation);
-            Assert.AreEqual("quiet of-os-2 melody.recovery=1", source.CommandLine);
+            Assert.AreEqual("quiet of-os-2 melody.recovery=1", source.Image.CommandLine);
             using Stream os = source.OpenOs(), kernel = source.OpenKernel(), initramfs = source.OpenInitramfs();
             Assert.AreEqual(source.Image.Kernel, SystemImageFile.FromStream(kernel));
             Assert.AreEqual(source.Image.Initramfs, SystemImageFile.FromStream(initramfs));
             Assert.AreEqual(PartitionSize, os.Length);
         }
 
-        using (SystemDiskSource source = OpenSource(null)) Assert.AreEqual("quiet of-os-2", source.CommandLine);
+        using (SystemDiskSource source = OpenSource(null)) Assert.AreEqual("quiet of-os-2", source.Image.CommandLine);
         File.WriteAllText(GetPath('B', SystemDiskLayout.ImageInfoFileName), "{");
         Assert.ThrowsExactly<InvalidDataException>(() => OpenSource(null));
 
@@ -378,7 +379,7 @@ public sealed class SystemCopiesTests
         using (var kernel = File.Create(GetPath(copy, SystemDiskLayout.KernelFileName))) image.OpenKernel().CopyTo(kernel);
         using (var initramfs = File.Create(GetPath(copy, SystemDiskLayout.InitramfsFileName))) image.OpenInitramfs().CopyTo(initramfs);
         File.WriteAllBytes(GetPath(copy, SystemDiskLayout.ImageInfoFileName), image.Image.ToJson());
-        File.WriteAllBytes(GetPath(copy, SystemDiskLayout.BootConfigFileName), SystemDiskLayout.CreateBootConfig(copy, image.CommandLine));
+        File.WriteAllBytes(GetPath(copy, SystemDiskLayout.BootConfigFileName), SystemDiskLayout.CreateBootConfig(copy, image.Image.CommandLine));
     }
 
     // The rules of melody_boot.c: the ordered copy, the default one, then the other one. It takes the first one that has valid settings
@@ -400,6 +401,8 @@ public sealed class SystemCopiesTests
     {
         SystemImageInfo image = SystemImageInfo.Parse(File.ReadAllBytes(GetPath(copy, SystemDiskLayout.ImageInfoFileName)));
         Assert.AreEqual(generation, image.Generation);
+        Assert.AreEqual($"quiet of-{generation}", image.CommandLine);
+        CollectionAssert.AreEqual(SystemDiskLayout.CreateBootConfig(copy, image.CommandLine), File.ReadAllBytes(GetPath(copy, SystemDiskLayout.BootConfigFileName)));
         Assert.AreEqual(image.Os, SystemImageFile.FromBytes(File.ReadAllBytes(GetOsPath(copy)).AsSpan(0, (int)image.Os.Length)));
         Assert.AreEqual(image.Kernel, SystemImageFile.FromBytes(File.ReadAllBytes(GetPath(copy, SystemDiskLayout.KernelFileName))));
         Assert.AreEqual(image.Initramfs, SystemImageFile.FromBytes(File.ReadAllBytes(GetPath(copy, SystemDiskLayout.InitramfsFileName))));
@@ -421,9 +424,8 @@ public sealed class SystemCopiesTests
             _kernel = new byte[(1 << 20) + 100 + generation[^1]];
             _initramfs = new byte[5000 - generation[^1]];
             foreach (byte[] content in new[] { _os, _kernel, _initramfs }) random.NextBytes(content);
-            CommandLine = $"quiet of-{generation}";
             string architecture = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
-            Image = new SystemImageInfo(1, "1.0", generation, architecture, SystemImageFile.FromBytes(_os), SystemImageFile.FromBytes(_kernel), SystemImageFile.FromBytes(_initramfs));
+            Image = new SystemImageInfo(1, "1.0", generation, architecture, $"quiet of-{generation}", SystemImageFile.FromBytes(_os), SystemImageFile.FromBytes(_kernel), SystemImageFile.FromBytes(_initramfs));
         }
 
         public string? Damaged { get; init; }
@@ -431,8 +433,6 @@ public sealed class SystemCopiesTests
         public bool IsShort { get; init; }
 
         public SystemImageInfo Image { get; set; }
-
-        public string CommandLine { get; set; }
 
         public Stream OpenOs() => Open("os", _os);
 

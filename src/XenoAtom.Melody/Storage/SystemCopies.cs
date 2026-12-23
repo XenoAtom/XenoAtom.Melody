@@ -181,13 +181,13 @@ public sealed class SystemCopies : IDisposable
 
         char copy = Other.Letter;
         SystemImageInfo image = source.Image;
-        byte[] bootConfig = SystemDiskLayout.CreateBootConfig(copy, source.CommandLine);
+        byte[] bootConfig = SystemDiskLayout.CreateBootConfig(copy, image.CommandLine);
         string architecture = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
         if (image.Architecture != architecture) throw new InvalidDataException($"This version of the system is for {image.Architecture}, and this machine is {architecture}.");
 
         await using FileStream partition = OpenPartition(Other.OsDevicePath, out long partitionSize);
         if (image.Os.Length > partitionSize) throw new InvalidDataException($"The image has {image.Os.Length} bytes, and its partition only {partitionSize}.");
-        long needed = image.Kernel.Length + image.Initramfs.Length + BufferSize;
+        Int128 needed = (Int128)image.Kernel.Length + image.Initramfs.Length + BufferSize; // No length of the description can make it overflow
         if (_esp.GetAvailableBytes(copy) is var available && needed > available)
             throw new InvalidDataException($"The kernel and the initramfs need {needed} bytes on the EFI system partition, and only {available} are free.");
         await StepAsync(SystemCopyStep.Checked).ConfigureAwait(false);

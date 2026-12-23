@@ -197,11 +197,10 @@ public sealed class DiskImageBuilderTests
             EfiLoaderBytes = [1],
             KernelBytes = kernel,
             InitramfsBytes = initramfs,
-            KernelCommandLine = "quiet melody.os=auto",
             OsPartitionImageStream = new MemoryStream(os),
             OsPartitionSizeBytes = 4 << 20,
             BlankDataPartitionSizeBytes = 64 << 20,
-            ImageInfo = new SystemImageInfo(1, "0.1.0-g1", "dev-1", "x64", SystemImageFile.FromBytes(os), SystemImageFile.FromBytes(kernel), SystemImageFile.FromBytes(initramfs)),
+            ImageInfo = new SystemImageInfo(1, "0.1.0-g1", "dev-1", "x64", "quiet melody.os=auto", SystemImageFile.FromBytes(os), SystemImageFile.FromBytes(kernel), SystemImageFile.FromBytes(initramfs)),
         };
     }
 

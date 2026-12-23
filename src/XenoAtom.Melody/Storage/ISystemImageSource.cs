@@ -9,11 +9,8 @@ namespace XenoAtom.Melody.Storage;
 /// </summary>
 public interface ISystemImageSource
 {
-    /// <summary>Gets the description of the three contents.</summary>
+    /// <summary>Gets the description of the three contents, with the kernel command line of this version.</summary>
     SystemImageInfo Image { get; }
-
-    /// <summary>Gets the kernel command line of this version. The boot loader adds what belongs to the machine.</summary>
-    string CommandLine { get; }
 
     /// <summary>Opens the read-only image. The stream can be longer than the image.</summary>
     Stream OpenOs();

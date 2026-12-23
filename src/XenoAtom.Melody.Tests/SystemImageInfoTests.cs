@@ -12,6 +12,7 @@ public sealed class SystemImageInfoTests
 {
     private const string Json = """
         { "format": 1, "version": "0.1.0-g1a2b3c4d", "generation": "dev-68a00699", "architecture": "x64",
+          "commandLine": "quiet a=\"b c\"",
           "os": { "length": 3, "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
           "kernel": { "length": 3, "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
           "initramfs": { "length": 3, "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" } }
@@ -22,6 +23,7 @@ public sealed class SystemImageInfoTests
     {
         var info = SystemImageInfo.Parse(Encoding.UTF8.GetBytes(Json));
         Assert.AreEqual("dev-68a00699", info.Generation);
+        Assert.AreEqual("quiet a=\"b c\"", info.CommandLine);
         Assert.AreEqual(SystemImageFile.FromBytes("abc"u8), info.Os);
         Assert.AreEqual(SystemImageFile.FromStream(new MemoryStream("abc"u8.ToArray())), info.Kernel);
         Assert.AreEqual(info, SystemImageInfo.Parse(info.ToJson()));
@@ -38,10 +40,23 @@ public sealed class SystemImageInfoTests
     [DataRow("0015ad", "0015")]
     [DataRow("\"kernel\"", "\"other\"")]
     [DataRow("0.1.0-g1a2b3c4d", "")]
+    [DataRow("\"commandLine\"", "\"other\"")]
+    [DataRow("quiet", "quiet\\nkernel=/other")]
+    [DataRow("quiet", "\u00e9")]
+    [DataRow("b c", "\\\"b c")]
     public void ADamagedDescriptionIsRefused(string part, string replacement)
     {
         var json = part.Length == 0 ? "" : Json.Replace(part, replacement, StringComparison.Ordinal);
         Assert.ThrowsExactly<InvalidDataException>(() => SystemImageInfo.Parse(Encoding.UTF8.GetBytes(json)));
+    }
+
+    [TestMethod]
+    public void ACommandLineHasTheLimitOfTheBootLoader()
+    {
+        var info = SystemImageInfo.Parse(Encoding.UTF8.GetBytes(Json)) with { CommandLine = new string('x', SystemDiskLayout.MaxCommandLineLength) };
+        Assert.AreEqual(info, SystemImageInfo.Parse(info.ToJson()));
+        var exception = Assert.ThrowsExactly<InvalidDataException>(() => SystemImageInfo.Parse((info with { CommandLine = info.CommandLine + "x" }).ToJson()));
+        Assert.Contains("image.json cannot be used: The kernel command line must be one line of at most 1976 printable ASCII characters.", exception.Message);
     }
 
     [TestMethod]

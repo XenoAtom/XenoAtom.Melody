@@ -226,7 +226,7 @@ public sealed class CopyTests : VmTest
     private static string GetPath(char copy, string file) => $"{SystemDiskLayout.GetCopyFolder(copy)}/{file}".TrimEnd('/').Replace('/', '\\');
 
     private static string ReadArguments(FatFileSystem esp, char copy) =>
-        SystemDiskLayout.ReadCommandLine(ReadFile(esp, GetPath(copy, SystemDiskLayout.BootConfigFileName)));
+        SystemImageInfo.Parse(ReadFile(esp, GetPath(copy, SystemDiskLayout.ImageInfoFileName))).CommandLine;
 
     private static void WriteArguments(FatFileSystem esp, char copy, string arguments) =>
         WriteFile(esp, GetPath(copy, SystemDiskLayout.BootConfigFileName), SystemDiskLayout.CreateBootConfig(copy, arguments));

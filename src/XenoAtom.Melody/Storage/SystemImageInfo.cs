@@ -16,6 +16,7 @@ namespace XenoAtom.Melody.Storage;
 /// <param name="Version">The version of Melody, for people.</param>
 /// <param name="Generation">The generation of System in the read-only image.</param>
 /// <param name="Architecture"><c>x64</c> or <c>arm64</c>.</param>
+/// <param name="CommandLine">The kernel command line. The boot loader adds what belongs to the machine, the disk and the copy.</param>
 /// <param name="Os">The read-only image.</param>
 /// <param name="Kernel">The kernel.</param>
 /// <param name="Initramfs">The initramfs.</param>
@@ -24,6 +25,7 @@ public sealed record SystemImageInfo(
     string Version,
     string Generation,
     string Architecture,
+    string CommandLine,
     SystemImageFile Os,
     SystemImageFile Kernel,
     SystemImageFile Initramfs)
@@ -53,6 +55,7 @@ public sealed record SystemImageInfo(
         if (string.IsNullOrWhiteSpace(info.Version) || !GenerationStore.IsValidGenerationId(info.Generation) || info.Architecture is not ("x64" or "arm64") ||
             !IsValid(info.Os) || !IsValid(info.Kernel) || !IsValid(info.Initramfs))
             throw new InvalidDataException($"{SystemDiskLayout.ImageInfoFileName} is incomplete.");
+        if (SystemDiskLayout.FindCommandLineProblem(info.CommandLine) is { } problem) throw new InvalidDataException($"{SystemDiskLayout.ImageInfoFileName} cannot be used: {problem}");
         return info;
     }
 
