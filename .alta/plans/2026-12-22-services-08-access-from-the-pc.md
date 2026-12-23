@@ -1,6 +1,6 @@
 ---
 title: "Services 8: develop Melody from the PC"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: The service melody.devlink, the command melody and an MCP server let the PC and its agents see everything and replace a running service in two seconds, without a new image. dotnet run works with a VM.
 ---
@@ -232,7 +232,7 @@ The .NET SDK has [targets for devices](https://github.com/dotnet/sdk/blob/releas
 ### What disappears
 
 - The serial port `org.xenoatom.melody.rpc` of plan 5, with `RpcPort`, `RpcPortReader` and `VmRpc`. `vm.Open<T>()` now uses `MelodyDevice`.
-- The serial port `org.xenoatom.melody.dev` with `GuestDevChannelHost`, `MelodyGuestChannelClient` and `melody.dev_channel`. `inspect` and `logs` have become contracts. `update` (plan 9) becomes `IDeploy.UpdateFromDiskAsync(disk, extraArguments)`, until plan 10 replaces it. `sync` and `rebuild`, which compile the system on the machine, become `melody.selfhost`, provided by System only with `melody.mode=selfhost`: `ListFilesAsync()` (a stream of paths and hashes), `WriteFilesAsync(DeployedFile[])` for files that were sent with `PUT /files`, and `RebuildAsync()`, with the checks of `GuestDevChannelHost`.
+- The serial port `org.xenoatom.melody.dev` with `GuestDevChannelHost`, `MelodyGuestChannelClient` and `melody.dev_channel`. `logs` has become the contract `ILog`, and what `inspect` said of the machine and its services is in `IServices`. What it said of the display (backend, times of the frames, buttons, pointer, typed text) is gone: plan 11 decides which contract has it. `update` (plan 9) becomes `IDeploy.UpdateFromDiskAsync(disk, extraArguments)`, until plan 10 replaces it. `sync` and `rebuild`, which compile the system on the machine, become `melody.selfhost`, provided by System only with `melody.mode=selfhost`: `ListFilesAsync()` (a stream of paths and hashes), `WriteFilesAsync(DeployedFile[])` for files that were sent with `PUT /files`, and `RebuildAsync()`, with the checks of `GuestDevChannelHost`.
 
 The test without a network card (plan 7) and those that look at the time before the network read the console.
 
@@ -246,7 +246,7 @@ The test without a network card (plan 7) and those that look at the time before 
 - [x] 6. **`XenoAtom.Melody.Tool`:** the commands. Each prints from a data type, so that `--json` and MCP give the same. `dev` registers its VM.
 - [x] 7. **`melody mcp`.** Delete `XenoAtom.Qmp.McpServer`.
 - [x] 8. **SDK:** the two targets, the packages with their committed list (`Packages.txt`), a service outside of the repository that needs only the packages, also in a VM with `dotnet run`.
-- [ ] 9. **Delete** both serial ports, and add `melody.selfhost`. Open: the port `org.xenoatom.melody.dev` and `melody.selfhost`, which need the `SystemCompiler` of plan 6.
+- [x] 9. **Delete** both serial ports, and add `melody.selfhost`. It has no command of its own: `MelodyDevice.SendSourcesAsync` sends the sources, and `contract_call` or a program calls `RebuildAsync`.
 - [x] 10. **Documents.** New: `doc/02-services/04-from-the-pc.md` with one path from an empty folder to a running service. Changed: the guide of plan 4, `06-build-qemu-and-mcp.md` (tools), `04-capabilities-and-security.md` (this access), `01-architecture.md`, `readme.md`.
 
 ## How it is verified
@@ -266,8 +266,8 @@ The test without a network card (plan 7) and those that look at the time before 
 | `A_broken_system_ends_in_rescue_mode` | `ILog` and `ICrash` answer from the PC, and a deployment is refused with the reason |
 | `A_release_image_has_no_door` | An image from `XenoAtom.Melody.Image`: no `melody.devlink`, no `melody.deploy`, no ASP.NET Core, port 7700 closed |
 
-- [ ] All tests pass, and the whole run is not longer than 6 minutes on a PC with 32 logical processors.
-- [ ] **A changed service runs less than 2 s after its build**, a new System less than 5 s. Both figures are printed by the tests and written in the document.
+- [x] All tests pass, and the whole run is not longer than 6 minutes on a PC with 32 logical processors. It took 5 min 9 s, with 77 boot tests.
+- [x] **A changed service runs less than 2 s after its build**, a new System less than 5 s. Both figures are printed by the tests and written in the document: 1.0 s and 1.5 s.
 - [x] An agent that only knows the MCP server finds out why a broken service does not run, and deploys a corrected one. A child session did it with `sample.hello` in 15 calls. What had slowed it down is corrected.
 
 ## Parts for sub-sessions

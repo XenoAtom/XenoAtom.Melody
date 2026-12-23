@@ -99,9 +99,6 @@ public sealed class MelodyDevOptions
     /// <summary>Gets or sets the loopback serial console port on Windows. Defaults to 4445.</summary>
     public int SerialPort { get; set; } = 4445;
 
-    /// <summary>Gets or sets the loopback Melody dev-channel port on Windows. Defaults to 4446.</summary>
-    public int DevChannelPort { get; set; } = 4446;
-
     /// <summary>Gets or sets what the VM reaches. Defaults to <see cref="VmNetwork.Full"/>.</summary>
     public VmNetwork Network { get; set; } = VmNetwork.Full;
 
@@ -143,7 +140,7 @@ public sealed class MelodyDevOptions
 
     /// <summary>
     /// Gets or sets whether to configure the built image for standard bare-metal mode (<c>melody.mode=standard</c>,
-    /// generation prefix <c>os</c>, dev channel disabled) instead of <c>melody.mode=dev</c>.
+    /// generation prefix <c>os</c>, no access from a PC) instead of <c>melody.mode=dev</c>.
     /// </summary>
     public bool StandardMode { get; set; }
 
@@ -256,7 +253,7 @@ public static class MelodyDevOrchestrator
     private static readonly TimeSpan MaxShutdown = TimeSpan.FromSeconds(20);
 
     // Only an image for a real machine is without them.
-    private const string DevArguments = $"melody.mode=dev melody.dev_channel=1 melody.name={DevMachine.DefaultName}";
+    private const string DevArguments = $"melody.mode=dev melody.name={DevMachine.DefaultName}";
 
     /// <summary>
     /// The Alpine packages of the small <c>initramfs.cpio.zst</c>: only what the NativeAOT <c>/init</c> needs until it has mounted the
@@ -341,7 +338,7 @@ public static class MelodyDevOrchestrator
         }
 
         // Only a development image lets this PC in, and only over a network card.
-        DevMachine? machine = options.StandardMode || options.Network == VmNetwork.None
+        using DevMachine? machine = options.StandardMode || options.Network == VmNetwork.None
             ? null
             : DevMachine.Pair(options.MachineName, ResolveVmStateDirectory(options, QemuProfileOptions.DetectCurrentHostPlatform()), new DeviceStore(), PcKey.LoadOrCreate());
         if (machine is not null) options.MachineName = machine.Name;
@@ -356,10 +353,6 @@ public static class MelodyDevOrchestrator
         output.WriteLine($"  QEMU:        {plan.ExecutablePath}");
         output.WriteLine($"  QMP:         {plan.QmpEndpoint}");
         output.WriteLine($"  Serial:      {plan.SerialEndpoint} (log: {plan.SerialLogPath})");
-        if (plan.DevChannelEndpoint is not null)
-        {
-            output.WriteLine($"  Dev channel: {plan.DevChannelEndpoint}");
-        }
         output.WriteLine(machine is null
             ? "  Machine:     the command melody does not reach it"
             : $"  Machine:     {machine.Name}, for example: melody services --device {machine.Name}");
@@ -551,11 +544,9 @@ public static class MelodyDevOrchestrator
             DisplayWidth = options.DisplayWidth,
             DisplayHeight = options.DisplayHeight,
             Network = options.Network,
-            EnableDevChannel = !options.StandardMode,
             AttachDiskAsUsb = options.AttachDiskAsUsb,
             QmpPort = options.QmpPort,
             SerialPort = options.SerialPort,
-            DevChannelPort = options.DevChannelPort,
             UseQmpMonitorObject = QemuProfileBuilder.ProbeQmpMonitorObjectSupport(qemuPath),
         };
         QemuUefiFirmware? firmware = null;

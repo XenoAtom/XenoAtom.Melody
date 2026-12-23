@@ -79,7 +79,7 @@ melody-builder dev --arch aarch64 --uefi --disk ./arm64.img --no-build
 - **Disk ownership:** A UEFI build refuses to replace *any* existing image, including `out/dev-<arch>/melody-uefi.img`. Use a new path to rebuild. A custom `--disk` implies persistence on creation. The minimum `--disk-size` is 128 MiB for UEFI data (130 MiB for a direct-boot disk including the ESP and GPT margins). `--no-build` checks the existing GPT, target architecture and fallback loader; it cannot change the ESP command line (so it rejects `--append`), resize the disk or add a partition. `--persistent` then requires an existing `MelodyData`.
 - **First boot:** With `melody.install=auto`, PID 1 selects the disk of the copy that runs, not another one. The [setup mode](02-boot-and-self-hosting.md#setup-and-rescue-mode) verifies both GPT copies and reads the entire data partition before it formats a blank `MelodyData`. This one-time check scales with partition size. A later boot mounts ext4 directly. Also with `melody.install_force=1`, a recognized standalone disk is never partitioned.
 - **Firmware:** Auto-discovery looks for matching raw split OVMF/AAVMF files beside QEMU and in system firmware directories. To override, use `--firmware-code <path> --firmware-vars <clean-template>`; known code names can infer a sibling template. ARM64 `virt` needs **two 64 MiB** pflash files and uses `ttyAMA0` (x64: `ttyS0`). Under the VM lock the runner refreshes `vm/uefi-vars.fd` from the template, then boots `virtio-blk` with `bootindex=1` and no `-kernel`, `-initrd` or `-append`. Use a clean template without custom boot entries. This unsigned loader does not implement Secure Boot.
-- **Flashable bare-metal USB image (`melody-builder usb`):** Emits a ready-to-flash UEFI GPT raw image (`out/usb-<arch>/melody-usb-<arch>.img`) preconfigured for real hardware: bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs) + pinned `/lib/firmware` microcode + Vulkan ICDs, `melody.mode=standard` (no dev channel), `console=tty0` ahead of serial (`ttyS0`/`ttyAMA0`), and a default 512 MiB blank `MelodyData` partition (omit with `--stateless`, customize with `--disk-size <MiB>`). Write the `.img` directly to a USB drive (`dd`, Rufus DD-image mode, or BalenaEtcher) and boot via UEFI (disable Secure Boot). `GptDiskFormatter.Inspect` validates both primary and image-end backup GPT copies even when flashed onto a larger physical USB stick (`Primary.AlternateLBA < lastLba`), while still rejecting truncated images; Stage 1 waits up to 10 s for slower USB `xhci -> usb-storage -> sd_mod` enumeration and binds `melody.install=auto` strictly to the USB drive's own `MelodyData` partition without touching internal host disks. Pass `--test-qemu` (or `--no-build --test-qemu`) to verify booting off emulated xHCI USB 3.0 (`qemu-xhci` + `usb-storage`) under blank-NVRAM OVMF/AAVMF.
+- **Flashable bare-metal USB image (`melody-builder usb`):** Emits a ready-to-flash UEFI GPT raw image (`out/usb-<arch>/melody-usb-<arch>.img`) preconfigured for real hardware: bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs) + pinned `/lib/firmware` microcode + Vulkan ICDs, `melody.mode=standard` (no access from a PC), `console=tty0` ahead of serial (`ttyS0`/`ttyAMA0`), and a default 512 MiB blank `MelodyData` partition (omit with `--stateless`, customize with `--disk-size <MiB>`). Write the `.img` directly to a USB drive (`dd`, Rufus DD-image mode, or BalenaEtcher) and boot via UEFI (disable Secure Boot). `GptDiskFormatter.Inspect` validates both primary and image-end backup GPT copies even when flashed onto a larger physical USB stick (`Primary.AlternateLBA < lastLba`), while still rejecting truncated images; Stage 1 waits up to 10 s for slower USB `xhci -> usb-storage -> sd_mod` enumeration and binds `melody.install=auto` strictly to the USB drive's own `MelodyData` partition without touching internal host disks. Pass `--test-qemu` (or `--no-build --test-qemu`) to verify booting off emulated xHCI USB 3.0 (`qemu-xhci` + `usb-storage`) under blank-NVRAM OVMF/AAVMF.
 - **CLI scope:** `--uefi` belongs to `dev`, and `usb` provides the flashable bare-metal UEFI USB preset. The lower-level `build` command accepts `--efi-loader`; there is no `image` command. `run --disk … --firmware-code … --firmware-vars …` expects a **private writable copy**, not the system template. See [Q12](07-open-questions.md#q12-standalone-uefi-boot) for the loader contract.
 
 ## Signing an Image
@@ -129,13 +129,13 @@ The builder generates a typed argument vector, not one “universal” command:
 | :--- | :--- |
 | Machine/CPU | x64 `q35` versus arm64 `virt`; accelerator-compatible CPU with the features of x86-64-v3, for which the libraries of .NET 11 are compiled; TCG fallback |
 | Boot | Correct kernel format, initramfs compression, `rdinit=/init`, [`panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1`](02-boot-and-self-hosting.md#failures-of-pid-1); `ttyS0` on the x64 profile versus the actual arm64 UART (commonly `ttyAMA0`) |
-| Devices | virtio block, one selected GPU, keyboard/tablet, virtio-serial, virtio-rng; verify guest modules before launch |
+| Devices | virtio block, one selected GPU, keyboard/tablet, virtio-rng; verify guest modules before launch |
 | State | Read-only substrate where applicable; private writable data/firmware state per VM; no shared writable image between runs |
 | Network | [One `virtio-net` card](#network-of-a-vm), or `-nic none` |
-| Control | Private QMP endpoint (`-object monitor-qmp` when probed via `qemu -object help` on QEMU 11.2+, falling back to `-mon chardev=qmp0,mode=control` on QEMU 8–10), serial transport and guest channel; unique addresses, bounded logs, teardown on failure |
+| Control | Private QMP endpoint (`-object monitor-qmp` when probed via `qemu -object help` on QEMU 11.2+, falling back to `-mon chardev=qmp0,mode=control` on QEMU 8–10), and serial transport; unique addresses, bounded logs, teardown on failure |
 | Display | Tested windowed/headless backend; software scanout screenshot test first |
 
-Use virtio-serial for portable sync; 9p/virtiofs are optional. Require TCG correctness; measure fast-cycle timing.
+Require TCG correctness; measure fast-cycle timing.
 
 ### Network of a VM
 
@@ -154,9 +154,9 @@ QEMU is the DHCP server, the router and the name server of a small network of it
 
 `dev` pairs its VM with this PC (`DevMachine`): the VM gets the public key of the PC and a key of its own over `fw_cfg`, a free port of `127.0.0.1` leads to its port 7700, and the VM is saved in the list of machines that `melody devices` shows. So `melody` reaches it as soon as `melody.devlink` answers, without any setup.
 
-- **Name:** `melody-vm`. While another running VM has it, the next one is `melody-vm-2`, and so on. `dev --name <name>` chooses another one, and fails when another machine uses it.
+- **Name:** `melody-vm`. While another running VM has it, the next one is `melody-vm-2`, and so on. `dev --name <name>` chooses another one, and fails when another machine uses it. The name belongs to `dev` from the moment it starts the VM, so two of them at the same time get two names. Two VMs cannot run in the same folder.
 - **The key** stays the same as long as the VM keeps its folder and its name.
-- **Its end:** Ctrl+C presses the power button of the VM and waits at most 20 seconds until all services have ended and the machine is off. A second Ctrl+C cuts the power at once, and so does closing the window of QEMU.
+- **Its end:** Ctrl+C presses the power button of the VM and waits at most 20 seconds until all services have ended and the machine is off. A second Ctrl+C cuts the power at once, and so does closing the window of QEMU. With `--persistent`, a power cut before the system has worked for 30 seconds counts as a [failed boot](02-boot-and-self-hosting.md#failures-of-pid-1): after three in a row, the VM starts the rescue mode.
 - **After its end**, the VM stays in the list, and `melody vm start` starts it again as `dev` did.
 - **Not paired:** a VM with `--network none`, whose `melody.devlink` listens nowhere, and one in standard mode, whose image does not have this service.
 
@@ -239,8 +239,6 @@ string status = await again.Console.RunAsync("status");
 - **Answers:** A tool gives the same data as the command with `--json`. A tool that changes something also gives the messages that it has caused, and an error names the tool that helps. Each answer says that its texts come from the machine, so that an agent does not take a message of a service for an instruction.
 - **Text of `screen_type`:** The keys are those of a US keyboard. It is no way to enter any Unicode text.
 - **Pictures:** Qualify `screendump` for each display/headless backend; success alone is not proof of scanout.[^qmp] Test changing pixels/input and distinguish guest readback from display capture.
-
-The development channel, a virtio-serial port with a protocol of its own, stays for the sources of `melody.mode=selfhost` until they have a contract. It gives full control over the machine, only a development image opens it, and no tool of the PC uses it any more.
 
 ## Milestones and Acceptance Gates
 

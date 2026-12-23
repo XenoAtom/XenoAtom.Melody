@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Buffers;
+using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -113,15 +114,8 @@ public sealed class GenerationStore
     /// <summary>The empty file with which System marks a folder that a PC has deployed: a generation, or its shared framework.</summary>
     internal const string DeployedFileName = ".deployed";
 
-    private static readonly HashSet<string> ExcludedSourceDirs = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "bin",
-        "obj",
-        ".git",
-        ".vs",
-        ".idea",
-        "TestResults",
-    };
+    /// <summary>The folders below the sources that do not belong to them: what a build writes, and what belongs to other tools. The PC leaves out the same ones when it sends sources.</summary>
+    internal static readonly FrozenSet<string> ExcludedSourceDirs = FrozenSet.Create(StringComparer.OrdinalIgnoreCase, "bin", "obj", "TestResults", ".git", ".vs", ".idea", ".alta", ".melody-cache");
 
     private readonly string _rootDirectory;
     private string? _imageGenerationDirectory;
@@ -196,13 +190,6 @@ public sealed class GenerationStore
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentException.ThrowIfNullOrWhiteSpace(inputs.SourceRoot);
 
-        string sourceRoot = Path.GetFullPath(inputs.SourceRoot);
-        using var sourceDirectory = new SecureDirectory(sourceRoot);
-        if (!Directory.Exists(sourceRoot))
-        {
-            throw new DirectoryNotFoundException($"Source directory does not exist: '{sourceRoot}'.");
-        }
-
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 
         AppendTaggedString(hash, "sdk", inputs.SdkVersion ?? string.Empty);
@@ -216,11 +203,7 @@ public sealed class GenerationStore
             }
         }
 
-        var files = new List<(string RelativePath, string FullPath)>();
-        CollectSourceFiles(sourceRoot, sourceDirectory, files);
-        files.Sort(static (a, b) => string.CompareOrdinal(a.RelativePath, b.RelativePath));
-
-        foreach ((string relPath, string fullPath) in files)
+        foreach ((string relPath, string fullPath) in ListSourceFiles(inputs.SourceRoot))
         {
             AppendTaggedString(hash, "file", relPath);
             AppendFileContents(hash, fullPath);
@@ -447,7 +430,7 @@ public sealed class GenerationStore
 
     /// <summary>
     /// Makes a generation the next one, because somebody asks for it. It gets all <see cref="MaxAttempts"/> again, and when it fails, the
-    /// confirmed one follows.
+    /// confirmed one follows. A new one that asks for itself before it has worked gets no more of them, because it could do so for ever.
     /// </summary>
     /// <param name="generationId">The generation.</param>
     /// <param name="requiredRelativeFiles">Optional list of required files inside the generation directory.</param>
@@ -457,8 +440,8 @@ public sealed class GenerationStore
         if (!IsGenerationDirectoryValid(generationId, requiredRelativeFiles)) return false;
         BootRecord record = LoadBootRecord(out _);
         bool isConfirmed = record.ConfirmedGenerationId == generationId;
+        if (record.PendingGenerationId != generationId || _askedFor != generationId) record.PendingAttempts = 0;
         record.PendingGenerationId = isConfirmed ? null : generationId;
-        record.PendingAttempts = 0;
         if (isConfirmed) record.ConfirmedFailures = 0;
         record.UnfinishedBoots = 0;
         record.LastFailureReason = null;
@@ -718,11 +701,11 @@ public sealed class GenerationStore
 
     /// <summary>Gets the generation that PID 1 starts when a deployed one, which runs on trial, does not work.</summary>
     /// <param name="running">The generation that runs.</param>
-    /// <returns>The confirmed generation, or <see langword="null"/> when <paramref name="running"/> is confirmed itself, or was not deployed.</returns>
+    /// <returns>The confirmed generation, or <see langword="null"/> when <paramref name="running"/> is confirmed itself, was so before that one, or was not deployed.</returns>
     internal string? FindGenerationBeforeTrial(string running)
     {
-        string? confirmed = LoadBootRecord(out _).ConfirmedGenerationId;
-        return confirmed != running && IsDeployed(running) ? confirmed : null;
+        BootRecord record = LoadBootRecord(out _);
+        return record.ConfirmedGenerationId != running && record.PreviousGenerationId != running && IsDeployed(running) ? record.ConfirmedGenerationId : null;
     }
 
     private bool IsDeployed(string generationId) => File.Exists(Path.Combine(GetGenerationDirectory(generationId), DeployedFileName));
@@ -871,29 +854,46 @@ public sealed class GenerationStore
     }
 
     /// <summary>Waits until the disk has everything in a folder, also the content of the files.</summary>
+    /// <exception cref="UnauthorizedAccessException">The folder contains a link.</exception>
+    /// <exception cref="LinuxException">The disk did not take it.</exception>
     internal static void FlushDirectoryTree(string directory)
     {
         using var root = new SecureDirectory(directory);
-        ValidateTree(root, flush: true);
+        ValidateTree(root);
+
+        // Once for everything. A disk needs some milliseconds each time, and the sources of the system have more than 600 files.
+        root.FlushFileSystem();
     }
 
-    private static void ValidateTree(SecureDirectory directory, bool flush = false)
+    private static void ValidateTree(SecureDirectory directory)
     {
         foreach (var (name, isDirectory) in directory.Entries())
         {
             if (isDirectory)
             {
                 using var child = directory.OpenDirectory(name);
-                ValidateTree(child, flush);
+                ValidateTree(child);
             }
             else
             {
                 using var file = directory.OpenRead(name);
-                if (flush && OperatingSystem.IsLinux())
-                    LinuxFs.Fsync(BorrowedFd.FromRaw((int)file.SafeFileHandle.DangerousGetHandle())).ThrowIfError("fsync generation file");
             }
         }
-        if (flush) directory.Flush();
+    }
+
+    /// <summary>Lists the files that <see cref="ComputeSourceIdentity"/> reads: all, except what a build writes and what belongs to other tools.</summary>
+    /// <param name="sourceRoot">The folder of the sources.</param>
+    /// <returns>The files, sorted by their relative path, which has <c>/</c> between the names.</returns>
+    /// <exception cref="IOException">The folder does not exist or cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">The sources contain a link.</exception>
+    internal static List<(string RelativePath, string FullPath)> ListSourceFiles(string sourceRoot)
+    {
+        sourceRoot = Path.GetFullPath(sourceRoot);
+        if (!Directory.Exists(sourceRoot)) throw new DirectoryNotFoundException($"Source directory does not exist: '{sourceRoot}'.");
+        var files = new List<(string RelativePath, string FullPath)>();
+        using (var directory = new SecureDirectory(sourceRoot)) CollectSourceFiles(sourceRoot, directory, files);
+        files.Sort(static (a, b) => string.CompareOrdinal(a.RelativePath, b.RelativePath));
+        return files;
     }
 
     private static void CollectSourceFiles(string rootDir, SecureDirectory currentDir, List<(string RelativePath, string FullPath)> files)

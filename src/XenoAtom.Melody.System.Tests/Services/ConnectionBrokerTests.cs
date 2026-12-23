@@ -456,6 +456,16 @@ public sealed class ConnectionBrokerTests
         machine.Generations.ConfirmActiveGeneration("works");
         await power.StartGenerationAsync(null);
         CollectionAssert.AreEqual(new[] { "restart added by a.client", "restart works by a.client" }, machine.Ended);
+
+        // A deployment asks the PC whether it still reaches the machine. Nobody would do it here.
+        File.WriteAllText(Path.Combine(machine.Generations.GetGenerationDirectory("added"), GenerationStore.DeployedFileName), "");
+        JsonRpcException refusal = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => power.StartGenerationAsync("added"));
+        Assert.AreEqual(JsonRpcErrorCodes.WrongState, refusal.Code);
+        StringAssert.Contains(refusal.Message, "melody deploy --system");
+        machine.Generations.ConfirmActiveGeneration("added");
+        machine.Generations.ConfirmActiveGeneration("works");
+        await power.StartGenerationAsync("added");
+        Assert.HasCount(3, machine.Ended);
     }
 
     [TestMethod]
@@ -483,6 +493,9 @@ public sealed class ConnectionBrokerTests
         {
             await cancellation.CancelAsync();
             await Assert.ThrowsAsync<OperationCanceledException>(() => start.WaitAsync(ManagerHarness.Timeout / 2));
+
+            // The client gives up at once. System has read of it only when it answers the next call.
+            await power.ListAsync().WaitAsync(ManagerHarness.Timeout / 2);
         }
 
         disk.Set();

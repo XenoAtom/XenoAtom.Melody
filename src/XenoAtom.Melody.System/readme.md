@@ -1,7 +1,6 @@
 # Melody Stage 2 / Track 3A
 
-`MelodySystemHost` owns the broker, input, display and optional
-development-channel server. `RunAsync` is a single-use lifecycle. `Initialize`
+`MelodySystemHost` owns the broker, input and display. `RunAsync` is a single-use lifecycle. `Initialize`
 and `StepOnce` support deterministic host tests; `DisposeAsync` (or `Dispose`)
 cancels and joins all work before releasing shared resources.
 
@@ -18,17 +17,9 @@ cancels and joins all work before releasing shared resources.
   cancellation token and host lifetime cancel that work; cancellation propagates.
   With `ShowDemoApp`, the demo keeps submitting frames after its verification, so
   its request stays active until the app stops.
-- Teardown joins development handlers and verification workers, stops/reaps
+- Teardown joins verification workers, stops/reaps
   children (including descendants), revokes leases, releases client surfaces and
   input/uevent FDs, then disposes renderer/swapchain and final logging.
-- Virtio-serial is opened only when the boot configuration enables
-  `melody.dev_channel=1`. Bootstrap's environment override accepts only `1`.
-  An explicitly injected test stream may serve inspection when disabled, but
-  `guest_sync` and `guest_rebuild` remain denied by `GuestDevChannelHost`.
-  The Linux device uses nonblocking, cancellation-aware reads/writes so an idle
-  virtio read cannot hold host teardown indefinitely.
-- Rebuild shutdown occurs only after the successful response body and flush.
-  A slow, failed or replaced error response cannot trigger the old timed exit.
 
 ## Confinement and IPC
 
@@ -62,16 +53,14 @@ Missing tracepoints produce a warning, not a change to confinement.
 
 Build each of System, DemoApp and System.Tests with `-c Release -warnaserror`, then
 run `dotnet test src/XenoAtom.Melody.System.Tests/XenoAtom.Melody.System.Tests.csproj -c Release --no-build`
-from the repository root. Tests include headless rendering, blocked/failed response
-flushes, policy and cancellation regressions, and tracked-descriptor cleanup.
+from the repository root. Tests include headless rendering, policy and cancellation regressions, and tracked-descriptor cleanup.
 Linux-only tests exercise actual memfd/SCM_RIGHTS
 and descriptor-relative directory setup; Windows skips those tests.
 
-Headless tests do not qualify Linux DRM/CRTC restoration, VT handoff, virtio-serial
-driver cancellation or full kernel confinement in a booted guest. Those still
-require VM acceptance.
+Headless tests do not qualify Linux DRM/CRTC restoration, VT handoff or full kernel
+confinement in a booted guest. Those still require VM acceptance.
 
-**Self-host rebuild gating:** `guest_rebuild` and the dashboard REBUILD button
+**Self-host rebuild gating:** `ISelfHost.RebuildAsync` and the dashboard REBUILD button
 require `BootConfig.CanSelfHostRebuild` (`melody.mode=selfhost` without
 `melody.prebuilt=1`) unless a custom `RebuildExecutor` is injected. On standard
 and dev prebuilt images, rebuild requests are rejected cleanly with an explicit

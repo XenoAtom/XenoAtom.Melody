@@ -69,19 +69,24 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     /// <summary>Gets or sets what changes a file while it is opened.</summary>
     internal Func<byte[], Stream> OnOpen { get; set; } = static content => new MemoryStream(content, writable: false);
 
+    /// <summary>Gets or sets a pending file open, for testing cancellation.</summary>
+    internal Func<CancellationToken, Task<Stream>>? OnOpenAsync { get; set; }
+
     /// <summary>Starts System with the target of the image.</summary>
     /// <param name="folders">The folders of the machine, which can be those of a System before.</param>
     /// <param name="generation">The generation of this System.</param>
     /// <param name="prepare">Changes the processes before the first one starts.</param>
     /// <param name="uptime">The time since the start of the kernel, in seconds.</param>
     /// <param name="refusal">Why nothing can be deployed, or <see langword="null"/>.</param>
-    internal static async Task<DeploymentMachine> StartAsync(DeploymentFolders folders, string generation = "image", Action<FakeProcess>? prepare = null, double uptime = 3, string? refusal = null)
+    /// <param name="compiler">Compiles System on the machine, or <see langword="null"/>.</param>
+    internal static async Task<DeploymentMachine> StartAsync(DeploymentFolders folders, string generation = "image", Action<FakeProcess>? prepare = null, double uptime = 3, string? refusal = null, SystemCompiler? compiler = null)
     {
         var machine = new DeploymentMachine(folders, generation, TimeSpan.FromSeconds(uptime), refusal);
         machine.Harness.Launcher.Prepare = prepare;
         await machine.Harness.RunAsync(manager =>
         {
             machine._broker.Provide<IDeploy>(machine.Deployments);
+            if (compiler is not null) machine._broker.Provide<ISelfHost>(new SelfHostService(compiler, ((IDeploymentMachine)machine).OpenFileAsync, (id, by) => machine.Started.Add($"{id} for {by}")));
             manager.StartTarget("test");
             machine.Deployments.Start();
         });
@@ -92,12 +97,19 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     /// <summary>Opens another connection, as after the loss of the one before.</summary>
     internal JsonRpcConnection Connect()
     {
+        JsonRpcConnection connection = Open("melody.deploy");
+        Developer = connection.GetClient<IDeploy>();
+        return connection;
+    }
+
+    /// <summary>Opens a contract of System for the developer.</summary>
+    internal JsonRpcConnection Open(string contract)
+    {
         (IJsonRpcTransport own, OwnedFd end) = _sockets.CreatePair(_clients);
         var connection = new JsonRpcConnection(own);
         _connections.Add(connection);
         connection.Start();
-        Harness.Manager.Loop.Post(_ => _broker.Open(s_developer, "melody.deploy", 1, end), null);
-        Developer = connection.GetClient<IDeploy>();
+        Harness.Manager.Loop.Post(_ => _broker.Open(s_developer, contract, 1, end), null);
         return connection;
     }
 
@@ -182,6 +194,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     Task<Stream> IDeploymentMachine.OpenFileAsync(string sha256, CancellationToken cancellationToken)
     {
         Harness.Launcher.Check(Harness.Manager.Loop.IsCurrent, "OpenFileAsync is not on the loop.");
+        if (OnOpenAsync is not null) return OnOpenAsync(cancellationToken);
         return Folders.Stored.TryGetValue(sha256, out byte[]? content) ? Task.FromResult(OnOpen(content)) : Task.FromException<Stream>(new JsonRpcException(JsonRpcErrorCodes.NotFound, "The machine does not have it."));
     }
 

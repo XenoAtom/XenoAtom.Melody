@@ -104,7 +104,7 @@ public sealed class SelfTestConfinementTests
             {
                 PolicyFilePath = policy,
                 GenerationId = "gen-denied",
-                BootConfig = new BootConfig(devChannelEnabled: false),
+                BootConfig = new BootConfig(),
                 SelfTestService = new DotNetSelfTestService(new DotNetSelfTestOptions { TempRootDirectory = root }, runner),
             });
             DotNetSelfTestResult result = await host.TriggerSelfTestAsync();

@@ -125,13 +125,15 @@ internal static partial class ToolText
         string text = state.Result switch
         {
             DeploymentResult.Done => $"{state.Target} is deployed.",
-            DeploymentResult.Undone => $"{state.Target} is not deployed. The version from before is back. {state.Error}",
+            DeploymentResult.Undone => $"The deployment of {state.Target} failed. {state.Error}",
             _ => $"{state.Target}: {state.Step}.",
         };
         if (state.Messages.Length > 0) text += $"\n{Format(state.Messages)}";
         if (state.CrashReport is { } report) text += $"\nIt has crashed: 'melody crashes {report}' shows the report.";
         if (state is { MissingGrant: { } grant, Result: not DeploymentResult.Undone }) text += $"\nThe image has no grant for it, so it runs only until the next start of the machine. To keep it, add to the image:\n  {grant}";
-        if (state.Result == DeploymentResult.Undone) text += $"\n'melody services why {state.Target}' tells what runs now. Correct the service, build it and deploy it again.";
+        if (state.Result == DeploymentResult.Undone) text += state.Kind == DeploymentKind.Generation
+            ? "\n'melody boot' and 'melody devices' show what runs now. Check the error before building and deploying System again."
+            : $"\n'melody services why {state.Target}' tells what runs now. Check the error before correcting, building and deploying the service again.";
         return Clean(text);
     }
 

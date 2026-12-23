@@ -238,6 +238,28 @@ public sealed class DeploymentGenerationTests
     }
 
     [TestMethod]
+    [DataRow("{\"format\":1}", false)]
+    [DataRow("{\"format\":1,\"development\":false}", false)]
+    [DataRow("[]", false)]
+    [DataRow("{", false)]
+    [DataRow("{\"format\":2,\"development\":true,\"unknown\":1}", true)]
+    public async Task GenerationWithoutTheAccessOfThePc_IsRefused(string plan, bool isForDevelopment)
+    {
+        // It would have nobody who asks the PC, and so it would stay for ever.
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        int number = await machine.Developer.StartAsync(_folders.CreateGeneration("new", "0.1.0-g2", plan: plan));
+        if (isForDevelopment)
+        {
+            await machine.UntilAsync(number, "starting");
+            CollectionAssert.AreEqual(new[] { "new" }, machine.Started, "Only the new System has to know the rest of the file.");
+            return;
+        }
+        await machine.AssertUndoneAsync(number, "[assembly: DevelopmentImage]");
+        Assert.IsEmpty(machine.Started);
+        Assert.IsFalse(Directory.Exists($"{_folders.Melody}/bin/gen-new"));
+    }
+
+    [TestMethod]
     public async Task RecordThatCannotBeWritten_KeepsTheOldSystem()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
@@ -296,6 +318,70 @@ public sealed class DeploymentGenerationTests
         Assert.IsTrue(confirmed.Deployments.CanBeReady.IsCompleted);
         Assert.IsEmpty(confirmed.Started);
     }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task NewSystemWithoutItsRecord_GoesBack(bool hasEarlierOne)
+    {
+        // No deployment has started it, so no PC would confirm it.
+        await StartNewAsync();
+        Assert.IsTrue(_folders.OpenGenerations().TryStartNext("new"));
+        if (hasEarlierOne) WriteRecord("earlier", "image", GenerationStage.Done);
+        else File.Delete(_folders.Record);
+        await using (DeploymentMachine system = await StartAsync(_folders, "new", uptime: 20))
+        {
+            CollectionAssert.AreEqual(new[] { "image" }, system.Started);
+            await system.Harness.AdvanceAsync(100);
+            Assert.IsFalse(system.Deployments.CanBeReady.IsCompleted, "PID 1 must not learn that it works.");
+        }
+
+        // A PC has confirmed it before another one, so somebody can go back to it.
+        _folders.OpenGenerations().ConfirmActiveGeneration("new");
+        _folders.OpenGenerations().ConfirmActiveGeneration("image");
+        Assert.IsTrue(_folders.OpenGenerations().TryStartNext("new"));
+        await using DeploymentMachine previous = await StartAsync(_folders, "new", uptime: 200);
+        Assert.IsTrue(previous.Deployments.CanBeReady.IsCompleted);
+        Assert.IsEmpty(previous.Started);
+    }
+
+    [TestMethod]
+    public async Task PreviousSystemThatDoesNotStartEither_LeavesTheNewOne()
+    {
+        int number = await StartNewAsync();
+        await using (DeploymentMachine system = await StartAsync(_folders, "new"))
+        {
+            await system.UntilAsync(number, "waiting for the PC");
+            await system.Harness.AdvanceAsync(30);
+            await system.UntilAsync(number, "undoing");
+        }
+
+        // PID 1 has tried the previous one several times, and has then gone back to the only one that starts. To ask for the previous one again would never end.
+        _folders.OpenGenerations().ConfirmActiveGeneration("new");
+        await using DeploymentMachine again = await StartAsync(_folders, "new", uptime: 100);
+        DeploymentState state = await again.AssertUndoneAsync(number, "The PC has not confirmed");
+        StringAssert.Contains(state.Error, "PID 1 has started 'new', and not 'image' from before.");
+        Assert.IsEmpty(again.Started);
+        Assert.IsTrue(again.Deployments.CanBeReady.IsCompleted);
+        Assert.AreEqual(number + 1, await again.DeployAsync(Clock));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task RescueMode_LeavesItselfForNoGeneration(bool isGoingBack)
+    {
+        // The generation of the image was deployed, and has not worked. The rescue mode runs it too.
+        WriteRecord("image", "before", isGoingBack ? GenerationStage.GoingBack : GenerationStage.Trial);
+        await using DeploymentMachine rescue = await StartAsync(_folders, uptime: 100, refusal: "Not in the rescue mode.");
+        await rescue.AssertUndoneAsync(1, "PID 1 has started 'image', and not 'before' from before.");
+        await rescue.Harness.AdvanceAsync(100);
+        Assert.IsEmpty(rescue.Started);
+        Assert.IsTrue(rescue.Deployments.CanBeReady.IsCompleted);
+    }
+
+    private void WriteRecord(string id, string previous, GenerationStage stage) =>
+        new DeploymentRecord { LastNumber = 1, Generation = new RecordedGeneration(1, "the test", id, previous, TimeSpan.FromSeconds(1), stage, null) }.Write(_folders.Run);
 
     /// <summary>Deploys the generation <c>new</c>, and ends the System that has done it.</summary>
     private async Task<int> StartNewAsync()

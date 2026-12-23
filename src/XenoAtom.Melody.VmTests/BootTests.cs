@@ -62,13 +62,13 @@ public sealed partial class BootTests : VmTest
         await VmRun.Current.Slots.WaitAsync(isLongTest: false, TestContext.CancellationToken);
         try
         {
-            int[] ports = MelodyVm.FindFreePorts(3);
+            int[] ports = MelodyVm.FindFreePorts(2);
             MelodyDevOptions options = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
             options.NoBuild = true;
             options.Network = VmNetwork.None;
             options.ExtraKernelArguments = "melody.confirm_sec=1";
             options.VmStateDirectory = Path.Combine(VmTestFolder.Current.Path, "vm-dev");
-            (options.QmpPort, options.SerialPort, options.DevChannelPort) = (ports[0], ports[1], ports[2]);
+            (options.QmpPort, options.SerialPort) = (ports[0], ports[1]);
 
             using var key = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
             var lines = new ConcurrentQueue<string>();
@@ -125,8 +125,23 @@ public sealed partial class BootTests : VmTest
     public async Task A_machine_that_cannot_compile_says_why_and_goes_on()
     {
         await using var vm = await MelodyVm.StartAsync(new() { KernelArguments = ["melody.mode=selfhost"] });
-        await vm.Console.WaitForAsync(ConfirmedGeneration());
+        var generation = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
         Assert.Contains("The machine has no sources, so this generation stays.", await vm.LogsAsync());
+
+        // No image has the sources and an SDK. The tests of SystemCompiler replace both.
+        ISelfHost selfHost = vm.Open<ISelfHost>();
+        RebuildResult result = await selfHost.RebuildAsync();
+        Assert.AreEqual((false, null, "The machine has no sources."), (result.Succeeded, result.Generation, result.Output));
+
+        var folder = Directory.CreateDirectory(Path.Combine(vm.Folder, "sources", "XenoAtom.Melody.System")).Parent!.FullName;
+        await File.WriteAllTextAsync(Path.Combine(folder, "XenoAtom.Melody.System", "XenoAtom.Melody.System.csproj"), "<Project />");
+        Assert.AreEqual(1, await vm.Device.SendSourcesAsync(folder));
+        Assert.AreEqual(0, await vm.Device.SendSourcesAsync(folder), "The machine has them now.");
+        result = await selfHost.RebuildAsync();
+        Assert.IsFalse(result.Succeeded);
+        Assert.Contains("/usr/dotnet", result.Output);
+        Assert.AreEqual(generation, (await vm.Device.GetStatusAsync()).Generation);
+        Assert.Contains("The sources were not compiled: ", await vm.LogsAsync(warningsOnly: true));
     }
 
     [TestMethod]

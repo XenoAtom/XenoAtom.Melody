@@ -36,7 +36,7 @@ public sealed class DevLaunchTests
         Assert.AreEqual(MelodyDevOrchestrator.ResolveVmStateDirectory(options, QemuProfileOptions.DetectCurrentHostPlatform()), plan.VmStateDirectory);
         Assert.AreEqual(130L << 20, new FileInfo(options.DiskImagePath).Length);
         Assert.AreEqual(
-            "console=ttyS0 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1 loglevel=3 melody.mode=dev melody.dev_channel=1 melody.name=melody-vm melody.os=auto melody.install=auto",
+            "console=ttyS0 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1 loglevel=3 melody.mode=dev melody.name=melody-vm melody.os=auto melody.install=auto",
             ValueOf(plan, "-append"));
 
         // The arguments that do not depend on the host, in their order. Those of the three channels follow.
@@ -65,7 +65,6 @@ public sealed class DevLaunchTests
             "-device", "virtio-net-pci,netdev=net0",
         ];
         CollectionAssert.AreEqual(expected, plan.Arguments.Take(expected.Length).ToArray());
-        CollectionAssert.Contains(plan.Arguments.ToArray(), $"virtserialport,bus=vserial0.0,chardev=melodydev,name={QemuProfileBuilder.MelodyDevPortName}");
     });
 
     [TestMethod]

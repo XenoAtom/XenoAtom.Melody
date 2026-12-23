@@ -168,17 +168,17 @@ internal sealed class HelloService(ServiceContext context) : IHello, IServiceSta
 
 ```
 > melody deploy bin/Debug/net11.0
-sample.hello is not deployed. The version from before is back. There is no greeting.
+The deployment of sample.hello failed. There is no greeting.
 07:54:22.025 FATAL sample.hello  The service cannot start.
     System.InvalidOperationException: There is no greeting.
        at HelloService.StartAsync(CancellationToken cancellationToken) in C:\hello\Hello\Program.cs:line 19
 ```
 
-The version from before answers again, so an experiment never leaves the machine without the service.
+The version from before answers again. `melody services why sample.hello` shows what runs now.
 
 ## What a Deployment Does
 
-System runs the new version from memory, in place of the installed one. It then ends in one of two ways: the new version works, or the one from before is back.
+System runs the new version from memory, in place of the installed one. In the end, the new version works (`Done`), or the one from before is back (`Undone`, with the reason). In two cases the one from before is not back: it does not start any more either, or the process of the new one cannot be ended. The reason says so, and a restart of the machine brings the installed version back.
 
 | What happens | Result |
 | :--- | :--- |
@@ -190,6 +190,7 @@ System runs the new version from memory, in place of the installed one. It then 
 | The machine starts again | The installed version runs. A deployed service is gone |
 
 - **Only what has changed is sent.** The machine keeps the files that it has got, and knows each one by its hash.
+- **After the build, it takes about a second.** In a VM on a PC with 32 logical processors, a changed service answered 0.5 to 1.0 s after the call of deploy, and all 8 services of a [new System](#a-new-system) were ready after 1.5 s. While the PC ran other tests as well, it was up to 2.0 s and 2.8 s.
 - **A service that the image does not know** gets what its class asks for. `melody deploy` prints the line that gives it a place in the image, as [above](#5-change-it). [Grants](02-service-manager.md#grants) explains it.
 - **In the rescue mode**, nothing can be deployed. `melody logs` and `melody crashes` work there.
 
@@ -290,4 +291,4 @@ Each error says what to do next. These are the usual ones:
 | `No service of this machine offers this contract in this version.` | `melody contracts` lists what it offers. `melody services why <service>` tells why the service does not run |
 | `melody-vm is used by …, who has claimed it for 7 more minutes.` | Wait, or ask them for `melody release`. Add `--force` when nobody works with it any more |
 | `… has failed`, and it starts again and again | `melody services why <service>`, then `melody crashes` |
-| The installed version is back, although the deployment was done | The machine has started again. `melody logs --boot -1` has the messages of the time before |
+| The installed version is back, although the deployment was done | The machine has started again: `melody logs --boot -1` has the messages of the time before. Or a deployed `melody.network` or `melody.devlink` has failed later. The installed one then returns by itself, because no PC could reach the machine |

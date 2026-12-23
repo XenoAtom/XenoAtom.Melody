@@ -166,7 +166,7 @@ public sealed class VmControlTests
             MelodyDeviceException error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => MelodyDevice.StartVmAsync(store));
             Assert.Contains("knows no virtual machine", error.Message);
 
-            (string program, string[] arguments) = OperatingSystem.IsWindows() ? (Path.Combine(Environment.SystemDirectory, "PING.EXE"), ["-n", "60", "127.0.0.1"]) : ("/bin/sleep", new[] { "60" });
+            (string program, string[] arguments) = GetLongProgram();
             var ended = new KnownDevice
             {
                 Name = "vm", Address = "127.0.0.1", Port = 1, MachineKey = new string('0', 64),
@@ -195,6 +195,38 @@ public sealed class VmControlTests
             Assert.Contains("ended with the code 1", error.Message);
             Assert.Contains(File.ReadAllLines(Path.Combine(folder, "qemu.log")).Last(static line => line.Trim().Length > 0).Trim(), error.Message);
             Assert.IsFalse(store.Find("vm")!.IsPossible);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>QEMU goes on without the program that has started it. So the next one has to know it.</summary>
+    [TestMethod]
+    public async Task AMachineWhoseStartIsCancelled_StaysKnown()
+    {
+        string folder = Directory.CreateTempSubdirectory("melody-vm-").FullName;
+        try
+        {
+            (string program, string[] arguments) = GetLongProgram();
+            var store = new DeviceStore(folder);
+            store.Save(new KnownDevice
+            {
+                Name = "vm", Address = "127.0.0.1", Port = 1, MachineKey = new string('0', 64),
+                Vm = new VirtualMachine { ProcessId = int.MaxValue, Started = default, Folder = folder, Program = program, Arguments = arguments },
+            });
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+            Task<KnownDevice> start = MelodyDevice.StartVmAsync(store, cancellationToken: cancellation.Token);
+            while (!File.Exists(Path.Combine(folder, "qemu.log"))) await Task.Delay(1, TestContext.CancellationToken);
+            await cancellation.CancelAsync();
+            await ((Task)start).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); // On a busy PC it can have ended before.
+
+            KnownDevice started = store.Find("vm")!;
+            Assert.IsTrue(started.IsPossible);
+            using Process process = Process.GetProcessById(started.Vm!.ProcessId);
+            process.Kill();
+            await process.WaitForExitAsync(TestContext.CancellationToken);
         }
         finally
         {
@@ -279,6 +311,9 @@ public sealed class VmControlTests
             _ => $"{type} {data.GetProperty("key").GetProperty("data").GetString()} {data.GetProperty("down").GetBoolean()}",
         };
     }
+
+    /// <summary>Gets a program that runs for a minute when nobody ends it.</summary>
+    private static (string Program, string[] Arguments) GetLongProgram() => OperatingSystem.IsWindows() ? (Path.Combine(Environment.SystemDirectory, "PING.EXE"), ["-n", "60", "127.0.0.1"]) : ("/bin/sleep", ["60"]);
 
     /// <summary>Starts a process that waits for its input until the test ends it.</summary>
     private static Process StartProcess() => Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "findstr" : "cat")

@@ -189,7 +189,6 @@ public static class Program
         string? firmwareVarsPath = null;
         var qmpPort = 4444;
         var serialPort = 4445;
-        var devPort = 4446;
         string? devName = null;
 
         var app = new CommandApp("melody-builder")
@@ -228,7 +227,6 @@ public static class Program
                 { "height=", "Initial virtio-gpu display height in pixels (default 720) {PX}", (int v) => devDisplayHeight = v },
                 { "qmp-port=", "Loopback QMP port (default 4444) {PORT}", (int v) => qmpPort = v },
                 { "serial-port=", "Loopback serial console port (default 4445) {PORT}", (int v) => serialPort = v },
-                { "dev-port=", "Loopback Melody dev-channel port (default 4446) {PORT}", (int v) => devPort = v },
                 { "name=", "Name of the VM for the command melody and in its network (default melody-vm, or melody-vm-2 and so on while another VM has it) {NAME}", v => devName = v },
                 { "network=", "What the VM reaches: none (no network card), pc (only this PC reaches the VM) or full (default) {NETWORK}", (string? v) => devNetwork = ParseNetwork(v ?? "") },
                 { "persistent", "Attach a persistent disk, or add MelodyData when creating a standalone UEFI disk", v => devPersistent = v is not null },
@@ -286,7 +284,6 @@ public static class Program
                             DisplayHeight = devDisplayHeight,
                             QmpPort = qmpPort,
                             SerialPort = serialPort,
-                            DevChannelPort = devPort,
                             Network = devNetwork,
                             MachineName = devName,
                             Persistent = devPersistent,
@@ -378,7 +375,6 @@ public static class Program
                         DisplayHeight = devDisplayHeight,
                         QmpPort = qmpPort,
                         SerialPort = serialPort,
-                        DevChannelPort = devPort,
                         Persistent = !usbStateless,
                         IncludeUefiDataPartition = !usbStateless,
                         DiskImagePath = usbDiskPath,
@@ -841,7 +837,6 @@ public static class Program
                 { "firmware-vars=", "Private writable UEFI variables image {PATH}", v => firmwareVarsPath = v },
                 { "qmp-port=", "Loopback QMP port {PORT}", (int v) => qmpPort = v },
                 { "serial-port=", "Loopback serial port {PORT}", (int v) => serialPort = v },
-                { "dev-port=", "Loopback development channel port {PORT}", (int v) => devPort = v },
                 { "vm-dir=", "Private per-VM runtime state directory {DIR}", v => runVmDir = v },
                 { "memory=", "Guest memory in MiB {MIB}", (int v) => runMemoryMiB = v },
                 { "cpus=", "Guest vCPU count {COUNT}", (int v) => runCpus = v },
@@ -878,7 +873,6 @@ public static class Program
                         FirmwareVarsPath = firmwareVarsPath,
                         QmpPort = qmpPort,
                         SerialPort = serialPort,
-                        DevChannelPort = devPort,
                         UseQmpMonitorObject = QemuProfileBuilder.ProbeQmpMonitorObjectSupport(resolvedQemuForProbe),
                         VmStateDirectory = vmStateDir,
                         MemoryMiB = runMemoryMiB,
@@ -891,10 +885,6 @@ public static class Program
                     ctx.Out.WriteLine($"GPU mode:        {plan.ResolvedGpuMode}");
                     ctx.Out.WriteLine($"QMP endpoint:    {plan.QmpEndpoint}");
                     ctx.Out.WriteLine($"Serial endpoint: {plan.SerialEndpoint}");
-                    if (plan.DevChannelEndpoint is not null)
-                    {
-                        ctx.Out.WriteLine($"Dev channel:     {plan.DevChannelEndpoint}");
-                    }
 
                     if (runDryRun)
                     {

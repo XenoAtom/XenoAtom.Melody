@@ -94,7 +94,7 @@ public sealed class VmImage
     /// Builds the generations of <see cref="WithTestServices"/> for the PC to deploy, as the builder command <c>generation</c> does.
     /// </summary>
     /// <param name="folder">The folder for the result. Each generation has a folder of its own in it, with the name of its label.</param>
-    /// <param name="labels">Letters, digits and dashes. Each label gives another generation, and an empty one gives the generation of the image.</param>
+    /// <param name="labels">Letters, digits and dashes. Each label gives another generation with a framework of its own, as after a change in XenoAtom.Melody. An empty one gives the generation of the image.</param>
     /// <returns>The ids of the generations, in the order of the labels.</returns>
     internal static async Task<string[]> BuildGenerationsAsync(string folder, params string[] labels)
     {
@@ -111,7 +111,16 @@ public sealed class VmImage
             GenerationPrograms programs = await GenerationBuilder.PublishAsync(options, VmRun.Log, limit.Token);
             return [.. labels.Select(label =>
             {
-                if (label.Length > 0) MelodyDevOrchestrator.WriteGenerationLabel(programs.SystemDirectory, label);
+                if (label.Length > 0)
+                {
+                    MelodyDevOrchestrator.WriteGenerationLabel(programs.SystemDirectory, label);
+
+                    // System and each service have a copy, and all of them have to be the same.
+                    const string assembly = "XenoAtom.Melody.dll";
+                    string changed = Path.Combine(programs.SystemDirectory, assembly);
+                    BuiltService.ChangeModuleId(changed);
+                    foreach (string copy in Directory.GetFiles(options.StageDirectory, assembly, SearchOption.AllDirectories).Where(copy => copy != changed)) File.Copy(changed, copy, overwrite: true);
+                }
                 return GenerationBuilder.Write(Path.Combine(folder, label.Length > 0 ? label : "same"), programs).Id;
             })];
         }

@@ -944,7 +944,7 @@ public sealed class ServiceSandboxTests
         // Everything that is mounted. The directories above are empty, and cannot be listed either.
         string[] mounts = service.Mounts("/");
         TestContext.WriteLine(string.Join(' ', mounts));
-        CollectionAssert.IsSubsetOf(mounts, (string[])["/", folder, "/usr/dotnet", "/tmp", DotnetCrashFiles.ServiceFolder, .. ComponentLaunchSpec.RuntimeDependencies]);
+        CollectionAssert.IsSubsetOf(mounts, (string[])["/", folder, "/usr/dotnet", MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, "/tmp", DotnetCrashFiles.ServiceFolder, .. ComponentLaunchSpec.RuntimeDependencies]);
         CollectionAssert.IsSubsetOf(new[] { folder, "/usr/dotnet", "/tmp", DotnetCrashFiles.ServiceFolder, "/proc" }, mounts);
         foreach (string directory in new[] { "/", "/dev", "/sys" }) Assert.AreEqual(Denied, service.Ask($"open {directory} 0"), directory);
         Assert.AreEqual("", service.Ask("list /tmp"));

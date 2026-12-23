@@ -3,11 +3,13 @@
 // See license.txt file in the project root for full license information.
 
 using System.Security.Cryptography;
+using System.Text.Json;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.SystemHost;
 
@@ -19,7 +21,7 @@ internal delegate Task<Stream> OpenDeployedFile(string sha256, CancellationToken
 /// <summary>Where the files of a deployment are. It only needs a file system, so it has no Linux call.</summary>
 /// <param name="servicesFolder">The folder in memory for services, <c>/run/melody/dev</c>. It is a file system of its own, without <c>noexec</c>, and somebody else mounts it.</param>
 /// <param name="sharedFolder">The folder for the frameworks of added generations, <c>/melody/shared</c>.</param>
-/// <param name="imageFrameworks">The folder with the frameworks of the image, <c>/usr/dotnet/shared</c>.</param>
+/// <param name="imageFrameworks">The folder with the frameworks of the image, <c>/mnt/os/usr/dotnet/shared</c>. In <c>/usr/dotnet/shared</c>, PID 1 also shows the added ones.</param>
 /// <param name="generations">The generations of the machine, <c>/melody/bin</c>, with the one of the image.</param>
 /// <param name="getFreeSpace">Gets how many bytes the disk with the generations has left, or <see langword="null"/> to ask it.</param>
 /// <remarks>
@@ -54,6 +56,10 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
     /// <summary>Gets the generation to go back to while the one that runs is a deployed one on trial, otherwise <see langword="null"/>.</summary>
     /// <param name="running">The generation that runs.</param>
     internal string? FindGenerationBeforeTrial(string running) => generations.FindGenerationBeforeTrial(running);
+
+    /// <summary>Gets whether PID 1 starts a generation at the next start of the machine.</summary>
+    /// <param name="id">The id of the generation.</param>
+    internal bool IsConfirmed(string id) => generations.LoadBootRecord(out _).ConfirmedGenerationId == id;
 
     /// <summary>Gets the folder of a deployed service.</summary>
     /// <param name="service">The id of the service.</param>
@@ -134,7 +140,11 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
 
         // First the generation, because its manifest tells what the framework has to be.
         await StageAsync(stagedGeneration, Select(files, binPrefix), open);
-        MelodyGenerationManifest manifest = await Task.Run(() => ReadManifest(stagedGeneration, id, version, Select(files, binPrefix)));
+        MelodyGenerationManifest manifest = await Task.Run(() =>
+        {
+            CheckIsForDevelopment(stagedGeneration, id);
+            return ReadManifest(stagedGeneration, id, version, Select(files, binPrefix));
+        });
 
         // A version of the image is the one that runs, whatever else has the same name.
         bool isInImage = Directory.Exists(Path.Combine(imageFrameworks, MelodySharedFrameworkInfo.DefaultFrameworkName, version));
@@ -172,6 +182,28 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
 
     private static DeployedFile[] Select(DeployedFile[] files, string prefix) =>
         [.. files.Where(file => file.Path.StartsWith(prefix, StringComparison.Ordinal)).Select(file => file with { Path = file.Path[prefix.Length..] })];
+
+    /// <summary>Refuses the generation of an image without deployments: nobody there would ask the PC, so it would stay, and the PC would never reach the machine again.</summary>
+    /// <remarks>It reads nothing else of the boot plan, whose format can be one that only the new System knows. A generation without a boot plan runs the services of the image.</remarks>
+    private static void CheckIsForDevelopment(string folder, string id)
+    {
+        string path = Path.Combine(folder, BootPlan.FileName);
+        if (!File.Exists(path) || IsForDevelopment(File.ReadAllBytes(path))) return;
+        throw new InvalidDataException($"The generation '{id}' is not for development, so no PC could reach the machine any more. Build it from an image project with [assembly: DevelopmentImage].");
+
+        static bool IsForDevelopment(byte[] plan)
+        {
+            try
+            {
+                using JsonDocument document = JsonDocument.Parse(plan);
+                return document.RootElement is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty("development", out JsonElement value) && value.ValueKind == JsonValueKind.True;
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+    }
 
     /// <summary>Reads the manifest of a generation, and checks that it knows each file. Nobody would ever notice a changed file that it does not know.</summary>
     private static MelodyGenerationManifest ReadManifest(string folder, string id, string version, DeployedFile[] files)
@@ -288,14 +320,30 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
         {
             if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
             CreateFolder(folder);
-            foreach (string parent in files.Select(static file => Path.GetDirectoryName(file.Path)!).Where(static parent => parent.Length > 0).Distinct()) CreateFolder(folder, parent);
         });
+        await AddAsync(folder, files, open);
+    }
+
+    /// <summary>Copies files into a folder. One that is already there is replaced.</summary>
+    /// <param name="folder">The folder. It has no links.</param>
+    /// <param name="files">The files, whose paths are checked.</param>
+    /// <param name="open">Opens the files.</param>
+    /// <param name="cancellationToken">Stops opening and copying files. Deployments use no token because they outlive their caller.</param>
+    /// <exception cref="InvalidDataException">A copy is not what the caller says.</exception>
+    /// <exception cref="IOException">A file cannot be written.</exception>
+    internal static async Task AddAsync(string folder, DeployedFile[] files, OpenDeployedFile open, CancellationToken cancellationToken = default)
+    {
+        await Task.Run(() =>
+        {
+            foreach (string parent in files.Select(static file => Path.GetDirectoryName(file.Path)!).Where(static parent => parent.Length > 0).Distinct()) CreateFolder(folder, parent);
+        }, cancellationToken);
         foreach (DeployedFile file in files)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             Stream source;
             try
             {
-                source = await open(file.Sha256, CancellationToken.None);
+                source = await open(file.Sha256, cancellationToken);
             }
             catch (JsonRpcException exception)
             {
@@ -303,21 +351,25 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
             }
             await Task.Run(() =>
             {
-                using (source) Copy(source, Path.Combine(folder, file.Path), file);
+                // Always run the disposal, even when cancellation arrives before this work starts.
+                using (source) Copy(source, Path.Combine(folder, file.Path), file, cancellationToken);
             });
         }
     }
 
     /// <summary>Copies a file. The hash is that of the bytes that are written, because somebody else can still change the source.</summary>
-    private static void Copy(Stream source, string path, DeployedFile file)
+    private static void Copy(Stream source, string path, DeployedFile file, CancellationToken cancellationToken)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        using (var target = new FileStream(path, System.IO.FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0))
+        using (var target = new FileStream(path, System.IO.FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 0))
         {
             var buffer = new byte[Math.Clamp(file.Length + 1, 1, BufferSize)];
             long length = 0;
-            while (source.Read(buffer) is > 0 and var count)
+            while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                int count = source.Read(buffer);
+                if (count == 0) break;
                 length += count;
 
                 // Not one byte more, because the limit for all files counts what the request says.

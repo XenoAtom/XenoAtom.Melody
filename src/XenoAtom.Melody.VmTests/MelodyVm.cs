@@ -40,7 +40,7 @@ public sealed record VmScreenshot(string Path, int ColorCount);
 public sealed class MelodyVm : IAsyncDisposable
 {
     private const int MaxStartAttempts = 5;
-    private const int ControlPortCount = 3;
+    private const int ControlPortCount = 2;
     private const string Name = "test-vm";
 
     // Before the arguments of the test, so that it can have another value.
@@ -373,7 +373,7 @@ public sealed class MelodyVm : IAsyncDisposable
             devOptions.MemoryMiB = options.MemoryMiB;
             devOptions.CpuCount = options.CpuCount;
             devOptions.Network = options.Network;
-            (devOptions.QmpPort, devOptions.SerialPort, devOptions.DevChannelPort) = (ports[0], ports[1], ports[2]);
+            (devOptions.QmpPort, devOptions.SerialPort) = (ports[0], ports[1]);
 
             var reason = new StringWriter();
             var files = isUefi ? image.Files with { UefiDiskPath = options.Disk!.Path } : image.Files;

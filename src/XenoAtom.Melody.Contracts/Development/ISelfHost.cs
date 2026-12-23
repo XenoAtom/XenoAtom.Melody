@@ -16,11 +16,12 @@ public interface ISelfHost
     [RequiresPermission("change", PermissionLevel.Development)]
     IAsyncEnumerable<DeployedFile> ListFilesAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Writes files of the source, all or none. They have to be on the machine already, which <see cref="IDevlink.GetMissingFilesAsync"/> tells.</summary>
+    /// <summary>Writes files of the source, all or none. They have to be on the machine already, which <see cref="IDevlink.GetMissingFilesAsync"/> tells. A machine without the source gets its folder.</summary>
     /// <param name="files">The files. Their paths are below the folder of the source.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>A task that ends when all files are written.</returns>
     [RequiresPermission("change", PermissionLevel.Development)]
+    [Deadline(120)]
     Task WriteFilesAsync(DeployedFile[] files, CancellationToken cancellationToken = default);
 
     /// <summary>Compiles the system. When that works, the machine continues with the new generation.</summary>
@@ -35,7 +36,7 @@ public interface ISelfHost
 /// <param name="Succeeded">Whether it worked.</param>
 /// <param name="Generation">The new generation, or <see langword="null"/>.</param>
 /// <param name="Duration">How long it took.</param>
-/// <param name="Output">The end of the output of the build, 16 KiB at most.</param>
+/// <param name="Output">The end of the output of the build: at most 16 KiB, and less when they do not fit into one message.</param>
 public sealed record RebuildResult(bool Succeeded, string? Generation, TimeSpan Duration, string Output);
 
 /// <summary>The types of <see cref="ISelfHost"/>.</summary>

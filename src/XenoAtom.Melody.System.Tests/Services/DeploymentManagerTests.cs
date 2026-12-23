@@ -368,26 +368,32 @@ public sealed class DeploymentManagerTests
     }
 
     [TestMethod]
-    public async Task DoorThatFailsDuringAnotherDeployment_OpensAfterIt()
+    [DataRow(Devlink)]
+    [DataRow(Network)]
+    public async Task DoorThatFailsDuringAnotherDeployment_OpensAfterIt(string service)
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
-        int door = await machine.DeployAsync(Devlink, "watching");
+        int door = await machine.DeployAsync(service, "watching");
         await machine.Developer.ConfirmAsync(door);
         await machine.Harness.AdvanceAsync(3);
         await machine.GetResultAsync(door);
+        bool hasFailed = false;
+        await machine.Harness.RunAsync(manager => manager.Changed += () => hasFailed |= manager.GetTargetStatus().FailedService is not null);
         machine.Harness.Launcher.Prepare = static process =>
         {
             if (process.Id == Clock) process.OnStart = FakeProcess.Never;
             else BreakDeployed(process, "no port");
         };
         int other = await machine.DeployAsync(Clock, "starting");
-        await machine.Harness.ProcessAsync(Devlink, static process => process.End(signal: 6));
+        await machine.Harness.ProcessAsync(service, static process => process.End(signal: 6));
         await machine.Harness.AdvanceAsync(5);
-        Assert.AreEqual((ServiceState.Failed, "2.0.0"), await GetVersionAsync(machine, Devlink));
+        Assert.AreEqual((ServiceState.Stopped, "2.0.0"), await GetVersionAsync(machine, service));
         machine.Harness.Launcher.Prepare = null;
         await machine.Harness.AdvanceAsync(5);
         await machine.AssertUndoneAsync(other, "It was not ready");
+        await machine.AssertUndoneAsync(door, "no port");
         await machine.AssertUndoneAsync(door, "The installed version runs again");
+        Assert.IsFalse(hasFailed, "System would have ended before the installed version is back.");
     }
 
     [TestMethod]

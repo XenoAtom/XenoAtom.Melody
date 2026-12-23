@@ -132,12 +132,15 @@ public sealed class DeployTests
     }
 
     [TestMethod]
-    public async Task AMachineThatHasStartedAgain_DoesNotKnowTheDeployment()
+    public async Task ADeploymentThatTheMachineHasForgotten_HasAnUnknownEnd()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _deploy);
         _deploy.Watch = static _ => throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "This boot has no deployment 1.");
         MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.DeployAsync(FakeDeploy.CreateService(machine)));
-        Assert.StartsWith("test-vm does not know the deployment 1 anymore, because it has started again.", exception.Message);
+        // It has started again, or many other deployments came after this one.
+        Assert.StartsWith("test-vm no longer knows deployment 1.", exception.Message);
+        Assert.Contains("outcome is unknown", exception.Message);
+        Assert.Contains("melody services --device test-vm", exception.NextStep);
         Assert.Contains("melody boot --device test-vm", exception.NextStep);
     }
 

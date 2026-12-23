@@ -40,7 +40,8 @@ public sealed class RootFileSystemTests
             "/usr/dotnet", "/usr/lib", "/lib", "/etc", "/usr/share/icu", "/proc", "/sys/devices/system/cpu",
             "/sys/fs/cgroup", "/dev/null", "/dev/zero", "/dev/urandom",
         ];
-        CollectionAssert.AreEquivalent(runtime, component.ReadOnlyRuntimePaths.ToArray());
+        // The runtime finds the framework of an added generation there, over a link in its own folder.
+        CollectionAssert.AreEquivalent(runtime.Append("/melody/shared").ToArray(), component.ReadOnlyRuntimePaths.ToArray());
         CollectionAssert.AreEquivalent(new[] { "/melody/src", "/melody/packages" }.Concat(runtime).ToArray(),
             worker.ReadOnlyRuntimePaths.ToArray());
         CollectionAssert.AreEquivalent(new[] { "/melody/obj/work", "/melody/bin/.stage" },

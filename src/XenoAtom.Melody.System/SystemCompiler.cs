@@ -3,7 +3,10 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Text;
+using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 
@@ -13,8 +16,8 @@ namespace XenoAtom.Melody.SystemHost;
 /// <remarks>Any thread can use it.</remarks>
 internal sealed class SystemCompiler
 {
-    /// <summary>The only program that the machine compiles.</summary>
-    internal const string Target = "XenoAtom.Melody.System";
+    /// <summary>How much of the output a result has.</summary>
+    internal const int MaxOutputBytes = 16 * 1024;
 
     private const int MaxLoggedOutput = 512;
 
@@ -23,7 +26,10 @@ internal sealed class SystemCompiler
 
     private readonly string _generationId;
     private readonly GenerationStore _generations;
+    private readonly string _sources;
     private readonly IsolatedBuildWorker _worker;
+
+    // Whoever compiles or changes the sources has it.
     private readonly SemaphoreSlim _turn = new(1);
 
     /// <summary>Creates the object.</summary>
@@ -35,7 +41,50 @@ internal sealed class SystemCompiler
     {
         _generationId = generationId;
         _generations = generations;
+        _sources = options.SourceDirectory;
         _worker = new IsolatedBuildWorker(options, generations, runner);
+    }
+
+    /// <summary>Gets the generation of this process.</summary>
+    internal string GenerationId => _generationId;
+
+    /// <summary>Lists the files of the sources. It reads the disk.</summary>
+    /// <returns>The files, sorted by their relative path. There are none when the machine has no sources.</returns>
+    /// <exception cref="IOException">The sources cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">The sources contain a link.</exception>
+    internal List<(string RelativePath, string FullPath)> ListSources() => Directory.Exists(_sources) ? GenerationStore.ListSourceFiles(_sources) : [];
+
+    /// <summary>Changes the sources, all or nothing. A machine without sources gets the folder.</summary>
+    /// <param name="write">Writes into a copy of the folder. It is called on the loop of the caller, if that has one.</param>
+    /// <param name="cancellationToken">Ends the change. The sources are as before then.</param>
+    /// <returns>A task that ends when the sources are changed.</returns>
+    /// <exception cref="JsonRpcException">The sources are in use.</exception>
+    /// <exception cref="IOException">A file cannot be written.</exception>
+    /// <exception cref="UnauthorizedAccessException">The sources contain a link.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
+    internal async Task ChangeSourcesAsync(Func<string, Task> write, CancellationToken cancellationToken)
+    {
+        // A build takes longer than a caller waits.
+        if (!_turn.Wait(0, cancellationToken)) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The machine compiles its sources, or somebody else changes them. Try again when that has ended.");
+        try
+        {
+            SourceTreeTransaction transaction = await Task.Run(() => new SourceTreeTransaction(_sources, cancellationToken), cancellationToken);
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await write(transaction.Folder);
+                cancellationToken.ThrowIfCancellationRequested();
+                await Task.Run(transaction.Commit, CancellationToken.None);
+            }
+            finally
+            {
+                await Task.Run(transaction.Dispose, CancellationToken.None);
+            }
+        }
+        finally
+        {
+            _turn.Release();
+        }
     }
 
     /// <summary>
@@ -63,7 +112,7 @@ internal sealed class SystemCompiler
                 return;
             }
 
-            GuestRebuildResult result = await CompileAsync(null, cancellationToken).ConfigureAwait(false);
+            RebuildResult result = await CompileAsync(cancellationToken).ConfigureAwait(false);
             if (result is not { Succeeded: true, Generation: { } generation }) return;
             while (!isConfirmed()) await Task.Delay(s_confirmedInterval, cancellationToken).ConfigureAwait(false);
             start(generation);
@@ -78,13 +127,11 @@ internal sealed class SystemCompiler
     }
 
     /// <summary>Compiles the sources, unless their generation is already there. One build runs after the other.</summary>
-    /// <param name="target">What to compile: <see cref="Target"/>, or <see langword="null"/> for the same.</param>
     /// <param name="cancellationToken">Ends the build. Nothing of it stays.</param>
     /// <returns>The generation of the sources, or why there is none. A failure is also in the log.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
-    internal async Task<GuestRebuildResult> CompileAsync(string? target, CancellationToken cancellationToken)
+    internal async Task<RebuildResult> CompileAsync(CancellationToken cancellationToken)
     {
-        if (target is not (null or Target)) return new GuestRebuildResult(false, _generationId, 0, $"The machine only compiles '{Target}'.");
         await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
         var clock = Stopwatch.StartNew();
         try
@@ -92,13 +139,13 @@ internal sealed class SystemCompiler
             string? generation = await Task.Run(_worker.ComputeGenerationId, cancellationToken).ConfigureAwait(false);
             if (generation is null) return Fail("The machine has no sources.");
             if (generation == _generationId || _generations.IsGenerationDirectoryValid(generation, GenerationStore.SystemFiles))
-                return new GuestRebuildResult(true, generation, clock.ElapsedMilliseconds, $"Generation '{generation}' is already there.");
+                return new RebuildResult(true, generation, clock.Elapsed, $"Generation '{generation}' is already there.");
 
             Log.Info($"Compiling generation '{generation}'.");
             BuildWorkerResult result = await _worker.BuildAndInstallAsync(generation, cancellationToken).ConfigureAwait(false);
             if (!result.Succeeded) return Fail(result.Diagnostics);
             Log.Info($"Generation '{generation}' was compiled in {result.DurationMs} ms.");
-            return new GuestRebuildResult(true, generation, clock.ElapsedMilliseconds, result.Diagnostics);
+            return new RebuildResult(true, generation, clock.Elapsed, KeepEnd(result.Diagnostics));
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -109,11 +156,24 @@ internal sealed class SystemCompiler
             _turn.Release();
         }
 
-        GuestRebuildResult Fail(string output)
+        RebuildResult Fail(string output)
         {
             string end = output.Trim();
             Log.Error($"The sources were not compiled: {(end.Length <= MaxLoggedOutput ? end : end[^MaxLoggedOutput..])}");
-            return new GuestRebuildResult(false, _generationId, clock.ElapsedMilliseconds, output);
+            return new RebuildResult(false, null, clock.Elapsed, KeepEnd(output));
         }
+    }
+
+    // The errors are at the end.
+    private static string KeepEnd(string output)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(output);
+        int start = Math.Max(0, bytes.Length - MaxOutputBytes);
+
+        // Not in the middle of a character.
+        while (start > 0 && start < bytes.Length && (bytes[start] & 0xC0) == 0x80) start++;
+        string end = start == 0 ? output : Encoding.UTF8.GetString(bytes.AsSpan(start));
+        // Escaping can turn one byte into six. Leave room for the result fields and the JSON-RPC envelope.
+        return end[JsonTextLimit.GetFittingStart(end, 60 * 1024)..];
     }
 }

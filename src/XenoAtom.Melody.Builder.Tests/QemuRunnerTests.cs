@@ -89,7 +89,7 @@ public sealed class QemuRunnerTests
         {
             var directory = Path.Combine(root, "vm");
             var plan = new QemuLaunchPlan(qemu, ["-M", "none", "-display", "none", "-nodefaults", "-no-user-config"], "tcg", directory,
-                Path.Combine(directory, "qmp.sock"), Path.Combine(directory, "serial.sock"), null, Path.Combine(directory, "serial.log"));
+                Path.Combine(directory, "qmp.sock"), Path.Combine(directory, "serial.sock"), Path.Combine(directory, "serial.log"));
             using var runner = new QemuRunner(plan);
             runner.Start();
             using var process = Process.GetProcessById(runner.ProcessId!.Value);

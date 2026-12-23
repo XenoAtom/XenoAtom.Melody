@@ -2,7 +2,10 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using XenoAtom.Melody.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using XenoAtom.JsonRpc;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.SystemHost;
 
@@ -67,7 +70,7 @@ public sealed class SystemCompilerTests : IBuildProcessRunner
         // Without this, the machine would change between the two for ever.
         await image.CompileChangesAsync(static () => true, _started.Add, TestContext.CancellationToken);
         CollectionAssert.AreEqual(new[] { failed }, _started);
-        Assert.AreEqual(failed, (await image.CompileAsync(null, TestContext.CancellationToken)).Generation, "Somebody asks for it.");
+        Assert.AreEqual(failed, (await image.CompileAsync(TestContext.CancellationToken)).Generation, "Somebody asks for it.");
 
         Change("two");
         await image.CompileChangesAsync(static () => true, _started.Add, TestContext.CancellationToken);
@@ -88,10 +91,32 @@ public sealed class SystemCompilerTests : IBuildProcessRunner
         SystemCompiler compiler = Compiler("image");
         await compiler.CompileChangesAsync(static () => true, _started.Add, TestContext.CancellationToken);
         Assert.IsEmpty(_started);
-        GuestRebuildResult result = await compiler.CompileAsync(null, TestContext.CancellationToken);
+        RebuildResult result = await compiler.CompileAsync(TestContext.CancellationToken);
         Assert.IsFalse(result.Succeeded);
-        Assert.AreEqual("image", result.Generation);
-        Assert.Contains(missing switch { "sources" => "no sources", "sdk" => "no .NET SDK", "error" => "CS1002", _ => "no memory" }, result.Output!);
+        Assert.IsNull(result.Generation);
+        Assert.Contains(missing switch { "sources" => "no sources", "sdk" => "no .NET SDK", "error" => "CS1002", _ => "no memory" }, result.Output);
+    }
+
+    /// <summary>A message between the machine and the PC has at most 64 KiB, and the errors are at the end.</summary>
+    [TestMethod]
+    public async Task LongOutput_KeepsItsEnd()
+    {
+        _build = static _ => Task.FromResult(new BuildProcessResult(1, new string('é', SystemCompiler.MaxOutputBytes) + " error CS1002", false));
+        RebuildResult result = await Compiler("image").CompileAsync(TestContext.CancellationToken);
+        Assert.IsTrue(Encoding.UTF8.GetByteCount(result.Output) is <= SystemCompiler.MaxOutputBytes and > SystemCompiler.MaxOutputBytes - 4);
+        Assert.StartsWith("é", result.Output);
+        Assert.Contains("error CS1002", result.Output);
+    }
+
+    [TestMethod]
+    public async Task EscapedOutput_FitsInOneMessage()
+    {
+        _build = static _ => Task.FromResult(new BuildProcessResult(1, new string('<', SystemCompiler.MaxOutputBytes) + " error CS1002", false));
+        RebuildResult result = await Compiler("image").CompileAsync(TestContext.CancellationToken);
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(result, SelfHostJson.Default.RebuildResult);
+        Assert.IsLessThan(64 * 1024 - 1024, json.Length, "The result must leave room for the JSON-RPC envelope.");
+        Assert.Contains("error CS1002", result.Output);
+        Assert.EndsWith("Restore step failed with exit code 1.", result.Output);
     }
 
     [TestMethod]
@@ -105,10 +130,9 @@ public sealed class SystemCompilerTests : IBuildProcessRunner
             return new BuildProcessResult(0, "", false);
         };
         SystemCompiler compiler = Compiler("image");
-        GuestRebuildResult[] results = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => compiler.CompileAsync(SystemCompiler.Target, TestContext.CancellationToken)));
+        RebuildResult[] results = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => compiler.CompileAsync(TestContext.CancellationToken)));
         Assert.IsTrue(Array.TrueForAll(results, result => result.Succeeded && result.Generation == Sources), string.Join('\n', results.Select(static result => result.Output)));
         Assert.AreEqual(1, _builds);
-        Assert.IsFalse((await compiler.CompileAsync("XenoAtom.Melody.LogService", TestContext.CancellationToken)).Succeeded);
     }
 
     [TestMethod]
@@ -125,6 +149,53 @@ public sealed class SystemCompilerTests : IBuildProcessRunner
         Assert.IsEmpty(_started);
         Assert.IsEmpty(Directory.GetFileSystemEntries(_options.WorkRootDirectory));
         Assert.IsFalse(_generations.IsGenerationDirectoryValid(Sources));
+    }
+
+    [TestMethod]
+    public async Task CancelledSourceChange_DoesNotStartWriting()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        bool wrote = false;
+        await Assert.ThrowsAsync<OperationCanceledException>(() => Compiler("image").ChangeSourcesAsync(_ =>
+        {
+            wrote = true;
+            return Task.CompletedTask;
+        }, cancellation.Token));
+        Assert.IsFalse(wrote);
+        Assert.AreEqual("one", File.ReadAllText(Path.Combine(_options.SourceDirectory, "Program.cs")));
+    }
+
+    [TestMethod]
+    public async Task SourceWriter_ExcludesAnotherWriter_AndBuildWaits()
+    {
+        SystemCompiler compiler = Compiler("image");
+        var writing = new TaskCompletionSource();
+        var finish = new TaskCompletionSource();
+        Task first = compiler.ChangeSourcesAsync(async folder =>
+        {
+            writing.SetResult();
+            await finish.Task;
+            File.WriteAllText(Path.Combine(folder, "Program.cs"), "two");
+        }, TestContext.CancellationToken);
+        try
+        {
+            await writing.Task.WaitAsync(TestContext.CancellationToken);
+            JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => compiler.ChangeSourcesAsync(_ =>
+                throw new AssertFailedException("The second writer must not run."), TestContext.CancellationToken));
+            Assert.AreEqual(JsonRpcErrorCodes.WrongState, exception.Code);
+            Task<RebuildResult> build = compiler.CompileAsync(TestContext.CancellationToken);
+            Assert.IsFalse(build.IsCompleted);
+            finish.SetResult();
+            await first;
+            Assert.AreEqual(Sources, (await build).Generation);
+            Assert.AreEqual("two", File.ReadAllText(Path.Combine(_options.SourceDirectory, "Program.cs")));
+        }
+        finally
+        {
+            finish.TrySetResult();
+            await first;
+        }
     }
 
     async Task<BuildProcessResult> IBuildProcessRunner.RunAsync(BuildProcessInvocation invocation, CancellationToken cancellationToken)
