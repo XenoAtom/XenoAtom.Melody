@@ -82,6 +82,43 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
+    public void OnlyFailuresInARowGiveAGenerationUp()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-failures-").FullName;
+        try
+        {
+            CreateGeneration(root, "os-1");
+            for (int boot = 0; boot < 6; boot++)
+            {
+                // It fails in every second boot, and runs well in the others.
+                Assert.IsFalse(Start().SelectGenerationToLaunch(RequiredFiles).EnterRecovery, $"Boot {boot}");
+                if (boot % 2 == 0) Start().RecordLaunchFailure("os-1", "ended");
+                else Assert.IsTrue(Start().ForgetFailures());
+            }
+
+            Assert.IsFalse(Start().ForgetFailures());
+            for (int failure = 0; failure < 3; failure++)
+            {
+                Assert.IsFalse(Start().SelectGenerationToLaunch(RequiredFiles).EnterRecovery);
+                Start().RecordLaunchFailure("os-1", "ended");
+            }
+
+            Assert.IsTrue(Start().SelectGenerationToLaunch(RequiredFiles).EnterRecovery);
+            Assert.IsTrue(Start().ForgetFailures());
+            Assert.AreEqual("os-1", Start().SelectGenerationToLaunch(RequiredFiles).GenerationId);
+
+            // Each boot reads what the one before has stored.
+            GenerationStore Start()
+            {
+                var store = new GenerationStore(Path.Combine(root, "bin"));
+                store.UseImage(root);
+                return store;
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public void InstallingAnAlreadyInstalledDirectoryDoesNotDeleteIt()
     {
         string root = Directory.CreateTempSubdirectory("melody-same-stage-").FullName;

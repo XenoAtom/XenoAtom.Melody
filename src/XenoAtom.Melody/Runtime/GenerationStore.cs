@@ -33,7 +33,7 @@ public sealed class BootRecord
     /// <summary>Gets or sets the number of launch attempts made for <see cref="PendingGenerationId"/>.</summary>
     public int PendingAttempts { get; set; }
 
-    /// <summary>Gets or sets the number of consecutive launch failures of <see cref="ConfirmedGenerationId"/>.</summary>
+    /// <summary>Gets or sets the number of failures in a row of <see cref="ConfirmedGenerationId"/>.</summary>
     public int ConfirmedFailures { get; set; }
 
     /// <summary>Gets or sets the most recent diagnostic failure reason, if any.</summary>
@@ -558,7 +558,7 @@ public sealed class GenerationStore
         else if (string.Equals(record.ConfirmedGenerationId, generationId, StringComparison.Ordinal))
         {
             // Readiness alone is not proof of sustained health. Resetting here lets
-            // a generation that repeatedly signals ready then crashes retry forever.
+            // a generation that repeatedly signals ready then crashes retry forever. ForgetFailures does it.
             record.LastFailureReason = null;
         }
         else
@@ -601,6 +601,20 @@ public sealed class GenerationStore
 
         SaveBootRecordAtomic(record);
         return record;
+    }
+
+    /// <summary>
+    /// Ends a row of failures, because a generation ran well or a person asks for another attempt. It gets all <see cref="MaxAttempts"/> again.
+    /// </summary>
+    /// <returns><see langword="false"/> when there was no failure. Nothing is written then.</returns>
+    public bool ForgetFailures()
+    {
+        BootRecord record = LoadBootRecord(out _);
+        if (record is { ConfirmedFailures: 0, PendingAttempts: 0 }) return false;
+        record.ConfirmedFailures = 0;
+        record.PendingAttempts = 0;
+        SaveBootRecordAtomic(record);
+        return true;
     }
 
     /// <summary>

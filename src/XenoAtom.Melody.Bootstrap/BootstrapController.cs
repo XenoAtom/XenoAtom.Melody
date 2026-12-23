@@ -34,6 +34,9 @@ public sealed class BootstrapControllerOptions
     /// <summary>Gets or sets how often the kernel log is copied while PID 1 waits and Stage 2 does not store it.</summary>
     public TimeSpan KernelLogCopyInterval { get; set; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>Gets or sets how long Stage 2 has to run until its earlier failures do not count any more.</summary>
+    public TimeSpan HealthyAfter { get; set; } = TimeSpan.FromMinutes(10);
+
     /// <summary>
     /// Gets or sets the shutdown command executed when <see cref="BootstrapController.RequestShutdown"/> is triggered
     /// without an explicit command (defaults to <see cref="RebootCommand.PowerOff"/>).
@@ -242,6 +245,7 @@ public sealed class BootstrapController
                 }
 
                 if (action is RecoveryAction.Installed or RecoveryAction.GenerationSelected) prepareGeneration = false;
+                if (action == RecoveryAction.RetryLaunch && storageOk) ForgetFailures();
 
                 continue;
             }
@@ -465,8 +469,16 @@ public sealed class BootstrapController
             SupervisorLog.Info(BootEvents.SystemReady, $"Confirmed active generation '{generationId}' durably.");
 
             // Monitor liveness, reap orphaned children, and pump plug-and-play hotplug uevents until exit or shutdown.
+            long start = Environment.TickCount64;
+            bool ranWell = false;
             while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
             {
+                if (!ranWell && Environment.TickCount64 - start >= _options.HealthyAfter.TotalMilliseconds)
+                {
+                    ranWell = true;
+                    ForgetFailures();
+                }
+
                 _platform.FeedWatchdog();
                 ReapOrphans();
                 PollHotplug();
@@ -491,10 +503,11 @@ public sealed class BootstrapController
                     return;
                 }
 
-                await Task.Delay(_options.SupervisionPollInterval, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(_options.SupervisionPollInterval, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
 
             // Clean shutdown requested while Stage 2 was healthy.
+            if (!ranWell && !process.TryPollExit(out _)) ForgetFailures();
             SupervisorLog.Info($"Stopping Stage 2 generation '{generationId}' for shutdown...");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -530,6 +543,20 @@ public sealed class BootstrapController
 
             _platform.CopyKernelLog();
             ReapOrphans();
+        }
+    }
+
+    // Only failures in a row count. Otherwise a machine that runs for years would stop in the recovery console one day.
+    private void ForgetFailures()
+    {
+        try
+        {
+            if (_generationStore.ForgetFailures()) SupervisorLog.Info("The earlier failures of this generation do not count any more.");
+        }
+        catch (Exception ex)
+        {
+            // It can start, and that matters more.
+            SupervisorLog.Error(ex, "The earlier failures of this generation still count.");
         }
     }
 

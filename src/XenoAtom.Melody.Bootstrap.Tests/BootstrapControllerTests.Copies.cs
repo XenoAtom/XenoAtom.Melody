@@ -219,10 +219,11 @@ public sealed partial class BootstrapControllerTests
 
         public BootstrapController Controller { get; private set; } = null!;
 
+        public BootstrapControllerOptions Options { get; } = new() { SupervisionPollInterval = TimeSpan.FromMilliseconds(1) };
+
         public async Task<string> RunAsync(string input)
         {
-            var options = new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(1) };
-            Controller = new BootstrapController(_config, Store, Platform, new StringReader(input), _output, options);
+            Controller = new BootstrapController(_config, Store, Platform, new StringReader(input), _output, Options);
             await Controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(10));
             return _output.ToString();
         }
