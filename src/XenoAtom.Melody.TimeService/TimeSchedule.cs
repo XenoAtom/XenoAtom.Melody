@@ -29,6 +29,9 @@ internal sealed class TimeSchedule(TimeProvider time)
     /// <summary>Gets how often all servers have failed. A server with several addresses is asked at another one each time.</summary>
     internal int PassCount { get; private set; }
 
+    /// <summary>Gets how many servers there are.</summary>
+    internal int ServerCount => _servers.Length;
+
     /// <summary>Tells what the network is like now.</summary>
     /// <returns><see langword="true"/> if it is online again or has other servers, so that the next question can leave at once, or if it is offline.</returns>
     internal bool SetNetwork(bool isOnline, TimeServer[] servers)

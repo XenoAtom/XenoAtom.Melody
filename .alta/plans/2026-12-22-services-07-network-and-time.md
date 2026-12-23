@@ -117,12 +117,16 @@ It speaks SNTP (RFC 4330), one server at a time. Servers: the setting `servers`,
 | :--- | :--- |
 | Start | When the clock is earlier than the build of the image, or than the last known time (`last-time` in its state directory), it sets the later one of the two. A PC with an empty battery then still accepts certificates. |
 | Online | Four questions, 250 ms apart. The answer with the shortest way counts. |
-| Offset of more than 128 ms | Jump: `clock_settime`, and one message with the old and the new time |
+| Offset of more than 128 ms | Jump: `clock_settime`, and one message with the old and the new time. After the first success of a boot, a jump needs two answers that agree. |
 | Smaller offset | `adjtimex` lets the clock run a little faster or slower |
 | After an answer | `time.synchronized` is true, and stays true without a network. Next question after 64 s, doubled up to 2,048 s. |
 | No answer | Next server. After all of them 1, 2, 4 … 60 s. At once when the network comes back. |
 
-**An answer is refused** when it does not contain the random number of the question, comes from a server that is not synchronized itself (stratum 0 or above 15, leap indicator 3), was longer than 1 s on its way, or is earlier than the build of the image. After the first success of a boot, a jump of more than 10 minutes is refused too, with a warning: SNTP has no signature.
+**An answer is refused** when it does not contain the random number of the question, comes from a server that is not synchronized itself (stratum 0 or above 15, leap indicator 3), was longer than 1 s on its way, or is earlier than the build of the image.
+
+**After the first success of a boot, a jump needs two answers that agree** (`JumpCheck`): the times that they give for the same moment differ by at most 1 s. The second one comes from the next server, or from the same one when there is no other. When others are only silent, the same one counts after 5 minutes: otherwise a wrong server would only have to wait until the right one misses a question. Two servers that want different times change nothing and are one warning. A single server that lies is believed, because SNTP has no signature.
+
+This corrects the clock of a VM after the PC has slept. Nothing tells the service that the machine stood still: `CLOCK_BOOTTIME` stands still too, and no service sees the hardware clock. So it can take until the next question, 34 minutes at most.
 
 Both calls to the kernel are new in `XenoAtom.Linux`:
 

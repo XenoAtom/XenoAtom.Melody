@@ -103,7 +103,7 @@ The machine never waits for it. Without a network, or without an answer, everyth
 | :--- | :--- |
 | The machine starts, and the clock is before the build of the image or before the last known time | The clock is set to the later one of the two, with a warning in the log. So a PC with an empty battery still accepts certificates. |
 | The network is there | One server gets four questions, 250 ms apart. The answer with the shortest way counts. |
-| The clock is wrong by more than 128 ms | It is set at once. The log has the old and the new time. |
+| The clock is wrong by more than 128 ms | It jumps to the right time. The log has the old and the new time. When the clock was synchronized before, this needs [a second answer](#which-answers-count-1). |
 | The clock is wrong by less | It runs a little faster or slower, until most of the difference is gone after some minutes. |
 | After an answer | The clock is synchronized. The next question comes after 64 s, then after twice the time, up to 2,048 s. After a jump it is 64 s again. |
 | No answer, or one that is refused | The next server is asked at once. When all have failed, they are asked again after 1, 2, 4 … 60 s, or at once when the network comes back. |
@@ -125,12 +125,17 @@ It is refused, and the server counts as failed, when
 - the server does not know the time itself
 - the question and the answer were on their way for more than a second
 - its time is before the build of the image
-- its time is **more than 10 minutes** away from a clock that is already synchronized
 
-The last rule does not apply to the first answer after the start of the machine, nor to the first one after somebody has set the time. The log has one warning for each server and reason.
+The log has one warning for each server and reason.
 
-> [!NOTE]
-> When a synchronized clock is wrong by more than 10 minutes, for example because a virtual machine was paused, no server can correct it. Set the time by hand, or start the machine again.
+**A synchronized clock jumps only when two answers agree**: the times that they give for the same moment differ by at most 1 s. The second answer comes from the next server at once. With only one server, it comes from the same one after a second. With several, the same server counts twice only when all others have been silent for 5 minutes.
+
+So one wrong server among several cannot make the clock jump: it can only move it by less than 128 ms with each answer. When two servers want different times, the clock stays as it is, and the log has a warning. The first answer after the start of the machine counts alone, and so does the first one after somebody has set the time.
+
+> [!WARNING]
+> A single server that lies is believed, because SNTP has no signature. With two or more servers in the setting `servers`, one of them alone cannot make a synchronized clock jump.
+
+When a PC sleeps while Melody runs in a virtual machine, the clock of the machine stands still, and nothing in the machine shows it. It is right again some seconds after the next question, which can be 34 minutes away.
 
 ### Using it
 

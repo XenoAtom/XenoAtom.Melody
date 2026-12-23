@@ -19,6 +19,7 @@ public sealed class TimeServiceTests
     private const string Condition = "time.synchronized";
     private const string A = "10.0.0.1";
     private const string B = "10.0.0.2";
+    private const string C = "10.0.0.3";
 
     private static readonly DateTimeOffset s_imageTime = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset s_start = new(2027, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -212,27 +213,132 @@ public sealed class TimeServiceTests
     // What is refused.
 
     [TestMethod]
-    [DataRow(9)]
-    [DataRow(-9)]
-    [DataRow(11)]
-    [DataRow(-11)]
-    public async Task LaterJumpOfMoreThanTenMinutes_IsRefused(int minutes)
+    public async Task LaterJump_NeedsASecondAnswerOfTheOnlyServer()
     {
         FakeServer server = _platform.AddServer(A, s_start.AddYears(1));
         await StartAsync();
         await SynchronizeAsync();
-        DateTimeOffset right = server.Now;
-        TimeSpan uptime = _clock.Uptime;
 
-        server.Now = right.AddMinutes(minutes);
+        // The computer has slept for 8 hours, and this machine with it.
+        server.Now = server.Now.AddHours(8);
         int count = server.Questions.Count;
         await AdvanceUntilAsync(() => server.Questions.Count > count, TimeSpan.FromMinutes(2));
-        await AdvanceAsync(TimeSpan.FromSeconds(3), s_step);
-        bool isRefused = Math.Abs(minutes) > 10;
-        TimeSpan change = _clock.GetUtcNow() - (right + (_clock.Uptime - uptime));
-        Assert.AreEqual(isRefused ? 0 : minutes, change.TotalMinutes, 0.01);
+        await AdvanceUntilAsync(() => IsRight(server));
+        TimeSpan[] questions = [.. server.Questions.Skip(count)];
+        Assert.IsGreaterThan(4, questions.Length);
+        Assert.IsLessThan(TimeSpan.FromSeconds(10), questions[^1] - questions[0]);
+        AssertClock(server);
         Assert.IsTrue((await _time.GetStateAsync()).IsSynchronized);
-        if (isRefused) AssertLogged(A, "more than 10 minutes away");
+        AssertNoWarning();
+    }
+
+    [TestMethod]
+    [DataRow(8 * 3600.0)]
+    [DataRow(-8 * 3600.0)]
+    [DataRow(0.2)]
+    public async Task LaterJump_IsMadeWhenTheNextServerAgrees(double seconds)
+    {
+        FakeServer[] servers = [_platform.AddServer(A, s_start.AddYears(1)), _platform.AddServer(B, s_start.AddYears(1))];
+        await StartAsync();
+        await SynchronizeAsync(A, B);
+        Assert.IsEmpty(servers[1].Questions);
+
+        foreach (FakeServer server in servers) server.Now = server.Now.AddSeconds(seconds);
+        servers[1].Now = servers[1].Now.AddMilliseconds(900);
+        await AdvanceUntilAsync(() => IsRight(servers[1]), TimeSpan.FromMinutes(2));
+        Assert.HasCount(8, servers[0].Questions);
+        Assert.AreEqual(B, (await _time.GetStateAsync()).Server);
+        AssertNoWarning();
+    }
+
+    [TestMethod]
+    [DataRow(9 * 60.0)]
+    [DataRow(-24 * 3600.0)]
+    public async Task ServerThatLies_IsNotBelievedWhenAnotherOneIsRight(double seconds)
+    {
+        FakeServer liar = _platform.AddServer(A, s_start.AddYears(1));
+        FakeServer server = _platform.AddServer(B, s_start.AddYears(1));
+        await StartAsync();
+        await SynchronizeAsync(A, B);
+        _platform.Changes.Clear();
+
+        liar.Now = liar.Now.AddSeconds(seconds);
+        await AdvanceUntilAsync(() => !server.Questions.IsEmpty, TimeSpan.FromMinutes(2));
+        await AdvanceAsync(TimeSpan.FromHours(1), TimeSpan.FromSeconds(1));
+        Assert.DoesNotContain("set", _platform.Changes);
+        AssertClock(server);
+        Assert.AreEqual(B, (await _time.GetStateAsync()).Server);
+        AssertLogged($"The time server {A} is not used", $"{B} says that the clock is right");
+    }
+
+    [TestMethod]
+    [DataRow(1, false)]
+    [DataRow(10, true)]
+    public async Task ServerThatLies_IsNotBelievedAsSoonAsTheOtherOneIsSilent(int minutes, bool isBelieved)
+    {
+        FakeServer server = _platform.AddServer(A, s_start.AddYears(1));
+        FakeServer other = _platform.AddServer(B, s_start.AddYears(1).AddHours(8));
+        await StartAsync();
+        await SynchronizeAsync(A, B);
+
+        // Nobody can say whether the first one comes back, or whether it is gone and the clock is really wrong.
+        server.Reply = static _ => [];
+        await AdvanceUntilAsync(() => !other.Questions.IsEmpty, TimeSpan.FromMinutes(2));
+        await AdvanceAsync(TimeSpan.FromMinutes(minutes), s_step);
+        Assert.IsGreaterThan(8, other.Questions.Count);
+        AssertClock(isBelieved ? other : server);
+    }
+
+    [TestMethod]
+    public async Task ServersThatDoNotAgree_ChangeNothingAndAreOneWarning()
+    {
+        FakeServer[] servers = [_platform.AddServer(A, s_start.AddYears(1)), _platform.AddServer(B, s_start.AddYears(1))];
+        await StartAsync();
+        await SynchronizeAsync(A, B);
+        _platform.Changes.Clear();
+
+        servers[0].Now = servers[0].Now.AddHours(1);
+        servers[1].Now = servers[1].Now.AddHours(1).AddSeconds(1.1);
+        await AdvanceUntilAsync(() => !servers[1].Questions.IsEmpty, TimeSpan.FromMinutes(2));
+        await AdvanceAsync(TimeSpan.FromMinutes(20), TimeSpan.FromSeconds(1));
+        Assert.IsEmpty(_platform.Changes);
+        Assert.IsTrue((await _time.GetStateAsync()).IsSynchronized);
+        string warning = _output.Single(static line => line.StartsWith("[WARN]", StringComparison.Ordinal));
+        Assert.Contains($"{B} says", warning);
+        Assert.Contains($"{A} said", warning);
+    }
+
+    [TestMethod]
+    public async Task ThirdServer_DecidesBetweenTwo()
+    {
+        FakeServer liar = _platform.AddServer(A, s_start.AddYears(1));
+        FakeServer[] servers = [_platform.AddServer(B, s_start.AddYears(1)), _platform.AddServer(C, s_start.AddYears(1))];
+        await StartAsync();
+        await SynchronizeAsync(A, B, C);
+
+        liar.Now = liar.Now.AddHours(1);
+        foreach (FakeServer server in servers) server.Now = server.Now.AddHours(8);
+        await AdvanceUntilAsync(() => IsRight(servers[1]), TimeSpan.FromMinutes(2));
+        AssertClock(servers[0]);
+    }
+
+    [TestMethod]
+    public async Task AnswerOfAnEarlierNetwork_DoesNotAgreeWithOneOfThisNetwork()
+    {
+        FakeServer server = _platform.AddServer(A, s_start.AddYears(1));
+        FakeServer other = _platform.AddServer(B, s_start.AddYears(1).AddHours(1));
+        await StartAsync();
+        await SynchronizeAsync();
+
+        server.Now = server.Now.AddHours(1);
+        int count = server.Questions.Count;
+        await AdvanceUntilAsync(() => server.Questions.Count >= count + 4, TimeSpan.FromMinutes(2));
+        await SettleAsync();
+        _network.Change(true, B);
+        await AdvanceUntilAsync(() => other.Questions.Count >= 4);
+        await SettleAsync();
+        Assert.IsFalse(IsRight(other));
+        await AdvanceUntilAsync(() => IsRight(other));
     }
 
     [TestMethod]
@@ -312,7 +418,7 @@ public sealed class TimeServiceTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task LimitOfTenMinutes_IsForgottenByABootAndNotByARestart(bool isBoot)
+    public async Task FirstAnswerOfABoot_CountsAlone_AndTheOneAfterARestartDoesNot(bool isBoot)
     {
         FakeServer server = _platform.AddServer(A, s_start.AddYears(1));
         await StartAsync();
@@ -330,6 +436,7 @@ public sealed class TimeServiceTests
         await AdvanceUntilAsync(() => server.Questions.Count >= count + 4);
         await AdvanceAsync(TimeSpan.FromSeconds(1), s_step);
         Assert.AreEqual(isBoot ? 0 : 60, (server.Now - _clock.GetUtcNow()).TotalMinutes, 0.01);
+        await AdvanceUntilAsync(() => IsRight(server));
     }
 
     [TestMethod]
@@ -691,7 +798,11 @@ public sealed class TimeServiceTests
         return Parse(reader.ReadToEnd().Trim());
     }
 
-    private void AssertClock(FakeServer server) => Assert.IsLessThan(0.1, Math.Abs((_clock.GetUtcNow() - server.Now).TotalMilliseconds));
+    private bool IsRight(FakeServer server) => (_clock.GetUtcNow() - server.Now).Duration() < TimeSpan.FromMilliseconds(0.1);
+
+    private void AssertClock(FakeServer server) => Assert.IsTrue(IsRight(server), $"The clock is {_clock.GetUtcNow():O}, and the server says {server.Now:O}.");
+
+    private void AssertNoWarning() => Assert.DoesNotContain("[WARN]", string.Join("\n", _output));
 
     private void AssertLogged(params string[] parts) => Assert.IsTrue(_output.Any(line => parts.All(line.Contains)), string.Join(" … ", parts));
 

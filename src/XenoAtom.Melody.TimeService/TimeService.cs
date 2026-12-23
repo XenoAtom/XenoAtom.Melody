@@ -31,9 +31,6 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
     /// <summary>A larger offset is corrected at once.</summary>
     internal static readonly TimeSpan MaxSlowOffset = TimeSpan.FromMilliseconds(128);
 
-    /// <summary>Once the clock is synchronized, a server that is further away is not believed.</summary>
-    internal static readonly TimeSpan MaxJump = TimeSpan.FromMinutes(10);
-
     /// <summary>How often <c>last-time</c> is written while nothing happens.</summary>
     internal static readonly TimeSpan SaveInterval = TimeSpan.FromHours(1);
 
@@ -49,6 +46,7 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
 
     private readonly Watched<TimeState> _state = new(new TimeState());
     private readonly TimeSchedule _schedule = new(time);
+    private readonly JumpCheck _jump = new(time);
     private readonly LastTimeFile _lastTime = new(context.StateDirectory);
     private readonly Dictionary<TimeServer, string> _problems = [];
     private TimeServer[] _ownServers = [];
@@ -108,6 +106,7 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
         context.Log.Info($"The clock was set from {Format(before)} to {Format(value)} by {ServiceCaller.Current?.Component ?? "nobody"}.");
 
         // The person is right, and so is the next server, however far away it is. It is asked at once.
+        _jump.Reset();
         _schedule.AskNow();
         OnChanged();
         await SetStateAsync(new TimeState(IsKnown: true, ChangeCount: _state.Value.ChangeCount + 1), isSaveNeeded: true);
@@ -254,7 +253,7 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
     }
 
     /// <summary>Corrects the clock with an answer, and tells the schedule.</summary>
-    /// <returns><see langword="false"/> if the answer is not believed, or the kernel refuses.</returns>
+    /// <returns><see langword="false"/> if the answer has to wait for a second one, or the kernel refuses.</returns>
     private bool TryCorrect(TimeServer server, ClockAnswer answer, [NotNullWhen(true)] out TimeState? state, out bool hasJumped)
     {
         state = null;
@@ -262,10 +261,10 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
         DateTimeOffset now = answer.GetNow(time);
         TimeSpan offset = now - before;
         hasJumped = offset.Duration() > MaxSlowOffset;
-        if (_state.Value.IsSynchronized && offset.Duration() > MaxJump)
+        if (hasJumped && _state.Value.IsSynchronized && !_jump.IsAllowed(server, answer, _schedule.ServerCount == 1, out string? problem))
         {
             _schedule.OnFailure();
-            Report(server, "its time is more than 10 minutes away from the clock, which another answer has set since the start of the machine", $": {Format(now)}");
+            if (problem is not null) context.Log.Warn(problem);
             return false;
         }
 
@@ -280,6 +279,8 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
         }
 
         _schedule.OnAnswer(hasJumped);
+        if (!hasJumped && _jump.Server is { } other && other != server) Report(other, $"its time is wrong, because {server} says that the clock is right");
+        _jump.Reset();
         if (hasJumped) context.Log.Info($"The clock was set from {Format(before)} to {Format(now)}, the time of {server.ToString()}.");
         else if (!_state.Value.IsSynchronized) context.Log.Info($"The clock is right: {offset.TotalMilliseconds:0.0} ms behind {server.ToString()}.");
         state = new TimeState(IsKnown: true, IsSynchronized: true, server.ToString(), Math.Round(offset.TotalMilliseconds, 3), now, _state.Value.ChangeCount + (hasJumped ? 1 : 0));
@@ -424,6 +425,7 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
         if (servers.Length == 0) servers = [new TimeServer(DefaultServer, TimeServer.DefaultPort)];
         if (!_schedule.SetNetwork(state.IsOnline, servers)) return;
         _problems.Clear();
+        _jump.Reset();
         _round?.Cancel();
         OnChanged();
     }
@@ -450,7 +452,8 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
 
     private ClockState CreateClockState(TimeState state) => new(time.GetUtcNow(), state.IsSynchronized, state.Server, state.OffsetMilliseconds, state.LastAnswer);
 
-    private static string Format(DateTimeOffset value) => value.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + "Z";
+    /// <summary>Writes a time for the log.</summary>
+    internal static string Format(DateTimeOffset value) => value.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + "Z";
 }
 
 [JsonSerializable(typeof(TimeService.TimeState))]
