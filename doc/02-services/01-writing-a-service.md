@@ -232,7 +232,7 @@ dotnet test samples/Clock/Clock.Tests
 | Failure | An exception in `RunInBackground` or in an `async void` method ends the process, and System starts it again: a service that starts again is better than half a service. An exception in a call ends only this call. |
 
 - **Do not wait for another service in `StartAsync`.** Use `RunInBackground`. The machine starts faster, and it works when the other service does not.
-- **A crash runs no code.** Nothing important may depend on `StopAsync`.
+- **Only a stop runs `StopAsync` and `Dispose`.** A crash, a failure and a start that failed do not. So nothing important may depend on them.
 - The process ends with the code 0 after a stop and 1 after a failure. It is 2 when somebody starts the program by hand, which only prints a hint.
 
 ## One Thread
@@ -350,7 +350,9 @@ using (context.Melody.BeginGroup())
 return $"{await name}: {await now}";
 ```
 
-There must be no `await` inside of the `using`: the calls leave at its end, so it would wait for itself. The group notices this mistake, and its calls fail.
+- **The answers come together too.** A slow call holds back those of the others, also beyond their deadlines, so only put calls together that end soon.
+- Each call succeeds or fails alone. When one fails, the others have still happened.
+- There must be no `await` inside of the `using`: the calls leave at its end, so it would wait for itself. The group notices this mistake, and its calls fail.
 
 ### File descriptors
 
