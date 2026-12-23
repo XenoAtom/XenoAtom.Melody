@@ -21,7 +21,7 @@ internal sealed class MelodyPackages
     /// <summary>Gets the version of the SDK.</summary>
     public string Version => Path.GetFileNameWithoutExtension(Files.Single(static file => Path.GetFileName(file).StartsWith("XenoAtom.Melody.Sdk.", StringComparison.Ordinal)))["XenoAtom.Melody.Sdk.".Length..];
 
-    /// <summary>Packs everything that a release publishes. The projects are built already.</summary>
+    /// <summary>Packs everything that a release publishes. The projects are built already. It waits for other tests that pack the same solution, also those of another project.</summary>
     /// <param name="folder">An empty folder outside of the repository.</param>
     /// <param name="solution">The solution.</param>
     /// <param name="configuration">The configuration that was built.</param>
@@ -42,10 +42,30 @@ internal sealed class MelodyPackages
               </packageSourceMapping>
             </configuration>
             """, cancellationToken);
+
+        // The command writes into the projects, and two at the same time disturb each other.
+        using FileStream turn = await WaitForTurnAsync(solution, cancellationToken);
+
         // A version of its own: two branches can have the same one, and the folder of the user the packages of the other branch.
         string version = $"-property:MinVerVersionOverride=0.0.0-test.{Guid.NewGuid():N}";
         await RunDotnetAsync(folder, ["pack", solution, "--configuration", configuration, "--no-build", "--output", Path.Combine(folder, "feed"), version, "-nologo", "-nodeReuse:false"], cancellationToken);
         return new MelodyPackages(folder);
+    }
+
+    private static async Task<FileStream> WaitForTurnAsync(string solution, CancellationToken cancellationToken)
+    {
+        string path = Path.Combine(Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(solution)!, "..", "out")).FullName, "pack.lock");
+        while (true)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException)
+            {
+                await Task.Delay(100, cancellationToken);
+            }
+        }
     }
 
     /// <summary>Writes a service that no image knows: <c>sample.hello</c>. It asks <c>melody.network</c> whether the machine has a network.</summary>

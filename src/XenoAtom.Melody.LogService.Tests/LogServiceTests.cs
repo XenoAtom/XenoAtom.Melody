@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Services.Testing;
@@ -141,6 +142,27 @@ public sealed class LogServiceTests
         logger.Warn("new");
         Assert.IsTrue(await next);
         Assert.AreEqual("new", slow.Current.Text);
+    }
+
+    [TestMethod]
+    public async Task Follow_GivesAMessageSoon()
+    {
+        await using TestMachine machine = await StartAsync();
+        Logger logger = LogManager.GetLogger("test");
+        using var cancellation = new CancellationTokenSource(s_timeout);
+        await using IAsyncEnumerator<LogEntry> entries = machine.Open<ILog>().FollowAsync(new LogQuery(Level: LogLevel.Warn), cancellation.Token).GetAsyncEnumerator(cancellation.Token);
+        var fastest = TimeSpan.MaxValue;
+        for (int i = 0; i < 5; i++)
+        {
+            Task<bool> next = entries.MoveNextAsync().AsTask();
+            long start = Stopwatch.GetTimestamp();
+            logger.Warn($"{i}");
+            Assert.IsTrue(await next);
+            TimeSpan time = Stopwatch.GetElapsedTime(start);
+            if (i > 0 && time < fastest) fastest = time; // The first one can also come with those that were there before.
+        }
+
+        Assert.IsLessThan(TimeSpan.FromMilliseconds(500), fastest);
     }
 
     [TestMethod]

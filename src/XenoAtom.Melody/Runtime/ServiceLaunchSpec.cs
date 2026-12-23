@@ -53,6 +53,12 @@ internal sealed class ServiceLaunchSpec
     internal IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
 
     /// <summary>
+    /// Gets what development opens in the sandbox, or <see langword="null"/> for every normal start. It is no right, so no manifest and no image can have it: only the paired PC asks for it, for one
+    /// start.
+    /// </summary>
+    internal DevelopmentLaunch? Development { get; init; }
+
+    /// <summary>
     /// Gets whether the service keeps running when System ends or lets go of it, until it ends by itself. Its group is then beneath
     /// <see cref="CgroupManager.LastCgroupRoot"/>, where PID 1 waits for it.
     /// </summary>

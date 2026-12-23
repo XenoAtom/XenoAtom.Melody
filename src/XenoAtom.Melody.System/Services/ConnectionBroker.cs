@@ -319,7 +319,6 @@ internal sealed class ConnectionBroker : IDisposable
             return;
         }
 
-        // A method can take descriptors, such as the files of an image for melody.packages.
         var connection = new JsonRpcConnection(_sockets.CreateTransport(_loop, end, own.MaxAttachments), new JsonRpcOptions
         {
             Context = _loop,

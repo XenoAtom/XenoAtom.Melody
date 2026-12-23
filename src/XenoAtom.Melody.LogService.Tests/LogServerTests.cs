@@ -121,6 +121,20 @@ public sealed class LogServerTests
     }
 
     [TestMethod]
+    public void AFollowerDoesNotWaitForASecond()
+    {
+        using var source = new TestSource();
+        using LogServer server = Open();
+        Assert.IsTrue(server.AddSource(Create("demo", 7), source.Copy()));
+        Assert.IsTrue(source.TrySend(0));
+        Assert.IsGreaterThan(Environment.TickCount64 + 100, server.Run(commit: false, completeKernel: false).WakeAt);
+
+        // Also for a message that waits already.
+        server.IsFollowed = true;
+        Assert.IsLessThanOrEqualTo(Environment.TickCount64 + 100, server.Run(commit: false, completeKernel: false).WakeAt);
+    }
+
+    [TestMethod]
     public void AFewHundredMessagesDoNotWaitForASecond()
     {
         using var source = new TestSource();

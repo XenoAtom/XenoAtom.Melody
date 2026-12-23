@@ -27,4 +27,6 @@
     <ProjectReference Include="..\..\samples\Clock\Clock.Service\Clock.Service.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
+  <Import Project="DotnetTrace.targets" />
+
 </Project>

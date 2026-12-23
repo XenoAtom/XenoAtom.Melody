@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
@@ -20,6 +21,9 @@ internal sealed record DevlinkSettings(PairingFile? Pairing, IPEndPoint? EndPoin
 {
     /// <summary>Reads the settings of the machine. A test has a pairing and an address of its own, because a PC has no such descriptor. The check of the keys is the same.</summary>
     internal static Func<ServiceContext, DevlinkSettings> Read { get; set; } = ReadMachine;
+
+    /// <summary>Gets what makes a socket of a descriptor of System, for a tunnel. It owns the descriptor.</summary>
+    internal Func<OwnedFd, Socket> OpenSocket { get; init; } = static descriptor => new Socket(new SafeSocketHandle(descriptor.Detach(), ownsHandle: true));
 
     /// <summary>Gets what is told that the server listens.</summary>
     internal Action<DevlinkServer>? OnListening { get; init; }

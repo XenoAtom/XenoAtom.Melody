@@ -236,7 +236,7 @@ public sealed class MelodyDeviceTests
         PairingFile pairing = PairingFile.Create("test-vm", key.Hash);
         var service = new DeafService();
         var server = new DevlinkServer(new DevlinkSettings(pairing, new IPEndPoint(IPAddress.Loopback, 0), folder), new FileStore(folder, TimeProvider.System),
-            (_, _, _) => Task.FromResult<IJsonRpcTransport>(service), LogManager.GetLogger("test"));
+            (_, _, _) => Task.FromResult<IJsonRpcTransport>(service), new TunnelServer(static (_, _) => throw new NotSupportedException()), LogManager.GetLogger("test"));
         await server.StartAsync(CancellationToken.None);
         try
         {
@@ -340,8 +340,9 @@ public sealed class MelodyDeviceTests
         string hash = Convert.ToHexStringLower(SHA256.HashData([]));
         foreach ((string request, string status, string text) in new[]
         {
-            ("GET /", "404", "There are /rpc/<contract>?version=1 for a WebSocket"),
+            ("GET /", "404", "There are /rpc/<contract>?version=1 and /tunnel for a WebSocket"),
             ("GET /rpc/test.echo?version=1", "400", "A contract is opened with a WebSocket."),
+            ("GET /tunnel", "400", "A tunnel is opened with a WebSocket."),
             ("GET /rpc/test.echo?version=0", "400", "a number from 1 on"),
             ("GET /rpc/test.echo?version=+1", "400", "a number from 1 on"),
             ("GET /rpc/test.echo?version=%201", "400", "a number from 1 on"),

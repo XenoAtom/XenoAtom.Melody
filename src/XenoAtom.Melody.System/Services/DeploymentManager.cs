@@ -75,6 +75,7 @@ internal sealed partial class DeploymentManager : IDeploy
         _time = time == TimeProvider.System ? manager.Loop.Time : time;
         _installed = Current;
         Packages = packages is null ? PackagePlan.FromImage(_installed) : packages with { Installed = _installed };
+        _development = new ServiceDevelopment(manager, IsDeployed, _time);
         _record = DeploymentRecord.Read(recordFolder, Uptime);
         manager.Ready += OnReady;
         manager.Down += OnDown;
@@ -92,23 +93,27 @@ internal sealed partial class DeploymentManager : IDeploy
     private TimeSpan Uptime => _time.GetElapsedTime(0);
 
     /// <inheritdoc />
-    public Task<int> StartAsync(DeploymentRequest request, CancellationToken cancellationToken = default)
+    public async Task<int> StartAsync(DeploymentRequest request, CancellationToken cancellationToken = default)
     {
         if (Refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, Refusal);
+
+        // A request that is wrong ends nothing. The size of the others counts afterwards, because a version that is watched keeps the one before.
+        if ((DeploymentCheck.FindProblem(request, 0) ?? FindDoorProblem(request)) is { } mistake) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, mistake);
+        await EndWatchAsync(request);
         ThrowIfBusy();
         if (DeploymentCheck.FindProblem(request, _storage.GetServicesSize(GetUsedFolders())) is { } problem) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, problem);
         if (request.Kind == DeploymentKind.Generation && request.Id == _generation) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The generation '{_generation}' runs already, so there is nothing to deploy.");
         Deployment deployment = Begin(request.Kind, request.Id, request.Owner);
+        deployment.Launch = request.Launch;
         _ = RunAsync(deployment, () => request.Kind == DeploymentKind.Service ? DeployServiceAsync(deployment, request) : DeployGenerationAsync(deployment, request));
-        return Task.FromResult(deployment.Number);
+        return deployment.Number;
     }
 
     /// <inheritdoc />
     public Task<int> RemoveAsync(string service, CancellationToken cancellationToken = default)
     {
         ThrowIfBusy();
-        if (!IsDeployed(service))
-            throw new JsonRpcException(JsonRpcErrorCodes.NotFound, ServiceName.IsValid(service) ? $"No version of {service} is deployed, so there is nothing to remove." : $"This is not the id of a service. It needs {ServiceName.Rule}.");
+        ThrowIfNotDeployed(service);
         Deployment deployment = Begin(DeploymentKind.Service, service, ServiceCaller.Current.Component);
         _ = RunAsync(deployment, () => RemoveServiceAsync(deployment));
         return Task.FromResult(deployment.Number);
@@ -159,6 +164,7 @@ internal sealed partial class DeploymentManager : IDeploy
         var deployment = new Deployment(_record.LastNumber + 1, kind, target, owner);
         TryWriteRecord(_record with { LastNumber = deployment.Number });
         Log.Info($"Deployment {deployment.Number} of {target} by {owner} begins.");
+        KeepDeployed(target);
         Add(deployment);
         return _running = deployment;
     }
@@ -209,6 +215,7 @@ internal sealed partial class DeploymentManager : IDeploy
         // First this one, because whoever sees the result can begin the next one.
         _running = null;
         deployment.State.Value = deployment.State.Value with { Result = error is null ? DeploymentResult.Done : DeploymentResult.Undone, NeedsConfirmation = false, Error = error, Messages = messages, CrashReport = crashReport };
+        deployment.Finished.TrySetResult();
         CheckDoors();
         Ended?.Invoke();
     }
@@ -298,6 +305,15 @@ internal sealed partial class DeploymentManager : IDeploy
 
         /// <summary>The new version was ready, and is not started again.</summary>
         internal readonly TaskCompletionSource<string> Ended = new();
+
+        /// <summary>The next version waits, so nobody has to watch this one longer.</summary>
+        internal readonly TaskCompletionSource Replaced = new();
+
+        /// <summary>The result is there, and another deployment can begin.</summary>
+        internal readonly TaskCompletionSource Finished = new();
+
+        /// <summary>What the first start of the new version gets, or <see langword="null"/>.</summary>
+        internal DevelopmentLaunch? Launch;
 
         /// <summary>When the new version started, or <see langword="null"/> before that.</summary>
         internal TimeSpan? Since;

@@ -2,6 +2,8 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
+    <!-- The tool dotnet-trace. Tests start it, and nothing installs it. -->
+    <DotnetTraceVersion>11.0.756701</DotnetTraceVersion>
   </PropertyGroup>
   <ItemGroup>
     <!-- Build & Test -->

@@ -152,6 +152,9 @@ public readonly record struct LinuxError(int Code) : ISpanFormattable
     /// <summary>Cannot assign requested address (<c>EADDRNOTAVAIL</c> = 99).</summary>
     public static readonly LinuxError AddressNotAvailable = new(99);
 
+    /// <summary>Software caused connection abort (<c>ECONNABORTED</c> = 103).</summary>
+    public static readonly LinuxError ConnectionAborted = new(103);
+
     /// <summary>Connection reset by peer (<c>ECONNRESET</c> = 104).</summary>
     public static readonly LinuxError ConnectionReset = new(104);
 

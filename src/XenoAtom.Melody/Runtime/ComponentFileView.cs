@@ -57,11 +57,12 @@ internal sealed class ComponentFileView : IDisposable
     /// <param name="cgroupFd">The same cgroup directory as for <c>CLONE_INTO_CGROUP</c>, required for <c>/sys/fs/cgroup</c>.</param>
     /// <param name="mounts">What a service has besides the specification. The view closes the descriptors.</param>
     /// <param name="network">The access of a service to the network of the machine, or <see langword="null"/> for a component without network.</param>
+    /// <param name="hotReloadPort">The port to which a component without network can connect, for Hot Reload during development, or 0 for none.</param>
     /// <exception cref="ArgumentException">A path is relative or would include a reserved system view.</exception>
     /// <exception cref="LinuxException">A path could not be opened, or the kernel refused a mount or a rule.</exception>
     /// <exception cref="IOException">A nested runtime link changed during setup.</exception>
     /// <exception cref="PlatformNotSupportedException">The kernel cannot create a mount namespace from a tree (Linux 7.0).</exception>
-    public static ComponentFileView Create(ComponentLaunchSpec spec, BorrowedFd cgroupFd, IReadOnlyList<ViewMount>? mounts = null, NetworkRequest? network = null)
+    public static ComponentFileView Create(ComponentLaunchSpec spec, BorrowedFd cgroupFd, IReadOnlyList<ViewMount>? mounts = null, NetworkRequest? network = null, ushort hotReloadPort = 0)
     {
         ArgumentNullException.ThrowIfNull(spec);
 
@@ -100,7 +101,7 @@ internal sealed class ComponentFileView : IDisposable
                 if (!string.IsNullOrWhiteSpace(path)) AddRuntimePath(entries, links, Normalize(path, runtime: true), cgroupFd);
             }
 
-            ruleset = CreateRuleset(network);
+            ruleset = CreateRuleset(network, hotReloadPort);
             OwnedFd mountNamespace = CreateNamespace(entries, links, ruleset);
             return new ComponentFileView(mountNamespace, ruleset);
         }
@@ -191,10 +192,11 @@ internal sealed class ComponentFileView : IDisposable
     // No RESOLVE_UNIX even in a writable directory. Connections within a domain are exempt from
     // RESOLVE_UNIX; creating a socket file would still require MAKE_SOCK. The root of the view gets no rule either: a rule
     // for a directory covers everything beneath it, so it would add rights to every entry.
-    // A component without network gets no port rule, so it could not use a port even in another network namespace. A service with
+    // A component without network gets no port rule, so it could not use a port even in another network namespace. Only during
+    // development, it can connect to the port on which System listens for Hot Reload in the empty network of the component. A service with
     // network can connect to everything, and opens only its ports. Port 0 of UDP is any free port: an answer needs one, and the
     // resolver of musl binds to it.
-    private static OwnedFd CreateRuleset(NetworkRequest? network)
+    private static OwnedFd CreateRuleset(NetworkRequest? network, ushort hotReloadPort)
     {
         const LandlockAccessNet bind = LandlockAccessNet.BindTcp | LandlockAccessNet.BindUdp;
         var attr = new LandlockRulesetAttr
@@ -204,10 +206,14 @@ internal sealed class ComponentFileView : IDisposable
             Scoped = Landlock.GetSupportedScope(ComponentSupervisor.RequiredLandlockAbi),
         };
         OwnedFd ruleset = Landlock.CreateRuleset(in attr, ComponentSupervisor.RequiredLandlockAbi).ThrowIfError("landlock_create_ruleset");
-        if (network is null) return ruleset;
         try
         {
             using FdLease lease = ruleset.Borrow();
+            if (network is null)
+            {
+                if (hotReloadPort != 0) Landlock.AddNetPortRule(lease.Fd, hotReloadPort, LandlockAccessNet.ConnectTcp).ThrowIfError("landlock_add_rule for Hot Reload");
+                return ruleset;
+            }
             Landlock.AddNetPortRule(lease.Fd, 0, LandlockAccessNet.BindUdp).ThrowIfError("landlock_add_rule for the free ports");
             foreach (int port in network.Listen)
             {

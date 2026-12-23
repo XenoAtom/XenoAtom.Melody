@@ -84,7 +84,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
     }
 
     /// <inheritdoc />
-    public IServiceProcess Launch(ServiceEntry service, int attempt)
+    public IServiceProcess Launch(ServiceEntry service, int attempt, DevelopmentLaunch? development)
     {
         (ServiceRule rule, ServiceRights rights) = GetRights(service);
         NamedDescriptor[] opened = [];
@@ -97,7 +97,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             opened = [.. KernelRights.OpenDescriptors(rights.Kernel).Select(static item => new NamedDescriptor(item.Name, item.Descriptor))];
             log = _logs.Open(service);
             (IJsonRpcTransport own, controlEnd) = sockets.CreatePair(_manager.Loop, ServicePlatform.GetMaxAttachments(JsonRpcContract<IMelodySystem>.Info));
-            control = new ServiceControl(new BrokerClient(service.Id, rights), [.. opened.Select(static item => item.Name)], own, _manager, _broker, _kept);
+            control = new ServiceControl(new BrokerClient(service.Id, rights), [.. opened.Select(static item => item.Name)], own, _manager, _broker, _kept, development is not null);
 
             // PID 1 waits for the log service, so that it stores the last messages of System. No other service may stay when System is gone. The number is always the same,
             // because then the start also removes what is left of the process before.
@@ -115,11 +115,12 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                 Group = isLast ? $"{service.Id}-0" : $"system/{service.Id}",
                 OutlivesParent = isLast,
                 Environment = new Dictionary<string, string> { ["MELODY_GENERATION"] = settings.GenerationId, ["MELODY_BOOT_ID"] = settings.BootId },
+                Development = development,
             });
             log?.Start(process.Pid);
 
             var info = new StartInfo(service.Id, service.Manifest.Version, settings.IsDevelopment, rights.State ? $"{_supervisor.StateRoot}/{service.Id}" : null,
-                [.. rights.Contracts.Select(static right => MelodyClient.GetWireName(right.Contract, right.Major))], [.. opened, .. _kept.Get(service.Id)])
+                [.. rights.Contracts.Select(static right => MelodyClient.GetWireName(right.Contract, right.Major))], [.. opened, .. _kept.GetForStart(service.Id, development is not null)])
             {
                 Settings = _serviceSettings.Get(service.Id),
                 ImageTime = _manager.Plan.ImageTime,
@@ -158,6 +159,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
         private readonly NamedDescriptor[] _opened;
         private readonly ServiceLogs.ProcessLog? _log;
         private readonly ServiceCrashes _crashes;
+        private readonly LinuxDevelopmentAccess? _development;
 
         internal ServiceProcess(ServiceLoop loop, SupervisedProcess process, ServiceControl control, StartInfo startInfo, NamedDescriptor[] opened, ServiceLogs.ProcessLog? log, ServiceCrashes crashes)
         {
@@ -168,6 +170,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             _log = log;
             _crashes = crashes;
             StartInfo = startInfo;
+            if (process.SandboxAccess is { } access) _development = new LinuxDevelopmentAccess(loop, access, process.Pid, ServiceManager.StartTimeout);
             Ended = WaitForEndAsync();
         }
 
@@ -181,12 +184,15 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
 
         public Task<ServiceExit> Ended { get; }
 
+        public IDevelopmentAccess? Development => _development;
+
         public void Abort() => _process.Abort();
 
         public void Kill() => _process.KillGroup();
 
         public void Dispose()
         {
+            _development?.Dispose();
             _control.Dispose();
             _log?.Dispose();
             foreach (NamedDescriptor item in _opened) item.Descriptor.Dispose();

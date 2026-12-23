@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Net.Sockets;
 using System.Reflection;
 using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
@@ -11,8 +12,8 @@ using XenoAtom.Melody.Services.Devlink;
 namespace XenoAtom.Melody.DevlinkService;
 
 /// <summary>
-/// Lets the paired PC in: it can open every contract of the machine and send files. The server and the copies of messages run on the thread pool. They use this service only through two objects
-/// that every thread can use: <see cref="FileStore"/>, and <see cref="MelodyClient.OpenTransportAsync"/>.
+/// Lets the paired PC in: it can open every contract of the machine, send files, and connect with the process of a service. The server and the copies of messages run on the thread pool. They use this
+/// service only through objects that every thread can use: <see cref="FileStore"/>, <see cref="MelodyClient.OpenTransportAsync"/>, and a client of <see cref="IDeploy"/>.
 /// </summary>
 [MelodyService("melody.devlink", Start = ServiceStart.Boot)]
 [UseStateDirectory]
@@ -20,7 +21,7 @@ namespace XenoAtom.Melody.DevlinkService;
 [UseNetwork(Listen = [DevlinkServer.Port])]
 [UseAllContracts]
 [ServiceLimits(MemoryMiB = 256)]
-internal sealed class DevlinkService(ServiceContext context) : IDevlink, IServiceStart, IServiceStop
+internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy) : IDevlink, IServiceStart, IServiceStop
 {
     private const int MaxOwnerLength = 200, MaxClaimMinutes = 60;
 
@@ -42,7 +43,7 @@ internal sealed class DevlinkService(ServiceContext context) : IDevlink, IServic
             return;
         }
 
-        var server = new DevlinkServer(_settings, _files, context.Melody.OpenTransportAsync, context.Log);
+        var server = new DevlinkServer(_settings, _files, context.Melody.OpenTransportAsync, new TunnelServer(OpenTunnelAsync), context.Log);
         _server = server;
         await Task.Run(() => server.StartAsync(cancellationToken), cancellationToken);
         context.Log.Info($"The paired PC can reach {_settings.Pairing.Name} on port {server.EndPoint.Port}.");
@@ -78,6 +79,13 @@ internal sealed class DevlinkService(ServiceContext context) : IDevlink, IServic
     {
         if (_claim?.Owner == owner) _claim = null;
         return Task.CompletedTask;
+    }
+
+    /// <summary>Opens a tunnel. The server calls it on the thread pool.</summary>
+    private async Task<Socket> OpenTunnelAsync(TunnelRequest request, CancellationToken cancellationToken)
+    {
+        if (deploy is null) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "This machine has no melody.deploy, which opens the tunnels.");
+        return _settings.OpenSocket(await deploy.OpenTunnelAsync(request, cancellationToken).ConfigureAwait(false));
     }
 
     private TimeSpan? GetTimeLeft() => _claim is { } claim && claim.Duration - context.Time.GetElapsedTime(claim.Start) is var left && left > TimeSpan.Zero ? left : null;

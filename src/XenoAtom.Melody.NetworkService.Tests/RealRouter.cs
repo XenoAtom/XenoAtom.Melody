@@ -35,11 +35,11 @@ internal sealed class RealRouter : IDisposable
         });
 
         // The kernel gives the other card the name veth0.
-        NetworkNamespace.Ip("link add eth0 type veth");
-        NetworkNamespace.Ip($"link set veth0 netns {_threadId}");
+        TestNetwork.Ip("link add eth0 type veth");
+        TestNetwork.Ip($"link set veth0 netns {_threadId}");
         Do(() =>
         {
-            NetworkNamespace.Ip($"addr add {server.Router}/24 dev veth0");
+            TestNetwork.Ip($"addr add {server.Router}/24 dev veth0");
             SetCable(true);
         });
         var answering = new Thread(Answer) { IsBackground = true, Name = "DHCP server" };
@@ -71,7 +71,7 @@ internal sealed class RealRouter : IDisposable
     }
 
     /// <summary>Plugs the cable in or pulls it. Without the card at one end, the other one has no cable.</summary>
-    public static void SetCable(bool hasCable) => NetworkNamespace.Ip($"link set veth0 {(hasCable ? "up" : "down")}");
+    public static void SetCable(bool hasCable) => TestNetwork.Ip($"link set veth0 {(hasCable ? "up" : "down")}");
 
     /// <summary>Sends a packet to the port of DHCP clients, as any program of any computer can do. It has to run in the network of the router.</summary>
     public static void SendFromAnotherPort(byte[] packet, IPv4 destination)

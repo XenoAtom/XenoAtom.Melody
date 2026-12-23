@@ -57,6 +57,8 @@ internal sealed record Screenshot(
 [JsonSerializable(typeof(McpAnswer))]
 [JsonSerializable(typeof(McpError))]
 [JsonSerializable(typeof(McpScreen))]
+[JsonSerializable(typeof(OpenPort))]
+[JsonSerializable(typeof(RecordedTrace))]
 [JsonSerializable(typeof(Screenshot))]
 [JsonSerializable(typeof(ServiceChange))]
 [JsonSerializable(typeof(ServiceReport))]

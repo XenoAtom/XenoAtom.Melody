@@ -38,6 +38,11 @@ internal static class BuiltService
     }
 
     /// <summary>
+    /// Gets the command <c>melody</c>, which <c>dotnet exec</c> runs.
+    /// </summary>
+    public static string GetTool() => Path.Combine(GetOutput("XenoAtom.Melody.Tool"), "melody.dll");
+
+    /// <summary>
     /// Replaces a text in an assembly.
     /// </summary>
     /// <param name="path">The assembly.</param>

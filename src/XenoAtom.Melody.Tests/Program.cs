@@ -15,6 +15,14 @@ using XenoAtom.Melody.Tests;
 // ServiceSandboxTests starts this assembly as a service. The test runner does not use this method.
 return OperatingSystem.IsLinux() ? SandboxProbe.Run() : 1;
 
+/// <summary>What .NET runs before the program when a variable names this assembly, as it does with the agent of Hot Reload.</summary>
+internal static class StartupHook
+{
+    internal static bool HasRun { get; private set; }
+
+    public static void Initialize() => HasRun = true;
+}
+
 namespace XenoAtom.Melody.Tests
 {
     /// <summary>
@@ -71,6 +79,7 @@ namespace XenoAtom.Melody.Tests
             "read" => File.ReadAllText(args[0]),
             "list" => string.Join(' ', Directory.GetFileSystemEntries(args[0]).Select(Path.GetFileName).Order(StringComparer.Ordinal)),
             "links" => string.Join('\n', Directory.GetFileSystemEntries(args[0]).Select(static path => $"{Path.GetFileName(path)} {new FileInfo(path).LinkTarget}")),
+            "has-run-hook" => StartupHook.HasRun.ToString(),
             "environment" => string.Join('\n', Environment.GetEnvironmentVariables().Keys.Cast<string>().Order(StringComparer.Ordinal).Select(static key => $"{key}={Environment.GetEnvironmentVariable(key)}")),
             "open" => Open(args[0], int.Parse(args[1])),
             "ioctl" => Ioctl(args[0], args.Length > 1 ? nint.Parse(args[1]) : 0x5401), // TCGETS: a file that is no terminal answers ENOTTY, unless Landlock refuses the call before.
@@ -81,6 +90,10 @@ namespace XenoAtom.Melody.Tests
             "bind" => Listen(int.Parse(args[0]), int.Parse(args[1]), int.Parse(args[2]), listen: false),
             "listen" => Listen(int.Parse(args[0]), int.Parse(args[1]), int.Parse(args[2]), listen: true),
             "connect" => Connect(2, int.Parse(args[0]), Address(2, int.Parse(args[1]))),
+            "connect-loopback" => Connect(2, 1, [.. Address(2, int.Parse(args[0]))[..4], 127, 0, 0, 1, .. new byte[8]]),
+            "keep-connection" => KeepConnection(args[0], int.Parse(args[1])),
+            "make-socket" => MakeSocket(args[0]),
+            "make-pipe" => WithPath(args[0], static path => LinuxSyscall.RawSyscall4(259 /* mknodat on x86-64 */, -100, path, 0x11B0 /* a named pipe, 0660 */, 0)),
             "connect-unix" => Connect(1, int.Parse(args[0]), UnixAddress(args[1])),
             "send-unix" => SendTo(UnixAddress(args[0])),
             "set-time" => SetTime(),
@@ -281,6 +294,36 @@ namespace XenoAtom.Melody.Tests
             if (fd < 0) return $"socket {Error(fd)}";
             nint result;
             fixed (byte* data = address) result = LinuxSyscall.Syscall3(LinuxSyscallId.Connect, fd, (nint)data, address.Length);
+            LinuxSyscall.Syscall1(LinuxSyscallId.Close, fd);
+            return Error(result);
+        }
+
+        private static System.Net.Sockets.Socket? s_connection;
+
+        // As the HTTP client of .NET does it, which uses an IPv6 socket for every address. The connection stays open until the next one.
+        private static string KeepConnection(string text, int port)
+        {
+            s_connection?.Dispose();
+            s_connection = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                s_connection.Connect(new System.Net.DnsEndPoint("127.0.0.1", port));
+                s_connection.Send(Encoding.UTF8.GetBytes(text));
+                return "0";
+            }
+            catch (System.Net.Sockets.SocketException ex)
+            {
+                return ex.SocketErrorCode.ToString();
+            }
+        }
+
+        private static string MakeSocket(string path)
+        {
+            nint fd = LinuxSyscall.Syscall3(LinuxSyscallId.Socket, 1, 1, 0);
+            if (fd < 0) return $"socket {Error(fd)}";
+            byte[] address = UnixAddress(path);
+            nint result;
+            fixed (byte* data = address) result = LinuxSyscall.Syscall3(LinuxSyscallId.Bind, fd, (nint)data, address.Length);
             LinuxSyscall.Syscall1(LinuxSyscallId.Close, fd);
             return Error(result);
         }

@@ -70,10 +70,10 @@ public sealed class PackageCommandTests
         await using ToolHome home = await ToolHome.StartAsync();
         string file = WritePackage(home.Machine.Folder, "a.nupkg");
         home.Update.Check = home.Update.Check with { InstalledVersion = "1.1.0", Rights = [FakeUpdate.Network, FakeUpdate.Listen, FakeUpdate.Memory] };
-        (int exitCode, _, string error) = await ToolHome.RunAsync(["install", file, "--accept", "memory:1024"], $"{answer}\n", isInteractive: true);
+        (int exitCode, _, string error) = await ToolHome.RunAsync(["install", file, "--accept", "memory:1024"], $"{answer}\n", isTerminal: true);
         Assert.Contains("sample.clock 1.2.0, from pc, in the place of 1.1.0, asks for these rights:", error);
         Assert.MatchesRegex(@"\nnetwork +Normal +Connects to other machines\nlisten:7000 +Sensitive +to accept +Other machines can connect to the port 7000\n", error);
-        Assert.Contains("Do you accept listen:7000, and install it? [y/N] ", error, "The limit that was accepted includes the lower one.");
+        Assert.Contains("Do you accept listen:7000, and install it? [y/N]\n", error, "The limit that was accepted includes the lower one.");
         Assert.AreEqual(isInstalled ? 0 : 1, exitCode);
         Assert.AreSequenceEqual(isInstalled ? [$"install {Hash(file)} [memory:1024 listen:7000]"] : [], home.Update.Calls);
         if (!isInstalled) Assert.EndsWith("Nothing was installed.", error);
@@ -88,7 +88,7 @@ public sealed class PackageCommandTests
         string file = WritePackage(Directory.CreateDirectory(Path.Combine(home.Machine.Folder, "with space")).FullName, "a.nupkg");
         home.Update.Check = home.Update.Check with { Rights = [FakeUpdate.Network, FakeUpdate.Listen, FakeUpdate.Memory] };
         // With --json, a person at the terminal is not asked either.
-        (int exitCode, _, string error) = await ToolHome.RunAsync(["install", file, "--device", "test-vm", .. isJson ? ["--json"] : (string[])[]], "y\n", isInteractive: isJson);
+        (int exitCode, _, string error) = await ToolHome.RunAsync(["install", file, "--device", "test-vm", .. isJson ? ["--json"] : (string[])[]], "y\n", isTerminal: isJson);
         Assert.AreEqual(1, exitCode);
         Assert.IsEmpty(home.Update.Calls);
         string nextStep = $"When you accept them, run: melody install \"{file}\" --accept listen:7000 --accept memory:512 --device test-vm", message = isJson ? JsonElement.Parse(error).GetProperty("error").GetString()! : error;

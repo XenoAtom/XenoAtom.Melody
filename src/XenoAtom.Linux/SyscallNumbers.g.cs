@@ -99,6 +99,8 @@ public enum LinuxSyscallId
     GetSockOpt,
     /// <summary><c>getpeername</c></summary>
     GetPeerName,
+    /// <summary><c>getsockname</c></summary>
+    GetSockName,
     /// <summary><c>clone3</c></summary>
     Clone3,
     /// <summary><c>execveat</c></summary>
@@ -387,6 +389,8 @@ public static class SyscallNumbers
         public const int Bind = 49;
         /// <summary><c>__NR_listen</c></summary>
         public const int Listen = 50;
+        /// <summary><c>__NR_getsockname</c></summary>
+        public const int GetSockName = 51;
         /// <summary><c>__NR_getpeername</c></summary>
         public const int GetPeerName = 52;
         /// <summary><c>__NR_socketpair</c></summary>
@@ -820,6 +824,8 @@ public static class SyscallNumbers
         public const int Listen = 201;
         /// <summary><c>__NR_connect</c></summary>
         public const int Connect = 203;
+        /// <summary><c>__NR_getsockname</c></summary>
+        public const int GetSockName = 204;
         /// <summary><c>__NR_getpeername</c></summary>
         public const int GetPeerName = 205;
         /// <summary><c>__NR_sendto</c></summary>
@@ -1029,6 +1035,7 @@ public static class SyscallNumbers
         LinuxSyscallId.SetSockOpt => X64.SetSockOpt,
         LinuxSyscallId.GetSockOpt => X64.GetSockOpt,
         LinuxSyscallId.GetPeerName => X64.GetPeerName,
+        LinuxSyscallId.GetSockName => X64.GetSockName,
         LinuxSyscallId.Clone3 => X64.Clone3,
         LinuxSyscallId.ExecveAt => X64.ExecveAt,
         LinuxSyscallId.ExitGroup => X64.ExitGroup,
@@ -1189,6 +1196,7 @@ public static class SyscallNumbers
         LinuxSyscallId.SetSockOpt => Arm64.SetSockOpt,
         LinuxSyscallId.GetSockOpt => Arm64.GetSockOpt,
         LinuxSyscallId.GetPeerName => Arm64.GetPeerName,
+        LinuxSyscallId.GetSockName => Arm64.GetSockName,
         LinuxSyscallId.Clone3 => Arm64.Clone3,
         LinuxSyscallId.ExecveAt => Arm64.ExecveAt,
         LinuxSyscallId.ExitGroup => Arm64.ExitGroup,

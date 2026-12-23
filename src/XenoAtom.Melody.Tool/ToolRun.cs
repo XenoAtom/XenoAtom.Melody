@@ -18,7 +18,7 @@ internal sealed class ToolOptions
     public bool IsForced { get; set; }
 }
 
-/// <summary>One run of a command.</summary>
+/// <summary>One run of a command. Several threads can write at the same time.</summary>
 /// <param name="output">Gets the result.</param>
 /// <param name="error">Gets the errors, and what a person reads meanwhile.</param>
 /// <param name="answers">Gives what a person answers, or <see langword="null"/> when nobody is there.</param>
@@ -26,6 +26,8 @@ internal sealed class ToolOptions
 /// <param name="cancellationToken">Ends the command.</param>
 internal sealed class ToolRun(TextWriter output, TextWriter error, TextReader? answers, ToolOptions options, CancellationToken cancellationToken) : IAsyncDisposable
 {
+    private readonly Lock _gate = new();
+
     /// <summary>Gets the machine, after <see cref="ConnectAsync()"/>.</summary>
     public MelodyDevice? Device { get; private set; }
 
@@ -45,14 +47,18 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, TextReader? a
     /// <summary>Writes a text that already has its line breaks.</summary>
     public void WriteRaw(string text)
     {
-        output.Write(text);
-        output.Flush();
+        lock (_gate)
+        {
+            output.Write(text);
+            output.Flush();
+        }
     }
 
     /// <summary>Tells a person what happens meanwhile. It is not part of the result.</summary>
     public void Tell(string text)
     {
-        if (!options.IsJson) error.WriteLine(text);
+        if (options.IsJson) return;
+        lock (_gate) error.WriteLine(text);
     }
 
     /// <summary>Gets whether a person can answer a question.</summary>
@@ -62,12 +68,14 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, TextReader? a
     /// <param name="question">The question, without the possible answers.</param>
     public async Task<bool> AskAsync(string question)
     {
-        error.Write($"{question} [y/N] ");
-        error.Flush();
+        Tell($"{question} [y/N]");
         // A console does not end its wait for a line when the command ends.
         string? answer = await Task.Run(answers!.ReadLine, cancellationToken).WaitAsync(cancellationToken);
         return answer?.Trim().ToLowerInvariant() is "y" or "yes";
     }
+
+    /// <summary>Writes what has failed: the data, or a text for a person.</summary>
+    public void WriteError(ToolError failure) => error.WriteLine(options.IsJson ? JsonSerializer.Serialize(failure, ToolJson.Lines.ToolError) : ToolText.Clean($"{failure.Error}\n{failure.NextStep}"));
 
     public ValueTask DisposeAsync() => Device?.DisposeAsync() ?? ValueTask.CompletedTask;
 

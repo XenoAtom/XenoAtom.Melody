@@ -22,6 +22,7 @@ internal static class MelodyMcpServer
         - To change a service: edit its project, run 'dotnet build', and give the output folder to service_deploy. It takes about a second. A service that does not start is undone, and the answer tells why. A deployed service is gone after the machine starts again; the image has the installed version.
         - To keep a service: package_install installs it for good. A package that asks for more than usual is refused with the list of its rights. Show them to the person you work for, and only accept what they accept. package_undo takes the last change back.
         - To change PID 1, the kernel or everything at once: build an image with the builder, and give its output folder to image_deploy. It restarts the machine.
+        - When a service is slow or uses much of the processor, service_trace tells which functions take the time.
         - To use a service: contract_list, contract_describe, then contract_call.
         - To use an app: screen_capture shows the screen, and screen_type, screen_key and screen_pointer do what a person does. With 'quiet', the next picture waits until the app has drawn.
         - A tool that changes something claims the machine for 10 minutes, so that two agents do not disturb each other. Call device_release when you are done.

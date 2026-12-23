@@ -59,6 +59,9 @@ public static partial class ProbeActions
                 case "raw-socket": new Socket(AddressFamily.InterNetwork, SocketType.Raw, ProtocolType.Icmp).Dispose(); break;
                 case "interfaces": return $"allowed: {string.Join(", ", Directory.GetFiles("/sys/class/net").Select(Path.GetFileName))}";
 
+                // The Unix sockets of all processes in the same network namespace whose path has the text of the argument
+                case "unix-sockets": return $"allowed: {string.Join(", ", File.ReadLines("/proc/self/net/unix").Select(static line => line.Split(' ')[^1]).Where(path => path.Contains(argument, StringComparison.Ordinal)))}";
+
                 // Network, with an answer
                 case "resolve": return $"allowed: {string.Join(", ", (await Dns.GetHostAddressesAsync(argument, cancellationToken)).Select(static address => address.ToString()))}";
                 case "add-address": AddAddress(IPAddress.Parse(argument)); break;
@@ -67,6 +70,22 @@ public static partial class ProbeActions
 
                 // Kernel
                 case "set-clock": SetClock(); break;
+
+                // What System holds for the next process: a socket that listens, or a file in memory
+                case "keep": using (OwnedFd kept = argument == "memory" ? MemFd.Create("probe"u8).ThrowIfError("memfd_create") : UnixSocket.Socket().ThrowIfError("socket"))
+                    {
+                        using (FdLease lease = kept.Borrow())
+                        {
+                            if (argument == "socket")
+                            {
+                                UnixSocket.Bind(lease.Fd, Encoding.UTF8.GetBytes($"{Environment.GetEnvironmentVariable("TMPDIR")}/kept")).ThrowIfError("bind");
+                                UnixSocket.Listen(lease.Fd).ThrowIfError("listen");
+                            }
+                        }
+                        await context.KeepAsync(argument, kept, cancellationToken);
+                    }
+                    break;
+                case "take": using (OwnedFd? taken = context.TakeDescriptor(argument)) return taken is null ? "allowed: nothing" : "allowed: it";
 
                 // Other services, without the check that the library makes before
                 case "open": return await OpenAsync(context.Loop, argument, call: null, cancellationToken);

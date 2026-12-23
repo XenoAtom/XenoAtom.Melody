@@ -127,8 +127,9 @@ public sealed class SeccompProfileTests
     {
         var none = new SandboxRights([], null);
         foreach (SandboxRights rights in new[] { none, new([], []), new([], [80]), new([KernelRight.ReadKernelLog], null), new([KernelRight.SetTime], null), new([KernelRight.LoadModules], null), new([KernelRight.SetTime, KernelRight.LoadModules], [80]), new([], [80], "input") })
+        foreach (DevelopmentLaunch? development in new[] { null, new DevelopmentLaunch(), new DevelopmentLaunch(new HotReloadSettings("agent.dll", "key")) })
         {
-            SeccompFilter filter = SeccompProfiles.BuildServiceProfile(architecture, rights.Compute());
+            SeccompFilter filter = SeccompProfiles.BuildServiceProfile(architecture, rights.Compute(), development);
             var changed = new List<LinuxSyscallId>();
             foreach (LinuxSyscallId syscall in Enum.GetValues<LinuxSyscallId>())
             {
@@ -139,7 +140,7 @@ public sealed class SeccompProfileTests
             }
 
             var expected = new List<LinuxSyscallId> { LinuxSyscallId.Socket, LinuxSyscallId.SocketPair }; // Family 0 is refused.
-            if (rights.Listen is null or []) expected.Add(LinuxSyscallId.Listen);
+            if (rights.Listen is null or [] && development is null) expected.Add(LinuxSyscallId.Listen);
             if (rights.Kernel.Contains(KernelRight.SetTime)) expected.AddRange([LinuxSyscallId.ClockSetTime, LinuxSyscallId.SetTimeOfDay]);
             if (rights.Kernel.Contains(KernelRight.LoadModules)) expected.AddRange([LinuxSyscallId.InitModule, LinuxSyscallId.FinitModule, LinuxSyscallId.DeleteModule]);
             CollectionAssert.AreEquivalent(expected, changed, rights.ToString());
@@ -162,6 +163,10 @@ public sealed class SeccompProfileTests
         uint socketPair = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.SocketPair, architecture);
         SeccompFilter alone = SeccompProfiles.BuildServiceProfile(architecture, new SandboxRights([], null).Compute());
         SeccompFilter network = SeccompProfiles.BuildServiceProfile(architecture, new SandboxRights([], []).Compute());
+        var hotReload = new DevelopmentLaunch(HotReload: new HotReloadSettings("agent.dll", "key"));
+        SeccompFilter aloneInDevelopment = SeccompProfiles.BuildServiceProfile(architecture, new SandboxRights([], null).Compute(), new DevelopmentLaunch());
+        SeccompFilter aloneWithHotReload = SeccompProfiles.BuildServiceProfile(architecture, new SandboxRights([], null).Compute(), hotReload);
+        SeccompFilter networkWithHotReload = SeccompProfiles.BuildServiceProfile(architecture, new SandboxRights([], []).Compute(), hotReload);
         for (uint family = 0; family < 64; family++)
         {
             foreach (uint flags in new uint[] { 0, 0x80800 }) // SOCK_CLOEXEC | SOCK_NONBLOCK
@@ -173,11 +178,17 @@ public sealed class SeccompProfileTests
                         bool isNetwork = (family, type, protocol) is (1, _, _) or (2 or 10, 1, 0 or 6) or (2 or 10, 2, 0 or 17) or (16, _, 0);
                         Assert.AreEqual(isNetwork ? (uint)SeccompReturn.Allow : Denied, Evaluate(network, architecture, socket, family, type | flags, protocol), $"{family} {type} {protocol}");
                         Assert.AreEqual(family == 1 ? (uint)SeccompReturn.Allow : Denied, Evaluate(alone, architecture, socket, family, type | flags, protocol), $"{family} {type} {protocol}");
+
+                        // Development changes nothing, except TCP for Hot Reload in a service without network.
+                        bool isUnixOrTcp = (family, type, protocol) is (1, _, _) or (2 or 10, 1, 0 or 6);
+                        Assert.AreEqual(isUnixOrTcp ? (uint)SeccompReturn.Allow : Denied, Evaluate(aloneWithHotReload, architecture, socket, family, type | flags, protocol), $"{family} {type} {protocol}");
+                        Assert.AreEqual(family == 1 ? (uint)SeccompReturn.Allow : Denied, Evaluate(aloneInDevelopment, architecture, socket, family, type | flags, protocol), $"{family} {type} {protocol}");
+                        Assert.AreEqual(isNetwork ? (uint)SeccompReturn.Allow : Denied, Evaluate(networkWithHotReload, architecture, socket, family, type | flags, protocol), $"{family} {type} {protocol}");
                     }
                 }
             }
 
-            foreach (SeccompFilter filter in new[] { alone, network }) Assert.AreEqual(family == 1 ? (uint)SeccompReturn.Allow : Denied, Evaluate(filter, architecture, socketPair, family, 1));
+            foreach (SeccompFilter filter in new[] { alone, network, aloneInDevelopment, aloneWithHotReload, networkWithHotReload }) Assert.AreEqual(family == 1 ? (uint)SeccompReturn.Allow : Denied, Evaluate(filter, architecture, socketPair, family, 1));
         }
     }
 

@@ -154,6 +154,8 @@ The image has no grant for it, so it runs only until the next start of the machi
   [assembly: Grant("sample.hello", Uid = 990)]
 ```
 
+With `dotnet watch` in the place of `dotnet run`, each file that you save changes the service while it runs, in less than a second. [Hot Reload](07-hot-reload-and-profilers.md#hot-reload) explains it.
+
 Unlike `dotnet run`, `melody deploy` returns, and the new version stays until the machine starts again. `melody undeploy sample.hello` removes it at once. To keep a service without a new image, [install it as a package](05-packages-and-updates.md#the-tools).
 
 ### 6. Break it
@@ -188,12 +190,14 @@ System runs the new version from memory, in place of the installed one. In the e
 | It is `melody.network` or `melody.devlink`, which the PC needs to reach the machine | The PC has to confirm over a new connection within 30 s, which `melody` does by itself. Otherwise, it is undone |
 | The PC sleeps, or somebody pulls the cable | The deployment goes on without the PC, by the same rules |
 | Somebody else deploys at the same time | The second one fails at once and names the first one |
+| You deploy the next version of a service within the 3 s | The version before is done, and the next one begins at once |
 | The machine starts again | The installed version runs. A deployed service is gone |
 
 - **Only what has changed is sent.** The machine keeps the files that it has got, and knows each one by its hash.
 - **After the build, it takes about a second.** In a VM on a PC with 32 logical processors, a changed service answered 0.5 to 1.0 s after the call of deploy, and all 8 services of a [new System](#a-new-system) were ready after 1.5 s. While the PC ran other tests as well, it was up to 2.0 s and 2.8 s.
-- **What the old version has [kept](01-writing-a-service.md#file-descriptors)**, the new one gets, and the old one too when it comes back. So the picture stays on the screen while `melody.display` is replaced.
+- **What the old version has [kept](01-writing-a-service.md#file-descriptors)**, the new one gets, and the old one too when it comes back. So the picture stays on the screen while `melody.display` is replaced. The installed version gets only devices and files in memory from yours, because yours can [open more](../01-design/04-capabilities-and-security.md#what-development-opens).
 - **A service that the image does not know** gets what its class asks for. `melody deploy` prints the line that gives it a place in the image, as [above](#5-change-it). [Grants](02-service-manager.md#grants) explains it.
+- **It lets profilers in**, unlike an installed service. [Hot Reload and Profilers](07-hot-reload-and-profilers.md) has the details.
 - **In the rescue mode**, nothing can be deployed. `melody logs` and `melody crashes` work there.
 
 ## A New System
@@ -228,6 +232,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`
 | `melody logs` | The messages of everything. `-f` goes on, `-n 500` gives more, `--level warning` leaves out the rest, and `--boot -1` shows the start before this one |
 | `melody crashes`, `melody crashes <crash>` | All crashes, or the report of one with its C# stacks |
 | `melody boot` | When each service was asked for, started and ready |
+| `melody diagnostics <service>` | Opens the service for `dotnet-trace` and other [profilers](07-hot-reload-and-profilers.md#profilers) on the PC, until Ctrl+C |
 | `melody contracts`, `melody contracts <contract>` | All contracts, or the methods of one |
 | `melody call <contract>/<method>` | Calls any method. Of a stream, it shows the first 10 values |
 | `melody packages`, `melody install`, `melody remove`, `melody undo` | The services that are [installed as packages](05-packages-and-updates.md#the-tools) |

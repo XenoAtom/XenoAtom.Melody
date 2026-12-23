@@ -103,7 +103,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     /// <summary>Opens a contract of System for the developer, or for a service that may call every contract.</summary>
     internal JsonRpcConnection Open(string contract, string? client = null)
     {
-        (IJsonRpcTransport own, OwnedFd end) = _sockets.CreatePair(_clients);
+        (IJsonRpcTransport own, OwnedFd end) = _sockets.CreatePair(_clients, maxAttachments: 1);
         var connection = new JsonRpcConnection(own);
         _connections.Add(connection);
         connection.Start();
