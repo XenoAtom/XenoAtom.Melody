@@ -150,7 +150,7 @@ public sealed record RequestedRight(string Name, PermissionLevel Level, string D
 
 /// <summary>An image. Its description has the length and the SHA-256 of its three files: the kernel, the initramfs and the read-only image.</summary>
 /// <param name="ImageJson">The content of <c>image.json</c>, exactly as the builder has written it.</param>
-/// <param name="Signature">The content of <c>image.sig</c>, in Base64, or <see langword="null"/>. Only a development image accepts another one without a signature.</param>
+/// <param name="Signature">The content of <c>image.sig</c>, which is Base64, or <see langword="null"/>. Only a development image accepts another one without a signature.</param>
 public sealed record ImageFiles(string ImageJson, string? Signature);
 
 /// <summary>The two copies of the system on the disk.</summary>

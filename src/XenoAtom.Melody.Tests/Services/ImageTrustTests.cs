@@ -42,7 +42,9 @@ public sealed class ImageTrustTests
         AssertRefused(new() { Owners = [new("", PermissionLevel.Normal)] }, "The trusted owner '' is not a name on nuget.org.");
         AssertRefused(new() { Owners = [new("XenoAtom", PermissionLevel.Development)] }, "The owner XenoAtom is trusted with the level Development. It has to be Normal, Sensitive or Restricted.");
         AssertRefused(new() { Certificates = [s_hash.ToUpperInvariant()] }, $"The package certificate '{s_hash.ToUpperInvariant()}' is not a SHA-256: 64 hexadecimal digits in lower case.");
-        foreach (string key in new[] { "", "abc", "AAAA", CreateKey(ECCurve.NamedCurves.nistP384), s_key[..^8] })
+        byte[] unknownCurve = Convert.FromBase64String(s_key);
+        unknownCurve[22] = 0x7f; // The end of 1.2.840.10045.3.1.7
+        foreach (string key in new[] { "", "abc", "AAAA", CreateKey(ECCurve.NamedCurves.nistP384), s_key[..^8], Convert.ToBase64String(unknownCurve) })
             AssertRefused(new() { ImageKeys = [key] }, $"The image key '{key}' is not a public key for ECDSA with the curve P-256, as a SubjectPublicKeyInfo in Base64. 'melody-builder sign' shows the right one.");
 
         static void AssertRefused(ImageTrust trust, string message)

@@ -402,6 +402,14 @@ The builder also writes `image.json` beside `melody-os.erofs`. It describes the 
 - **`melody.install=auto` is part of it,** so that the image also finds the data on the disk of another machine that gets it with an update. Only an image of `usb --stateless` does not have it, and keeps nothing.
 - **A description is refused** when a part is missing or not possible, or when the boot loader would not accept the command line: it has one line of at most 1,976 printable ASCII characters, and closes its quotes.
 
+### The Signature of an Image
+
+`image.sig` beside `image.json` is the signature over its exact bytes: ECDSA with the curve P-256 and SHA-256, in the format of OpenSSL (DER), as one line of Base64. Because `image.json` has the command line and the hashes of the three files, it covers the whole image.
+
+- **`ImageSignature.Verify` checks it** with the keys that the running image trusts, those of `[assembly: ImageKey("…")]` in its project. It never throws for a wrong signature or a wrong key, but says why the image is refused and what to do.
+- **The check comes first.** Until then, nobody reads `image.json`, because its content can come from anybody. After it, the hashes decide whether the three files are right.
+- **The copy on the disk has no signature.** It protects the way to the machine, and not a disk that somebody else can write.
+
 ### Which Copy Starts
 
 `melody_boot.c` decides in this order. It goes on to the next line only when files are missing or damaged, the firmware refuses the kernel, or the kernel returns.
