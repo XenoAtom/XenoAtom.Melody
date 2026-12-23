@@ -270,6 +270,22 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
+    [DataRow(true, 1)]
+    [DataRow(false, 0)]
+    public void Build_HasAGraphicsCardIfWanted(bool hasGraphicsCard, int count)
+    {
+        QemuLaunchPlan plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            TargetArchitecture = TargetArchitecture.X64,
+            HostPlatform = HostPlatform.Windows,
+            HostArchitecture = Architecture.X64,
+            HasGraphicsCard = hasGraphicsCard,
+            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-gpu"),
+        });
+        Assert.AreEqual(count, plan.Arguments.Count(static argument => argument.StartsWith("virtio-gpu", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
     public void Build_WithRpcPort_AddsTheSecondSerialPort()
     {
         QemuProfileOptions options = new()

@@ -32,8 +32,11 @@ public sealed partial class BootTests : VmTest
         if ((await VmImage.Default).GenerationId is { } built) Assert.AreEqual(built, generation);
         var state = await vm.InspectAsync();
         Assert.AreEqual(generation, state.Generation);
-        var screenshot = await vm.ScreenshotAsync();
-        Assert.IsGreaterThan(1, screenshot.ColorCount, "The screen shows nothing.");
+        await RetryAsync("a picture on the screen", async _ =>
+        {
+            VmScreenshot screenshot = await vm.ScreenshotAsync();
+            return (screenshot.ColorCount > 1, screenshot);
+        });
         AssertNameAndSetting(await vm.LogsAsync());
 
         await vm.ResetAsync();

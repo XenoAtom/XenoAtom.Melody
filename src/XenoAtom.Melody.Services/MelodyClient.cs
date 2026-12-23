@@ -5,8 +5,10 @@
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Services.Control;
+using XenoAtom.Melody.Services.Hosting;
 
 namespace XenoAtom.Melody.Services;
 
@@ -56,7 +58,8 @@ public sealed class MelodyClient : IAsyncDisposable
     public string StateDirectory => _info.StateDirectory ?? throw new InvalidOperationException($"'{_info.Id}' has no state directory. Add the attribute [UseStateDirectory].");
 
     /// <summary>
-    /// Connects an app with System, which has started its process. The app is ready with this call, so it comes first in <c>Main</c>. A thread of its own then answers System.
+    /// Connects an app with System, which has started its process. The app is ready with this call, so it comes first in <c>Main</c>. A thread of its own then answers System, and what the app writes to
+    /// the <see cref="Console"/> goes to the log.
     /// </summary>
     /// <returns>The client. Dispose it at the end of the program.</returns>
     /// <exception cref="InvalidOperationException">The program was not started by System, or is already connected.</exception>
@@ -68,7 +71,15 @@ public sealed class MelodyClient : IAsyncDisposable
             ?? throw new InvalidOperationException("This program is an app of Melody. It does not run on its own: System starts it on a machine. To try it here, run its tests with 'dotnet test'.");
 
         SystemLog.Start(Console.Out, service: LogServiceWriter.FromEnvironment());
-        AppDomain.CurrentDomain.ProcessExit += static (_, _) => SystemLog.Stop(TimeSpan.FromSeconds(1));
+        Logger console = LogManager.GetLogger("console");
+        Console.SetOut(new LineWriter(line => console.Info(line)));
+        Console.SetError(new LineWriter(line => console.Warn(line)));
+        AppDomain.CurrentDomain.ProcessExit += static (_, _) =>
+        {
+            Console.Out.Flush();
+            Console.Error.Flush();
+            SystemLog.Stop(TimeSpan.FromSeconds(1));
+        };
         ServiceLoop loop = ServiceLoop.Start("melody");
         var platform = new MachinePlatform();
         var host = new AppHost(loop, platform.CreateTransport(loop, socket, UnixSocket.MaxRightsFds), platform);

@@ -478,6 +478,7 @@ await foreach (ClockState state in clock.WatchStateAsync(melody.Stopping)) Conso
 
 - The project has the output type `MelodyApp`. The build writes its `service.json` too, with `"kind": "app"`. It finds the contracts in the calls of `Open` and `OpenIfAvailable`, also in the libraries that the app brings along.
 - `ConnectAsync` comes first. System has started the process, and the app is ready with this call. A thread of its own then answers System, so the code of the app can do with its threads what it wants.
+- Each line of `Console.WriteLine` is a message in the log, and each one of `Console.Error` a warning. `LogManager.GetLogger` works as in a service.
 - All [attributes](#what-a-service-asks-for) for a class can be on the assembly, except `[SetsCondition]`.
 - `melody.Stopping` is cancelled when System wants the app to end. It then has 5 seconds. The `OperationCanceledException` of this token needs no `catch`: it ends the app normally.
 - An app may end when it has nothing more to do, with the exit code 0. What happens after a crash is in [The Life of a Process](02-service-manager.md#the-life-of-a-process).

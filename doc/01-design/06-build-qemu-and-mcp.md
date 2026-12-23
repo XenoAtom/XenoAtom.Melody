@@ -128,7 +128,7 @@ Upstream QEMU has no uniform official portable bundle across all hosts.[^qemu-do
 
 ## Boot Tests
 
-`XenoAtom.Melody.VmTests` builds an image of the current sources, starts it in QEMU exactly like `dev`, and checks a boot from a blank disk, a power cut, a crash of Stage 2, a System that never starts, an update of the system that works, breaks or loses the power, a hang, a kernel panic, and that the log has each message once after all of this. It also runs the tests that need Linux and root on the x86_64 kernel of Melody. All of it is part of `dotnet test`:
+`XenoAtom.Melody.VmTests` builds an image of the current sources, starts it in QEMU exactly like `dev`, and checks a boot from a blank disk, a power cut, a crash of Stage 2, a System that never starts, an update of the system that works, breaks or loses the power, a hang, a kernel panic, and that the log has each message once after all of this. It checks the screen too: the picture of the dashboard, who gets the keys, and a crash of the display. It also runs the tests that need Linux and root on the x86_64 kernel of Melody. All of it is part of `dotnet test`:
 
 ```sh
 cd src
@@ -170,6 +170,7 @@ string status = await again.Console.RunAsync("status");
   The calls go over the virtio-serial port `org.xenoatom.melody.rpc`. System opens each connection as the caller `melody.developer`, which has all permissions. The port exists only with `melody.dev_channel=1`.
 - **Probes:** `test.probe` does on request what a bad service does: it opens a path, connects to an address, uses a capability, takes memory, hangs, crashes, or sends nonsense to System. `test.granted` is the same program with grants. So a test sees that something is refused, and that it is not only a mistake of the probe. `test.failing` never starts. It belongs to the target `broken`, for a version of the system that does not work.
 - **Times:** `MelodyVm.StartAsync` sets `melody.confirm_sec=1`, so that `Confirmed active generation` comes one second after everything works, and not after 30. `PressPowerButtonAsync()` presses the power button, and `WaitForPowerOffAsync(limit)` waits until the machine is off.
+- **Screen and keys:** `vm.ScreenshotAsync()` is what QEMU shows, and `IDisplay.CaptureAsync` what the display shows. Both have to be the same. `vm.PressKeysAsync("alt", "tab")` presses keys on the keyboard of the machine. `test.probe` shows a surface of one color with `ShowAsync`, and tells its events with `GetEventsAsync`. `HasGraphicsCard = false` is a machine without a screen.
 - **UEFI:** The default is a direct start: QEMU starts the kernel itself. `VmDisk.FromImageAsync()` creates a disk with the boot loader and the image as copy A, and `Firmware = VmFirmware.Uefi` starts it like a real machine, about 2 seconds slower. The disk of an image is written once per run, and each `VmDisk` stores only its changes to it (qcow2). It also keeps the variables of the firmware until `ForgetFirmware()`. `EditEspAsync` changes files on its EFI system partition while no VM uses it, and `SecondDisk` attaches another disk. `MelodyVm.UpdateAsync()` [writes the other copy](02-boot-and-self-hosting.md#writing-the-other-copy) from that disk and restarts to try it. Its argument adds kernel parameters to the new copy, which makes a broken one out of a good image. `VmFirmware.DirectWithVariables` starts the kernel through the firmware, for a test that needs its variables and no disk.
 - **Waits:** Wait for a text, never for a time. `WaitForAsync` continues after its last match, so a second wait for the same text means its next occurrence. It fails after 60 seconds (six times longer with TCG), or at once when QEMU ends or the kernel panics, and shows the last 60 lines of the console. `RunAsync` uses one deadline for connecting to the serial input, typing the command and waiting for its reply; its timeout shows the console too.
 - **Long tests:** A test that takes about a minute or more sets `IsLongTest`. Its VMs get a free place first, so that the run does not end with this test alone.
@@ -193,7 +194,7 @@ Use official `ModelContextProtocol`: **2.5.0**, published **2026-12-18**, verifi
 | `vm_screenshot` | QMP `screendump` to a runner-owned file; PNG when supported, otherwise PPM conversion; return MCP image |
 | `vm_key`, `vm_type`, `vm_pointer` | Key/button state and display-aware coordinates; text typing is layout-dependent, not arbitrary Unicode injection |
 | `vm_console_read` | Bounded serial log with cursor/truncation reporting |
-| `guest_inspect` | Versioned telemetry, generation, service/graphics state and optional UI tree |
+| `guest_inspect` | The generation and the state of each service |
 | `guest_logs` | The latest messages of a boot from the [log service](02-boot-and-self-hosting.md#log-service): `boot` (0 for this one, -1 for the one before), `warningsOnly`, `count` (at most 1000) |
 | `guest_sync`, `guest_rebuild` | Dev-only bounded file transfer into a staging tree, hash/commit acknowledgement; `guest_rebuild` requires `melody.mode=selfhost` (with `melody.prebuilt=0`) or an explicit custom executor |
 

@@ -21,10 +21,10 @@ internal sealed record DashboardState
     /// <summary>Gets why the messages are not known, or <see langword="null"/>.</summary>
     internal string? MessagesFault { get; init; }
 
-    /// <summary>Gets the address of the machine. Nothing sets it yet, see <see cref="DashboardApp"/>.</summary>
+    /// <summary>Gets the address of the machine in the network.</summary>
     internal string Address { get; init; } = "";
 
-    /// <summary>Gets the time of the machine. Nothing sets it yet, see <see cref="DashboardApp"/>.</summary>
+    /// <summary>Gets the time of the machine, to the minute.</summary>
     internal string Time { get; init; } = "";
 
     /// <summary>Gets whether the pointer is on the button.</summary>

@@ -46,7 +46,7 @@ public sealed class GpuComposerTests
         using GpuPicture picture = await composer.ImportPictureAsync(own.TryShare()!, screen.Width, screen.Height, own.Stride);
         start = Stopwatch.GetTimestamp();
         Assert.IsTrue(await composer.DrawAsync(onGpu, picture, s_timeout));
-        TestContext.WriteLine($"{screen.Width} × {screen.Height} in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F2} ms");
+        TestContext.WriteLine($"{screen.Width} x {screen.Height} in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F2} ms");
         screen.Show(own.Framebuffer);
         uint[] pixels = screen.Read();
         for (int i = 0; i < pixels.Length; i++)

@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
+
 namespace XenoAtom.Melody.Surfaces;
 
 /// <summary>
@@ -18,6 +20,7 @@ internal sealed class SurfaceImages : IDisposable
     }
 
     private readonly Use[] _uses;
+    private readonly long[] _presented;
     private int _first;
     private int _last = -1;
     private OwnedFd? _rendered;
@@ -28,6 +31,7 @@ internal sealed class SurfaceImages : IDisposable
     {
         Images = images;
         _uses = new Use[images.Length];
+        _presented = new long[images.Length];
     }
 
     internal SurfaceImage[] Images { get; }
@@ -63,6 +67,7 @@ internal sealed class SurfaceImages : IDisposable
     internal void SendLast(ISurface surface)
     {
         if (_last < 0) return;
+        _presented[_last] = Stopwatch.GetTimestamp();
         _sent = SendAsync(surface, _first + _last, _rendered);
     }
 
@@ -86,15 +91,15 @@ internal sealed class SurfaceImages : IDisposable
     }
 
     /// <summary>An image is on the screen.</summary>
-    /// <returns>Whether it is one of these.</returns>
-    internal bool Show(int number)
+    /// <returns>When it was sent to the display, since the start of the kernel, or <see langword="null"/> if it is none of these.</returns>
+    internal TimeSpan? Show(int number)
     {
         int image = number - _first;
-        if ((uint)image >= (uint)_uses.Length) return false;
+        if ((uint)image >= (uint)_uses.Length) return null;
 
         // The GPU has finished with it, so a new display does not have to wait for that.
         if (image == _last) SetRendered(null);
-        return true;
+        return Stopwatch.GetElapsedTime(0, _presented[image]);
     }
 
     public void Dispose()

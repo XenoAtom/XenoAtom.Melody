@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using XenoAtom.Linux.Devices;
@@ -270,7 +271,9 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
     }
 
     /// <summary>Puts the next image that waits on the screen, if there is one, as a refresh does. The one before is then free, except when the test wants to say it.</summary>
-    internal void Show(bool freesPrevious = true)
+    /// <param name="freesPrevious">Whether the image before is free now.</param>
+    /// <param name="time">When the refresh was, or <see langword="null"/> for now.</param>
+    internal void Show(bool freesPrevious = true, TimeSpan? time = null)
     {
         lock (display.Gate)
         {
@@ -279,7 +282,7 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
             next.Capture();
             Shown = next;
             ShownCount++;
-            Send(new SurfaceEvent(Shown: new ShownImage(next.Number, TimeSpan.FromMilliseconds(Environment.TickCount64), TimeSpan.FromMilliseconds(16))));
+            Send(new SurfaceEvent(Shown: new ShownImage(next.Number, time ?? Stopwatch.GetElapsedTime(0), TimeSpan.FromMilliseconds(16))));
             if (previous is not null && freesPrevious) Free(previous);
             display.NotifyChange();
         }

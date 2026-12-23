@@ -28,14 +28,10 @@ public sealed class SystemReporterTests
     }
 
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task Ready_ComesWhenHostAndRequiredServicesHaveWorkedForAWhile(bool isHostFirst)
+    public async Task Ready_ComesWhenTheRequiredServicesHaveWorkedForAWhile()
     {
-        await using ManagerHarness harness = await StartAsync(startSeconds: isHostFirst ? 7 : 0);
-        if (!isHostFirst) await harness.AdvanceAsync(7);
-        await harness.RunAsync(_ => _reporter.SetHostReady());
-        await harness.AdvanceAsync(isHostFirst ? 36.9 : 29.9);
+        await using ManagerHarness harness = await StartAsync(startSeconds: 7);
+        await harness.AdvanceAsync(36.9);
         Assert.DoesNotContain("ready", Sent);
         Assert.IsFalse(_reporter.IsReadySent);
 
@@ -54,7 +50,6 @@ public sealed class SystemReporterTests
     public async Task CrashOfARequiredService_StartsTheTimeAgain()
     {
         await using ManagerHarness harness = await StartAsync();
-        await harness.RunAsync(_ => _reporter.SetHostReady());
         await harness.AdvanceAsync(20);
         await harness.ProcessAsync("a", static process => process.End(exitCode: 3));
         await harness.AdvanceAsync(29.9);
@@ -67,7 +62,6 @@ public sealed class SystemReporterTests
     public async Task OtherServices_DoNotCount()
     {
         await using ManagerHarness harness = await StartAsync();
-        await harness.RunAsync(_ => _reporter.SetHostReady());
         for (int i = 0; i < 20 && await harness.GetStateAsync("b") != ServiceState.Failed; i++)
         {
             if (!harness.Launcher.Last("b").HasEnded) await harness.ProcessAsync("b", static process => process.End(exitCode: 3));
@@ -85,7 +79,6 @@ public sealed class SystemReporterTests
     public async Task RequiredServiceThatFailsForGood_EndsSystem(bool wasReady)
     {
         await using ManagerHarness harness = await StartAsync();
-        await harness.RunAsync(_ => _reporter.SetHostReady());
         if (wasReady) await harness.AdvanceAsync(31);
         for (int i = 0; i < 20 && _ends.Count == 0; i++)
         {
@@ -106,10 +99,9 @@ public sealed class SystemReporterTests
     [DataRow(SystemEnd.PowerOff, false, false)]
     [DataRow(SystemEnd.Stop, true, false)]
     [DataRow(SystemEnd.Failure, true, false)]
-    public async Task OrderlyEnd_ConfirmsWhatWorks(SystemEnd end, bool isHostReady, bool isConfirmed)
+    public async Task OrderlyEnd_ConfirmsWhatWorks(SystemEnd end, bool isReady, bool isConfirmed)
     {
-        await using ManagerHarness harness = await StartAsync();
-        if (isHostReady) await harness.RunAsync(_ => _reporter.SetHostReady());
+        await using ManagerHarness harness = await StartAsync(startSeconds: isReady ? 0 : 20);
         await harness.AdvanceAsync(6);
         await harness.RunAsync(manager =>
         {
@@ -117,7 +109,6 @@ public sealed class SystemReporterTests
             _ = manager.StopAllAsync([], keepsLog: false, CancellationToken.None);
         });
         await harness.AdvanceAsync(60);
-        if (!isHostReady) await harness.RunAsync(_ => _reporter.SetHostReady());
         Assert.AreEqual(isConfirmed, Sent.Contains("6 ready os-1", StringComparison.Ordinal));
         Assert.AreEqual(isConfirmed, _reporter.IsReadySent);
         Assert.IsEmpty(_ends);
@@ -128,7 +119,6 @@ public sealed class SystemReporterTests
     public async Task ReadyThatCannotBeSent_IsSentLater()
     {
         await using ManagerHarness harness = await StartAsync();
-        await harness.RunAsync(_ => _reporter.SetHostReady());
         _isFull = true;
         await harness.AdvanceAsync(42);
         Assert.IsFalse(_reporter.IsReadySent);

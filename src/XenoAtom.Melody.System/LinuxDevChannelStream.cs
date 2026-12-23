@@ -11,7 +11,7 @@ namespace XenoAtom.Melody.SystemHost;
 
 // Character devices do not offer FileStream's regular-file asynchronous cancellation
 // guarantees. O_NONBLOCK plus bounded, cancellable retry keeps idle reads from
-// holding teardown (and DRM master) indefinitely.
+// holding teardown indefinitely.
 internal sealed class LinuxDevChannelStream : Stream
 {
     private readonly OwnedFd _fd;
@@ -26,6 +26,30 @@ internal sealed class LinuxDevChannelStream : Stream
         _fd = fd;
         _read = read ?? (static (handle, buffer) => LinuxIO.Read(handle, buffer.Span));
         _write = write ?? (static (handle, buffer) => LinuxIO.Write(handle, buffer.Span));
+    }
+
+    /// <summary>Finds the device of a serial port to the PC. Without udev, <c>/dev</c> has only <c>vport0p1</c>, and <c>/sys</c> the name of the port.</summary>
+    /// <param name="path">The path that the port has with udev, such as <c>/dev/virtio-ports/org.xenoatom.melody.dev</c>.</param>
+    /// <param name="sysClassRoot">The folder with the names.</param>
+    /// <param name="devRoot">The folder with the devices.</param>
+    /// <returns>The path of the device, or <see langword="null"/> when the machine does not have the port.</returns>
+    internal static string? FindDevice(string path, string sysClassRoot = "/sys/class/virtio-ports", string devRoot = "/dev")
+    {
+        if (File.Exists(path)) return path;
+        try
+        {
+            string name = Path.GetFileName(path);
+            foreach (string port in Directory.Exists(sysClassRoot) ? Directory.GetDirectories(sysClassRoot) : [])
+            {
+                string file = Path.Combine(port, "name"), device = Path.Combine(devRoot, Path.GetFileName(port));
+                if (File.Exists(file) && File.ReadAllText(file).Trim() == name && File.Exists(device)) return device;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // The port is gone.
+        }
+        return null;
     }
 
     internal static LinuxDevChannelStream Open(string path)

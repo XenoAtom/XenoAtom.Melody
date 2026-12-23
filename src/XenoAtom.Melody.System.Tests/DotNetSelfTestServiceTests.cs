@@ -13,7 +13,7 @@ using XenoAtom.Melody.SystemHost;
 namespace XenoAtom.Melody.System.Tests;
 
 [TestClass]
-public sealed class SelfTestConfinementTests
+public sealed class DotNetSelfTestServiceTests
 {
     [TestMethod]
     public void LinuxPrivateDirectory_RejectsLinksBeforeChangingOwnership()
@@ -48,14 +48,13 @@ public sealed class SelfTestConfinementTests
     }
 
     [TestMethod]
-    public async Task ProductionAdapter_UsesPolicyQuotaDedicatedIdentityAndOnlyPrivateScratch()
+    public async Task ProductionAdapter_UsesQuotaDedicatedIdentityAndOnlyPrivateScratch()
     {
         var options = new DotNetSelfTestOptions { DotnetRoot = "/opt/sdk", DotnetExecutable = "/opt/sdk/dotnet" };
-        var broker = new CapabilityBroker(DefaultPolicyFactory.CreateDefaultPolicyCatalog("gen-sdk"));
         var runner = new RecordingRunner();
-        var adapter = new DotNetSelfTestService.ConfinedSelfTestProcessRunner(options, broker, "gen-sdk", runner);
+        var adapter = new DotNetSelfTestService.ConfinedSelfTestProcessRunner(options, runner);
         string work = Path.GetFullPath(Path.Combine(options.TempRootDirectory, "run-test"));
-        var service = new DotNetSelfTestService(options, new StubRunner());
+        var service = new DotNetSelfTestService(options, new FakeRunner(static _ => throw new InvalidOperationException()));
         var invocation = new SelfTestProcessInvocation(options.DotnetExecutable, ["restore", "SelfTest.csproj"],
             service.BuildEnvironment(work), Path.Combine(work, "proj"), options.StepTimeout, options.MaxOutputChars);
 
@@ -65,53 +64,118 @@ public sealed class SelfTestConfinementTests
         Assert.AreEqual(ResourceQuota.DefaultApp, runner.Invocation.Quota);
         Assert.AreEqual(65533u, runner.Invocation.WorkerUid);
         Assert.AreEqual(65533u, runner.Invocation.WorkerGid);
-        Assert.AreEqual("gen-sdk", runner.Invocation.Environment["MELODY_GENERATION"]);
-        Assert.AreEqual(DefaultPolicyFactory.SelfTestComponentId, runner.Invocation.Environment["MELODY_COMPONENT"]);
         CollectionAssert.AreEqual(new[] { work }, runner.Invocation.WritablePaths.ToArray());
         Assert.AreEqual(options.DotnetExecutable, runner.Invocation.ExecutablePath);
         Assert.AreEqual(options.DotnetRoot, runner.Invocation.DotnetRoot);
-
-        broker.UpdateCatalog(DefaultPolicyFactory.CreateDefaultPolicyCatalog("gen-new"));
-        await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() => adapter.RunAsync(invocation));
-        Assert.AreEqual(1, runner.Calls, "Changing policy generation cannot reuse the old approval.");
     }
 
     [TestMethod]
-    public async Task PolicyDenialOrWrongWorkRoot_PreventsProcessLaunch()
+    public async Task WrongWorkRoot_PreventsProcessLaunch()
     {
-        var options = new DotNetSelfTestOptions { TempRootDirectory = "/tmp/not-approved" };
+        var options = new DotNetSelfTestOptions { TempRootDirectory = "/tmp/melody-selftest" };
         var runner = new RecordingRunner();
-        var broker = new CapabilityBroker(DefaultPolicyFactory.CreateDefaultPolicyCatalog("gen-sdk"));
-        var adapter = new DotNetSelfTestService.ConfinedSelfTestProcessRunner(options, broker, "gen-sdk", runner);
-        var invocation = new SelfTestProcessInvocation(options.DotnetExecutable, [], new Dictionary<string, string>(),
+        var adapter = new DotNetSelfTestService.ConfinedSelfTestProcessRunner(options, runner);
+        var invocation = new SelfTestProcessInvocation(options.DotnetExecutable, [], new Dictionary<string, string> { ["HOME"] = "/tmp/other/run-test/home" },
             options.TempRootDirectory, options.StepTimeout, options.MaxOutputChars);
-        await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() => adapter.RunAsync(invocation));
-        broker.UpdateCatalog(new PolicyCatalog("gen-sdk", []));
         await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() => adapter.RunAsync(invocation));
         Assert.AreEqual(0, runner.Calls);
     }
 
     [TestMethod]
-    public async Task HostWithCorruptPolicy_DoesNotInvokeInjectedSelfTestRunner()
+    public async Task Run_RestoresAndBuildsOffline_AndCleansTheFolder()
     {
-        string root = Directory.CreateTempSubdirectory("melody-denied-").FullName;
+        string tempRoot = Directory.CreateTempSubdirectory("melody-selftest-unit-").FullName;
+        string fakeFeed = Path.Combine(tempRoot, "packages");
+        Directory.CreateDirectory(fakeFeed);
         try
         {
-            string policy = Path.Combine(root, "policy.json");
-            File.WriteAllText(policy, " ");
-            var runner = new StubRunner();
-            using var host = new MelodySystemHost(new MelodySystemHostOptions
+            var recorded = new List<SelfTestProcessInvocation>();
+            var runner = new FakeRunner(inv =>
             {
-                PolicyFilePath = policy,
-                GenerationId = "gen-denied",
-                BootConfig = new BootConfig(devChannelEnabled: false),
-                SelfTestService = new DotNetSelfTestService(new DotNetSelfTestOptions { TempRootDirectory = root }, runner),
+                recorded.Add(inv);
+                if (inv.Arguments[0] == "restore")
+                {
+                    return Task.FromResult((0, "Restored offline.", false));
+                }
+
+                if (inv.Arguments[0] == "build")
+                {
+                    return Task.FromResult((0, "Build succeeded.", false));
+                }
+
+                return Task.FromResult((0, $"{DotNetSelfTestService.ExpectedOutputMarker}11.0.0\n", false));
             });
-            DotNetSelfTestResult result = await host.TriggerSelfTestAsync();
-            Assert.IsFalse(result.Succeeded);
-            Assert.AreEqual(0, runner.Calls);
+
+            var service = new DotNetSelfTestService(
+                new DotNetSelfTestOptions
+                {
+                    DotnetExecutable = "/usr/dotnet/dotnet",
+                    DotnetRoot = "/usr/dotnet",
+                    PackagesFeedDirectory = fakeFeed,
+                    TempRootDirectory = Path.Combine(tempRoot, "work"),
+                },
+                runner);
+
+            DotNetSelfTestResult result = await service.RunAsync();
+            Assert.IsTrue(result.Succeeded, result.Output);
+            Assert.AreEqual(0, result.ExitCode);
+            StringAssert.StartsWith(result.Summary, "PASS");
+            Assert.AreEqual(3, recorded.Count);
+
+            // Step 1: offline restore with --source and --configfile and --disable-build-servers.
+            Assert.AreEqual("restore", recorded[0].Arguments[0]);
+            CollectionAssert.Contains(recorded[0].Arguments.ToList(), "--source");
+            CollectionAssert.Contains(recorded[0].Arguments.ToList(), fakeFeed);
+            CollectionAssert.Contains(recorded[0].Arguments.ToList(), "--disable-build-servers");
+            CollectionAssert.Contains(recorded[0].Arguments.ToList(), "-p:ImportDirectoryBuildProps=false");
+            CollectionAssert.Contains(recorded[0].Arguments.ToList(), "-p:ImportDirectoryBuildTargets=false");
+            CollectionAssert.Contains(recorded[0].Arguments.ToList(), "-p:ImportDirectoryPackagesProps=false");
+
+            // Step 2: build --no-restore.
+            Assert.AreEqual("build", recorded[1].Arguments[0]);
+            CollectionAssert.Contains(recorded[1].Arguments.ToList(), "--no-restore");
+            CollectionAssert.Contains(recorded[1].Arguments.ToList(), "-p:ImportDirectoryBuildProps=false");
+            CollectionAssert.Contains(recorded[1].Arguments.ToList(), "-p:ImportDirectoryBuildTargets=false");
+
+            // Step 3: direct dll execution (no dotnet run rebuild).
+            StringAssert.EndsWith(recorded[2].Arguments[0], "SelfTest.dll");
+
+            // Verify SDK environment never sets invariant globalization and isolates telemetry.
+            Assert.IsFalse(recorded[0].Environment.ContainsKey("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"));
+            Assert.AreEqual("1", recorded[0].Environment["DOTNET_CLI_TELEMETRY_OPTOUT"]);
+            Assert.AreEqual("1", recorded[0].Environment["DOTNET_EnableWriteXorExecute"]);
+
+            // Temp run directory must be cleaned up.
+            string workParent = Path.Combine(tempRoot, "work");
+            if (Directory.Exists(workParent))
+            {
+                Assert.AreEqual(0, Directory.GetDirectories(workParent).Length);
+            }
         }
-        finally { Directory.Delete(root, true); }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Sdk_IsInstalledOnlyWithItsFiles()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-sdk-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "shared", "Microsoft.NETCore.App", "11.0.1"));
+            Assert.IsFalse(DotNetSelfTestService.IsSdkInstalled(root));
+
+            string sdk = Path.Combine(root, "sdk", "11.0.101");
+            Directory.CreateDirectory(sdk);
+            Assert.IsFalse(DotNetSelfTestService.IsSdkInstalled(root), "The folder is empty.");
+
+            File.WriteAllBytes(Path.Combine(sdk, "dotnet.dll"), [1]);
+            File.WriteAllBytes(Path.Combine(sdk, "MSBuild.dll"), [1]);
+            Assert.IsTrue(DotNetSelfTestService.IsSdkInstalled(root));
+        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
     [TestMethod]
@@ -123,7 +187,7 @@ public sealed class SelfTestConfinementTests
         Assert.ThrowsExactly<ArgumentException>(() => new DotNetSelfTestService(new DotNetSelfTestOptions { TargetFramework = "<invalid>" }));
         Assert.ThrowsExactly<ArgumentException>(() => new DotNetSelfTestService(new DotNetSelfTestOptions { TargetFramework = "net" }));
         var options = new DotNetSelfTestOptions { TempRootDirectory = "/tmp/original" };
-        var service = new DotNetSelfTestService(options, new StubRunner());
+        var service = new DotNetSelfTestService(options, new FakeRunner(static _ => throw new InvalidOperationException()));
         options.TempRootDirectory = "/";
         service.Options.TempRootDirectory = "/";
         Assert.AreEqual("/tmp/original", service.Options.TempRootDirectory);
@@ -147,13 +211,8 @@ public sealed class SelfTestConfinementTests
         }
     }
 
-    private sealed class StubRunner : ISelfTestProcessRunner
+    private sealed class FakeRunner(Func<SelfTestProcessInvocation, Task<(int ExitCode, string Output, bool TimedOut)>> run) : ISelfTestProcessRunner
     {
-        public int Calls { get; private set; }
-        public Task<(int ExitCode, string Output, bool TimedOut)> RunAsync(SelfTestProcessInvocation invocation, CancellationToken cancellationToken = default)
-        {
-            Calls++;
-            return Task.FromResult((0, DotNetSelfTestService.ExpectedOutputMarker + "11.0", false));
-        }
+        public Task<(int ExitCode, string Output, bool TimedOut)> RunAsync(SelfTestProcessInvocation invocation, CancellationToken cancellationToken = default) => run(invocation);
     }
 }

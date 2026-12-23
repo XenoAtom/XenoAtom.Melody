@@ -55,7 +55,7 @@ public sealed class CpuComposerTests
         target.AsSpan().Fill(0xEE);
         long start = Stopwatch.GetTimestamp();
         CpuComposer.Copy(image, target, 1920 * 4, 1920, 1080);
-        TestContext.WriteLine($"1920 × 1080 in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F2} ms");
+        TestContext.WriteLine($"1920 x 1080 in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F2} ms");
         Assert.IsFalse(target.AsSpan().ContainsAnyExcept((byte)0));
         using (FdLease lease = image.Buffer.Borrow())
         {

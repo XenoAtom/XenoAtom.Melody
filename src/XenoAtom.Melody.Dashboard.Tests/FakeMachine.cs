@@ -58,6 +58,44 @@ internal sealed class FakeServices : IServices
     public Task RebootAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 }
 
+/// <summary>A network that has one state after the other.</summary>
+internal sealed class FakeNetwork : INetwork
+{
+    private readonly Channel<NetworkState> _states = Channel.CreateUnbounded<NetworkState>();
+
+    /// <summary>Creates a network whose cards have these addresses.</summary>
+    internal FakeNetwork(params NetworkCard[] cards) => Send(cards);
+
+    internal void Send(params NetworkCard[] cards) => _states.Writer.TryWrite(new NetworkState(IsOnline: cards.Length > 0, cards, [], []));
+
+    /// <summary>Creates a card.</summary>
+    internal static NetworkCard Card(string? gateway, params string[] addresses) => new("eth0", "52:54:00:12:34:56", HasCable: true, addresses, gateway, "dhcp", null);
+
+    public async IAsyncEnumerable<NetworkState> WatchStateAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await foreach (NetworkState state in _states.Reader.ReadAllAsync(cancellationToken)) yield return state;
+    }
+
+    public Task<NetworkState> GetStateAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+}
+
+/// <summary>A clock that tells when it was set.</summary>
+internal sealed class FakeTime : ITime
+{
+    private readonly Channel<ClockState> _states = Channel.CreateUnbounded<ClockState>();
+
+    internal void SendSet(DateTimeOffset now) => _states.Writer.TryWrite(new ClockState(now, IsSynchronized: true, "10.0.2.2", 0, now));
+
+    public async IAsyncEnumerable<ClockState> WatchStateAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await foreach (ClockState state in _states.Reader.ReadAllAsync(cancellationToken)) yield return state;
+    }
+
+    public Task<ClockState> GetStateAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task SetTimeAsync(DateTimeOffset time, CancellationToken cancellationToken) => throw new NotSupportedException();
+}
+
 /// <summary>A log with the messages of the test.</summary>
 internal sealed class FakeLog : ILog
 {

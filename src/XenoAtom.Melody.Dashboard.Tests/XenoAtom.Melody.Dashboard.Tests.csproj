@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <PackageReference Include="MSTest" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
     <Using Include="XenoAtom.JsonRpc;XenoAtom.Linux;XenoAtom.Melody.Contracts;XenoAtom.Melody.Services;XenoAtom.Melody.Surfaces.Tests" />
   </ItemGroup>
@@ -27,6 +28,7 @@
     <Compile Include="..\XenoAtom.Melody.Services.Tests\SandboxMachine.cs" Link="SandboxMachine.cs" />
     <Compile Include="..\XenoAtom.Melody.Services.Tests\TestSystem.cs" Link="TestSystem.cs" />
     <Compile Include="..\XenoAtom.Melody.Surfaces.Tests\FakeDisplay.cs" Link="FakeDisplay.cs" />
+    <Compile Include="..\XenoAtom.Melody.TimeService.Tests\ServiceClock.cs" Link="ServiceClock.cs" />
   </ItemGroup>
 
   <!-- The sandbox tests start the app with what it really asks for. -->

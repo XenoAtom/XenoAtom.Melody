@@ -13,7 +13,6 @@
     <InternalsVisibleTo Include="XenoAtom.Melody.System.Tests" />
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
-    <ProjectReference Include="..\XenoAtom.Melody.Graphics\XenoAtom.Melody.Graphics.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services\XenoAtom.Melody.Services.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj" />
   </ItemGroup>

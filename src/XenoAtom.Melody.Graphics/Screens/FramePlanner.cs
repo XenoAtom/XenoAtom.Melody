@@ -73,7 +73,7 @@ public static class FramePlanner
 
     private static string WhyNotDirect(PlannedScreen screen, PlannedImage image)
     {
-        if (image.Width != screen.Width || image.Height != screen.Height) return $"The image has {image.Width} × {image.Height} pixels, and the screen {screen.Width} × {screen.Height}.";
+        if (image.Width != screen.Width || image.Height != screen.Height) return $"The image has {image.Width} x {image.Height} pixels, and the screen {screen.Width} x {screen.Height}.";
         if (!screen.Formats.Contains(DrmPixelFormatInfo.GetOpaque(image.Format), image.Modifier))
             return $"The screen cannot read the format {DrmPixelFormatInfo.ToFourCcString(DrmPixelFormatInfo.GetOpaque(image.Format))} with the layout {image.Modifier:x}.";
         return image.IsOnCard ? "" : "The card has refused the image.";

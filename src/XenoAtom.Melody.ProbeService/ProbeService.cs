@@ -6,15 +6,20 @@ using System.Runtime.InteropServices;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Net;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Probe;
 
 namespace XenoAtom.Melody.ProbeService;
 
-/// <summary>The probe without grants.</summary>
+/// <summary>The probe without grants, except for the display.</summary>
 [MelodyService("test.probe")]
 [ServiceLimits(MemoryMiB = 128)]
-internal sealed class ProbeService(ServiceContext context) : IProbe
+#pragma warning disable CS9113 // The library for surfaces opens the display. The SDK looks for the contracts of a service in its constructor.
+internal sealed class ProbeService(ServiceContext context, IDisplay display) : IProbe
+#pragma warning restore CS9113
 {
+    private ProbeSurface? _surface;
+
     public Task<ProbeProcess> GetProcessAsync(CancellationToken cancellationToken) => Task.FromResult(ProbeActions.GetProcess());
 
     public Task<string> TryAsync(string action, string argument, CancellationToken cancellationToken) => ProbeActions.TryAsync(context, action, argument, cancellationToken);
@@ -49,6 +54,21 @@ internal sealed class ProbeService(ServiceContext context) : IProbe
         for (int number = first; number < first + count; number++) context.Log.Info($"{text} {number}");
         return Task.CompletedTask;
     }
+
+    public async Task ShowAsync(int color, CancellationToken cancellationToken)
+    {
+        _surface ??= await ProbeSurface.CreateAsync(context);
+        await _surface.ShowAsync(color);
+    }
+
+    public async Task HideAsync(CancellationToken cancellationToken)
+    {
+        if (_surface is not { } surface) return;
+        _surface = null;
+        await surface.DisposeAsync();
+    }
+
+    public Task<SurfaceEvent[]> GetEventsAsync(CancellationToken cancellationToken) => Task.FromResult(_surface?.TakeEvents() ?? []);
 
     private static void ThrowOnThread() => throw new InvalidOperationException("The probe was asked to throw on a thread.");
 

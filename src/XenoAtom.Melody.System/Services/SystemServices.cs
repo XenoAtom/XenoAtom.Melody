@@ -24,11 +24,6 @@ internal sealed class SystemServices
     /// <summary>The parameter of the kernel that replaces the default target.</summary>
     private const string TargetParameter = "melody.target";
 
-    private const string DevicesReady = "devices.ready";
-
-    // The first pass of the devices service ends after 8 seconds at the latest.
-    private static readonly TimeSpan s_devicesLimit = TimeSpan.FromSeconds(10);
-
     // It stores the last kernel panics and erases them in the firmware. PID 1 gives System 15 seconds to end, and the services need up to 10 of them.
     private static readonly TimeSpan s_confirmLimit = TimeSpan.FromSeconds(3);
 
@@ -50,6 +45,7 @@ internal sealed class SystemServices
     private readonly Action<SystemEnd> _end;
     private readonly GenerationStore _generations;
     private readonly BootTarget _target;
+    private LandlockDenialWatch? _denials;
     private RpcPort? _port;
     private volatile string? _nextGeneration;
 
@@ -113,7 +109,7 @@ internal sealed class SystemServices
         foreach (string parameter in config.IgnoredParameters) Log.Warn($"The kernel parameter '{parameter}' has no effect, because it is not valid.");
         ServiceSettings settings = ServiceSettings.Load(plan, config.Settings, ServiceSettings.FilePath);
 
-        var services = new SystemServices(new LaunchSettings(plan, policy, settings, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, target, config.ConfirmPeriod, link, end);
+        var services = new SystemServices(new LaunchSettings(plan, policy, settings, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, target, SystemTestCrash.NeverGetsReady(config, generationId) ? Timeout.InfiniteTimeSpan : config.ConfirmPeriod, link, end);
         await services._manager.Loop.InvokeAsync(() =>
         {
             services.Start(GetTarget(config, plan, target));
@@ -138,6 +134,18 @@ internal sealed class SystemServices
         static bool HasServices(string folder) => File.Exists(Path.Combine(folder, BootPlan.FileName));
     }
 
+    /// <summary>Lists the services.</summary>
+    internal async Task<ServiceStatus[]> ListAsync(CancellationToken cancellationToken)
+    {
+        ServiceStatus[] services = [];
+        await _manager.Loop.InvokeAsync(() =>
+        {
+            services = _manager.List();
+            return Task.CompletedTask;
+        }).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return services;
+    }
+
     /// <summary>Reads the log as text. See <see cref="LogReader.ReadAsync"/>.</summary>
     internal Task<string> ReadLogAsync(int boot, bool warningsOnly, int count, CancellationToken cancellationToken) => _logReader.ReadAsync(boot, warningsOnly, count, cancellationToken);
 
@@ -151,31 +159,6 @@ internal sealed class SystemServices
     /// <summary>Gets the generation that starts after <see cref="SystemEnd.Restart"/>, or <see langword="null"/> when nobody has asked for one.</summary>
     internal string? NextGeneration => _nextGeneration;
 
-    /// <summary>Waits until the devices have their drivers and rights, for 10 seconds at most. The display and the input need them.</summary>
-    internal async Task WaitForDevicesAsync(CancellationToken cancellationToken)
-    {
-        for (long start = Environment.TickCount64; !cancellationToken.IsCancellationRequested;)
-        {
-            (bool isReady, string? obstacle) = default((bool, string?));
-            await _manager.Loop.InvokeAsync(() =>
-            {
-                (isReady, obstacle) = _manager.GetCondition(DevicesReady);
-                return Task.CompletedTask;
-            }).ConfigureAwait(false);
-            if (isReady) return;
-            if (Environment.TickCount64 - start >= s_devicesLimit.TotalMilliseconds) obstacle ??= $"They are not ready after {s_devicesLimit.TotalSeconds:0} s.";
-            if (obstacle is not null)
-            {
-                Log.Warn($"The display and the input do not wait for the devices any more, and may not find theirs. {obstacle}");
-                return;
-            }
-            await Task.Delay(20, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
-    }
-
-    /// <summary>What System does besides the services works. PID 1 confirms the generation a while later, when nothing has failed until then.</summary>
-    internal void SetHostReady() => _manager.Loop.Post(static state => ((SystemReporter)state!).SetHostReady(), _reporter);
-
     /// <summary>Kills the services that System itself needs, to test that nothing is lost until they run again.</summary>
     internal void KillServices() => _manager.Loop.Post(static state =>
     {
@@ -187,8 +170,7 @@ internal sealed class SystemServices
     /// <param name="signal">The number of the signal.</param>
     internal void SendSignal(string service, int signal) => _manager.Loop.Post(_ =>
     {
-        int? processId = Array.Find(_manager.List(), status => status.Id == service)?.ProcessId;
-        LinuxError error = processId is { } id ? Send(id, signal) : LinuxError.NoSuchProcess;
+        LinuxError error = FindProcess(service) is { } id ? Send(id, signal) : LinuxError.NoSuchProcess;
         if (error != LinuxError.None) Log.Warn($"The signal {signal} does not reach {service}: {error}.");
 
         static LinuxError Send(int processId, int signal)
@@ -200,6 +182,23 @@ internal sealed class SystemServices
             return PidFd.SendSignal(lease.Fd, signal).Error;
         }
     }, null);
+
+    /// <summary>Logs what the process of a service has used, for a test that measures it.</summary>
+    /// <param name="service">The id of the service, or <c>melody.system</c> for this process.</param>
+    internal void LogUsage(string service) => _manager.Loop.Post(_ =>
+    {
+        int? processId = service == "melody.system" ? Environment.ProcessId : FindProcess(service);
+        try
+        {
+            Log.Info(processId is { } id ? $"{service} has used: {ProcessUsage.Read(id).ToString()}." : $"{service} does not run, so it uses nothing.");
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"What {service} has used is not known: {exception.Message}");
+        }
+    }, null);
+
+    private int? FindProcess(string service) => Array.Find(_manager.List(), status => status.Id == service)?.ProcessId;
 
     /// <summary>Blocks the loop for ever, to test that PID 1 notices it.</summary>
     internal void Freeze() => _manager.Loop.Post(static _ => Thread.Sleep(Timeout.Infinite), null);
@@ -215,6 +214,7 @@ internal sealed class SystemServices
         // Somebody has seen that the machine does not start, so its next start is a new attempt. Without the disk, the panics would be lost.
         if (!_target.IsNormal && end is SystemEnd.Reboot or SystemEnd.PowerOff && !IsInMemory()) await _crashes.ConfirmBootAsync(s_confirmLimit);
         await _manager.StopAllAsync(_broker.GetPairs(), keepsLog: end is not (SystemEnd.Reboot or SystemEnd.PowerOff), CancellationToken.None);
+        _denials?.Dispose();
     });
 
     // Whether what the services store is lost with the end of the machine.
@@ -242,6 +242,7 @@ internal sealed class SystemServices
             _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff });
         }));
         _manager.Changed += () => _kept.CloseUnused(_manager.List());
+        _denials = LandlockDenialWatch.Start(_manager.Loop);
         if (target is not null) _manager.StartTarget(target);
         _reporter.Start();
         if (_link is not null) _ = ReceiveAsync(_link);
@@ -308,7 +309,7 @@ internal sealed class SystemServices
 
     private void OpenPort()
     {
-        if (MelodySystemHost.ResolveVirtioSerialDevicePath(RpcPortPath) is not { } path) return;
+        if (LinuxDevChannelStream.FindDevice(RpcPortPath) is not { } path) return;
         try
         {
             var developer = new BrokerClient("melody.developer", 0, null);

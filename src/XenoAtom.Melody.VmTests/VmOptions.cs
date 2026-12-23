@@ -89,6 +89,11 @@ public sealed record VmOptions
     public bool HasUsb { get; init; }
 
     /// <summary>
+    /// Gets whether the machine has a graphics card, and so a screen.
+    /// </summary>
+    public bool HasGraphicsCard { get; init; } = true;
+
+    /// <summary>
     /// Gets whether the test makes the kernel panic, or reads about a panic. Otherwise the text of one ends each wait for the console with a failure.
     /// </summary>
     public bool ExpectPanic { get; init; }

@@ -95,7 +95,7 @@ public sealed class SurfaceTable
         // The members of a record that comes from a message can be null, whatever its type says.
         if (image?.Planes is null || image.Planes.Any(static plane => plane?.Buffer is null)) throw Refuse($"Image {index} has no memory.");
         if (image.Width <= 0 || image.Height <= 0 || image.Width > Limits.Size || image.Height > Limits.Size)
-            throw Refuse($"Image {index} has {image.Width} × {image.Height} pixels. The largest one has {Limits.Size} × {Limits.Size}.");
+            throw Refuse($"Image {index} has {image.Width} x {image.Height} pixels. The largest one has {Limits.Size} x {Limits.Size}.");
         if (!s_formats.Contains((DrmPixelFormat)image.Format)) throw Refuse($"Image {index} has the format {DrmPixelFormatInfo.ToFourCcString((DrmPixelFormat)image.Format)}, which the display does not know.");
 
         bool isLinear = image.Modifier == DrmFormatModifiers.Linear;

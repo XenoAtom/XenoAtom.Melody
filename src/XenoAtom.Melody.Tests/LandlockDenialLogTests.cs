@@ -2,13 +2,10 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Runtime.ExceptionServices;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
-using XenoAtom.Linux.Process;
-using XenoAtom.Linux.Security;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 
@@ -29,13 +26,13 @@ public sealed class LandlockDenialLogTests
     [TestMethod]
     public void EachDenialIsLoggedWithTheRightAndThePath()
     {
-        using OwnedFd trace = RequireTracefs();
+        using OwnedFd trace = LandlockedThread.RequireTracefs();
         using var logs = new TestLog();
         using var log = LandlockDenialLog.TryStart($"melody-test-{Guid.NewGuid():N}").ThrowIfError();
-        RunWithoutFileAccess(() =>
+        LandlockedThread.Run(() =>
         {
-            AssertRefused("/proc/version", OpenFlags.ReadOnly);
-            AssertRefused("/proc/sys/kernel/hostname", OpenFlags.WriteOnly);
+            LandlockedThread.AssertRefused("/proc/version", OpenFlags.ReadOnly);
+            LandlockedThread.AssertRefused("/proc/sys/kernel/hostname", OpenFlags.WriteOnly);
         });
         log.Poll();
 
@@ -51,13 +48,13 @@ public sealed class LandlockDenialLogTests
     public void EventsThatDoNotFitInTheKernelBufferAreCounted()
     {
         const int Refused = 5000;
-        using OwnedFd trace = RequireTracefs();
+        using OwnedFd trace = LandlockedThread.RequireTracefs();
         using var logs = new TestLog();
         using (var log = LandlockDenialLog.TryStart($"melody-test-{Guid.NewGuid():N}").ThrowIfError())
         {
-            RunWithoutFileAccess(() =>
+            LandlockedThread.Run(() =>
             {
-                for (int i = 0; i < Refused; i++) AssertRefused("/proc/version", OpenFlags.ReadOnly);
+                for (int i = 0; i < Refused; i++) LandlockedThread.AssertRefused("/proc/version", OpenFlags.ReadOnly);
             });
             for (int i = 0; i < 100; i++) log.Poll();
         }
@@ -69,48 +66,10 @@ public sealed class LandlockDenialLogTests
         Assert.IsTrue(total is >= Refused and < Refused + 20, $"{total} events:\n{string.Join('\n', messages)}");
     }
 
-    private static void AssertRefused(string path, OpenFlags flags) => Assert.AreEqual(LinuxError.PermissionDenied,
-        LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.ASCII.GetBytes(path), OpenHow.Create(flags | OpenFlags.CloExec)).Error, path);
-
-    // Landlock restricts only the calling thread.
-    private static void RunWithoutFileAccess(Action action)
-    {
-        ExceptionDispatchInfo? failure = null;
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                var attr = new LandlockRulesetAttr { HandledAccessFs = LandlockAccessFs.ReadFile | LandlockAccessFs.WriteFile };
-                using OwnedFd ruleset = Landlock.CreateRuleset(in attr).ThrowIfError();
-                using FdLease lease = ruleset.Borrow();
-                LinuxProcess.SetNoNewPrivs().ThrowIfError();
-                Landlock.RestrictSelf(lease.Fd).ThrowIfError();
-                action();
-            }
-            catch (Exception ex)
-            {
-                failure = ExceptionDispatchInfo.Capture(ex);
-            }
-        });
-        thread.Start();
-        thread.Join();
-        failure?.Throw();
-    }
-
-    private static OwnedFd RequireTracefs()
-    {
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || !Landlock.ProbeAbiVersion().TryGetValue(out int abi) || abi < 11)
-            Assert.Inconclusive("Requires Linux 7.3 tracepoints.");
-
-        var mount = LandlockDenialLog.MountTracefs();
-        if (mount.Error == LinuxError.OperationNotPermitted) Assert.Inconclusive("Requires CAP_SYS_ADMIN.");
-        return mount.ThrowIfError();
-    }
-
     [TestMethod]
     public void TraceInstanceIsRecreatedAfterAnInterruptedRunAndRemovedOnDispose()
     {
-        using OwnedFd trace = RequireTracefs();
+        using OwnedFd trace = LandlockedThread.RequireTracefs();
         using var lease = trace.Borrow();
         string name = $"melody-test-{Guid.NewGuid():N}";
         byte[] path = Encoding.ASCII.GetBytes($"instances/{name}");

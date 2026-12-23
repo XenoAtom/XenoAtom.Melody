@@ -22,8 +22,6 @@ internal sealed class SystemReporter
     private readonly TimeSpan _confirmAfter;
     private readonly TimeProvider _time;
     private readonly Action<SystemEnd> _end;
-    private bool _isHostReady;
-    private bool _isEnding;
     // Since when everything works, or null.
     private long? _since;
     private volatile bool _isReadySent;
@@ -32,7 +30,7 @@ internal sealed class SystemReporter
     /// <param name="manager">Tells how the required services are.</param>
     /// <param name="send">Sends a message to PID 1. It returns <see langword="false"/> when it cannot be sent now.</param>
     /// <param name="generationId">The generation.</param>
-    /// <param name="confirmAfter">How long everything has to work.</param>
+    /// <param name="confirmAfter">How long everything has to work, or <see cref="Timeout.InfiniteTimeSpan"/> to never confirm the generation.</param>
     /// <param name="end">Ends System. It must not wait.</param>
     /// <param name="time">The clock.</param>
     internal SystemReporter(ServiceManager manager, Func<SystemMessage, bool> send, string generationId, TimeSpan confirmAfter, Action<SystemEnd> end, TimeProvider time)
@@ -56,19 +54,11 @@ internal sealed class SystemReporter
         Update();
     }
 
-    /// <summary>What System does besides the services works too. On the loop.</summary>
-    internal void SetHostReady()
-    {
-        _isHostReady = true;
-        if (!_isEnding) Update();
-    }
-
     /// <summary>All services stop now, and no end of one is a failure any more. System goes on to say that it works. On the loop.</summary>
     /// <param name="end">Why System ends. When somebody has asked for it and everything works, PID 1 learns this now. Otherwise the next boot would use the older version, only because the user was quick.</param>
     internal void BeginEnd(SystemEnd end)
     {
-        if (_since is not null && !_isReadySent && end is SystemEnd.Restart or SystemEnd.Reboot or SystemEnd.PowerOff) TrySendReady();
-        _isEnding = true;
+        if (_since is not null && !_isReadySent && _confirmAfter != Timeout.InfiniteTimeSpan && end is SystemEnd.Restart or SystemEnd.Reboot or SystemEnd.PowerOff) TrySendReady();
         _since = null;
         _manager.Changed -= Update;
     }
@@ -92,7 +82,7 @@ internal sealed class SystemReporter
             _end(SystemEnd.Failure);
             return;
         }
-        if (!_isHostReady || !target.IsReady)
+        if (!target.IsReady)
         {
             _since = null;
             return;

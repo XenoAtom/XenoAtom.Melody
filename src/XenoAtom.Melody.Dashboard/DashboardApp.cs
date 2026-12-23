@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Drawing;
+using System.Globalization;
 using System.Threading.Channels;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
@@ -12,8 +13,7 @@ namespace XenoAtom.Melody.Dashboard;
 
 /// <summary>
 /// Shows what the machine does. Each source of the <see cref="DashboardState"/> has a method that waits for its changes, and another one draws the picture after a change. So nothing runs while
-/// nothing changes. The address and the time will come in the same way: a method that follows <c>INetwork</c> and one that follows <c>ITime</c>, which set <see cref="DashboardState.Address"/> and
-/// <see cref="DashboardState.Time"/>.
+/// nothing changes, except once a minute for the time.
 /// </summary>
 internal sealed class DashboardApp
 {
@@ -25,6 +25,9 @@ internal sealed class DashboardApp
     private readonly AppSurface _surface;
     private readonly IServices _services;
     private readonly ILog _log;
+    private readonly INetwork _network;
+    private readonly ITime _time;
+    private readonly TimeProvider _clock;
     private readonly CancellationToken _ended;
 
     // One change that waits is enough: the next picture shows all of them.
@@ -32,23 +35,28 @@ internal sealed class DashboardApp
     private readonly Lock _gate = new();
     private DashboardState _state = new();
 
-    private DashboardApp(MelodyClient melody, AppSurface surface, CancellationToken ended)
+    private DashboardApp(MelodyClient melody, AppSurface surface, TimeProvider clock, CancellationToken ended)
     {
         _surface = surface;
         _services = melody.Open<IServices>();
         _log = melody.Open<ILog>();
+        _network = melody.Open<INetwork>();
+        _time = melody.Open<ITime>();
+        _clock = clock;
         _ended = ended;
     }
 
     /// <summary>Runs the app until the display or System wants its end.</summary>
+    /// <param name="melody">The services.</param>
+    /// <param name="clock">The clock, or <see langword="null"/> for the one of the machine.</param>
     /// <exception cref="OperationCanceledException">System wants the app to end.</exception>
-    internal static async Task RunAsync(MelodyClient melody)
+    internal static async Task RunAsync(MelodyClient melody, TimeProvider? clock = null)
     {
         await using AppSurface surface = await AppSurface.CreateAsync(melody, new SurfaceOptions("Dashboard"));
         using var swapchain = new PixelSwapchain(surface);
         using var ended = CancellationTokenSource.CreateLinkedTokenSource(melody.Stopping);
-        var app = new DashboardApp(melody, surface, ended.Token);
-        Task[] parts = [app.ReadEventsAsync(), app.FollowServicesAsync(), app.FollowMessagesAsync(), app.DrawAsync(swapchain)];
+        var app = new DashboardApp(melody, surface, clock ?? TimeProvider.System, ended.Token);
+        Task[] parts = [app.ReadEventsAsync(), app.FollowServicesAsync(), app.FollowMessagesAsync(), app.FollowNetworkAsync(), app.FollowTimeAsync(), app.DrawAsync(swapchain)];
 
         // The events end when the user closes the dashboard. Everything else ends only with a failure.
         Task first = await Task.WhenAny(parts);
@@ -107,6 +115,56 @@ internal sealed class DashboardApp
             catch (JsonRpcException exception)
             {
                 Update(state => state with { Messages = [], MessagesFault = exception.Message });
+            }
+            await Task.Delay(s_retryDelay, _ended);
+        }
+    }
+
+    private async Task FollowNetworkAsync()
+    {
+        while (true)
+        {
+            try
+            {
+                await foreach (NetworkState network in _network.WatchStateAsync(_ended)) Update(state => state with { Address = GetAddress(network) });
+            }
+            catch (JsonRpcException)
+            {
+                Update(static state => state with { Address = "" });
+            }
+            await Task.Delay(s_retryDelay, _ended);
+        }
+    }
+
+    /// <summary>Gets the address that a person would use: the IPv4 one of the card that leads to other networks, if there is one.</summary>
+    private static string GetAddress(NetworkState network)
+    {
+        string? address = network.Cards.OrderBy(static card => card.Gateway is null).SelectMany(static card => card.Addresses).OrderBy(static address => address.Contains(':')).FirstOrDefault();
+        return address?.Split('/')[0] ?? "No network";
+    }
+
+    private async Task FollowTimeAsync()
+    {
+        while (true)
+        {
+            try
+            {
+                // The clock has another time when somebody has set it, or after a minute.
+                await using IAsyncEnumerator<ClockState> settings = _time.WatchStateAsync(_ended).GetAsyncEnumerator(_ended);
+                Task<bool> isSet = settings.MoveNextAsync().AsTask();
+                while (true)
+                {
+                    DateTimeOffset now = _clock.GetUtcNow();
+                    Update(state => state with { Time = now.ToString("HH:mm 'UTC'", CultureInfo.InvariantCulture) });
+                    Task nextMinute = Task.Delay(TimeSpan.FromTicks(TimeSpan.TicksPerMinute - now.Ticks % TimeSpan.TicksPerMinute), _clock, _ended);
+                    if (await Task.WhenAny(isSet, nextMinute) == nextMinute && !_ended.IsCancellationRequested) continue;
+                    if (!await isSet) break;
+                    isSet = settings.MoveNextAsync().AsTask();
+                }
+            }
+            catch (JsonRpcException)
+            {
+                // The time is still right, and is read again below.
             }
             await Task.Delay(s_retryDelay, _ended);
         }

@@ -6,7 +6,6 @@ using System.Diagnostics;
 using System.Text;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Capabilities;
-using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.SystemHost;
@@ -37,7 +36,7 @@ public sealed class DotNetSelfTestOptions
     /// <summary>Gets or sets the maximum captured diagnostic output characters.</summary>
     public int MaxOutputChars { get; set; } = 32 * 1024;
 
-    /// <summary>Gets or sets the dedicated, non-root self-test UID (distinct from the demo app).</summary>
+    /// <summary>Gets or sets the dedicated, non-root self-test UID .</summary>
     public uint WorkerUid { get; set; } = 65533;
 
     /// <summary>Gets or sets the dedicated, non-root self-test GID.</summary>
@@ -51,7 +50,7 @@ public sealed class DotNetSelfTestOptions
 /// <param name="ExitCode">Final process exit code (0 on success).</param>
 /// <param name="DurationMs">Total elapsed time in milliseconds.</param>
 /// <param name="Output">Bounded combined diagnostic output.</param>
-/// <param name="Summary">Short single-line status string suitable for the dashboard and telemetry.</param>
+/// <param name="Summary">Short single-line status string.</param>
 public sealed record DotNetSelfTestResult(
     bool Succeeded,
     int ExitCode,
@@ -95,21 +94,17 @@ public sealed class DotNetSelfTestService
     private readonly ISelfTestProcessRunner _runner;
     private static readonly Logger Log = LogManager.GetLogger("selftest");
     private readonly SemaphoreSlim _runGate = new(1, 1);
-    private readonly CapabilityBroker? _broker;
-    private readonly string? _generationId;
 
     /// <summary>
     /// Initializes a new <see cref="DotNetSelfTestService"/>.
     /// </summary>
     /// <param name="options">Optional self-test configuration.</param>
     /// <param name="runner">Optional process runner override for deterministic tests.</param>
-    /// <param name="broker">Generation-bound policy broker used by the production confined runner.</param>
     /// <exception cref="ArgumentException">The identity or target framework is invalid.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Timeout or output bounds are invalid.</exception>
     public DotNetSelfTestService(
         DotNetSelfTestOptions? options = null,
-        ISelfTestProcessRunner? runner = null,
-        CapabilityBroker? broker = null)
+        ISelfTestProcessRunner? runner = null)
     {
         _options = SnapshotOptions(options ?? new DotNetSelfTestOptions());
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.MaxOutputChars);
@@ -119,14 +114,7 @@ public sealed class DotNetSelfTestService
             throw new ArgumentException("Self-test workers must use non-root identities.", nameof(options));
         if (!IsValidTargetFramework(_options.TargetFramework))
             throw new ArgumentException("Expected a numeric .NET target framework.", nameof(options));
-        _broker = broker ?? (runner is null
-            ? new CapabilityBroker(DefaultPolicyFactory.LoadOrCreateDefault(MelodySystemHost.ReadGenerationIdFromEnvironment()))
-            : null);
-        _generationId = _broker?.ActiveCatalog.GenerationId;
-        if (options is null && _broker?.ActiveCatalog.TryGetRule(DefaultPolicyFactory.SelfTestComponentId, out var rule) == true &&
-            rule!.Directories.TryGetValue(DefaultPolicyFactory.SelfTestDirectoryName, out var directory))
-            _options.TempRootDirectory = directory.HostPath;
-        _runner = runner ?? new ConfinedSelfTestProcessRunner(_options, _broker!, _generationId!);
+        _runner = runner ?? new ConfinedSelfTestProcessRunner(_options);
     }
 
     /// <summary>Gets the configured options.</summary>
@@ -172,22 +160,6 @@ public sealed class DotNetSelfTestService
         }
     }
 
-    /// <summary>Creates the minimal, network-free SDK self-test capability request.</summary>
-    public static ComponentManifest CreateManifest() => new()
-    {
-        Id = DefaultPolicyFactory.SelfTestComponentId,
-        Entry = DefaultPolicyFactory.SelfTestEntryAssembly,
-        Use = new ResourceUsageRequest
-        {
-            Directories = [new DirectoryRequest
-            {
-                Name = DefaultPolicyFactory.SelfTestDirectoryName,
-                Rights = ["read", "write", "create", "delete", "list"],
-            }],
-        },
-        Isolation = new IsolationRequest { Profile = IsolationProfile.App, Network = NetworkIsolationMode.None },
-    };
-
     /// <summary>
     /// Builds the clean, shell-free environment variables for the offline .NET SDK self-test.
     /// Does NOT set <c>DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1</c> so the SDK retains full ICU support.
@@ -226,9 +198,9 @@ public sealed class DotNetSelfTestService
 
     /// <summary>
     /// Executes the offline .NET SDK self-test and returns a structured <see cref="DotNetSelfTestResult"/>.
-    /// Serialized so concurrent clicks or telemetry calls never overlap temp builds.
+    /// Serialized so concurrent calls never overlap temp builds.
     /// </summary>
-    /// <exception cref="UnauthorizedAccessException">Policy does not authorize the work root or generation.</exception>
+    /// <exception cref="UnauthorizedAccessException">The folder of a step is not beneath the root.</exception>
     /// <exception cref="OperationCanceledException">The request was canceled after child cleanup.</exception>
     public async Task<DotNetSelfTestResult> RunAsync(CancellationToken cancellationToken = default)
     {
@@ -249,10 +221,6 @@ public sealed class DotNetSelfTestService
         var log = new StringBuilder(512);
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (_broker is not null)
-        {
-            _ = GetApprovedGrant(_broker, _generationId!, _options);
-        }
         if (_runner is ConfinedSelfTestProcessRunner && !File.Exists(_options.DotnetExecutable))
         {
             string missing = $"SDK MISSING ({_options.DotnetExecutable} not found)";
@@ -494,8 +462,6 @@ public sealed class DotNetSelfTestService
     /// </summary>
     internal sealed class ConfinedSelfTestProcessRunner(
         DotNetSelfTestOptions options,
-        CapabilityBroker broker,
-        string generationId,
         IBuildProcessRunner? runner = null) : ISelfTestProcessRunner
     {
         private readonly IBuildProcessRunner _runner = runner ?? new LinuxConfinedBuildProcessRunner();
@@ -505,19 +471,13 @@ public sealed class DotNetSelfTestService
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            CapabilityGrant grant = GetApprovedGrant(broker, generationId, options);
             string workDir = Path.GetDirectoryName(invocation.Environment["HOME"])!;
             string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.TempRootDirectory)) + Path.DirectorySeparatorChar;
             if (!Path.GetFullPath(workDir).StartsWith(root, StringComparison.Ordinal))
-                throw new UnauthorizedAccessException("Self-test scratch directory must remain beneath its policy grant.");
-            var environment = new Dictionary<string, string>(invocation.Environment, StringComparer.Ordinal)
-            {
-                ["MELODY_GENERATION"] = grant.GenerationId,
-                ["MELODY_COMPONENT"] = grant.ComponentId,
-            };
+                throw new UnauthorizedAccessException("Self-test scratch directory must remain beneath its root.");
             var build = new BuildProcessInvocation(invocation.ExecutablePath, invocation.Arguments,
-                environment, invocation.WorkingDirectory, options.WorkerUid, options.WorkerGid,
-                grant.Quota, invocation.Timeout, invocation.MaxOutputChars)
+                invocation.Environment, invocation.WorkingDirectory, options.WorkerUid, options.WorkerGid,
+                ResourceQuota.DefaultApp, invocation.Timeout, invocation.MaxOutputChars)
             {
                 DotnetRoot = options.DotnetRoot,
                 WritablePaths = [workDir],
@@ -525,23 +485,8 @@ public sealed class DotNetSelfTestService
             };
             BuildProcessResult result = await _runner.RunAsync(build, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            _ = GetApprovedGrant(broker, generationId, options);
             return (result.ExitCode, result.Output, result.TimedOut);
         }
-    }
-
-    private static CapabilityGrant GetApprovedGrant(CapabilityBroker broker, string generationId, DotNetSelfTestOptions options)
-    {
-        PolicyEvaluationResult policy = CapabilityPolicyEvaluator.Evaluate(broker.ActiveCatalog, CreateManifest());
-        CapabilityGrant? grant = policy.Grant;
-        if (!policy.IsAllowed || grant is null || grant.GenerationId != generationId ||
-            !grant.Directories.TryGetValue(DefaultPolicyFactory.SelfTestDirectoryName, out var directory) ||
-            directory.Rights != DirectoryRights.ReadWrite || !directory.NoSymlinks || !directory.NoCrossMount ||
-            !string.Equals(Path.GetFullPath(options.TempRootDirectory), Path.GetFullPath(directory.HostPath), StringComparison.Ordinal))
-        {
-            throw new UnauthorizedAccessException("Policy does not authorize the self-test working directory and generation.");
-        }
-        return grant;
     }
 
     private static DotNetSelfTestOptions SnapshotOptions(DotNetSelfTestOptions source) => new()

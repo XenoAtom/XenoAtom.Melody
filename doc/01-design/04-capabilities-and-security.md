@@ -69,33 +69,19 @@ flowchart LR
 - **`/sys/fs/cgroup`:** Only the component's cgroup, mounted from the same directory FD used for `CLONE_INTO_CGROUP`. .NET finds its memory and CPU limits there.
 - **`/`:** It has no Landlock rule, because a rule covers everything beneath its directory and would extend every grant. A component can resolve paths through it but not list it.
 
-The demo app checks each layer at startup by an error that only this layer gives. The launcher first opens each hidden path on the system, so neither a missing path nor a dangling link can pass for a hidden one:
+Each layer has an error of its own, so a test can see which one has refused an operation (`ComponentFileViewTests`, `ComponentLandlockTests`, `ServiceSandboxTests`, and `A_service_gets_only_what_was_granted` in the real system):
 
 | Operation | Expected | Layer |
 | :--- | :--- | :--- |
-| Open `/melody/bin`, `/sbin`, `/mnt/os`, `/mnt/os/melody/bin`, `/dev/shm`, `/proc/sys` or `/proc/1` | `ENOENT` | Mount namespace |
-| Create a file in the directory of the app | `EROFS` | Read-only mount |
-| Create and delete a file in its data | allowed | Grant |
+| Open `/melody/bin`, `/sbin`, `/mnt/os`, `/dev/shm`, `/proc/sys` or `/proc/1` | `ENOENT` | Mount namespace |
+| Create a file in the folder of the service | `EROFS` | Read-only mount |
+| Create and delete a file in its state | allowed | Grant |
 | Open `/`, connect to a visible UNIX socket that every user may use, connect over UDP | `EACCES` | Landlock |
 | Call `open_tree_attr` | `EPERM` | seccomp |
 
-Example **request**, resolved by trusted policy (not a grant):
-
-```json
-{
-  "id": "melody.demo",
-  "entry": "XenoAtom.Melody.DemoApp.dll",
-  "use": {
-    "directories": [{ "name": "app-data", "rights": ["read", "write"] }],
-    "services": ["melody.graphics"]
-  },
-  "isolation": { "profile": "app", "network": "none", "memoryMiB": 256 }
-}
-```
-
 ## Sandbox of a Service
 
-A [service](../02-services/02-service-manager.md) starts through the same launcher as an app, with `ComponentSupervisor.StartService`. It gets what it asks for and what the [image grants](../02-services/02-service-manager.md#grants), and no more:
+A [service or an app](../02-services/02-service-manager.md) starts with `ComponentSupervisor.StartService`. It gets what it asks for and what the [image grants](../02-services/02-service-manager.md#grants), and no more:
 
 | Layer | Every service | Only with a grant |
 | :--- | :--- | :--- |

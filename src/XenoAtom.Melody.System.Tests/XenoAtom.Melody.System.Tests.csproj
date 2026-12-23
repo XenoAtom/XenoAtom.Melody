@@ -14,8 +14,6 @@
   <ItemGroup>
     <ProjectReference Include="..\XenoAtom.Melody.System\XenoAtom.Melody.System.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />
-    <ProjectReference Include="..\XenoAtom.Melody.DemoApp\XenoAtom.Melody.DemoApp.csproj" />
-    <ProjectReference Include="..\XenoAtom.Melody.Graphics\XenoAtom.Melody.Graphics.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
     <ProjectReference Include="..\XenoAtom.Qmp.McpServer\XenoAtom.Qmp.McpServer.csproj" />
@@ -23,6 +21,7 @@
 
   <ItemGroup>
     <Compile Include="..\XenoAtom.Melody.Tests\TestLog.cs" Link="TestLog.cs" />
+    <Compile Include="..\XenoAtom.Melody.Tests\LandlockedThread.cs" Link="LandlockedThread.cs" />
   </ItemGroup>
 
 </Project>

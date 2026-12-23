@@ -46,9 +46,9 @@ public sealed class SurfaceTableTests
         Check("has no memory", Shared() with { Planes = null! });
         Check("has no memory", Shared() with { Planes = [null!] });
         Check("has no memory", Shared() with { Planes = [new ImagePlane(null!, 0, 40)] });
-        Check("0 × 4 pixels", Shared() with { Width = 0 });
-        Check("10 × -1 pixels", Shared() with { Height = -1 });
-        Check("8193 × 4 pixels", Shared() with { Width = 8193 });
+        Check("0 x 4 pixels", Shared() with { Width = 0 });
+        Check("10 x -1 pixels", Shared() with { Height = -1 });
+        Check("8193 x 4 pixels", Shared() with { Width = 8193 });
         Check("format NV12", Shared() with { Format = (uint)DrmPixelFormat.Nv12 });
         Check("format INVALID", Shared() with { Format = 0 });
         Check("layout 200000000000001. Shared memory has the layout 0", Shared() with { Modifier = Tiled });

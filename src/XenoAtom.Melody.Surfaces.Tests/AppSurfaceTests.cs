@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
+
 namespace XenoAtom.Melody.Surfaces.Tests;
 
 /// <summary>The surface with images that have no memory, so these tests run on Windows too.</summary>
@@ -133,6 +135,28 @@ public sealed class AppSurfaceTests
         surface.Show();
         Assert.IsNotNull(await next.WaitAsync(s_timeout));
         Assert.IsTrue(screen.Surface.TryReadEvent(out SurfaceEvent? surfaceEvent) && surfaceEvent.CloseRequested is true);
+    }
+
+    [TestMethod]
+    public async Task Statistics_SayHowFastTheScreenIs()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        FakeSurface surface = screen.Display.Surface!;
+        Assert.AreEqual(new SurfaceStatistics(0, TimeSpan.Zero, TimeSpan.Zero), screen.Surface.Statistics);
+        Assert.AreEqual(0, screen.Surface.Statistics.ImagesPerSecond);
+
+        SurfaceImages images = await AttachAsync(screen);
+        TimeSpan start = Stopwatch.GetElapsedTime(0);
+        for (int i = 0; i < 3; i++) await PresentAsync(screen, images);
+        TimeSpan end = Stopwatch.GetElapsedTime(0);
+        for (int i = 0; i < 3; i++) surface.Show(time: end + TimeSpan.FromMilliseconds(50 * i));
+        surface.Send(new SurfaceEvent(CloseRequested: true)); // After the others.
+        await ReadUntilAsync(screen, "close");
+
+        SurfaceStatistics shown = screen.Surface.Statistics;
+        Assert.AreEqual((3, TimeSpan.FromMilliseconds(100)), (shown.ImageCount, shown.Time));
+        Assert.AreEqual(20, shown.ImagesPerSecond);
+        Assert.IsInRange(TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(50) + end - start, shown.AverageDelay);
     }
 
     [TestMethod]

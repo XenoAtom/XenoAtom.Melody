@@ -25,29 +25,33 @@ public sealed class DashboardSandboxTests
         ServiceManifest manifest = ServiceManifest.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, ServiceManifest.FileName)));
         await using SandboxedService app = machine.Spawn(manifest, new ServiceRule
         {
-            Id = manifest.Id, Uid = 911, Contracts = ["melody.display", "melody.services/control", "melody.log/read"], Limits = new() { MemoryMiB = 128 },
+            Id = manifest.Id, Uid = 911, Contracts = ["melody.display", "melody.services/control", "melody.log/read", "melody.network", "melody.time"], Limits = new() { MemoryMiB = 128 },
         });
         app.Provide<IDisplay>("melody.display", _display, maxAttachments: 16);
         app.Provide<IServices>("melody.services", _services);
         app.Provide<ILog>("melody.log", _log, maxAttachments: 1);
+        app.Provide<INetwork>("melody.network", new FakeNetwork(FakeNetwork.Card("10.0.2.2", "10.0.2.15/24")));
+        app.Provide<ITime>("melody.time", new FakeTime());
         await app.StartAsync();
 
         _services.Send(Samples.Service("melody.log"));
         _log.Send(Samples.Message("Hello"));
-        uint[] expected = Samples.Draw(new() { Services = [Samples.Service("melody.log")], Messages = [Samples.Message("Hello")] });
-        await _display.WaitForAsync(() => _display.Surface?.Shown?.Pixels.AsSpan().SequenceEqual(expected) is true, "the picture of the machine");
+        await _display.WaitForAsync(() => _display.Surface?.Shown?.Pixels.AsSpan().SequenceEqual(Samples.Draw(new()
+        {
+            Services = [Samples.Service("melody.log")], Messages = [Samples.Message("Hello")], Address = "10.0.2.15", Time = $"{DateTimeOffset.UtcNow:HH:mm} UTC",
+        })) is true, "the picture of the machine");
 
-        // The one test with a time: that nothing happens can only be seen after a while. .NET itself still compiles its hot methods in the first second.
-        await Task.Delay(1500);
-        int count = GetPresentedCount();
-        TimeSpan before = GetCpuTime(app);
-        await Task.Delay(3000);
-        TimeSpan used = GetCpuTime(app) - before;
-        TestContext.WriteLine($"The app has used {used.TotalMilliseconds} ms of CPU time in 3 seconds, and {before.TotalMilliseconds} ms before.");
-        Assert.AreEqual(count, GetPresentedCount());
-
-        // No thread of the app wakes up. Threads of .NET itself do, once in a while.
-        Assert.IsLessThanOrEqualTo(TimeSpan.FromMilliseconds(15), used);
+        // At first, .NET still compiles the hot methods, and longer on a busy PC. Once a minute, there is a new picture. In between, no thread of the app wakes up, so there is a second of rest soon.
+        for (int second = 1; ; second++)
+        {
+            int count = GetPresentedCount();
+            TimeSpan before = GetCpuTime(app);
+            await Task.Delay(1000);
+            TimeSpan used = GetCpuTime(app) - before;
+            TestContext.WriteLine($"Second {second}: {used.TotalMilliseconds} ms of CPU time, after {before.TotalMilliseconds} ms.");
+            if (GetPresentedCount() == count && used < TimeSpan.FromMilliseconds(1)) break;
+            Assert.IsLessThan(30, second, "The app is never at rest.");
+        }
 
         await app.Process.StopAsync(default);
         Assert.AreEqual(0, (await app.WaitForExitAsync()).ExitCode, app.ReadMessages());

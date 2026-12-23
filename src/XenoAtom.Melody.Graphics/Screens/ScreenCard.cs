@@ -131,10 +131,10 @@ public sealed unsafe class ScreenCard : IDisposable
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
         using FdLease card = Descriptor.Borrow();
-        DrmModeCreateDumb buffer = DrmIoctl.CreateDumbBuffer(card.Fd, (uint)width, (uint)height).ThrowIfError($"create a buffer of {width} × {height} pixels");
+        DrmModeCreateDumb buffer = DrmIoctl.CreateDumbBuffer(card.Fd, (uint)width, (uint)height).ThrowIfError($"create a buffer of {width} x {height} pixels");
         AddHandle(buffer.Handle);
         CardFramebuffer framebuffer = TryAddFramebuffer(buffer.Handle, width, height, DrmPixelFormat.Xrgb8888, DrmFormatModifiers.Linear, [new PlaneLayout(0, buffer.Pitch)])
-            ?? throw new InvalidOperationException($"The card does not show its own buffer of {width} × {height} pixels.");
+            ?? throw new InvalidOperationException($"The card does not show its own buffer of {width} x {height} pixels.");
         return Map(framebuffer, buffer);
     }
 

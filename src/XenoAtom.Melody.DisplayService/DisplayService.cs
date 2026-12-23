@@ -227,7 +227,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
             _card = card;
         }
 
-        string state = card is null ? "There is no card that can show something." : $"The card {card} has {(card.Screen is { } monitor ? $"the screen {monitor.Name} with {monitor.Width} × {monitor.Height} pixels at {monitor.RefreshRate:0.##} Hz" : "no monitor")}.";
+        string state = card is null ? "There is no card that can show something." : $"The card {card} has {(card.Screen is { } monitor ? $"the screen {monitor.Name} with {monitor.Width} x {monitor.Height} pixels at {monitor.RefreshRate:0.##} Hz" : "no monitor")}.";
         if (state != _state) Log.Info(state);
         _state = state;
 

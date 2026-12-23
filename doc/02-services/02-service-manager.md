@@ -135,7 +135,7 @@ A stop also ends `Waiting` and `Backoff`.
 | Failures | After five in 60 seconds, the service is `Failed`, and only a start by hand helps |
 | Stop | 4.5 seconds for `StopAsync` until its token is cancelled, and it is killed after 5 seconds |
 
-A start costs little. Measured in a VM with two processors: System needs about 5 ms to start a process, and `melody.log` is ready 100 to 200 ms after its start. At the boot it takes 250 to 650 ms, because System, the display and all services start at the same time.
+A start costs little. Measured in a VM with two processors: System needs about 5 ms to start a process, and `melody.log` is ready 100 to 200 ms after its start. At the boot it takes 250 to 650 ms, because all services start at the same time.
 
 - **The end of a process on its own is a failure**, also with the exit code 0. Only an [app](01-writing-a-service.md#apps) may end like this, and is `Stopped` then.
 - **An app that fails starts again only when the target has it.** An app that a person has started is `Stopped`, and `ExplainAsync` tells the reason.
@@ -185,7 +185,7 @@ The connections of a client end with its process.
 
 The operating system ends when somebody presses the power button or calls `PowerOffAsync` or `RebootAsync` of `IServices`, and after an update.
 
-1. System stops the display and the input, for at most 4 seconds.
+1. System ends what it does itself, such as an answer to the PC, within 4 seconds.
 2. It stops the services, for at most 10 seconds: a client always before the services that it uses, and at the same time what does not depend on each other. When clients form a circle, the one with the fewest users goes first.
 3. `melody.log` is the last one. It has 2 of the 10 seconds for itself, so that it stores what the others said at their end.
 4. System tells PID 1 that everything has ended. PID 1 kills what is left, unmounts the disks, and ends the machine.

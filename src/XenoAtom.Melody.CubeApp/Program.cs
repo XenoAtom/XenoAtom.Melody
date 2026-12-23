@@ -22,3 +22,6 @@ while (isOpen)
     cube.Draw(); // Waits for the screen, draws, presents
     while (surface.TryReadEvent(out SurfaceEvent? e)) isOpen &= e is not ({ CloseRequested: true } or { Key: { Key: KeyNames.Escape, IsDown: true } });
 }
+
+SurfaceStatistics shown = surface.Statistics;
+Console.WriteLine($"The screen has shown {shown.ImageCount} images, {shown.ImagesPerSecond:0.0} in a second, each one {shown.AverageDelay.TotalMilliseconds:0.0} ms after it was presented.");

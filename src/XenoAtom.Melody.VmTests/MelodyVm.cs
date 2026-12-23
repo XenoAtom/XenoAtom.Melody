@@ -5,11 +5,14 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Probe;
 using XenoAtom.Qmp;
 using XenoAtom.Qmp.McpServer;
 
@@ -20,7 +23,8 @@ namespace XenoAtom.Melody.VmTests;
 /// </summary>
 /// <param name="Path">The PNG file.</param>
 /// <param name="ColorCount">The number of different colors. A screen that shows nothing has one.</param>
-public sealed record VmScreenshot(string Path, int ColorCount);
+/// <param name="Picture">What it shows, in the form in which <see cref="IGrantedProbe.CaptureAsync"/> gives it.</param>
+public sealed record VmScreenshot(string Path, int ColorCount, ProbePicture Picture);
 
 /// <summary>
 /// One QEMU process that runs Melody with the settings of <c>melody-builder dev</c>.
@@ -191,8 +195,31 @@ public sealed class MelodyVm : IAsyncDisposable
     /// </summary>
     public async Task PressPowerButtonAsync()
     {
+        // Nobody notices the button before that.
+        await WaitForInputDeviceAsync("buttons");
         using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
         await _qmp.SystemPowerdownAsync(timeout.Token);
+    }
+
+    /// <summary>
+    /// Presses keys of the keyboard of the machine together, and releases them.
+    /// </summary>
+    /// <param name="keys">The names of the keys in QEMU, such as <c>alt</c> and <c>tab</c>.</param>
+    public async Task PressKeysAsync(params string[] keys)
+    {
+        await WaitForInputDeviceAsync("keyboard");
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        await _qmp.SendInputEventsAsync(QmpKeyMapper.CreateKeyCombo(keys), cancellationToken: timeout.Token);
+    }
+
+    /// <summary>
+    /// Waits until the machine reads a device of the user.
+    /// </summary>
+    /// <param name="kind">The <see cref="InputDevice.Kind"/>.</param>
+    private async Task WaitForInputDeviceAsync(string kind)
+    {
+        using var timeout = CreateTimeout(CallTimeout * _timeoutFactor);
+        while (!Array.Exists(await Open<IInput>().ListDevicesAsync(timeout.Token), device => device.Kind == kind)) await Task.Delay(20, timeout.Token);
     }
 
     /// <summary>
@@ -287,7 +314,7 @@ public sealed class MelodyVm : IAsyncDisposable
         var pixels = await File.ReadAllBytesAsync(screen, timeout.Token);
         File.Delete(screen);
         await File.WriteAllBytesAsync(path, PpmToPngConverter.Convert(pixels), timeout.Token);
-        return new VmScreenshot(path, CountColors(pixels));
+        return Describe(path, pixels);
     }
 
     /// <summary>
@@ -348,6 +375,7 @@ public sealed class MelodyVm : IAsyncDisposable
             var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken, profile =>
             {
                 profile.HasUsbController = options.HasUsb;
+                profile.HasGraphicsCard = options.HasGraphicsCard;
                 profile.ForwardedPorts = forwardedPorts;
                 profile.StartTime = options.StartTime;
                 if (options.Disk is { } disk) profile.DiskImageFormat = disk.Format;
@@ -469,15 +497,17 @@ public sealed class MelodyVm : IAsyncDisposable
         lock (errors) return errors.ToString().Trim();
     }
 
-    // P6, the width, the height, the largest value, and then three bytes for each pixel.
-    private static int CountColors(ReadOnlySpan<byte> screen)
+    // Three lines: P6, the width and the height, and the largest value. Then there are three bytes for each pixel.
+    private static VmScreenshot Describe(string path, ReadOnlySpan<byte> screen)
     {
         var header = screen;
-        for (var line = 0; line < 3; line++) header = header[(header.IndexOf((byte)'\n') + 1)..];
+        for (var line = 0; line < 3; line++) screen = screen[(screen.IndexOf((byte)'\n') + 1)..];
+        var size = Encoding.ASCII.GetString(header[..^screen.Length]).Split('\n')[1].Split(' ');
+        var picture = new ProbePicture(int.Parse(size[0]), int.Parse(size[1]), Convert.ToHexString(SHA256.HashData(screen)));
 
         var colors = new HashSet<int>();
-        for (; header.Length >= 3; header = header[3..]) colors.Add(header[0] << 16 | header[1] << 8 | header[2]);
-        return colors.Count;
+        for (; screen.Length >= 3; screen = screen[3..]) colors.Add(screen[0] << 16 | screen[1] << 8 | screen[2]);
+        return new VmScreenshot(path, colors.Count, picture);
     }
 
     private CancellationTokenSource CreateTimeout(TimeSpan timeout)

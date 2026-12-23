@@ -35,7 +35,7 @@ public sealed class DrmCardTests
         AssertPicture(1, display.Read(), width);
 
         await using TestSurface drawn = await display.ShowAsync(2, small.Describe());
-        Assert.Contains(": Drawn. The image has 320 × 200 pixels", display.GetWay());
+        Assert.Contains(": Drawn. The image has 320 x 200 pixels", display.GetWay());
         AssertPicture(2, display.Read(), width, 320, 200);
 
         await using TestSurface copied = await display.ShowAsync(3, CreateShared(3, width, height));

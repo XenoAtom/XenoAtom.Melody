@@ -102,7 +102,7 @@ public sealed class NetworkTests : VmTest
         {
             int processId = (await GetStatusAsync(services, "melody.network")).ProcessId!.Value;
             var clock = Stopwatch.StartNew();
-            Assert.AreEqual("allowed", await granted.TryAsync("create", $"{{state}}/melody.network.{signal}"));
+            await SendSignalAsync(vm, "melody.network", signal);
 
             // The connection carries data all the time.
             int count = 0;
@@ -203,7 +203,7 @@ public sealed class NetworkTests : VmTest
         int count = server.QuestionCount;
         IServices services = vm.Open<IServices>();
         int processId = (await GetStatusAsync(services, "melody.time")).ProcessId!.Value;
-        Assert.AreEqual("allowed", await vm.Open<IGrantedProbe>().TryAsync("create", "{state}/melody.time.kill"));
+        await SendSignalAsync(vm, "melody.time", "kill");
         await RetryAsync("another process of melody.time", async cancellationToken =>
         {
             ServiceStatus status = await GetStatusAsync(services, "melody.time", cancellationToken);
@@ -242,9 +242,6 @@ public sealed class NetworkTests : VmTest
         NetworkState state = await network.GetStateAsync(cancellationToken);
         return (state.Cards.Length > 0 && isRight(state), state);
     });
-
-    private static async Task<ServiceStatus> GetStatusAsync(IServices services, string service, CancellationToken cancellationToken = default) =>
-        (await services.ListAsync(cancellationToken)).Single(status => status.Id == service);
 
     private async Task<TcpClient> ConnectAsync(MelodyVm vm)
     {

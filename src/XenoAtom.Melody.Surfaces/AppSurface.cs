@@ -41,6 +41,10 @@ public sealed class AppSurface : IAsyncDisposable
     private SurfaceSize _size = new(0, 0);
     private ImageFormats _formats = new(null, [], []);
     private bool _hasShown;
+    private long _shownCount;
+    private TimeSpan _firstShown;
+    private TimeSpan _lastShown;
+    private TimeSpan _delays;
     private int _reportedVersion;
     private bool _isDisposed;
 
@@ -83,6 +87,15 @@ public sealed class AppSurface : IAsyncDisposable
         get
         {
             lock (_gate) return _size;
+        }
+    }
+
+    /// <summary>Gets how many images of the app the screen has shown, and how fast.</summary>
+    public SurfaceStatistics Statistics
+    {
+        get
+        {
+            lock (_gate) return new SurfaceStatistics(_shownCount, _lastShown - _firstShown, _shownCount == 0 ? TimeSpan.Zero : _delays / _shownCount);
         }
     }
 
@@ -352,7 +365,7 @@ public sealed class AppSurface : IAsyncDisposable
         lock (_gate)
         {
             if (surfaceEvent.FreeImage is { } free) _images?.Free(free);
-            else if (surfaceEvent.Shown is { } shown) _hasShown |= _images?.Show(shown.Image) ?? false;
+            else if (surfaceEvent.Shown is { } shown) OnShown(shown);
             else if (surfaceEvent.Resized is not { } size) _events.Add(surfaceEvent);
             else if (size is { Width: > 0, Height: > 0 } && (size != _size || _images is { IsRefused: true })) // The app has to draw refused images again.
             {
@@ -363,6 +376,16 @@ public sealed class AppSurface : IAsyncDisposable
             }
             NotifyChange();
         }
+    }
+
+    /// <summary>An image is on the screen. The caller holds the lock.</summary>
+    private void OnShown(ShownImage shown)
+    {
+        if (_images?.Show(shown.Image) is not { } presented) return;
+        _hasShown = true;
+        if (_shownCount++ == 0) _firstShown = shown.Time;
+        _lastShown = shown.Time;
+        _delays += shown.Time - presented;
     }
 
     /// <summary>Waits for a display, or for another one than before.</summary>
@@ -388,4 +411,14 @@ public sealed class AppSurface : IAsyncDisposable
         _changed?.TrySetResult();
         _changed = null;
     }
+}
+
+/// <summary>What the screen has shown of a surface.</summary>
+/// <param name="ImageCount">The number of images.</param>
+/// <param name="Time">The time from the first image to the last one.</param>
+/// <param name="AverageDelay">The average time from the call that presents an image until it is on the screen. It is longer while the GPU still draws, and while another app is in front.</param>
+public sealed record SurfaceStatistics(long ImageCount, TimeSpan Time, TimeSpan AverageDelay)
+{
+    /// <summary>Gets how many images there were in a second, or 0 when there was only one.</summary>
+    public double ImagesPerSecond => Time > TimeSpan.Zero ? (ImageCount - 1) / Time.TotalSeconds : 0;
 }
