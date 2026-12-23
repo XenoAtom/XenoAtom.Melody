@@ -34,6 +34,14 @@ internal sealed class NetworkKernel(ServiceLoop loop) : INetworkKernel, IDisposa
         Events.Clear();
         LinuxResult<RtLink[]> links = Connection.GetLinks();
         if (links.IsError) return links.Error;
+        foreach (ref RtLink link in links.Value.AsSpan())
+        {
+            // The list also has a cable that the kernel does not use yet, and the first question of DHCP would get lost.
+            if (!ManagedCard.IsManaged(link) || !link.Flags.HasFlag(InterfaceFlags.LowerUp)) continue;
+            LinuxResult<RtLink> card = Connection.GetLink(link.Index);
+            if (card.IsSuccess) link = card.Value; // One that is gone has an event, which brings the next reading.
+        }
+
         LinuxResult<RtAddress[]> addresses = Connection.GetAddresses();
         if (addresses.IsError) return addresses.Error;
         LinuxResult<RtRoute[]> routes = Connection.GetRoutes();
