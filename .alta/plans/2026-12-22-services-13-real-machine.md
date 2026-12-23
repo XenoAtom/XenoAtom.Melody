@@ -186,7 +186,7 @@ A graphics card of Intel or AMD tests the most: images in the layout of the GPU,
 | `An_agent_cannot_erase_a_disk` | `contract_call` is refused. Without a terminal, `melody setup` ends with an error. |
 | `A_second_PC` | Refused, then added, then removed |
 
-- [ ] All tests pass, with those of the earlier plans, and the initramfs of a VM has not become larger.
+- [x] All tests pass, with those of the earlier plans, and the initramfs of a VM has not become larger. On `3552ea2`, with `XenoAtom.Mdns` from its folder: 6 min 43 s in all, with 104 boot tests. The initramfs of a VM has 7.67 MB and the same 252 entries as before.
 
 ### Part 2
 
