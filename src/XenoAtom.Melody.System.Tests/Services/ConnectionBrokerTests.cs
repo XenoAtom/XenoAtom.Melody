@@ -424,6 +424,42 @@ public sealed class ConnectionBrokerTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task ChangedSetting_StartsTheServiceAgain(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        FakeLauncher launcher = machine.Harness.Launcher;
+        IServices services = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, [])));
+        Assert.AreEqual(new ServiceSetting("level", "info", "default", "What is stored."), (await services.ListSettingsAsync(Log)).Single());
+        Assert.AreEqual(JsonRpcErrorCodes.Denied, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => services.ChangeSettingAsync(Log, "level", "warn"))).Code);
+
+        // A service that nobody needs does not start for this.
+        IServices control = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["control"])));
+        await control.ChangeSettingAsync(Log, "level", "warn");
+        Assert.AreEqual(new ServiceSetting("level", "warn", "machine", "What is stored."), (await services.ListSettingsAsync(Log)).Single());
+        Assert.IsEmpty(launcher.Processes);
+
+        await control.StartAsync(Log);
+        await control.ChangeSettingAsync(Log, "level", "warn");
+        Assert.HasCount(1, launcher.Processes);
+        await control.ChangeSettingAsync(Log, "level", null);
+        Assert.HasCount(2, launcher.Processes);
+
+        // The caller hears that the service does not like the value, and can correct it at once.
+        launcher.Prepare = static process => process.OnStart = static () => FakeProcess.Fail("There is no such level.");
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => control.ChangeSettingAsync(Log, "level", "nonsense"));
+        Assert.AreEqual(ServicesErrorCodes.StartFailed, exception.Code);
+        Assert.AreEqual("There is no such level.", exception.Message);
+        Assert.AreEqual("nonsense", (await services.ListSettingsAsync(Log)).Single().Value);
+        launcher.Prepare = null;
+        await machine.Harness.ProcessAsync(Log, static process => process.End(exitCode: 1));
+        await control.ChangeSettingAsync(Log, "level", "debug");
+        Assert.AreEqual(ServiceState.Ready, (await services.ListAsync()).Single().State);
+        await control.StopAsync(Log);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task EndOfTheBroker_EndsAllConnections(bool isReal)
     {
         await using var machine = new Machine(isReal);
@@ -454,6 +490,7 @@ public sealed class ConnectionBrokerTests
     /// <summary>The real manager and the real broker. Only the processes, and in memory the sockets, are played.</summary>
     private sealed class Machine : IAsyncDisposable, ILog
     {
+        private readonly string _folder;
         private readonly ServiceLoop _clients;
         private readonly List<JsonRpcConnection> _connections = [];
         private readonly ConnectionBroker _broker;
@@ -462,15 +499,25 @@ public sealed class ConnectionBrokerTests
         {
             // First, because it ends the test where there are no sockets, and a loop that nobody stops would keep the process alive.
             Sockets = TestSockets.Create(isReal);
+            _folder = Directory.CreateTempSubdirectory("melody-broker-").FullName;
             _clients = ServiceLoop.Start("clients");
             ServiceEntry log = ManagerHarness.Service(Log);
-            log = log with { Manifest = log.Manifest with { Provides = [log.Manifest.Provides[0] with { Permissions = new() { ["read"] = PermissionLevel.Sensitive, ["add-source"] = PermissionLevel.Restricted } }] } };
+            log = log with
+            {
+                Manifest = log.Manifest with
+                {
+                    Provides = [log.Manifest.Provides[0] with { Permissions = new() { ["read"] = PermissionLevel.Sensitive, ["add-source"] = PermissionLevel.Restricted } }],
+                    Settings = [new SettingDefinition { Name = "level", Description = "What is stored.", Default = "info" }],
+                },
+            };
             Harness = new ManagerHarness(log);
-            _broker = new ConnectionBroker(new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = [Log] } }, Services = [log] }, Harness.Manager, Sockets, Harness.Time);
+            var plan = new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = [Log] } }, Services = [log] };
+            _broker = new ConnectionBroker(plan, Harness.Manager, Sockets, Harness.Time);
+            var settings = ServiceSettings.Load(plan, [], Path.Combine(_folder, "settings.json"));
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {
-                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, (isRestart, by) =>
+                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, (isRestart, by) =>
                 {
                     Ended.Add($"{(isRestart ? "restart" : "off")} by {by}");
                 }));
@@ -536,6 +583,7 @@ public sealed class ConnectionBrokerTests
             await Harness.DisposeAsync();
             _clients.Stop();
             await _clients.Ended;
+            Directory.Delete(_folder, recursive: true);
         }
 
         private Task Accept(string contract, int version, ServiceCaller caller, OwnedFd end)

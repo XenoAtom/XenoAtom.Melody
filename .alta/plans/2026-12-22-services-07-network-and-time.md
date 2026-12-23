@@ -203,7 +203,7 @@ There is no firewall. A port is open only when the image has granted it to a ser
 
 ## Steps
 
-- [ ] 1. **Settings and name.** `UseSettingAttribute`, `SettingAttribute`, `PLAN008`, `StartInfo.Settings`, `ServiceContext.GetSetting`, both methods of `IServices`, `melody.set` (a list in `BootConfig`), `melody.name`. `TestMachine.StartAsync` accepts settings. *Open: all that is in System (`IServices`, the store, the order of the sources, `sethostname`, the warnings).*
+- [x] 1. **Settings and name.** `UseSettingAttribute`, `SettingAttribute`, `PLAN008`, `StartInfo.Settings`, `ServiceContext.GetSetting`, both methods of `IServices`, `melody.set` (a list in `BootConfig`), `melody.name`. `TestMachine.StartAsync` accepts settings.
 - [ ] 2. **QEMU and harness.** `VmNetwork`, forwarded ports, `vm.GetPort`, `vm.SetCableAsync`, `dev --network`. `test.probe` gets `ConnectAsync`, `ResolveAsync`, `ListenAsync(port)` and a small DNS server for one name. *Open: `test.probe`.*
 - [x] 3. **`XenoAtom.Linux`.** `RtNetlinkConnection` sends requests and reads answers of several packets (`NLM_F_DUMP`): lists of cards, addresses and routes, `SetUp`, `ReplaceAddress`, `RemoveAddress`, `ReplaceRoute`, `RemoveRoute`. `RtNetlinkEvents` tells that cards, addresses or routes have changed. Both are apart from `RtNetlink`, which is part of PID 1. New: `Time/SystemClock.cs`.
 - [ ] 4. **Image.** `resolv.conf` and `hosts` in `/etc`, the kernel right `ManageNetwork`, the directory in `/run`, the view of services with `[UseNetwork]`.

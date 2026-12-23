@@ -2,9 +2,11 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Process;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
@@ -34,12 +36,14 @@ internal sealed class SystemServices
     private readonly KeptDescriptors _kept = new();
     private readonly SystemReporter _reporter;
     private readonly SystemLink? _link;
+    private readonly ServiceSettings _settings;
     private readonly Action<SystemEnd> _end;
     private RpcPort? _port;
 
     private SystemServices(LaunchSettings settings, TimeSpan confirmAfter, SystemLink? link, Action<SystemEnd> end)
     {
         _link = link;
+        _settings = settings.ServiceSettings;
         // Whoever ends System may wait for a lock, and the loop goes on meanwhile.
         _end = reason => Task.Run(() => end(reason));
         ServiceSockets sockets = new LinuxSockets();
@@ -78,9 +82,11 @@ internal sealed class SystemServices
         }
 
         string bootId = (await File.ReadAllTextAsync("/proc/sys/kernel/random/boot_id").ConfigureAwait(false)).Trim();
-        PrepareKernel();
+        PrepareKernel(config);
+        foreach (string parameter in config.IgnoredParameters) Log.Warn($"The kernel parameter '{parameter}' has no effect, because it is not valid.");
+        ServiceSettings settings = ServiceSettings.Load(plan, config.Settings, ServiceSettings.FilePath);
 
-        var services = new SystemServices(new LaunchSettings(plan, policy, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), config.ConfirmPeriod, link, end);
+        var services = new SystemServices(new LaunchSettings(plan, policy, settings, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), config.ConfirmPeriod, link, end);
         await services._manager.Loop.InvokeAsync(() =>
         {
             services.Start(GetTarget(config, plan));
@@ -133,7 +139,7 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, (isRestart, by) =>
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, (isRestart, by) =>
         {
             Log.Info($"{by} {(isRestart ? "restarts the machine" : "switches the machine off")}.");
             _end(isRestart ? SystemEnd.Reboot : SystemEnd.PowerOff);
@@ -176,12 +182,13 @@ internal sealed class SystemServices
         return plan.DefaultTarget;
     }
 
-    private static void PrepareKernel()
+    private static void PrepareKernel(BootConfig config)
     {
         try
         {
             ProcessLimits.RaiseOpenFiles(MaxOpenFiles);
             ServiceNetwork.AllowLowPorts();
+            LinuxProcess.SetHostName(Encoding.UTF8.GetBytes(config.MachineName)).ThrowIfError("sethostname"); // Each service starts with a copy of it.
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or LinuxException)
         {
@@ -196,7 +203,7 @@ internal sealed class SystemServices
         try
         {
             var developer = new BrokerClient("melody.developer", 0, null);
-            OwnedFd device = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, System.Text.Encoding.UTF8.GetBytes(path), OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec | OpenFlags.NonBlocking, resolve: ResolveFlags.NoMagicLinks)).ThrowIfError($"open {path}");
+            OwnedFd device = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec | OpenFlags.NonBlocking, resolve: ResolveFlags.NoMagicLinks)).ThrowIfError($"open {path}");
             _port = RpcPort.Start(device, (contract, major, end) => _manager.Loop.Post(_ => _broker.Open(developer, contract, major, end), null));
             Log.Info("A PC can call the services over the development port.");
         }
