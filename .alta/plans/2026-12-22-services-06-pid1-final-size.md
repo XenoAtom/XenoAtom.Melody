@@ -1,6 +1,6 @@
 ---
 title: "Services 6: PID 1 keeps only what nobody else can do"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: Crash reports, devices and disks become services. PID 1 mounts the disk, starts System, watches it and stops the machine. When no system starts, a rescue mode does, with the same services and tools.
 ---

@@ -39,7 +39,7 @@ Each step is one plan. Tick it here when its own plan is `done`.
 - [x] 4. [Writing a service](2026-12-22-services-04-writing-a-service.md): attributes, base library, SDK and tests without a machine.
 - [x] **`XenoAtom.JsonRpc` 1.0.0 is on NuGet, and Melody uses the package** ([rule 6](#6-one-worktree-for-each-plan-and-main-always-builds)). It uses 1.1.0, which has the objects for plan 11.
 - [x] 5. [The service manager](2026-12-22-services-05-service-manager.md): manifest, boot plan, start, restart. `melody.log` becomes the first real service.
-- [ ] 6. [PID 1 at its final size](2026-12-22-services-06-pid1-final-size.md): crash reports, devices and disks become services. Rescue mode.
+- [x] 6. [PID 1 at its final size](2026-12-22-services-06-pid1-final-size.md): crash reports, devices and disks become services. Rescue mode.
 - [x] 7. [Network and time](2026-12-22-services-07-network-and-time.md): the VM has an address and a correct clock.
 - [ ] 8. [Access from the PC](2026-12-22-services-08-access-from-the-pc.md): `melody.devlink`, the `melody` command, MCP. A changed service runs without a new image.
 - [x] 9. [Two copies of the system](2026-12-22-services-09-two-copies.md): a broken image repairs itself.
