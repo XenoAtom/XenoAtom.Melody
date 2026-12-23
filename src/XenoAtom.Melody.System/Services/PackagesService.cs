@@ -98,7 +98,8 @@ internal sealed class PackagesService : IPackages
             throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"The user {user} is not one of a package. Those are from {PackageEntry.FirstUser} to {PackageEntry.LastUser}.");
 
         // The data of a service that is there belongs to it, also when the user is another one.
-        if (_image.Plan.Find(package) is not null || _deployments.Packages.Installed.Plan.Find(package) is not null || Array.Exists(_deployments.Packages.Set.Packages, other => other.Id == package))
+        if (_image.Plan.Find(package) is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} is a service of the image, so its data stays.");
+        if (_deployments.Packages.Installed.Plan.Find(package) is not null || Array.Exists(_deployments.Packages.Set.Packages, other => other.Id == package))
             throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} is there, so its data stays. Remove the package first.");
         try
         {

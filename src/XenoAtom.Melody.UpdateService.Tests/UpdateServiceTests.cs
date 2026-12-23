@@ -117,6 +117,27 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
+    public async Task Remove_KeepsTheDataOfTheServiceOfTheImage()
+    {
+        string sha256 = _devlink.Add(new TestPackage().Build());
+        await using TestMachine machine = await StartAsync();
+        IUpdate update = machine.Open<IUpdate>();
+        await AssertDoneAsync(update, await update.InstallPackageAsync(sha256, []));
+        _packages.ImageVersion = "1.0.0";
+
+        // The package has the user of the service of the image, whose data it is, and which runs again after the removal.
+        UpdateState state = await WaitAsync(update, await update.RemovePackageAsync("sample.clock", deleteState: true));
+        Assert.AreEqual(DeploymentResult.Undone, state.Result);
+        Assert.Contains("sample.clock 1.0.0 of the image", state.Error ?? string.Empty);
+        Assert.Contains("without deleting its data", state.Error ?? string.Empty);
+        Assert.HasCount(1, await update.ListPackagesAsync(), "Nothing was removed.");
+        Assert.IsEmpty(_packages.DeletedStates);
+
+        await AssertDoneAsync(update, await update.RemovePackageAsync("sample.clock", deleteState: false));
+        Assert.IsEmpty(await update.ListPackagesAsync());
+    }
+
+    [TestMethod]
     public async Task Remove_IsRefusedWhenOthersNeedThePackage()
     {
         string sha256 = _devlink.Add(new TestPackage().Build());

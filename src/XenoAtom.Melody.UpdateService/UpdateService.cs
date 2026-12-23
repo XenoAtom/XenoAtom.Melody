@@ -300,6 +300,9 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         (PackageSet current, PackageNumbers numbers) = await Task.Run(() => (Store.ReadSet(Store.ReadCurrentNumber()), Store.ReadNumbers()), stopping);
         if (current.Find(package) is { } entry)
         {
+            // Such a package has the user of the service of the image, whose data it is. Nothing changes when the data cannot be deleted.
+            if (deleteState && (await packages.CheckAsync(current, package, stopping)).ImageVersion is { } imageVersion)
+                throw new UpdateException($"The data of {package} belongs to {package} {imageVersion} of the image, which runs again after the removal. Remove the package without deleting its data.");
             PackageSet set = current with { Packages = [.. current.Packages.Where(other => other.Id != package)] };
             PackageSetCheck check = await packages.CheckAsync(set, null, stopping);
             if (check.Errors.Length > 0) throw new UpdateException($"{package} cannot be removed: {string.Join(' ', check.Errors)}");

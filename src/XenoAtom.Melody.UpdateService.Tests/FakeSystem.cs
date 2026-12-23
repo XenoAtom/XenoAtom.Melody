@@ -21,6 +21,9 @@ internal sealed class FakePackages : IPackages
 
     public List<string> Errors { get; } = [];
 
+    /// <summary>Gets or sets the version of the named package in the image, or <see langword="null"/> when the image does not have it.</summary>
+    public string? ImageVersion { get; set; }
+
     /// <summary>Gets or sets the result of an application, from the set.</summary>
     public Func<PackageSet, DeploymentState> Apply { get; set; } = static set => State(set, DeploymentResult.Done, null);
 
@@ -61,7 +64,7 @@ internal sealed class FakePackages : IPackages
         Checked.Enqueue(set);
         string[] accepted = package is null ? [] : set.Find(package)?.Accepted ?? [];
         RequestedRight[] rights = package is null ? [] : [.. Rights.Select(right => right with { NeedsAcceptance = RightLevels.NeedsAcceptance(new PackageRight(right.Name, right.Level, right.Description), accepted) })];
-        return Task.FromResult(new PackageSetCheck(rights, null, [.. Errors]));
+        return Task.FromResult(new PackageSetCheck(rights, package is null ? null : ImageVersion, [.. Errors]));
     }
 
     public async IAsyncEnumerable<DeploymentState> ApplyAsync(PackageSet set, [EnumeratorCancellation] CancellationToken cancellationToken)
