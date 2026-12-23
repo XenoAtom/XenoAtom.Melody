@@ -8,6 +8,7 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Probe;
 using XenoAtom.Melody.Remote;
 using XenoAtom.Melody.Sdk.Tests;
 using XenoAtom.Melody.Tool.Tests;
@@ -15,12 +16,12 @@ using XenoAtom.Melody.Tool.Tests;
 namespace XenoAtom.Melody.VmTests;
 
 /// <summary>
-/// The profilers of .NET on this PC look into a service of the machine, through the command <c>melody</c>.
+/// The profilers of .NET on this PC look into a service or an app of the machine, through the command <c>melody</c>, and only when somebody wants it.
 /// </summary>
 [TestClass]
 public sealed class ProfilerTests : VmTest
 {
-    private const string Deployed = "test.probe", OfTheImage = "melody.time";
+    private const string Deployed = "test.probe", OfTheImage = "melody.time", App = "melody.demo";
 
     [TestMethod]
     public async Task A_trace_is_taken_from_the_PC()
@@ -66,6 +67,41 @@ public sealed class ProfilerTests : VmTest
         ServiceChange change = await vm.Device.RestartServiceAsync(OfTheImage, TestContext.CancellationToken);
         Assert.IsNull(change.Error);
         Assert.IsFalse(await vm.Device.HasDiagnosticsAsync(OfTheImage, TestContext.CancellationToken));
+
+        // An app is the same.
+        await vm.Device.StartServiceAsync(App, TestContext.CancellationToken);
+        await TraceAsync(App, "--restart");
+        await WaitForFrontAsync(vm, App);
+    }
+
+    /// <summary>
+    /// Each process of .NET has a socket for its diagnostics when nobody switches them off. The probe sees those of System and of all services with the network, and System itself tells about the others.
+    /// </summary>
+    [TestMethod]
+    public async Task The_image_opens_nothing()
+    {
+        const string Failing = "test.failing", Name = "dotnet-diagnostic", None = "allowed: ";
+        using var disk = await VmDisk.CreatePreparedAsync();
+        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, Disk = disk });
+        await vm.Device.WaitForStartAsync(cancellationToken: TestContext.CancellationToken);
+        IServices services = vm.Open<IServices>();
+        IGrantedProbe probe = vm.Open<IGrantedProbe>();
+        string[] all = [.. (await services.ListAsync(TestContext.CancellationToken)).Select(static service => service.Id).Where(static id => id != Failing)];
+        CollectionAssert.IsSubsetOf(new[] { App, "melody.dashboard", "melody.devlink", "melody.display", "melody.input", "melody.storage" }, all);
+        foreach (string service in all) await services.StartAsync(service, TestContext.CancellationToken);
+        await AssertNothingIsOpenAsync();
+
+        // The probe sees one when there is one.
+        Assert.IsTrue(await vm.Device.EnsureDiagnosticsAsync(OfTheImage, canRestart: true, TestContext.CancellationToken));
+        Assert.StartsWith($"{None}/run/melody/diagnostics/{OfTheImage}/{Name}-", await probe.TryAsync("unix-sockets", Name, TestContext.CancellationToken));
+        await services.RestartAsync(OfTheImage, TestContext.CancellationToken);
+        await AssertNothingIsOpenAsync();
+
+        async Task AssertNothingIsOpenAsync()
+        {
+            Assert.AreEqual(None, await probe.TryAsync("unix-sockets", Name, TestContext.CancellationToken));
+            foreach (string service in all) Assert.IsFalse(await vm.Device.HasDiagnosticsAsync(service, TestContext.CancellationToken), service);
+        }
     }
 
     /// <summary>

@@ -59,6 +59,9 @@ public static partial class ProbeActions
                 case "raw-socket": new Socket(AddressFamily.InterNetwork, SocketType.Raw, ProtocolType.Icmp).Dispose(); break;
                 case "interfaces": return $"allowed: {string.Join(", ", Directory.GetFiles("/sys/class/net").Select(Path.GetFileName))}";
 
+                // The Unix sockets of all processes in the same network namespace whose path has the text of the argument
+                case "unix-sockets": return $"allowed: {string.Join(", ", File.ReadLines("/proc/self/net/unix").Select(static line => line.Split(' ')[^1]).Where(path => path.Contains(argument, StringComparison.Ordinal)))}";
+
                 // Network, with an answer
                 case "resolve": return $"allowed: {string.Join(", ", (await Dns.GetHostAddressesAsync(argument, cancellationToken)).Select(static address => address.ToString()))}";
                 case "add-address": AddAddress(IPAddress.Parse(argument)); break;

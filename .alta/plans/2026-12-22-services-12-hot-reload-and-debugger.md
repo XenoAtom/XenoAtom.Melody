@@ -207,8 +207,8 @@ For agents, `melody mcp` gets `service_trace(service, seconds, restart)`: it run
 | :--- | :--- |
 | `dotnet_watch_changes_a_running_service` | A real `dotnet watch` with a project outside of the repository: a changed body, a new `await`, then an edit that needs a new process. The process id stays the same for the first two. The times are printed. In each process, the service cannot reach the PC, another port or another service that it did not ask for. |
 | `A_lost_connection_does_no_harm` | `dotnet watch` is killed with all its processes: the service goes on with its last code. The next `dotnet watch` replaces it. |
-| `A_trace_is_taken_from_the_PC` | `dotnet-trace` through `melody diagnostics`, for a service from the PC and for one of the image |
-| `The_image_opens_nothing` | Services that were not sent from the PC: `DOTNET_EnableDiagnostics=0`, and no socket in their folders |
+| `A_trace_is_taken_from_the_PC` | `dotnet-trace` through `melody diagnostics`, for a service from the PC, and for a service and an app of the image |
+| `The_image_opens_nothing` | With every service and app of the image started, neither System nor a service with the network has the socket of .NET for its diagnostics, and System opens no tunnel into any of them. The test sees the socket of a service that was started again for diagnostics, and it is gone after the next normal start. |
 
 - [ ] All tests pass, with those of the earlier plans.
 - [ ] A changed method runs less than 1 s after the file was saved. The later changes are faster.
