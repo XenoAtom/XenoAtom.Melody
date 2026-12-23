@@ -21,13 +21,15 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
     private bool _wantsNoCard;
     private DisplayCard? _next;
     private string? _error;
-    private AppImage? _shown;
     private FramePlan _plan;
     private long _lastChange = context.Time.GetTimestamp();
     private TaskCompletionSource? _cardIsNext;
 
     /// <summary>Gets the card. It changes only between two pictures.</summary>
     internal DisplayCard? Card { get; private set; }
+
+    /// <summary>Gets the image that is on the screen. It is <see langword="null"/> when the screen is black, or shows a picture of the process before.</summary>
+    internal AppImage? Shown { get; private set; }
 
     /// <summary>Gets what says where the pointer is.</summary>
     internal required Func<(int X, int Y)?> GetPointer { get; init; }
@@ -94,7 +96,10 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
     {
         ScreenInfo screen = card.Screen!;
         Surface? front = stack.Front;
-        AppImage? previous = front?.HasNewImage == true ? front.Images.TakeNext() : null, image = front?.Images.Current;
+
+        // An image that the screen did not show has its turn again before the next one.
+        bool isNext = front is { HasNewImage: true, Images: { Current: null } or { IsCurrentKnown: true } };
+        AppImage? previous = isNext ? front!.Images.TakeNext() : null, image = front?.Images.Current;
         (_isOld, _isShowing) = (false, true);
         image?.Use();
         try
@@ -103,15 +108,14 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
             if (plan.Way == FrameWay.None) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, plan.Reason);
             if (plan != _plan) context.Log.Info($"The way to the screen: {plan.Way}. {plan.Reason}");
             _plan = plan;
+            TimeSpan time = await card.WaitUntilShownAsync(stopping);
             _error = null;
-            TimeSpan? time = await card.WaitUntilShownAsync(stopping);
-            if (time is null) context.Log.Warn("The card did not say that the screen shows the picture.");
-            (_shown, image) = (image, _shown);
+            (Shown, image) = (image, Shown);
             _lastChange = context.Time.GetTimestamp();
             OnShown(front);
             if (front is null || front.Images.IsCurrentKnown) return true;
             front.Images.IsCurrentKnown = true;
-            front.Notify(new SurfaceEvent(Shown: new ShownImage(_shown!.Number, time ?? TimeSpan.Zero, GetRefreshTime(screen))));
+            front.Notify(new SurfaceEvent(Shown: new ShownImage(Shown!.Number, time, GetRefreshTime(screen))));
         }
         catch (JsonRpcException exception)
         {
@@ -145,8 +149,8 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
         _isOld = true;
         if (previous != Card)
         {
-            _shown?.EndUse();
-            _shown = null;
+            Shown?.EndUse();
+            Shown = null;
         }
         Card?.UpdateScreen();
         if (previous != Card || Card?.Screen is null) OnShown(null);

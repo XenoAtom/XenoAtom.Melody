@@ -66,8 +66,9 @@ internal abstract class DisplayCard : IDisposable
     internal abstract Task<FramePlan> ShowAsync(AppImage? image, (int X, int Y)? pointer);
 
     /// <summary>Waits until the screen shows the picture of <see cref="ShowAsync"/>.</summary>
-    /// <returns>When it began, since the start of the kernel, or <see langword="null"/> when the card did not say it in time.</returns>
-    internal abstract Task<TimeSpan?> WaitUntilShownAsync(CancellationToken cancellationToken);
+    /// <returns>When it began, since the start of the kernel.</returns>
+    /// <exception cref="InvalidOperationException">The card did not say it in time. The screen can still show the picture of before.</exception>
+    internal abstract Task<TimeSpan> WaitUntilShownAsync(CancellationToken cancellationToken);
 
     /// <summary>Moves the pointer, when <see cref="DrawsPointer"/> is <see langword="false"/>.</summary>
     internal abstract void MovePointer(int x, int y);

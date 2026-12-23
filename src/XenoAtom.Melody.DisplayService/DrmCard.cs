@@ -148,7 +148,7 @@ internal sealed class DrmCard : DisplayCard
         return plan;
     }
 
-    internal override async Task<TimeSpan?> WaitUntilShownAsync(CancellationToken cancellationToken)
+    internal override async Task<TimeSpan> WaitUntilShownAsync(CancellationToken cancellationToken)
     {
         TimeSpan time;
         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
@@ -160,7 +160,7 @@ internal sealed class DrmCard : DisplayCard
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                return null;
+                throw new InvalidOperationException($"The card did not say in {s_showTimeout.TotalSeconds:0} seconds that the screen {_screen!.Info.Name} shows the picture.");
             }
         }
 

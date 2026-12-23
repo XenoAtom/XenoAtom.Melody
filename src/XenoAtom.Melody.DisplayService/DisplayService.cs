@@ -120,7 +120,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
                 return await CopyAsync(card, image, image.Width, image.Height, pointer: null);
             }
             ScreenInfo screen = card.Screen ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "The machine has no screen.");
-            return await CopyAsync(card, _stack.Front?.Images.Current, screen.Width, screen.Height, _router.Pointer);
+            return await CopyAsync(card, _presenter.Shown, screen.Width, screen.Height, _router.Pointer);
         }
         finally
         {

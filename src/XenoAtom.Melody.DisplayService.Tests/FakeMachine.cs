@@ -72,6 +72,9 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
     /// <summary>Gets or sets whether the screen only shows a picture when the test calls <see cref="Refresh"/>.</summary>
     internal bool IsSlow { get; set; }
 
+    /// <summary>Gets or sets whether the card takes a picture, but the screen does not show it.</summary>
+    internal bool NeverShows { get; set; }
+
     /// <summary>Gets or sets what happens when an image shall be shown.</summary>
     internal Action<AppImage?>? OnShow { get; set; }
 
@@ -130,8 +133,9 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
         return Task.FromResult(new FramePlan(FrameWay.Copied, "It is a test."));
     }
 
-    internal override async Task<TimeSpan?> WaitUntilShownAsync(CancellationToken cancellationToken)
+    internal override async Task<TimeSpan> WaitUntilShownAsync(CancellationToken cancellationToken)
     {
+        if (NeverShows) throw new InvalidOperationException("The card did not say that the screen shows the picture.");
         if (IsSlow) await _refreshes.WaitAsync(cancellationToken);
         return TimeSpan.FromSeconds(1);
     }
@@ -141,7 +145,7 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
     internal override Task<CapturedImage> CaptureAsync(AppImage? image, int width, int height, (int X, int Y)? pointer)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        return Task.FromResult(new CapturedImage(width, height, image?.Number ?? 0, 0, FakeMachine.CreateDescriptor()));
+        return Task.FromResult(new CapturedImage(width, height, image?.Number ?? 0, image?.User ?? 0, FakeMachine.CreateDescriptor()));
     }
 
     public override void Dispose() => IsDisposed = true;

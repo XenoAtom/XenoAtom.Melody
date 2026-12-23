@@ -497,19 +497,21 @@ public sealed class DisplayServiceTests
     {
         await using TestDisplay display = await TestDisplay.StartAsync();
         await using TestSurface app = await display.CreateSurfaceAsync(1);
-        await app.AttachAsync(count: 2);
+        await app.AttachAsync(count: 3);
         await app.Surface.PresentAsync(1, null);
         await app.WaitForAsync(static item => item.Shown?.Image == 1);
         display.Card!.OnShow = static _ => throw new InvalidOperationException("The card has no memory.");
         await app.Surface.PresentAsync(2, null);
+        await app.Surface.PresentAsync(3, null);
         await display.AdvanceAsync(TimeSpan.FromMilliseconds(100));
         await TestDisplay.WaitUntilAsync(() => display.Clock.IsWaiting(TimeSpan.FromMilliseconds(200)));
 
-        // The app has no other image, so nothing but the display itself can try it again.
+        // The app has no free image, so nothing but the display itself can try it again. Each image has its turn.
         display.Card.OnShow = null;
         await display.AdvanceAsync(TimeSpan.FromMilliseconds(200));
         Assert.AreEqual(2, (await app.NextAsync()).Shown!.Image);
         Assert.AreEqual(new SurfaceEvent(FreeImage: 1), await app.NextAsync());
+        Assert.AreEqual(3, (await app.NextAsync()).Shown!.Image);
         Assert.HasCount(1, display.Log.Where(static line => line.Contains("The card does not show the picture.")));
     }
 
@@ -522,21 +524,23 @@ public sealed class DisplayServiceTests
         await display.Card.NextAsync();
         await display.Card.NextAsync();
         display.Card.WhyNoWay = "The card has refused the image.";
-        await bad.Surface.PresentAsync(2, null);
-        JsonRpcException reason = await bad.WaitForEndAsync();
+        JsonRpcException reason = await bad.PresentWrongAsync(2);
         Assert.AreEqual((JsonRpcErrorCodes.InvalidParams, "The card has refused the image."), (reason.Code, reason.Message));
     }
 
     [TestMethod]
-    public async Task Keys_GoToWhatTheScreenShows()
+    [DataRow(false, DisplayName = "The card refuses the picture")]
+    [DataRow(true, DisplayName = "The card never says that the screen shows it")]
+    public async Task Keys_GoToWhatTheScreenShows(bool isAccepted)
     {
         await using TestDisplay display = await TestDisplay.StartAsync();
         TestSurface one = await display.ShowSurfaceAsync(1);
         await using TestSurface two = await display.CreateSurfaceAsync(2);
         await two.AttachAsync();
-        display.Card!.OnShow = static image =>
+        display.Card!.OnShow = image =>
         {
-            if (image?.User == 2) throw new InvalidOperationException("The card has no memory.");
+            display.Card.NeverShows = image?.User == 2;
+            if (display.Card.NeverShows && !isAccepted) throw new InvalidOperationException("The card has no memory.");
         };
         await two.Surface.PresentAsync(1, null);
         await TestDisplay.WaitUntilAsync(() => display.Clock.IsWaiting(TimeSpan.FromMilliseconds(100)));
@@ -546,13 +550,15 @@ public sealed class DisplayServiceTests
         await display.Input.SendAsync(down, up);
         Assert.AreEqual(down.Key, (await one.NextAsync()).Key);
         Assert.AreEqual(up.Key, (await one.NextAsync()).Key);
+        CapturedImage picture = await display.OpenForCapture().CaptureAsync(null);
+        using (picture.Pixels) Assert.AreEqual(1u, picture.Format, "The fake card returns the user of the image here.");
 
         // When it ends, the keys go to nobody.
         await one.DisposeAsync();
         await TestDisplay.WaitUntilAsync(async () => (await display.OpenForCapture().ListSurfacesAsync()).Length == 1);
         await display.Input.SendAsync(down, up, new InputEvent(1, Pointer: new PointerEvent(0, 0)));
         await TestDisplay.WaitUntilAsync(() => display.Card.Pointers.Contains((0, 0)));
-        display.Card.OnShow = null;
+        (display.Card.OnShow, display.Card.NeverShows) = (null, false);
         await display.AdvanceAsync(TimeSpan.FromMilliseconds(100));
         Assert.AreEqual(new SurfaceEvent(Resized: new SurfaceSize(640, 480)), await two.NextAsync());
         Assert.AreEqual(new SurfaceEvent(HasFocus: false), await two.NextAsync());
