@@ -8,8 +8,19 @@ using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Runtime;
+
+/// <summary>A directory of the view that was opened and checked before.</summary>
+/// <param name="Path">Its path in the view.</param>
+/// <param name="Tree">The detached mount.</param>
+/// <param name="Access">What Landlock allows beneath it. The options of the mount follow from it.</param>
+internal sealed record ViewMount(string Path, OwnedFd Tree, LandlockAccessFs Access)
+{
+    /// <summary>Gets whether its device files can be opened.</summary>
+    internal bool HasDevices { get; init; }
+}
 
 /// <summary>
 /// The files of one confined component: a mount namespace that contains only what its launch specification lists, and the
@@ -41,11 +52,13 @@ internal sealed class ComponentFileView : IDisposable
     /// <summary>Builds the view of <paramref name="spec"/>.</summary>
     /// <param name="spec">The launch specification. Missing runtime paths are skipped; granted directories must exist.</param>
     /// <param name="cgroupFd">The same cgroup directory as for <c>CLONE_INTO_CGROUP</c>, required for <c>/sys/fs/cgroup</c>.</param>
+    /// <param name="mounts">What a service has besides the specification. The view closes the descriptors.</param>
+    /// <param name="network">The access of a service to the network of the machine, or <see langword="null"/> for a component without network.</param>
     /// <exception cref="ArgumentException">A path is relative or would include a reserved system view.</exception>
     /// <exception cref="LinuxException">A path could not be opened, or the kernel refused a mount or a rule.</exception>
     /// <exception cref="IOException">A nested runtime link changed during setup.</exception>
     /// <exception cref="PlatformNotSupportedException">The kernel cannot create a mount namespace from a tree (Linux 7.0).</exception>
-    public static ComponentFileView Create(ComponentLaunchSpec spec, BorrowedFd cgroupFd)
+    public static ComponentFileView Create(ComponentLaunchSpec spec, BorrowedFd cgroupFd, IReadOnlyList<ViewMount>? mounts = null, NetworkRequest? network = null)
     {
         ArgumentNullException.ThrowIfNull(spec);
 
@@ -74,12 +87,17 @@ internal sealed class ComponentFileView : IDisposable
                 entries.Add(path, new Entry(CloneTree(lease.Fd, path, recursive), FileKind.Directory, access));
             }
 
+            foreach (ViewMount mount in mounts ?? [])
+            {
+                entries.Add(Normalize(mount.Path), new Entry(mount.Tree, mount.HasDevices ? FileKind.DeviceDirectory : FileKind.Directory, mount.Access));
+            }
+
             foreach (string path in spec.ReadOnlyRuntimePaths)
             {
                 if (!string.IsNullOrWhiteSpace(path)) AddRuntimePath(entries, links, Normalize(path, runtime: true), cgroupFd);
             }
 
-            ruleset = CreateRuleset();
+            ruleset = CreateRuleset(network);
             OwnedFd mountNamespace = CreateNamespace(entries, links, ruleset);
             return new ComponentFileView(mountNamespace, ruleset);
         }
@@ -167,18 +185,41 @@ internal sealed class ComponentFileView : IDisposable
         return access;
     }
 
-    // No port rules, and no RESOLVE_UNIX even in a writable directory. Connections within a domain are exempt from
+    // No RESOLVE_UNIX even in a writable directory. Connections within a domain are exempt from
     // RESOLVE_UNIX; creating a socket file would still require MAKE_SOCK. The root of the view gets no rule either: a rule
     // for a directory covers everything beneath it, so it would add rights to every entry.
-    private static OwnedFd CreateRuleset()
+    // A component without network gets no port rule, so it could not use a port even in another network namespace. A service with
+    // network can connect to everything, and opens only its ports. Port 0 of UDP is any free port: an answer needs one, and the
+    // resolver of musl binds to it.
+    private static OwnedFd CreateRuleset(NetworkRequest? network)
     {
+        const LandlockAccessNet bind = LandlockAccessNet.BindTcp | LandlockAccessNet.BindUdp;
         var attr = new LandlockRulesetAttr
         {
             HandledAccessFs = Landlock.GetSupportedAccessFs(ComponentSupervisor.RequiredLandlockAbi),
-            HandledAccessNet = Landlock.GetSupportedAccessNet(ComponentSupervisor.RequiredLandlockAbi),
+            HandledAccessNet = network is null ? Landlock.GetSupportedAccessNet(ComponentSupervisor.RequiredLandlockAbi) : bind,
             Scoped = Landlock.GetSupportedScope(ComponentSupervisor.RequiredLandlockAbi),
         };
-        return Landlock.CreateRuleset(in attr, ComponentSupervisor.RequiredLandlockAbi).ThrowIfError("landlock_create_ruleset");
+        OwnedFd ruleset = Landlock.CreateRuleset(in attr, ComponentSupervisor.RequiredLandlockAbi).ThrowIfError("landlock_create_ruleset");
+        if (network is null) return ruleset;
+        try
+        {
+            using FdLease lease = ruleset.Borrow();
+            Landlock.AddNetPortRule(lease.Fd, 0, LandlockAccessNet.BindUdp).ThrowIfError("landlock_add_rule for the free ports");
+            foreach (int port in network.Listen)
+            {
+                // Port 0 would be every free port.
+                if (port is < 1 or > ushort.MaxValue) throw new ArgumentException($"{port} is not a port.", nameof(network));
+                Landlock.AddNetPortRule(lease.Fd, (ushort)port, bind).ThrowIfError($"landlock_add_rule for port {port}");
+            }
+
+            return ruleset;
+        }
+        catch
+        {
+            ruleset.Dispose();
+            throw;
+        }
     }
 
     private static OwnedFd CreateNamespace(
@@ -198,7 +239,7 @@ internal sealed class ComponentFileView : IDisposable
 
             // Only the tmpfs is ours to populate. A missing target below a mount is an error, even if
             // that mount is writable (e.g. a NoCrossMount grant with a covered directory on the host).
-            bool directory = entry.Kind == FileKind.Directory;
+            bool directory = entry.Kind is FileKind.Directory or FileKind.DeviceDirectory;
             using OwnedFd target = HasMountedParent(path)
                 ? OpenNested(rootLease.Fd, path, directory ? OpenFlags.Directory : default)
                 : OpenOrCreate(rootLease.Fd, path, directory);
@@ -244,25 +285,26 @@ internal sealed class ComponentFileView : IDisposable
 
     // Only holds mountpoints and links, and is read-only once it does.
     private static OwnedFd CreateRoot() =>
-        CreateFileSystem("tmpfs"u8, MountAttrFlags.NoSuid | MountAttrFlags.NoDev | MountAttrFlags.NoExec, "mode"u8, "0755"u8);
+        CreateFileSystem("tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev | MountAttrFlags.NoExec, ("mode", "0755"));
 
     // An instance of its own: without the global files, such as /proc/sys and /proc/kallsyms, and with only the processes
     // that the component may trace, which its Landlock domain limits to its own.
     private static OwnedFd CreateProc() =>
-        CreateFileSystem("proc"u8, MountAttrFlags.None, "subset"u8, "pid"u8, "hidepid"u8, "ptraceable"u8);
+        CreateFileSystem("proc", MountAttrFlags.None, ("subset", "pid"), ("hidepid", "ptraceable"));
 
-    private static OwnedFd CreateFileSystem(ReadOnlySpan<byte> type, MountAttrFlags attributes,
-        ReadOnlySpan<byte> option, ReadOnlySpan<byte> value, ReadOnlySpan<byte> secondOption = default, ReadOnlySpan<byte> secondValue = default)
+    /// <summary>Creates a filesystem that is mounted nowhere yet.</summary>
+    internal static OwnedFd CreateFileSystem(string type, MountAttrFlags attributes, params ReadOnlySpan<(string Name, string Value)> options)
     {
-        using OwnedFd context = LinuxFs.FsOpen(type).ThrowIfError("fsopen");
+        using OwnedFd context = LinuxFs.FsOpen(Encoding.UTF8.GetBytes(type)).ThrowIfError("fsopen");
         using FdLease lease = context.Borrow();
-        LinuxFs.FsConfig(lease.Fd, FsConfigCommand.SetString, option, value).ThrowIfError("fsconfig");
-        if (!secondOption.IsEmpty) LinuxFs.FsConfig(lease.Fd, FsConfigCommand.SetString, secondOption, secondValue).ThrowIfError("fsconfig");
+        foreach ((string name, string value) in options)
+            LinuxFs.FsConfig(lease.Fd, FsConfigCommand.SetString, Encoding.UTF8.GetBytes(name), Encoding.UTF8.GetBytes(value)).ThrowIfError($"fsconfig {name}");
         LinuxFs.FsConfig(lease.Fd, FsConfigCommand.CmdCreate, []).ThrowIfError("create filesystem");
         return LinuxFs.FsMount(lease.Fd, FsMountFlags.CloExec, attributes).ThrowIfError("fsmount");
     }
 
-    private static OwnedFd CloneTree(BorrowedFd source, string path, bool recursive) =>
+    /// <summary>Clones the mount of a directory or a file that is already open. The clone is mounted nowhere yet.</summary>
+    internal static OwnedFd CloneTree(BorrowedFd source, string path, bool recursive) =>
         LinuxFs.OpenTree(source, [], OpenTreeFlags.EmptyPath | OpenTreeFlags.Clone | OpenTreeFlags.CloExec |
             (recursive ? OpenTreeFlags.Recursive : OpenTreeFlags.None)).ThrowIfError($"clone the mount of '{path}'");
 
@@ -338,6 +380,7 @@ internal sealed class ComponentFileView : IDisposable
         File,
         Directory,
         Device,
+        DeviceDirectory,
     }
 
     private sealed class Entry(OwnedFd tree, FileKind kind, LandlockAccessFs access)
@@ -351,7 +394,7 @@ internal sealed class ComponentFileView : IDisposable
         // What the mounts enforce by themselves. A device stays writable on a read-only mount, which only protects its inode.
         public MountAttrFlags MountAttributes =>
             MountAttrFlags.NoSuid |
-            (Kind == FileKind.Device ? MountAttrFlags.ReadOnly : MountAttrFlags.NoDev) |
+            (Kind is FileKind.Device or FileKind.DeviceDirectory ? MountAttrFlags.ReadOnly : MountAttrFlags.NoDev) |
             ((Access & ~ReadAccess) == 0 ? MountAttrFlags.ReadOnly : MountAttrFlags.None) |
             ((Access & LandlockAccessFs.Execute) == 0 ? MountAttrFlags.NoExec : MountAttrFlags.None);
     }

@@ -2,6 +2,9 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text;
+using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
 using XenoAtom.Melody.Devices;
 
 namespace XenoAtom.Melody.Runtime;
@@ -23,4 +26,24 @@ internal sealed record DeviceClass(string Name, string Path, uint[] Groups)
     /// <summary>Finds a class.</summary>
     /// <returns><see langword="null"/> if there is no such class.</returns>
     internal static DeviceClass? Find(string name) => Array.Find(All, device => device.Name == name);
+
+    /// <summary>
+    /// Opens the directory, and creates it when there is no device yet. The kernel removes a directory of <c>/dev</c> with the last device
+    /// in it, and creates another one for the next device, which a running service would not see. A file that is no device prevents this.
+    /// </summary>
+    /// <exception cref="LinuxException">The directory cannot be opened, or a part of the path is a link.</exception>
+    /// <exception cref="IOException">The directory or the file cannot be created.</exception>
+    /// <exception cref="UnauthorizedAccessException">The caller is not root.</exception>
+    internal OwnedFd OpenDirectory()
+    {
+        string keep = $"{Path}/.keep";
+        if (!File.Exists(keep))
+        {
+            Directory.CreateDirectory(Path);
+            File.WriteAllBytes(keep, []);
+        }
+
+        var how = OpenHow.Create(OpenFlags.Path | OpenFlags.Directory | OpenFlags.CloExec, resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+        return LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(Path), in how).ThrowIfError($"open the devices '{Path}'");
+    }
 }

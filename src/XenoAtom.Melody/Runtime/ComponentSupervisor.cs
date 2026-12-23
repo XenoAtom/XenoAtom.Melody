@@ -12,6 +12,7 @@ using XenoAtom.Linux.Process;
 using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Runtime;
 
@@ -33,7 +34,8 @@ public static class EnvironmentAllowlist
             "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or "NUGET_SCRATCH" or "NUGET_CERT_REVOCATION_MODE" or "DOTNET_CLI_TELEMETRY_OPTOUT" or
             "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_NOLOGO" or "DOTNET_EnableWriteXorExecute" or
             "DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER" or "MSBUILDDISABLENODEREUSE" or
-            "MELODY_GENERATION" or "MELODY_COMPONENT" or "MELODY_READY_FD" or LogServiceWriter.SocketEnvironmentVariable or "MELODY_DEV_CHANNEL" or "MELODY_BOOT_MODE");
+            "MELODY_GENERATION" or "MELODY_COMPONENT" or "MELODY_READY_FD" or LogServiceWriter.SocketEnvironmentVariable or "MELODY_DEV_CHANNEL" or "MELODY_BOOT_MODE" or
+            "MELODY_BOOT_ID"); // A component sees no /proc/sys, where the id of the boot is.
     }
 
     /// <summary>
@@ -183,7 +185,94 @@ public static class SeccompProfiles
     /// </remarks>
     /// <param name="architecture">Target 64-bit Linux architecture.</param>
     /// <returns>An immutable compiled <see cref="SeccompFilter"/>.</returns>
-    public static SeccompFilter BuildConfinedProfile(LinuxArchitecture architecture)
+    public static SeccompFilter BuildConfinedProfile(LinuxArchitecture architecture) => Build(architecture, [], [], []);
+
+    /// <summary>
+    /// Builds the profile of a service: the confined one, with the system calls of its kernel rights, and with sockets only for what the
+    /// sandbox controls. Landlock knows the ports of TCP and UDP. Every other protocol could receive without a granted port, or reach
+    /// what no other part of the sandbox restricts, such as a virtual machine host over vsock.
+    /// </summary>
+    internal static SeccompFilter BuildServiceProfile(LinuxArchitecture architecture, ServiceRights rights)
+    {
+        // Without a bound port, listen opens a random one, and Landlock does not see it.
+        ReadOnlySpan<LinuxSyscallId> denied = rights.Network is { Listen.Length: > 0 } ? [] : [LinuxSyscallId.Listen];
+        LinuxSyscallId[] allowed = [.. rights.Kernel.SelectMany(static right => KernelRights.Get(right).Syscalls)];
+
+        const ushort Load = 0x20, JumpIfEqual = 0x15, And = 0x54, Return = 0x06;
+        const uint Family = 16, Type = 24, Protocol = 32, Level = 24, Option = 32; // The low words of the arguments. The kernel only uses these too.
+        uint denial = Seccomp.ReturnErrno(LinuxError.OperationNotPermitted);
+        const uint Allow = (uint)SeccompReturn.Allow;
+        uint socket = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Socket, architecture);
+        uint socketPair = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.SocketPair, architecture);
+        uint setSocketOption = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.SetSockOpt, architecture);
+
+        // Unix sockets reach nobody: the view has no socket files of others, and Landlock restricts the abstract names.
+        ReadOnlySpan<SockFilter> onlyUnix =
+        [
+            SockFilter.Stmt(Load, Family),
+            SockFilter.Jump(JumpIfEqual, 1 /* AF_UNIX */, 0, 1),
+            SockFilter.Stmt(Return, Allow),
+            SockFilter.Stmt(Return, denial),
+        ];
+        ReadOnlySpan<SockFilter> network =
+        [
+            SockFilter.Stmt(Load, Family),
+            SockFilter.Jump(JumpIfEqual, 1 /* AF_UNIX */, 15, 0),
+            SockFilter.Jump(JumpIfEqual, 2 /* AF_INET */, 5, 0),
+            SockFilter.Jump(JumpIfEqual, 10 /* AF_INET6 */, 4, 0),
+            SockFilter.Jump(JumpIfEqual, 16 /* AF_NETLINK */, 0, 2),
+            SockFilter.Stmt(Load, Protocol),
+            SockFilter.Jump(JumpIfEqual, 0 /* NETLINK_ROUTE, which lists the addresses */, 10, 0),
+            SockFilter.Stmt(Return, denial),
+            SockFilter.Stmt(Load, Type), // TCP and UDP. Others, such as MPTCP and SMC, are not TCP for Landlock.
+            SockFilter.Stmt(And, 0xF),
+            SockFilter.Jump(JumpIfEqual, 1 /* SOCK_STREAM */, 0, 3),
+            SockFilter.Stmt(Load, Protocol),
+            SockFilter.Jump(JumpIfEqual, 0, 4, 0),
+            SockFilter.Jump(JumpIfEqual, 6 /* IPPROTO_TCP */, 3, 4),
+            SockFilter.Jump(JumpIfEqual, 2 /* SOCK_DGRAM */, 0, 3),
+            SockFilter.Stmt(Load, Protocol),
+            SockFilter.Jump(JumpIfEqual, 0, 0, 2),
+            SockFilter.Stmt(Return, Allow),
+            SockFilter.Stmt(Return, denial),
+            SockFilter.Jump(JumpIfEqual, 17 /* IPPROTO_UDP */, 0, 1),
+            SockFilter.Stmt(Return, Allow),
+            SockFilter.Stmt(Return, denial),
+        ];
+
+        // The last close of a socket waits until the peer has all data, for as long as SO_LINGER says, also when the socket does not block.
+        // A service can make this the close of System: it sends the socket over its control connection and closes its own. TCP_ULP turns
+        // TCP into a protocol that waits by itself, such as SMC.
+        // The error is the one for an option that does not exist: .NET sets a linger of 0 before it resets a connection, and after EPERM it
+        // would never close the descriptor.
+        uint noOption = Seccomp.ReturnErrno(LinuxError.ProtocolNotAvailable);
+        ReadOnlySpan<SockFilter> options =
+        [
+            SockFilter.Stmt(Load, Level),
+            SockFilter.Jump(JumpIfEqual, 1 /* SOL_SOCKET */, 0, 2),
+            SockFilter.Stmt(Load, Option),
+            SockFilter.Jump(JumpIfEqual, 13 /* SO_LINGER */, 4, 3),
+            SockFilter.Jump(JumpIfEqual, 6 /* SOL_TCP */, 0, 2),
+            SockFilter.Stmt(Load, Option),
+            SockFilter.Jump(JumpIfEqual, 31 /* TCP_ULP */, 1, 0),
+            SockFilter.Stmt(Return, Allow),
+            SockFilter.Stmt(Return, noOption),
+        ];
+
+        ReadOnlySpan<SockFilter> sockets = rights.Network is null ? onlyUnix : network;
+        return Build(architecture, allowed, denied,
+        [
+            SockFilter.Jump(JumpIfEqual, socket, 0, (byte)sockets.Length),
+            .. sockets,
+            SockFilter.Jump(JumpIfEqual, socketPair, 0, (byte)onlyUnix.Length),
+            .. onlyUnix,
+            SockFilter.Jump(JumpIfEqual, setSocketOption, 0, (byte)options.Length),
+            .. options,
+        ]);
+    }
+
+    // The checks start and end with the number of the system call in the accumulator.
+    private static SeccompFilter Build(LinuxArchitecture architecture, ReadOnlySpan<LinuxSyscallId> allowedAgain, ReadOnlySpan<LinuxSyscallId> alsoDenied, ReadOnlySpan<SockFilter> checks)
     {
         var builder = new SeccompFilterBuilder(
             architecture,
@@ -191,6 +280,11 @@ public static class SeccompProfiles
             archMismatchAction: (uint)SeccompReturn.KillProcess);
 
         foreach (LinuxSyscallId syscall in DeniedSyscalls)
+        {
+            if (!allowedAgain.Contains(syscall)) builder.DenyWithErrno(syscall, LinuxError.OperationNotPermitted);
+        }
+
+        foreach (LinuxSyscallId syscall in alsoDenied)
         {
             builder.DenyWithErrno(syscall, LinuxError.OperationNotPermitted);
         }
@@ -211,6 +305,7 @@ public static class SeccompProfiles
         uint clone = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Clone, architecture);
         return builder.Build(
         [
+            .. checks,
             SockFilter.Jump(0x25, newest, 0, 1), // nr > newest
             SockFilter.Stmt(0x06, Seccomp.ReturnErrno(LinuxError.FunctionNotImplemented)),
             SockFilter.Jump(0x15, clone, 0, 3),
@@ -254,14 +349,14 @@ public sealed class CgroupManager
     /// Creates a component cgroup directory, configures <c>memory.max</c>, <c>cpu.max</c>, and <c>pids.max</c>,
     /// and returns its directory path (and optional Linux directory FD for <c>CLONE_INTO_CGROUP</c>).
     /// </summary>
+    /// <param name="cgroupName">The name, or two of them with a slash: the group is then one of a group of groups, which has no limits of its own.</param>
+    /// <param name="quota">The limits.</param>
+    /// <param name="cgroupFd">The directory of the group, on Linux.</param>
+    /// <exception cref="ArgumentException">The name is not valid.</exception>
     public string CreateAndConfigureCgroup(string cgroupName, ResourceQuota quota, out OwnedFd? cgroupFd)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(cgroupName);
         ArgumentNullException.ThrowIfNull(quota);
-        if (!ComponentManifest.IsValidLogicalName(cgroupName))
-        {
-            throw new ArgumentException($"Invalid cgroup name '{cgroupName}'.", nameof(cgroupName));
-        }
+        string cgPath = GetCgroupPath(cgroupName);
 
         Directory.CreateDirectory(_rootPath);
         if (LinuxRuntimeInfo.IsSupportedLinuxTarget)
@@ -269,7 +364,12 @@ public sealed class CgroupManager
             WriteRequiredCgroupFile(Path.GetDirectoryName(Path.GetFullPath(_rootPath))!, "cgroup.subtree_control", "+memory +cpu +pids");
             WriteRequiredCgroupFile(_rootPath, "cgroup.subtree_control", "+memory +cpu +pids");
         }
-        string cgPath = Path.Combine(_rootPath, cgroupName);
+        if (cgroupName.IndexOf('/') is var slash and > 0)
+        {
+            string parent = Path.Combine(_rootPath, cgroupName[..slash]);
+            Directory.CreateDirectory(parent);
+            if (LinuxRuntimeInfo.IsSupportedLinuxTarget) WriteRequiredCgroupFile(parent, "cgroup.subtree_control", "+memory +cpu +pids");
+        }
         Directory.CreateDirectory(cgPath);
 
         cgroupFd = null;
@@ -297,6 +397,28 @@ public sealed class CgroupManager
             cgroupFd = null;
             try { Directory.Delete(cgPath); } catch (IOException) { }
             throw;
+        }
+    }
+
+    /// <summary>Gets the path of a group, which does not have to exist.</summary>
+    /// <exception cref="ArgumentException">The name is not valid.</exception>
+    internal string GetCgroupPath(string cgroupName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(cgroupName);
+        string[] names = cgroupName.Split('/');
+        if (names.Length > 2 || !Array.TrueForAll(names, ComponentManifest.IsValidLogicalName)) throw new ArgumentException($"Invalid cgroup name '{cgroupName}'.", nameof(cgroupName));
+        return Path.Combine([_rootPath, .. names]);
+    }
+
+    /// <summary>Removes the group of a process that did not start. A failure is not reported, because it would hide the reason: PID 1 removes what is left.</summary>
+    internal void RemoveAfterFailedLaunch(string cgroupPath)
+    {
+        try
+        {
+            KillAndRemoveCgroup(cgroupPath, TimeSpan.FromSeconds(1));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+        {
         }
     }
 
@@ -418,11 +540,13 @@ public sealed class CgroupManager
     private static bool WaitUntilEmpty(string path, long start, TimeSpan timeout)
     {
         string eventsPath = Path.Combine(path, "cgroup.events");
+        double pause = 1; // Killed processes are usually gone after a few milliseconds.
         while (!File.ReadAllText(eventsPath).Contains("populated 0", StringComparison.Ordinal))
         {
             TimeSpan remaining = timeout - Stopwatch.GetElapsedTime(start);
             if (remaining <= TimeSpan.Zero) return false;
-            Thread.Sleep((int)Math.Clamp(remaining.TotalMilliseconds, 1, 20));
+            Thread.Sleep((int)Math.Clamp(remaining.TotalMilliseconds, 1, pause));
+            pause = Math.Min(pause * 2, 20);
         }
 
         return true;
@@ -520,6 +644,7 @@ public sealed class SupervisedProcess : IDisposable
     private readonly OwnedFd? _readinessReadFd;
     private readonly CgroupManager? _cgroupManager;
     private int _disposed;
+    private int _aborted;
 
     /// <summary>
     /// Initializes a new <see cref="SupervisedProcess"/>.
@@ -641,6 +766,37 @@ public sealed class SupervisedProcess : IDisposable
         return exited.HasValue;
     }
 
+    /// <summary>The time between the two <c>SIGABRT</c> of <see cref="Abort"/>.</summary>
+    internal static readonly TimeSpan AbortInterval = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Ends a process that hangs, so that a crash report tells where. It sends <c>SIGABRT</c>, and a second one after
+    /// <see cref="AbortInterval"/>: .NET catches the first one and restores the default action, but a process that hangs goes on.
+    /// This returns at once and never throws. The process can end at any time, also before the second signal. Only the first call does something.
+    /// </summary>
+    /// <remarks>
+    /// The signals go through the pidfd, so they never reach another process that got the same id. Do not dispose this handle before the
+    /// process has ended: the second signal could no longer be sent.
+    /// </remarks>
+    public void Abort()
+    {
+        if (Interlocked.Exchange(ref _aborted, 1) == 0 && SendAbort()) _ = AbortAgainAsync();
+    }
+
+    private async Task AbortAgainAsync()
+    {
+        await Task.Delay(AbortInterval).ConfigureAwait(false);
+        SendAbort();
+    }
+
+    private bool SendAbort()
+    {
+        const int SigAbrt = 6;
+        // The lease is short: while it is open, a disposal does not end the process.
+        if (_pidFd is null || !LinuxRuntimeInfo.IsSupportedLinuxTarget || !_pidFd.TryBorrow(out FdLease lease)) return false;
+        using (lease) return PidFd.SendSignal(lease.Fd, SigAbrt).IsSuccess;
+    }
+
     internal static bool HasCompleteReadinessToken(string text, string generationId)
     {
         string expected = FormatReadinessToken(generationId);
@@ -698,7 +854,7 @@ public sealed class SupervisedProcess : IDisposable
 /// cgroup v2 resource limits, a mount namespace of its own, fail-closed Landlock confinement, seccomp filtering, a lifetime bound to the pidfd,
 /// and clean cgroup teardown.
 /// </summary>
-public sealed class ComponentSupervisor
+public sealed partial class ComponentSupervisor
 {
     /// <summary>Target child file descriptor slot used for the generation-bound readiness pipe.</summary>
     public const int ReadinessChildFd = 3;
@@ -960,12 +1116,7 @@ public sealed class ComponentSupervisor
 
             if (needsStdNull)
             {
-                // CoreCLR PAL_InitializeCoreCLR fails with 0x8007FF07 if standard FDs 0/1/2 are closed.
-                // Bind any unmapped standard descriptor to /dev/null rather than leaving it EBADF.
-                var nullHow = OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec,
-                    resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
-                devNullFd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/null"u8, in nullHow)
-                    .ThrowIfError("open /dev/null for standard FDs");
+                devNullFd = OpenNullDevice();
             }
 
             using FdPin? llPin = files?.LandlockRuleset.Pin();
@@ -986,12 +1137,7 @@ public sealed class ComponentSupervisor
                 spawnOpts.FdMappings = EnsureStandardFdMappings(spawnOpts.FdMappings, nullPin.Fd);
             }
 
-            child = LinuxSpawn.Spawn(spawnOpts);
-            if (!child.IsSuccess || child.PidFd is null)
-            {
-                throw new LinuxException(child.Error, $"xenolinux_spawn failed at stage {DescribeSpawnFailure(child)}");
-            }
-
+            child = SpawnOrThrow(spawnOpts);
             return new SupervisedProcess(
                 spec.Grant.ComponentId,
                 spec.Grant.GenerationId,
@@ -1005,15 +1151,7 @@ public sealed class ComponentSupervisor
         {
             child?.Dispose();
             readyRead?.Dispose();
-            if (cgroupPath is not null)
-            {
-                try { _cgroupManager.KillAndRemoveCgroup(cgroupPath, TimeSpan.FromSeconds(1)); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
-                {
-                    // Preserve the launch error. PID 1 retries leftover cgroups at the next sweep.
-                }
-            }
-
+            if (cgroupPath is not null) _cgroupManager.RemoveAfterFailedLaunch(cgroupPath);
             throw;
         }
         finally
@@ -1024,6 +1162,22 @@ public sealed class ComponentSupervisor
             cgroupFd?.Dispose();
             devNullFd?.Dispose();
         }
+    }
+
+    // CoreCLR PAL_InitializeCoreCLR fails with 0x8007FF07 if standard FDs 0/1/2 are closed.
+    // Bind any unmapped standard descriptor to /dev/null rather than leaving it EBADF.
+    private static OwnedFd OpenNullDevice()
+    {
+        var how = OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec, resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+        return LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/null"u8, in how).ThrowIfError("open /dev/null for standard FDs");
+    }
+
+    private static SpawnResult SpawnOrThrow(SpawnOptions options)
+    {
+        SpawnResult child = LinuxSpawn.Spawn(options);
+        if (child.IsSuccess) return child;
+        child.Dispose();
+        throw new LinuxException(child.Error, $"xenolinux_spawn failed at stage {DescribeSpawnFailure(child)}");
     }
 
     internal ComponentFileView CreateFileView(ComponentLaunchSpec spec, BorrowedFd cgroupFd)

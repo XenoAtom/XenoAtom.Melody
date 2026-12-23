@@ -122,6 +122,10 @@ public sealed class AuditRegressionTests
             new SpawnOptions { ExecutablePath = "/bin/true", CloneFlags = (CloneFlags)0x400 },
             new SpawnOptions { ExecutablePath = "/bin/true", SeccompFlags = (SeccompFilterFlags)8 },
             new SpawnOptions { ExecutablePath = "/bin/true", Arguments = null! },
+            new SpawnOptions { ExecutablePath = "/bin/true", SupplementaryGroups = [27] },
+            new SpawnOptions { ExecutablePath = "/bin/true", Flags = SpawnFlags.DropSupplementaryGroups, SupplementaryGroups = [uint.MaxValue] },
+            new SpawnOptions { ExecutablePath = "/bin/true", Flags = SpawnFlags.DropSupplementaryGroups, SupplementaryGroups = new uint[33] },
+            new SpawnOptions { ExecutablePath = "/bin/true", Flags = SpawnFlags.DropSupplementaryGroups | SpawnFlags.WriteSetgroupsDeny, CloneFlags = CloneFlags.NewUser, SupplementaryGroups = [27] },
         })
         {
             using var result = LinuxSpawn.Spawn(options);

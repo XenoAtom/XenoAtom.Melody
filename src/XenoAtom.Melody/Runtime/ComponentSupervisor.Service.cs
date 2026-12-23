@@ -1,0 +1,204 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Globalization;
+using System.Text;
+using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.Process;
+using XenoAtom.Linux.Security;
+using XenoAtom.Melody.Capabilities;
+using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Services;
+
+namespace XenoAtom.Melody.Runtime;
+
+// The sandbox of a service. Only System starts services: PID 1 must not call anything in this file, so that it is not part of its program.
+public sealed partial class ComponentSupervisor
+{
+    /// <summary>The descriptor of the control connection in the process of a service.</summary>
+    internal const int ServiceControlFd = 3;
+
+    /// <summary>The descriptor of the socket for log messages in the process of a service.</summary>
+    internal const int ServiceLogFd = 4;
+
+    private const string DotnetRoot = "/usr/dotnet";
+    private const string TemporaryDirectory = "/tmp";
+
+    // The caller must not wait for long. What the kernel cannot end in this time hangs in a driver, and the start fails.
+    private static readonly TimeSpan s_previousInstanceTimeout = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>Gets the groups of the services with <see cref="ServiceLaunchSpec.OutlivesParent"/>.</summary>
+    internal CgroupManager LastCgroups { get; init; } = new(CgroupManager.LastCgroupRoot);
+
+    /// <summary>Gets the directory with one directory for each service that keeps state.</summary>
+    internal string StateRoot { get; init; } = "/melody/state";
+
+    /// <summary>
+    /// Starts the process of a service with exactly its rights. It has an unprivileged user of its own, and sees only its folder, .NET, a
+    /// private <c>/tmp</c>, and its state directory and its devices if it has them. Its descriptors are <c>/dev/null</c> as 0 to 2,
+    /// <see cref="ServiceControlFd"/> and <see cref="ServiceLogFd"/>. This returns when the program was started, not when the service is ready.
+    /// </summary>
+    /// <param name="spec">The service.</param>
+    /// <returns>The process. It has no readiness pipe: the service answers on its control connection.</returns>
+    /// <exception cref="ArgumentException">A name or a path is not valid, a right is unknown, or two classes of devices in one directory have different access.</exception>
+    /// <exception cref="PlatformNotSupportedException">The kernel cannot confine the service.</exception>
+    /// <exception cref="TimeoutException">Processes of the previous instance cannot be ended.</exception>
+    /// <exception cref="LinuxException">The kernel refused a step, or the folder or the state directory cannot be opened without a link.</exception>
+    /// <exception cref="IOException">The cgroup cannot be set up.</exception>
+    /// <exception cref="UnauthorizedAccessException">The user is root, the state directory belongs to somebody else, or a variable is not allowed.</exception>
+    internal SupervisedProcess StartService(ServiceLaunchSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) throw new PlatformNotSupportedException("Starting a service requires a supported 64-bit Linux host.");
+        // The id is also the name of the state directory.
+        if (!ServiceName.IsValid(spec.Id)) throw new ArgumentException($"'{spec.Id}' is not the id of a service.", nameof(spec));
+        if (Path.GetFileName(spec.Entry) != spec.Entry || !spec.Entry.EndsWith(".dll", StringComparison.Ordinal)) throw new ArgumentException($"'{spec.Entry}' is not the file name of an assembly.", nameof(spec));
+        ThrowIfLandlockUnsupported(spec.Id);
+
+        ServiceRights rights = spec.Rights;
+        DeviceClass[] devices = [.. rights.Devices.Select(static device => DeviceClass.Find(device.Class) ?? throw new ArgumentException($"The class of devices '{device.Class}' is unknown."))];
+        ComponentLaunchSpec component = CreateComponentSpec(spec);
+        CgroupManager groups = spec.OutlivesParent ? LastCgroups : _cgroupManager;
+        string cgroupPath = groups.GetCgroupPath(spec.Group);
+        OwnedFd? cgroupFd = null;
+        OwnedFd? nullDevice = null;
+        ComponentFileView? files = null;
+        var mounts = new List<ViewMount>();
+        SpawnResult? child = null;
+        groups.KillAndRemoveCgroup(cgroupPath, s_previousInstanceTimeout);
+        try
+        {
+            groups.CreateAndConfigureCgroup(spec.Group, component.Grant.Quota, out cgroupFd);
+            using FdPin cgroup = cgroupFd!.Pin();
+
+            AddServiceMounts(spec, devices, mounts);
+            files = ComponentFileView.Create(component, cgroup.Fd, mounts, rights.Network);
+            nullDevice = OpenNullDevice();
+
+            using FdPin ruleset = files.LandlockRuleset.Pin();
+            using FdPin mountNamespace = files.MountNamespace.Pin();
+            using FdPin nothing = nullDevice.Pin();
+            using FdPin control = spec.Control.Pin();
+            using FdPin? log = spec.Log?.Pin();
+            var descriptors = new List<FdMapping> { new(nothing.Fd, 0), new(nothing.Fd, 1), new(nothing.Fd, 2), new(control.Fd, ServiceControlFd) };
+            if (log is not null) descriptors.Add(new(log.Fd, ServiceLogFd));
+
+            SpawnOptions options = BuildSpawnOptionsCore(component, LinuxRuntimeInfo.CurrentArchitecture, cgroup.Fd, ruleset.Fd, mountNamespace.Fd, component.Environment, descriptors);
+            options.KeepCapabilitiesMask = KernelRights.GetCapabilities(rights.Kernel);
+            options.SupplementaryGroups = [.. devices.SelectMany(static device => device.Groups).Distinct()];
+            options.SeccompFilter = SeccompProfiles.BuildServiceProfile(LinuxRuntimeInfo.CurrentArchitecture, rights);
+            if (rights.Network is not null) options.CloneFlags &= ~CloneFlags.NewNet;
+
+            child = SpawnOrThrow(options);
+            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, readinessReadFd: null, cgroupPath, groups);
+        }
+        catch
+        {
+            child?.Dispose();
+            groups.RemoveAfterFailedLaunch(cgroupPath);
+            throw;
+        }
+        finally
+        {
+            foreach (ViewMount mount in mounts) mount.Tree.Dispose();
+            files?.Dispose();
+            nullDevice?.Dispose();
+            cgroupFd?.Dispose();
+        }
+    }
+
+    // What a service has in common with every confined component. Its own rights are added where they are needed.
+    private static ComponentLaunchSpec CreateComponentSpec(ServiceLaunchSpec spec)
+    {
+        ResourceLimits limits = spec.Rights.Limits;
+        var quota = new ResourceQuota(limits.MemoryMiB!.Value * 1024L * 1024L, limits.CpuPercent!.Value, limits.Processes!.Value, limits.OpenFiles!.Value);
+        var environment = new Dictionary<string, string>(spec.Environment, StringComparer.Ordinal)
+        {
+            ["DOTNET_ROOT"] = DotnetRoot,
+            ["HOME"] = TemporaryDirectory,
+            ["TMPDIR"] = TemporaryDirectory,
+            ["MELODY_COMPONENT"] = spec.Id,
+        };
+        environment.Remove(LogServiceWriter.SocketEnvironmentVariable);
+        if (spec.Log is not null) environment[LogServiceWriter.SocketEnvironmentVariable] = ServiceLogFd.ToString(CultureInfo.InvariantCulture);
+
+        // A directory grant, unlike a runtime path, must exist and is never opened through a link.
+        var folder = new ResolvedDirectoryGrant("service", spec.Folder, DirectoryRights.Read | DirectoryRights.List | DirectoryRights.Execute, NoSymlinks: true, NoCrossMount: true);
+        const string Program = DotnetRoot + "/dotnet";
+        return new ComponentLaunchSpec
+        {
+            Grant = new CapabilityGrant(spec.Id, string.Empty, spec.Entry, IsolationProfile.App, NetworkIsolationMode.None, quota, requireLandlock: true,
+                new Dictionary<string, ResolvedDirectoryGrant> { [folder.Name] = folder }, new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+            ExecutablePath = Program,
+            Arguments = [Program, $"{spec.Folder.TrimEnd('/')}/{spec.Entry}"],
+            Environment = environment,
+            Uid = spec.Rights.UserId,
+            Gid = spec.Rights.UserId,
+            WorkingDirectory = spec.Folder,
+            OutlivesParent = spec.OutlivesParent,
+        };
+    }
+
+    private void AddServiceMounts(ServiceLaunchSpec spec, DeviceClass[] devices, List<ViewMount> mounts)
+    {
+        ServiceRights rights = spec.Rights;
+        LandlockAccessFs readWrite = MapDirectoryRightsToLandlock(DirectoryRights.ReadWrite);
+
+        // Its pages count as memory of the service. With half of the limit, a full /tmp is an error for the service and not its end.
+        long size = rights.Limits.MemoryMiB!.Value * 1024L * 1024L / 2;
+        string user = rights.UserId.ToString(CultureInfo.InvariantCulture);
+        mounts.Add(new ViewMount(TemporaryDirectory, ComponentFileView.CreateFileSystem("tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev | MountAttrFlags.NoExec,
+            ("mode", "0700"), ("uid", user), ("gid", user), ("size", size.ToString(CultureInfo.InvariantCulture))), readWrite));
+
+        if (rights.State)
+        {
+            // The mount comes from the descriptor that was checked. A second lookup of the path could find something else.
+            string path = $"{StateRoot}/{spec.Id}";
+            using OwnedFd directory = PrivateDirectory.OpenOrCreate(path, rights.UserId, rights.UserId);
+            using FdLease lease = directory.Borrow();
+            mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), readWrite));
+        }
+
+        foreach (KernelRight right in rights.Kernel.Distinct())
+        {
+            if (KernelRights.Get(right).Directory is not { } path) continue;
+            var how = OpenHow.Create(OpenFlags.Path | OpenFlags.Directory | OpenFlags.CloExec, resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+            LinuxResult<OwnedFd> opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
+            if (opened.IsError && opened.Error == LinuxError.NoSuchFileOrDirectory) continue;
+            using OwnedFd directory = opened.ThrowIfError($"open '{path}'");
+            using FdLease lease = directory.Borrow();
+            mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir));
+        }
+
+        // Two classes can be the same directory. The groups of the service then decide which files it can open, but Landlock knows only one
+        // access for all of them, also for the devices that appear later. More than what was granted is never the answer.
+        for (int i = 0; i < devices.Length; i++)
+        {
+            LandlockAccessFs access = LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir | LandlockAccessFs.IoctlDev | (rights.Devices[i].ReadWrite ? LandlockAccessFs.WriteFile : LandlockAccessFs.None);
+            string path = devices[i].Path;
+            if (mounts.Find(mount => mount.Path == path) is { } other)
+            {
+                if (other.Access == access) continue;
+                throw new ArgumentException($"The class of devices '{devices[i].Name}' needs the same access as the other one in '{path}': both to write, or none.", nameof(spec));
+            }
+
+            using OwnedFd directory = devices[i].OpenDirectory();
+            using FdLease lease = directory.Borrow();
+            mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), access) { HasDevices = true });
+        }
+    }
+}
+
+/// <summary>The network settings that the sandbox of a service relies on.</summary>
+internal static class ServiceNetwork
+{
+    /// <summary>
+    /// Lets a process without capabilities open a port below 1024. System calls it once, before it starts the first service: from then on
+    /// only the ports that the image grants decide, and not their number.
+    /// </summary>
+    /// <exception cref="IOException">The kernel refused the setting.</exception>
+    /// <exception cref="UnauthorizedAccessException">The caller is not root, or <c>/proc/sys</c> is read-only.</exception>
+    internal static void AllowLowPorts() => File.WriteAllText("/proc/sys/net/ipv4/ip_unprivileged_port_start", "0"); // Also for IPv6.
+}

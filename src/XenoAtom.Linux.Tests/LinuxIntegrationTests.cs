@@ -391,6 +391,48 @@ public sealed class LinuxIntegrationTests
     }
 
     [TestMethod]
+    [DataRow(1UL << (int)LinuxCapability.SysTime, new uint[] { 27, 98 }, "0000000002000000", "27 98")]
+    [DataRow(1UL << (int)LinuxCapability.CheckpointRestore | 1UL << (int)LinuxCapability.Chown, new uint[] { 97 }, "0000010000000001", "97")]
+    [DataRow(0UL, new uint[0], "0000000000000000", "")]
+    public void Linux_Spawn_GivesAUserExactlyTheCapabilitiesAndTheGroups(ulong capabilities, uint[] groups, string expectedSet, string expectedGroups)
+    {
+        RequireLinux();
+        if (LinuxProcess.GetEuid() != 0) Assert.Inconclusive("Requires root.");
+        using OwnedFd output = MemFd.Create("status"u8).ThrowIfError();
+        using FdLease outputLease = output.Borrow();
+        // The shell starts another program, which must have the same capabilities.
+        using var child = LinuxSpawn.Spawn(new SpawnOptions
+        {
+            ExecutablePath = "/bin/sh", Arguments = ["/bin/sh", "-c", "cat /proc/self/status; exit 0"], Environment = ["PATH=/usr/bin:/bin"],
+            Flags = SpawnFlags.CloseOtherFds | SpawnFlags.SetNoNewPrivs | SpawnFlags.ResetSignals | SpawnFlags.SetUidGid | SpawnFlags.DropCapabilities | SpawnFlags.DropSupplementaryGroups,
+            Uid = 900, Gid = 900, KeepCapabilitiesMask = capabilities, SupplementaryGroups = groups, FdMappings = [new(outputLease.Fd, 1)],
+        });
+        Assert.IsTrue(child.IsSuccess, $"{child.FailedStage}: {child.Error}");
+        using var pid = child.PidFd!.Borrow();
+        Assert.AreEqual(0, PidFd.WaitId(pid.Fd).ThrowIfError().Status);
+
+        Dictionary<string, string> status = File.ReadLines($"/proc/self/fd/{outputLease.RawFd}").Select(static line => line.Split(':', 2)).ToDictionary(static pair => pair[0], static pair => pair[1].Trim());
+        Assert.AreEqual("900\t900\t900\t900", status["Uid"]);
+        Assert.AreEqual("900\t900\t900\t900", status["Gid"]);
+        Assert.AreEqual(expectedGroups, status["Groups"]);
+        foreach (string set in new[] { "CapEff", "CapPrm", "CapInh", "CapBnd", "CapAmb" }) Assert.AreEqual(expectedSet, status[set], set);
+    }
+
+    [TestMethod]
+    public void Linux_Spawn_FailsWithoutTheRequestedCapability()
+    {
+        RequireLinux();
+        if (LinuxProcess.GetEuid() != 0) Assert.Inconclusive("Requires root.");
+        using var child = LinuxSpawn.Spawn(new SpawnOptions
+        {
+            ExecutablePath = "/bin/true", Arguments = ["/bin/true"],
+            Flags = SpawnFlags.SetUidGid | SpawnFlags.DropCapabilities, Uid = 900, Gid = 900,
+            KeepCapabilitiesMask = CapabilitySet.Bit(LinuxCapability.SysTime) | 1UL << 63, // No kernel has 63.
+        });
+        Assert.AreEqual((SpawnStage.Capabilities, LinuxError.OperationNotPermitted), (child.FailedStage, child.Error));
+    }
+
+    [TestMethod]
     public void Linux_Pipe2_MemFd_Seals_AndEpollRoundTrip()
     {
         RequireLinux();
