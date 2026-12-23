@@ -28,8 +28,9 @@ namespace XenoAtom.Melody.VmTests;
 /// <param name="Path">The PNG file.</param>
 /// <param name="ColorCount">The number of different colors. A screen that shows nothing has one.</param>
 /// <param name="Corner">The color of the first pixel, as 0xRRGGBB.</param>
+/// <param name="LineCount">The number of lines with text, when it shows the console of the kernel.</param>
 /// <param name="Picture">What it shows, in the form in which <see cref="IGrantedProbe.CaptureAsync"/> gives it.</param>
-public sealed record VmScreenshot(string Path, int ColorCount, int Corner, ProbePicture Picture);
+public sealed record VmScreenshot(string Path, int ColorCount, int Corner, int LineCount, ProbePicture Picture);
 
 /// <summary>
 /// One QEMU process that runs Melody with the settings of <c>melody-builder dev</c>.
@@ -86,7 +87,7 @@ public sealed class MelodyVm : IAsyncDisposable
             TimeoutFactor = _timeoutFactor,
             CancellationToken = testFolder.CancellationToken,
         });
-        if (options.Network == VmNetwork.None) return;
+        if (!HasQemuNetwork(options)) return;
         var known = new KnownDevice { Name = pairing.Name, Address = "127.0.0.1", Port = GetPort(KnownDevice.DefaultPort), MachineKey = pairing.GetMachineKeyHash() };
         if (toolControlPort is not null)
         {
@@ -101,7 +102,7 @@ public sealed class MelodyVm : IAsyncDisposable
     /// Gets the machine as the tools on this PC see it. It is paired with the test, and can be used at once: the first call waits until <c>melody.devlink</c> runs.
     /// </summary>
     /// <exception cref="InvalidOperationException">The machine has no network.</exception>
-    public MelodyDevice Device => _device ?? throw new InvalidOperationException($"This PC does not reach a machine with {nameof(VmNetwork)}.{nameof(VmNetwork.None)}.");
+    public MelodyDevice Device => _device ?? throw new InvalidOperationException($"This PC does not reach a machine without a network of QEMU.");
 
     /// <summary>
     /// Gets the serial console.
@@ -252,7 +253,7 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     /// <summary>
-    /// Types a command and Enter on the keyboard that was plugged in last.
+    /// Types a command and Enter on the keyboard that was plugged in last. The kernel keeps the keys until somebody reads them.
     /// </summary>
     /// <param name="command">Lowercase letters.</param>
     public async Task TypeAsync(string command)
@@ -429,7 +430,7 @@ public sealed class MelodyVm : IAsyncDisposable
                     ?? throw new InvalidOperationException("QEMU has no UEFI firmware here.")
                 : null;
             var folder = testFolder.NewVmFolder();
-            int[] vmPorts = options.Network == VmNetwork.None ? [.. options.ForwardedPorts] : [.. options.ForwardedPorts.Union([KnownDevice.DefaultPort])];
+            int[] vmPorts = HasQemuNetwork(options) ? [.. options.ForwardedPorts.Union([KnownDevice.DefaultPort])] : [.. options.ForwardedPorts];
             int controlPortCount = options.IsVirtualForTools ? 3 : 2; // QMP, the console, and QMP for the tools
             var ports = options.FindPorts(controlPortCount + vmPorts.Length);
             ForwardedPort[] forwardedPorts = [.. vmPorts.Select((port, index) => new ForwardedPort(ports[controlPortCount + index], port) { VmAddress = options.Address })];
@@ -450,14 +451,18 @@ public sealed class MelodyVm : IAsyncDisposable
             var files = isUefi ? image.Files with { UefiDiskPath = options.Disk!.Path } : image.Files;
             var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken, profile =>
             {
-                profile.PairingFilePath = pairingPath;
+                if (options.HasPairingFromQemu) profile.PairingFilePath = pairingPath;
                 profile.HasUsbController = options.HasUsb;
+                profile.HasUsbInput = options.HasUsbInput;
+                profile.HasSerialPort = options.HasSerialPort;
+                profile.NetworkCards = options.Cards;
+                profile.Wire = options.Wire?.Ports;
                 profile.HasGraphicsCard = options.HasGraphicsCard;
-                profile.HasVgaCard = options.HasVgaCard;
+                profile.VgaCard = options.VgaCard;
                 profile.ForwardedPorts = forwardedPorts;
                 profile.StartTime = options.StartTime;
-                if (options.Disk is { } disk) profile.DiskImageFormat = disk.Format;
-                if (options.SecondDisk is { } secondDisk) (profile.SecondDiskImagePath, profile.SecondDiskImageFormat) = (secondDisk.Path, secondDisk.Format);
+                if (options.Disk is { } disk) (profile.DiskImageFormat, profile.DiskBus, profile.DiskSpeed) = (disk.Format, disk.Bus, disk.Speed);
+                if (options.SecondDisk is { } secondDisk) (profile.SecondDiskImagePath, profile.SecondDiskImageFormat, profile.SecondDiskBus) = (secondDisk.Path, secondDisk.Format, secondDisk.Bus);
                 if (isUefi) profile.FirmwareVarsPath = options.Disk!.FirmwareVarsPath;
                 if (directFirmware is not null) (profile.FirmwareCodePath, profile.FirmwareVarsPath) = (directFirmware.CodePath, QemuFirmwareLocator.GetVmVarsPath(profile.VmStateDirectory!));
             }) ?? throw new InvalidOperationException(reason.ToString());
@@ -506,6 +511,8 @@ public sealed class MelodyVm : IAsyncDisposable
             foreach (var listener in listeners) listener.Dispose();
         }
     }
+
+    private static bool HasQemuNetwork(VmOptions options) => options.Network is VmNetwork.PcOnly or VmNetwork.Full;
 
     private static bool IsPortTaken(string errors)
         => errors.Contains("Failed to find an available port", StringComparison.Ordinal) || errors.Contains("Failed to bind socket", StringComparison.Ordinal) ||
@@ -587,10 +594,17 @@ public sealed class MelodyVm : IAsyncDisposable
         var size = Encoding.ASCII.GetString(header[..^screen.Length]).Split('\n')[1].Split(' ');
         var picture = new ProbePicture(int.Parse(size[0]), int.Parse(size[1]), Convert.ToHexString(SHA256.HashData(screen)));
 
+        const int letterHeight = 16; // In the font of the kernel
+        var lineCount = 0;
+        for (var line = screen; line.Length > 0; line = line[Math.Min(line.Length, letterHeight * picture.Width * 3)..])
+        {
+            if (line[..Math.Min(line.Length, letterHeight * picture.Width * 3)].ContainsAnyExcept((byte)0)) lineCount++;
+        }
+
         var colors = new HashSet<int>();
         int corner = GetColor(screen);
         for (; screen.Length >= 3; screen = screen[3..]) colors.Add(GetColor(screen));
-        return new VmScreenshot(path, colors.Count, corner, picture);
+        return new VmScreenshot(path, colors.Count, corner, lineCount, picture);
 
         static int GetColor(ReadOnlySpan<byte> pixel) => pixel[0] << 16 | pixel[1] << 8 | pixel[2];
     }

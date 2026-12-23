@@ -35,6 +35,8 @@ public sealed class VmImage
     private static readonly Lazy<Task<VmImage>> ReleaseImage = new(static () =>
         Task.Run(() => BuildCoreAsync("release", static options => options.ImageProjectPath = ImageProject.GetDefaultPath(VmRun.Current.RepositoryRoot, isDevelopment: false))));
 
+    private static readonly Lazy<Task<VmImage>> HardwareImage = new(static () => Task.Run(() => BuildCoreAsync("hardware", static options => options.IncludeHardware = true)));
+
     private static string TestImageProject => Path.Combine(VmRun.Current.RepositoryRoot, "src", "XenoAtom.Melody.TestImage", "XenoAtom.Melody.TestImage.csproj");
 
     private readonly Lazy<Task<VmImageDisk>> _disk;
@@ -61,6 +63,11 @@ public sealed class VmImage
     /// Gets the image of <c>XenoAtom.Melody.Image</c>, which a real machine gets.
     /// </summary>
     public static Task<VmImage> Release => ReleaseImage.Value;
+
+    /// <summary>
+    /// Gets the image with the drivers and the firmware of real machines, as <c>melody usb</c> builds it. It has no services of the tests.
+    /// </summary>
+    public static Task<VmImage> Hardware => HardwareImage.Value;
 
     /// <summary>
     /// Gets the id of the generation in the image, or <see langword="null"/> when this run did not build it.
@@ -220,11 +227,11 @@ public sealed class VmImage
         using var limit = new CancellationTokenSource(BuildTimeout);
         var zig = await ZigProvisioner.EnsureCachedZigAsync(null, options.LockPath, options.CacheDirectory, Path.Combine(options.CacheDirectory, "tools"), offline: false, VmRun.Log, limit.Token)
             ?? throw new FileNotFoundException("Zig is not available, so the boot loader cannot be built.");
-        var result = await MelodyDevOrchestrator.BuildStandaloneDiskAsync(options, files, path, zig, static disk =>
+        var result = await MelodyDevOrchestrator.BuildStandaloneDiskAsync(options, files, path, zig, disk =>
         {
-            // Half of a real disk, because it is written at each run.
+            // Smaller than a real disk, because it is written at each run.
             disk.EspSizeBytes = 128L << 20;
-            disk.OsPartitionSizeBytes = 512L << 20;
+            disk.OsPartitionSizeBytes = Math.Max(512L << 20, new FileInfo(files.OsImagePath!).Length + (64L << 20) & -(1L << 20));
         }, VmRun.Log, limit.Token);
         return new VmImageDisk(path, result.EspFirstSector * 512, (result.EspLastSector - result.EspFirstSector + 1) * 512);
     }

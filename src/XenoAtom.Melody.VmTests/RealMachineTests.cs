@@ -1,0 +1,142 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Security.Cryptography;
+using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Melody.Contracts;
+
+namespace XenoAtom.Melody.VmTests;
+
+/// <summary>
+/// Machines with the parts of a real PC: they start from a stick, have no serial port, and nothing in them is made for virtual machines.
+/// </summary>
+[TestClass]
+public sealed class RealMachineTests : VmTest
+{
+    private const string Dashboard = "melody.dashboard";
+    private const string NoDriver = "no driver in this image";
+
+    [TestMethod]
+    public async Task Starts_from_a_stick_on_a_PC()
+    {
+        using VmDisk stick = await CreateStickAsync(), disk = CreateDiskWithData();
+        string before = await HashAsync(disk);
+        await using (MelodyVm vm = await StartPcAsync(new() { Disk = stick, SecondDisk = disk }))
+        {
+            await WaitForFrontAsync(vm, Dashboard);
+            HardwareDevice[] devices = await vm.Device.ListHardwareAsync(TestContext.CancellationToken);
+            TestContext.WriteLine(HardwareDevice.Format(devices));
+            Assert.IsEmpty(devices.Where(static device => device.Problem is not null));
+            string[] drivers = [.. devices.SelectMany(static device => device.Drivers)];
+            foreach (string driver in (string[])["xhci_hcd", "nvme", "bochs-drm", "igb", "usbhid", "usb-storage"]) Assert.Contains(driver, drivers);
+
+            // The kernel shows the screen of the firmware until the driver of the card has it.
+            string log = await vm.LogsAsync();
+            Assert.MatchesRegex(@"Initialized simpledrm .*(?s:.)*Initialized bochs-drm .*(?s:.)*The card /dev/dri/card\d \(bochs-drm\) has the screen", log);
+            Assert.IsGreaterThan(5, (await vm.ScreenshotAsync()).ColorCount);
+        }
+
+        Assert.AreEqual(before, await HashAsync(disk), "Something was written to the disk of the PC.");
+    }
+
+    [TestMethod]
+    public async Task Each_network_card_gets_an_address()
+    {
+        using VmDisk stick = await CreateStickAsync();
+        await using MelodyVm vm = await StartPcAsync(new() { Disk = stick, Cards = ["igb", "e1000e", "rtl8139", "usb-net", "vmxnet3"], VgaCard = "vmware-svga" });
+        INetwork network = vm.Open<INetwork>();
+        await RetryAsync("an address for each card", async cancellationToken =>
+        {
+            NetworkState state = await network.GetStateAsync(cancellationToken);
+            return (Enumerable.Range(2, 4).All(index => state.Cards.Any(card => card.Addresses.Contains($"10.0.{index}.15/24"))), state);
+        });
+        HardwareDevice[] devices = await vm.Device.ListHardwareAsync(TestContext.CancellationToken);
+        TestContext.WriteLine(HardwareDevice.Format(devices));
+        Assert.AreSequenceEqual(["15ad:0405", "15ad:07b0"], devices.Where(static device => device.Problem == NoDriver).Select(static device => device.Id).Order());
+
+        // The display works with the screen of the firmware.
+        await WaitForFrontAsync(vm, Dashboard);
+        Assert.MatchesRegex(@"The card /dev/dri/card\d \(simpledrm\) has the screen", await vm.LogsAsync());
+        Assert.IsGreaterThan(5, (await vm.ScreenshotAsync()).ColorCount);
+    }
+
+    [TestMethod]
+    public async Task The_rescue_console_works_on_the_screen()
+    {
+        using VmDisk stick = await CreateStickAsync(await VmImage.Default);
+        await using MelodyVm vm = await StartPcAsync(new() { Disk = stick, KernelArguments = ["melody.recovery=console"] });
+
+        // Without a serial port, only the screen tells that somebody reads the keys: the command is on a line, six follow for its answer, and then the next prompt.
+        const int answerLineCount = 8;
+        await RetryAsync("the answer on the screen", async cancellationToken =>
+        {
+            int before = (await vm.ScreenshotAsync()).LineCount;
+            await vm.TypeAsync("help");
+            await Task.Delay(200, cancellationToken);
+            VmScreenshot after = await vm.ScreenshotAsync();
+            return (before > 0 && after.LineCount - before >= answerLineCount - 1, after);
+        });
+        await vm.TypeAsync("poweroff");
+        await vm.WaitForPowerOffAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [TestMethod]
+    public async Task Starts_from_a_slow_stick()
+    {
+        using VmDisk stick = await CreateStickAsync();
+        await using (MelodyVm vm = await StartPcAsync(new() { Disk = stick, IsLongTest = true })) await WaitForFrontAsync(vm, Dashboard);
+
+        // The PC reaches the machine in its rescue mode too, and brings it back.
+        stick.Speed = new QemuDiskSpeed(ReadBytesPerSecond: 20_000_000, ReadsPerSecond: 500);
+        await using MelodyVm slow = await StartPcAsync(new() { Disk = stick, KernelArguments = ["melody.recovery=1"], IsLongTest = true });
+        IServices services = slow.Open<IServices>();
+        BootTrace rescue = await services.GetBootTraceAsync(TestContext.CancellationToken);
+        Assert.AreEqual("rescue", rescue.Target);
+        await services.StartGenerationAsync(null, TestContext.CancellationToken);
+        BootTrace trace = await RetryAsync("the normal system", async cancellationToken =>
+        {
+            BootTrace trace = await services.GetBootTraceAsync(cancellationToken);
+            return (trace.Target == "desktop", trace);
+        });
+        await WaitForFrontAsync(slow, Dashboard);
+
+        // No limit was too short: a service that is not ready in time, or does not answer, starts again.
+        foreach (ServiceStatus status in await services.ListAsync(TestContext.CancellationToken)) Assert.AreEqual(0, status.Restarts, status.Id);
+        foreach (ServiceTrace service in (ServiceTrace[])[.. rescue.Services, .. trace.Services]) TestContext.WriteLine($"{service.Service}: started at {service.Started / 1000} ms, ready at {service.Ready / 1000} ms");
+    }
+
+    /// <summary>Starts a machine that has nothing but the parts of a PC.</summary>
+    private static Task<MelodyVm> StartPcAsync(VmOptions options) => MelodyVm.StartAsync(options with
+    {
+        Firmware = VmFirmware.Uefi,
+        VgaCard = options.VgaCard ?? "VGA",
+        HasUsbInput = true,
+        HasSerialPort = false,
+        Cards = options.Cards is ["virtio-net-pci"] ? ["igb"] : options.Cards,
+        KernelArguments = ["console=ttyS0,115200", "console=tty0", .. options.KernelArguments],
+    });
+
+    private static async Task<VmDisk> CreateStickAsync(VmImage? image = null)
+    {
+        VmDisk stick = await VmDisk.FromImageAsync(image ?? await VmImage.Hardware, sizeMiB: 8 << 10);
+        stick.Bus = QemuDiskBus.Usb;
+        return stick;
+    }
+
+    /// <summary>Creates a disk with the files of a person.</summary>
+    private static VmDisk CreateDiskWithData()
+    {
+        VmDisk disk = VmDisk.CreateBlank(64);
+        disk.Bus = QemuDiskBus.Nvme;
+        using var file = new FileStream(disk.Path, FileMode.Open, FileAccess.Write, FileShare.None) { Position = 5 << 20 };
+        file.Write(RandomNumberGenerator.GetBytes(4096));
+        return disk;
+    }
+
+    private async Task<string> HashAsync(VmDisk disk)
+    {
+        await using var file = File.OpenRead(disk.Path);
+        return Convert.ToHexString(await SHA256.HashDataAsync(file, TestContext.CancellationToken));
+    }
+}

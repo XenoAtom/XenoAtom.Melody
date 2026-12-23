@@ -44,6 +44,16 @@ public sealed class VmDisk : IDisposable
     internal QemuDiskFormat Format { get; }
 
     /// <summary>
+    /// Gets or sets where the disk is connected. It can change between two machines, as when a stick is put into another PC.
+    /// </summary>
+    public QemuDiskBus Bus { get; set; }
+
+    /// <summary>
+    /// Gets or sets how fast the disk is, or <see langword="null"/> for the speed of this PC. Only the first disk of a machine can be slow.
+    /// </summary>
+    public QemuDiskSpeed? Speed { get; set; }
+
+    /// <summary>
     /// Gets the file with the variables of the firmware. It exists after the first start with UEFI.
     /// </summary>
     internal string FirmwareVarsPath => Path + ".vars";
@@ -102,12 +112,13 @@ public sealed class VmDisk : IDisposable
     /// Creates a disk that starts with an image: the boot loader, the image as copy A, an empty copy B and an empty data partition.
     /// </summary>
     /// <param name="image">The image. Defaults to <see cref="VmImage.Default"/>.</param>
+    /// <param name="sizeMiB">The size, or 0 for that of the file that <c>melody-builder</c> writes. A stick is larger than what is written to it, so nothing is at its end.</param>
     /// <returns>The disk, for <see cref="VmFirmware.Uefi"/>. Its file contains only what the test changes.</returns>
-    public static async Task<VmDisk> FromImageAsync(VmImage? image = null)
+    public static async Task<VmDisk> FromImageAsync(VmImage? image = null, int sizeMiB = 0)
     {
         var origin = await (image ?? await VmImage.Default).Disk;
         var disk = new VmDisk(VmTestFolder.Current, QemuDiskFormat.Qcow2, origin);
-        await disk.CreateOverlayAsync(origin.Path);
+        await disk.CreateOverlayAsync(origin.Path, sizeMiB);
         return disk;
     }
 
@@ -117,7 +128,7 @@ public sealed class VmDisk : IDisposable
     /// <returns>A disk with the same content.</returns>
     public VmDisk Copy()
     {
-        var copy = new VmDisk(_folder, Format, _origin) { _machineArguments = _machineArguments };
+        var copy = new VmDisk(_folder, Format, _origin) { _machineArguments = _machineArguments, Bus = Bus, Speed = Speed };
         File.Copy(Path, copy.Path);
         if (File.Exists(FirmwareVarsPath)) File.Copy(FirmwareVarsPath, copy.FirmwareVarsPath);
         return copy;
@@ -240,7 +251,8 @@ public sealed class VmDisk : IDisposable
         return (offset, content);
     }
 
-    private Task CreateOverlayAsync(string origin) => RunQemuImgAsync(["create", "-q", "-f", "qcow2", "-b", origin, "-F", "raw", Path], _folder.CancellationToken);
+    private Task CreateOverlayAsync(string origin, int sizeMiB = 0) =>
+        RunQemuImgAsync(["create", "-q", "-f", "qcow2", "-b", origin, "-F", "raw", Path, .. (string[])(sizeMiB > 0 ? [$"{sizeMiB}M"] : [])], _folder.CancellationToken);
 
     private static async Task<string> RunQemuImgAsync(IEnumerable<string> arguments, CancellationToken cancellationToken)
     {

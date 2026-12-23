@@ -48,7 +48,7 @@ public sealed record VmOptions
     public VmDisk? Disk { get; init; }
 
     /// <summary>
-    /// Gets another disk, for example one with a new version of Melody. The firmware does not start from it.
+    /// Gets another disk, for example one with a new version of Melody. The firmware prefers <see cref="Disk"/>.
     /// </summary>
     public VmDisk? SecondDisk { get; init; }
 
@@ -62,6 +62,17 @@ public sealed record VmOptions
     /// Gets what the machine reaches. By default, only this PC reaches the machine, so no test depends on what else is in the network.
     /// </summary>
     public VmNetwork Network { get; init; } = VmNetwork.PcOnly;
+
+    /// <summary>
+    /// Gets the network cards, as the names of devices in QEMU: <c>igb</c>, <c>e1000e</c>, <c>rtl8139</c>, <c>usb-net</c> or <c>vmxnet3</c>. This PC reaches the machine through the first one. A card
+    /// that is not <c>virtio-net-pci</c> needs <see cref="VmImage.Hardware"/>.
+    /// </summary>
+    public IReadOnlyList<string> Cards { get; init; } = ["virtio-net-pci"];
+
+    /// <summary>
+    /// Gets the other end of the cable, for <see cref="VmNetwork.Wire"/>.
+    /// </summary>
+    public VmWire? Wire { get; init; }
 
     /// <summary>
     /// Gets the TCP ports of the machine that the test connects to, besides the one of <see cref="MelodyVm.Device"/>. <see cref="MelodyVm.GetPort"/> says where each one is on this PC.
@@ -94,14 +105,30 @@ public sealed record VmOptions
     public bool HasUsb { get; init; }
 
     /// <summary>
+    /// Gets whether the keyboard and the pointer are at USB, as at a real machine.
+    /// </summary>
+    public bool HasUsbInput { get; init; }
+
+    /// <summary>
+    /// Gets whether the machine has a serial port. Without one, <see cref="MelodyVm.Console"/> stays empty, and only the screen and the log of Melody tell what happens.
+    /// </summary>
+    public bool HasSerialPort { get; init; } = true;
+
+    /// <summary>
+    /// Gets whether the machine gets its pairing from QEMU, as a virtual machine does. A real one has it on its disk.
+    /// </summary>
+    public bool HasPairingFromQemu { get; init; } = true;
+
+    /// <summary>
     /// Gets whether the machine has a graphics card, and so a screen.
     /// </summary>
     public bool HasGraphicsCard { get; init; } = true;
 
     /// <summary>
-    /// Gets whether the machine has a VGA card instead of <c>virtio-gpu</c>. With UEFI, the firmware sets up its screen, as on a real PC.
+    /// Gets the name of a VGA card in QEMU instead of <c>virtio-gpu</c>. With UEFI, the firmware sets up its screen, as on a real PC. The images have a driver for <c>VGA</c>, and none for
+    /// <c>vmware-svga</c>.
     /// </summary>
-    public bool HasVgaCard { get; init; }
+    public string? VgaCard { get; init; }
 
     /// <summary>
     /// Gets whether the tools on the PC know the machine as a virtual one, as they know that of <c>dev</c>. They then have a control port of QEMU of their own, because each one has only one user.

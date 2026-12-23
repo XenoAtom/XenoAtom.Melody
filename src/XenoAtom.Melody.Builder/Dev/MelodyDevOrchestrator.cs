@@ -547,7 +547,7 @@ public static class MelodyDevOrchestrator
             DisplayWidth = options.DisplayWidth,
             DisplayHeight = options.DisplayHeight,
             Network = options.Network,
-            AttachDiskAsUsb = options.AttachDiskAsUsb,
+            DiskBus = options.AttachDiskAsUsb ? QemuDiskBus.Usb : QemuDiskBus.Virtio,
             QmpPort = options.QmpPort,
             SerialPort = options.SerialPort,
             UseQmpMonitorObject = QemuProfileBuilder.ProbeQmpMonitorObjectSupport(qemuPath),

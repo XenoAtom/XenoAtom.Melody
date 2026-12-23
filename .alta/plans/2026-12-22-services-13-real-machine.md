@@ -148,8 +148,8 @@ A graphics card of Intel or AMD tests the most: images in the layout of the GPU,
 
 ### Part 1: in QEMU
 
-- [ ] 1. **Drivers and firmware.** The two features, the packages in the lock file, the processor updates, `--hardware`, `Problem` of a device, `melody hardware`.
-- [ ] 2. **A VM like a PC.** In `XenoAtom.Melody.VmTests`: `VmOptions.Card` (`igb`, `e1000e`, `rtl8139`, `usb-net`), `VmDisk.Bus` (`Usb`, `Nvme`, `Sata`), `VmOptions.SerialPort = false`, and `VmNetwork.Wire`: with `-netdev dgram` the test itself is the other end of the cable, and reads and writes the packets.
+- [x] 1. **Drivers and firmware.** The three features, the packages in the lock file, the processor updates, `--hardware`, `Problem` of a device, `melody hardware`.
+- [x] 2. **A VM like a PC.** In `XenoAtom.Melody.VmTests`: `VmOptions.Cards` (`igb`, `e1000e`, `rtl8139`, `usb-net`, `vmxnet3`), `VmDisk.Bus` (`Usb`, `Nvme`, `Sata`) and `VmDisk.Speed`, `VmOptions.HasSerialPort = false`, and `VmNetwork.Wire`: with `-netdev dgram` the test itself is the other end of the cable, and reads and writes the packets.
 - [ ] 3. **The stick:** `melody usb`, the pairing on the first partition, `machine.cfg`, `report.txt`.
 - [ ] 4. **Finding,** with `XenoAtom.Mdns`: the answer of `melody.devlink`, `DeviceFinder`, `melody devices`.
 - [ ] 5. **Installing:** `EfiBootEntry`, `SystemCopies.For`, the two methods, `melody setup`, the refusal in `contract_call`.

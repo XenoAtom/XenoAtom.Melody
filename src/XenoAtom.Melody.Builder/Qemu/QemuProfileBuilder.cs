@@ -64,6 +64,38 @@ public enum QemuDiskFormat
 }
 
 /// <summary>
+/// Where a disk is connected.
+/// </summary>
+public enum QemuDiskBus
+{
+    /// <summary>A disk that only virtual machines have, <c>virtio-blk-pci</c>.</summary>
+    Virtio,
+
+    /// <summary>A stick at a USB 3 controller.</summary>
+    Usb,
+
+    /// <summary>An NVMe disk.</summary>
+    Nvme,
+
+    /// <summary>A disk at a SATA controller.</summary>
+    Sata,
+}
+
+/// <summary>
+/// How fast a disk is at most.
+/// </summary>
+/// <param name="ReadBytesPerSecond">The bytes that it reads in a second.</param>
+/// <param name="ReadsPerSecond">How many reads it does in a second, whatever their size is.</param>
+public readonly record struct QemuDiskSpeed(long ReadBytesPerSecond, int ReadsPerSecond);
+
+/// <summary>
+/// The ports of this PC that are the two ends of a <see cref="VmNetwork.Wire"/>. Each datagram is one Ethernet frame.
+/// </summary>
+/// <param name="VmPort">The UDP port of QEMU on <c>127.0.0.1</c>.</param>
+/// <param name="PcPort">The UDP port of the program at the other end, on <c>127.0.0.1</c>.</param>
+public readonly record struct QemuWire(int VmPort, int PcPort);
+
+/// <summary>
 /// GPU presentation backend requested for QEMU virtual machines.
 /// </summary>
 public enum QemuGpuMode
@@ -164,7 +196,7 @@ public sealed class QemuProfileOptions
     public string? OsImagePath { get; set; }
 
     /// <summary>
-    /// Gets or sets an optional disk image path attached via <c>virtio-blk-pci</c> (or emulated xHCI USB mass storage when <see cref="AttachDiskAsUsb"/> is enabled).
+    /// Gets or sets an optional disk image path. With a firmware and without a kernel, the machine starts from it.
     /// </summary>
     public string? DiskImagePath { get; set; }
 
@@ -174,7 +206,7 @@ public sealed class QemuProfileOptions
     public QemuDiskFormat DiskImageFormat { get; set; }
 
     /// <summary>
-    /// Gets or sets the path of an optional second disk, attached via <c>virtio-blk-pci</c>. The firmware does not start from it.
+    /// Gets or sets the path of an optional second disk. The firmware prefers <see cref="DiskImagePath"/>.
     /// </summary>
     public string? SecondDiskImagePath { get; set; }
 
@@ -189,21 +221,40 @@ public sealed class QemuProfileOptions
     public QemuDiskFormat SecondDiskImageFormat { get; set; }
 
     /// <summary>
-    /// Gets or sets whether to attach <see cref="DiskImagePath"/> as an emulated USB 3.0 flash drive
-    /// (<c>qemu-xhci</c> + <c>usb-storage</c>) instead of <c>virtio-blk-pci</c> for testing flashable USB images.
+    /// Gets or sets where <see cref="DiskImagePath"/> is connected. Defaults to <see cref="QemuDiskBus.Virtio"/>.
     /// </summary>
-    public bool AttachDiskAsUsb { get; set; }
+    public QemuDiskBus DiskBus { get; set; }
 
     /// <summary>
-    /// Gets or sets whether the machine has a USB controller (<c>xhci.0</c>), to which devices can be added while it runs. With <see cref="AttachDiskAsUsb"/>, it always has one.
+    /// Gets or sets how fast <see cref="DiskImagePath"/> is, or <see langword="null"/> for the speed of this PC.
+    /// </summary>
+    public QemuDiskSpeed? DiskSpeed { get; set; }
+
+    /// <summary>
+    /// Gets or sets where <see cref="SecondDiskImagePath"/> is connected. Defaults to <see cref="QemuDiskBus.Virtio"/>.
+    /// </summary>
+    public QemuDiskBus SecondDiskBus { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the machine has a USB controller (<c>xhci.0</c>), to which devices can be added while it runs. With something at USB, it always has one.
     /// </summary>
     public bool HasUsbController { get; set; }
 
     /// <summary>
-    /// Gets or sets whether the graphics card is a VGA card instead of <c>virtio-gpu</c>. The firmware sets up a screen on it that the kernel can use without a driver for the card, as on
+    /// Gets or sets whether the keyboard and the pointer are at USB, as at a real machine, instead of <c>virtio</c>.
+    /// </summary>
+    public bool HasUsbInput { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the machine has a serial port. Defaults to <see langword="true"/>. Without one, as most PCs, its log file stays empty.
+    /// </summary>
+    public bool HasSerialPort { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the name of a VGA card in QEMU instead of <c>virtio-gpu</c>, such as <c>VGA</c>. The firmware sets up a screen on it that the kernel can use without a driver for the card, as on
     /// a real PC. It has no Venus, and the size of the screen is that of the firmware.
     /// </summary>
-    public bool HasVgaCard { get; set; }
+    public string? VgaCard { get; set; }
 
     /// <summary>
     /// Gets or sets whether to disable the unused ICH9 AHCI SATA controller on x64 <c>q35</c> (<c>sata=off</c>),
@@ -238,7 +289,18 @@ public sealed class QemuProfileOptions
     public VmNetwork Network { get; set; }
 
     /// <summary>
-    /// Gets or sets the ports of the VM that programs on this PC reach. They need a <see cref="Network"/>.
+    /// Gets or sets the network cards, as the names of devices in QEMU, such as <c>igb</c>. Defaults to one <c>virtio-net-pci</c>. Each one after the first has a network of its own,
+    /// <c>10.0.3.0/24</c> and so on.
+    /// </summary>
+    public IReadOnlyList<string> NetworkCards { get; set; } = ["virtio-net-pci"];
+
+    /// <summary>
+    /// Gets or sets the ends of the cable of <see cref="VmNetwork.Wire"/>.
+    /// </summary>
+    public QemuWire? Wire { get; set; }
+
+    /// <summary>
+    /// Gets or sets the ports of the VM that programs on this PC reach, through its first card. They need a <see cref="Network"/> of QEMU.
     /// </summary>
     public IReadOnlyList<ForwardedPort> ForwardedPorts { get; set; } = [];
 
@@ -353,7 +415,7 @@ public sealed record QemuLaunchPlan(
 public static class QemuProfileBuilder
 {
     /// <summary>
-    /// The name of the network card for QMP, such as for <c>set_link</c>.
+    /// The name of the first network card for QMP, such as for <c>set_link</c>.
     /// </summary>
     internal const string NetworkCardName = "net0";
 
@@ -371,6 +433,7 @@ public static class QemuProfileBuilder
         if (!Enum.IsDefined(options.TargetArchitecture) || !Enum.IsDefined(options.HostPlatform) ||
             !Enum.IsDefined(options.Accelerator) || !Enum.IsDefined(options.GpuMode) ||
             !Enum.IsDefined(options.DiskImageFormat) || !Enum.IsDefined(options.SecondDiskImageFormat) || !Enum.IsDefined(options.Network) ||
+            !Enum.IsDefined(options.DiskBus) || !Enum.IsDefined(options.SecondDiskBus) ||
             (options.ControlTransport is { } control && !Enum.IsDefined(control)))
             throw new ArgumentException("Unsupported QEMU profile enum value.", nameof(options));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.VenusHostMemMiB);
@@ -384,8 +447,12 @@ public static class QemuProfileBuilder
             ? QemuControlTransport.LoopbackTcp
             : QemuControlTransport.UnixSocket);
 
-        if (options.ForwardedPorts.Count > 0 && options.Network == VmNetwork.None)
+        if (options.ForwardedPorts.Count > 0 && options.Network is VmNetwork.None or VmNetwork.Wire)
             throw new ArgumentException("A forwarded port needs a network.", nameof(options));
+        if (options.Network == VmNetwork.Wire && (options.Wire is null || options.NetworkCards.Count != 1))
+            throw new ArgumentException("A cable needs its two ends, and connects one card.", nameof(options));
+        if (options.Network != VmNetwork.None && (options.NetworkCards.Count == 0 || options.NetworkCards.Any(static card => string.IsNullOrEmpty(card) || !card.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))))
+            throw new ArgumentException("A network needs cards, which have the names of devices in QEMU.", nameof(options));
 
         List<int> ports = [.. options.ForwardedPorts.Select(static port => port.PcPort)];
         if (transport == QemuControlTransport.LoopbackTcp) ports.AddRange([options.QmpPort, options.SerialPort]);
@@ -518,49 +585,31 @@ public static class QemuProfileBuilder
             args.Add("virtio-blk-pci,drive=os0,serial=melody-os");
         }
 
-        if (options.HasUsbController || (options.AttachDiskAsUsb && !string.IsNullOrWhiteSpace(options.DiskImagePath)))
+        bool hasDisk = !string.IsNullOrWhiteSpace(options.DiskImagePath), hasSecondDisk = !string.IsNullOrWhiteSpace(options.SecondDiskImagePath);
+        QemuDiskBus[] diskBuses = [.. (QemuDiskBus[])(hasDisk ? [options.DiskBus] : []), .. (QemuDiskBus[])(hasSecondDisk ? [options.SecondDiskBus] : [])];
+        if (options.HasUsbController || options.HasUsbInput || diskBuses.Contains(QemuDiskBus.Usb) || (options.Network != VmNetwork.None && options.NetworkCards.Any(IsAtUsb)))
         {
             args.Add("-device");
             args.Add("qemu-xhci,id=xhci");
         }
-
-        // Optional disk image (virtio-blk or emulated xHCI USB 3.0 mass storage)
-        if (!string.IsNullOrWhiteSpace(options.DiskImagePath))
+        if (diskBuses.Contains(QemuDiskBus.Sata))
         {
-            bool uefiBootDisk = !string.IsNullOrWhiteSpace(options.FirmwareCodePath) && string.IsNullOrWhiteSpace(options.KernelPath);
-            if (options.AttachDiskAsUsb)
-            {
-                args.Add("-drive");
-                args.Add($"id=disk0,if=none,{FormatDiskFile(options.DiskImagePath, options.DiskImageFormat)}");
-                args.Add("-device");
-                args.Add(uefiBootDisk
-                    ? "usb-storage,bus=xhci.0,drive=disk0,bootindex=1"
-                    : "usb-storage,bus=xhci.0,drive=disk0");
-            }
-            else
-            {
-                args.Add("-drive");
-                args.Add($"id=disk0,if=none,{FormatDiskFile(options.DiskImagePath, options.DiskImageFormat)}");
-                args.Add("-device");
-                args.Add(uefiBootDisk
-                    ? "virtio-blk-pci,drive=disk0,bootindex=1"
-                    : "virtio-blk-pci,drive=disk0");
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(options.SecondDiskImagePath))
-        {
-            args.Add("-drive");
-            args.Add($"id=disk1,if=none,{FormatDiskFile(options.SecondDiskImagePath, options.SecondDiskImageFormat)}");
             args.Add("-device");
-            args.Add("virtio-blk-pci,drive=disk1");
+            args.Add("ich9-ahci,id=ahci"); // Not the one of the machine, which DisableSata removes.
         }
+
+        if (hasDisk)
+        {
+            bool isBootDisk = !string.IsNullOrWhiteSpace(options.FirmwareCodePath) && string.IsNullOrWhiteSpace(options.KernelPath);
+            AddDisk(args, 0, FormatDiskFile(options.DiskImagePath!, options.DiskImageFormat), options.DiskBus, isBootDisk, options.DiskSpeed);
+        }
+        if (hasSecondDisk) AddDisk(args, 1, FormatDiskFile(options.SecondDiskImagePath!, options.SecondDiskImageFormat), options.SecondDiskBus, isBootDisk: false, speed: null);
 
         // Core Melody V1 virtio devices: GPU (2D software or GL+Venus hardware), keyboard, tablet, RNG
-        if (options.HasVgaCard)
+        if (options.VgaCard is { } vgaCard)
         {
             args.Add("-device");
-            args.Add("VGA");
+            args.Add(vgaCard);
         }
         else if (options.HasGraphicsCard)
         {
@@ -571,9 +620,9 @@ public static class QemuProfileBuilder
         }
 
         args.Add("-device");
-        args.Add("virtio-keyboard-pci");
+        args.Add(options.HasUsbInput ? "usb-kbd,bus=xhci.0" : "virtio-keyboard-pci");
         args.Add("-device");
-        args.Add("virtio-tablet-pci");
+        args.Add(options.HasUsbInput ? "usb-tablet,bus=xhci.0" : "virtio-tablet-pci");
         args.Add("-object");
         args.Add("rng-builtin,id=rng0");
         args.Add("-device");
@@ -592,13 +641,27 @@ public static class QemuProfileBuilder
         }
         else
         {
-            var network = $"user,id={NetworkCardName}";
-            if (options.Network == VmNetwork.PcOnly) network += ",restrict=on";
-            foreach (var port in options.ForwardedPorts) network += $",hostfwd=tcp:127.0.0.1:{port.PcPort}-{port.VmAddress}:{port.VmPort}";
-            args.Add("-netdev");
-            args.Add(network);
-            args.Add("-device");
-            args.Add($"virtio-net-pci,netdev={NetworkCardName}");
+            for (var index = 0; index < options.NetworkCards.Count; index++)
+            {
+                var name = index == 0 ? NetworkCardName : $"net{index}";
+                string network;
+                if (options.Wire is { } wire && options.Network == VmNetwork.Wire)
+                {
+                    network = $"dgram,id={name},local.type=inet,local.host=127.0.0.1,local.port={wire.VmPort},remote.type=inet,remote.host=127.0.0.1,remote.port={wire.PcPort}";
+                }
+                else
+                {
+                    network = $"user,id={name}";
+                    if (index > 0) network += $",net=10.0.{index + 2}.0/24";
+                    if (options.Network == VmNetwork.PcOnly) network += ",restrict=on";
+                    if (index == 0) foreach (var port in options.ForwardedPorts) network += $",hostfwd=tcp:127.0.0.1:{port.PcPort}-{port.VmAddress}:{port.VmPort}";
+                }
+
+                args.Add("-netdev");
+                args.Add(network);
+                args.Add("-device");
+                args.Add($"{options.NetworkCards[index]}{(IsAtUsb(options.NetworkCards[index]) ? ",bus=xhci.0" : "")},netdev={name}");
+            }
         }
 
         // Private per-VM QMP and serial endpoints
@@ -624,10 +687,7 @@ public static class QemuProfileBuilder
                 args.Add("chardev=qmp0,mode=control");
             }
 
-            args.Add("-chardev");
-            args.Add($"socket,id=serial0,path={EscapeOptionPath(serialEndpoint)},server=on,wait=off,logfile={EscapeOptionPath(serialLogPath)},logappend=off");
-            args.Add("-serial");
-            args.Add("chardev:serial0");
+            AddSerialPort($"socket,id=serial0,path={EscapeOptionPath(serialEndpoint)},server=on,wait=off");
         }
         else
         {
@@ -647,10 +707,7 @@ public static class QemuProfileBuilder
                 args.Add("chardev=qmp0,mode=control");
             }
 
-            args.Add("-chardev");
-            args.Add($"socket,id=serial0,host=127.0.0.1,port={options.SerialPort},server=on,wait=off,logfile={EscapeOptionPath(serialLogPath)},logappend=off");
-            args.Add("-serial");
-            args.Add("chardev:serial0");
+            AddSerialPort($"socket,id=serial0,host=127.0.0.1,port={options.SerialPort},server=on,wait=off");
         }
 
         return new QemuLaunchPlan(
@@ -662,6 +719,34 @@ public static class QemuProfileBuilder
             SerialEndpoint: serialEndpoint,
             SerialLogPath: serialLogPath,
             ResolvedGpuMode: resolvedGpuMode);
+
+        // The empty log file without a port still says that this QEMU runs, and has its control port.
+        void AddSerialPort(string channel)
+        {
+            args.Add("-chardev");
+            args.Add($"{(options.HasSerialPort ? channel : "null,id=serial0")},logfile={EscapeOptionPath(serialLogPath)},logappend=off");
+            if (!options.HasSerialPort) return;
+            args.Add("-serial");
+            args.Add("chardev:serial0");
+        }
+    }
+
+    private static bool IsAtUsb(string device) => device.StartsWith("usb-", StringComparison.Ordinal);
+
+    private static void AddDisk(List<string> args, int number, string file, QemuDiskBus bus, bool isBootDisk, QemuDiskSpeed? speed)
+    {
+        var drive = $"id=disk{number},if=none,{file}";
+        if (speed is { } limit) drive += string.Create(CultureInfo.InvariantCulture, $",throttling.bps-read={limit.ReadBytesPerSecond},throttling.iops-read={limit.ReadsPerSecond}");
+        args.Add("-drive");
+        args.Add(drive);
+        args.Add("-device");
+        args.Add($"{bus switch
+        {
+            QemuDiskBus.Usb => "usb-storage,bus=xhci.0,removable=on",
+            QemuDiskBus.Nvme => $"nvme,serial=melody-{number}",
+            QemuDiskBus.Sata => $"ide-hd,bus=ahci.{number}",
+            _ => "virtio-blk-pci",
+        }},drive=disk{number}{(isBootDisk ? ",bootindex=1" : "")}");
     }
 
     private static string FormatDiskFile(string path, QemuDiskFormat format)
