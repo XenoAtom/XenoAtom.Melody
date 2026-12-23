@@ -67,13 +67,15 @@ public interface ISurface : IAsyncDisposable
     /// </summary>
     /// <param name="images">The images. Two are enough to draw, and with three the app does not have to wait.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>A task that ends when the images can be used.</returns>
-    Task AttachImagesAsync(SurfaceImage[] images, CancellationToken cancellationToken = default);
+    /// <returns>
+    /// The number of the first image. The others have the numbers that follow. Images that are attached later get other numbers, so an event that was on its way is not taken for one of the new images.
+    /// </returns>
+    Task<int> AttachImagesAsync(SurfaceImage[] images, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Shows an image at the next refresh of the screen. The app must not draw into it until <see cref="SurfaceEvent.FreeImage"/> names it. When a newer image comes before that, the display skips this one.
     /// </summary>
-    /// <param name="image">The index of the image in the last <see cref="AttachImagesAsync"/>.</param>
+    /// <param name="image">The number of the image, from the last <see cref="AttachImagesAsync"/>. A number that no image ever had ends the surface with <see cref="JsonRpcErrorCodes.InvalidParams"/>.</param>
     /// <param name="rendered">A sync file that is signaled when the GPU has finished the image, or <see langword="null"/> if it is finished. The display shows the previous image until then.</param>
     /// <param name="cancellationToken">Not used, because there is no answer.</param>
     /// <returns>A task that ends when the message is sent.</returns>
@@ -158,7 +160,7 @@ public sealed record CapturedImage(int Width, int Height, int Stride, uint Forma
 /// </summary>
 /// <param name="Resized">The surface has this size now. The app attaches images of this size.</param>
 /// <param name="Shown">An image is on the screen.</param>
-/// <param name="FreeImage">The app can draw into this image again.</param>
+/// <param name="FreeImage">The number of an image into which the app can draw again.</param>
 /// <param name="HasFocus">Whether the keys go to this surface from now on. Without the focus, all keys that were down count as released.</param>
 /// <param name="CloseRequested">The user wants the app to end.</param>
 /// <param name="Key">A key went down or up, or repeats.</param>
@@ -182,7 +184,7 @@ public sealed record SurfaceEvent(
 public sealed record SurfaceSize(int Width, int Height);
 
 /// <summary>An image that is on the screen.</summary>
-/// <param name="Image">The index of the image.</param>
+/// <param name="Image">The number of the image.</param>
 /// <param name="Time">When the screen began to show it, since the start of the kernel (<c>CLOCK_MONOTONIC</c>).</param>
 /// <param name="RefreshTime">The time from one refresh of the screen to the next.</param>
 public sealed record ShownImage(int Image, TimeSpan Time, TimeSpan RefreshTime);
@@ -198,5 +200,6 @@ public sealed record ShownImage(int Image, TimeSpan Time, TimeSpan RefreshTime);
 [JsonSerializable(typeof(SurfaceEvent))]
 [JsonSerializable(typeof(TimeSpan))]
 [JsonSerializable(typeof(bool))]
+[JsonSerializable(typeof(int))]
 [JsonSerializable(typeof(int?))]
 public sealed partial class DisplayJson : JsonSerializerContext;
