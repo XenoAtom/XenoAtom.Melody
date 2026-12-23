@@ -1,8 +1,11 @@
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
+using SocketType = System.Net.Sockets.SocketType;
 
 namespace XenoAtom.Linux.Tests;
 
@@ -146,6 +149,7 @@ public sealed class RtNetlinkTests
         if (!OperatingSystem.IsLinux()) Assert.Inconclusive("Linux live integration test skipped on non-Linux host platform.");
 
         using var connection = RtNetlinkConnection.Open().ThrowIfError();
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => connection.GetLink(0));
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => connection.SetUp(0));
         Assert.ThrowsExactly<ArgumentException>(() => connection.ReplaceAddress(new RtAddress(0, IPAddress.Loopback, 8)));
         Assert.ThrowsExactly<ArgumentException>(() => connection.ReplaceAddress(new RtAddress(1, IPAddress.Loopback, 33)));
@@ -165,6 +169,8 @@ public sealed class RtNetlinkTests
         Assert.AreEqual(6, card.HardwareAddress.GetAddressBytes().Length);
         Assert.AreEqual(InterfaceFlags.None, card.Flags & (InterfaceFlags.Up | InterfaceFlags.LowerUp));
         Assert.IsTrue(links.Any(static link => (link.Flags & InterfaceFlags.Loopback) != 0));
+        Assert.AreEqual(card, connection.GetLink(card.Index).ThrowIfError());
+        Assert.AreEqual(LinuxError.NoSuchDevice, connection.GetLink(int.MaxValue).Error);
 
         // The cable is there when both ends are on.
         Assert.IsTrue(events.Clear());
@@ -213,6 +219,43 @@ public sealed class RtNetlinkTests
     });
 
     [TestMethod]
+    public void Linux_RtNetlink_ACardWithACableLosesNothing() => NetworkNamespace.Run(static () =>
+    {
+        NetworkNamespace.Ip("link add v0 type veth");
+        using var connection = RtNetlinkConnection.Open().ThrowIfError();
+        var card = connection.GetLinks().ThrowIfError().Single(static link => link.Name == "v0").Index;
+        connection.SetUp(card).ThrowIfError();
+        using var sender = OpenSocket("v0", 0);
+        using var receiver = OpenSocket("veth0", 5000);
+        var everybody = new IPEndPoint(IPAddress.Broadcast, 5000);
+        Span<byte> buffer = stackalloc byte[8];
+
+        // The cable is there when both ends are on. This thread looks at one end while another one switches the other end on.
+        for (var i = 0; i < 100; i++)
+        {
+            NetworkNamespace.Ip("link set veth0 down");
+            var plugging = new Thread(static () => NetworkNamespace.Ip("link set veth0 up"));
+            plugging.Start();
+            while (!connection.GetLink(card).ThrowIfError().Flags.HasFlag(InterfaceFlags.LowerUp))
+            {
+            }
+
+            sender.SendTo([(byte)i], everybody);
+            plugging.Join();
+            Assert.AreEqual(1, receiver.Receive(buffer), $"Packet {i}");
+            Assert.AreEqual((byte)i, buffer[0]);
+        }
+
+        static Socket OpenSocket(string card, int port)
+        {
+            var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { EnableBroadcast = true, ReceiveTimeout = 2000 };
+            socket.SetRawSocketOption(1, 25, Encoding.ASCII.GetBytes(card)); // SO_BINDTODEVICE
+            socket.Bind(new IPEndPoint(IPAddress.Any, port));
+            return socket;
+        }
+    });
+
+    [TestMethod]
     public void Linux_RtNetlink_TheKernelRemovesAnAddressWhoseTimeIsOver() => NetworkNamespace.Run(static () =>
     {
         NetworkNamespace.Ip("link add v0 type veth");
@@ -224,7 +267,7 @@ public sealed class RtNetlinkTests
 
         events.Clear();
         Assert.IsTrue(CanRead(events, milliseconds: 10_000));
-        Assert.IsFalse(connection.GetAddresses().ThrowIfError().Any(other => other.LinkIndex == card.Index && other.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork));
+        Assert.IsFalse(connection.GetAddresses().ThrowIfError().Any(other => other.LinkIndex == card.Index && other.Address.AddressFamily == AddressFamily.InterNetwork));
     });
 
     [TestMethod]
