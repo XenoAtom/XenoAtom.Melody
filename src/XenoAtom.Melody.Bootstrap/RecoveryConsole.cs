@@ -26,7 +26,7 @@ public enum RecoveryAction
     /// <summary>Input stream closed (EOF) or canceled.</summary>
     Exit = 3,
 
-    /// <summary>The installer has already mounted and populated <c>/melody</c>.</summary>
+    /// <summary>The installer has already mounted the installed disk on <c>/melody</c>.</summary>
     Installed = 4,
 
     /// <summary>The operator chose a generation by rebuilding or rolling back.</summary>

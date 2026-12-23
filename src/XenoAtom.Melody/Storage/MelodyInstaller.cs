@@ -99,7 +99,7 @@ public interface IInstallerStoragePlatform
 /// Orchestrates Melody OS disk installation: validates blank/confirmed target disk, writes a pure-C# GPT
 /// layout (FAT32 ESP + ext4 <c>MelodyData</c>), invokes pinned Alpine <c>mkfs.fat</c> and <c>mke2fs</c> directly
 /// via <c>xenolinux_spawn</c> (zero <c>/bin/sh</c>), mounts the persistent ext4 volume onto <c>/melody</c>,
-/// and copies staged OS generation files durably onto disk.
+/// and writes the installation manifest. OS generations remain in the read-only image.
 /// </summary>
 public sealed class MelodyInstaller
 {

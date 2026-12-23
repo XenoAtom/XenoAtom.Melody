@@ -533,7 +533,7 @@ public sealed class GenerationStore
     }
 
     /// <summary>
-    /// Durably confirms <paramref name="generationId"/> after it passes Stage 2 readiness and grace checks.
+    /// Durably confirms <paramref name="generationId"/> after Stage 2 signals readiness before its deadline.
     /// Promotes a pending generation to confirmed and retains the prior confirmed generation as <see cref="BootRecord.PreviousGenerationId"/>.
     /// </summary>
     public BootRecord ConfirmActiveGeneration(string generationId)

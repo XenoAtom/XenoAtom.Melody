@@ -22,7 +22,7 @@ sequenceDiagram
     P->>P: Switch to the read-only image or seal the all-in-one initramfs
     P->>P: Mount persistent /melody (or run MelodyInstaller on blank disk)
     P->>S: Launch confirmed prebuilt generation (via XenoAtom.Melody.App)
-    alt Ready and remains healthy through grace interval
+    alt Ready before the grace deadline
         S-->>P: Generation-bound readiness + liveness
         P->>P: Confirm boot record durably
         S->>A: Spawn confined app reusing /usr/dotnet/shared/XenoAtom.Melody.App
