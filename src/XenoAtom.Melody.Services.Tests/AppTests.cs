@@ -81,6 +81,7 @@ public sealed class AppTests
     [DataRow("end", 0)]
     [DataRow("fail", 7)]
     [DataRow("throw", 128 + 6)]
+    [DataRow("cancel", 128 + 6)]
     public async Task Process_EndsByItself(string what, int exitCode)
     {
         await using ServiceProcess process = await StartAsync(what);
@@ -102,6 +103,14 @@ public sealed class AppTests
         await process.Process.StopAsync(default).WaitAsync(s_timeout);
         Assert.AreEqual(0, await process.WaitForExitAsync());
         Assert.AreEqual(1000, _store.Value);
+    }
+
+    [TestMethod]
+    public async Task Process_ThatWaitsWithTheToken_EndsNormally()
+    {
+        await using ServiceProcess process = await StartAsync("loop");
+        await process.Process.StopAsync(default).WaitAsync(s_timeout);
+        Assert.AreEqual(0, await process.WaitForExitAsync());
     }
 
     [TestMethod]

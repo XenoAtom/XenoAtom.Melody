@@ -19,6 +19,10 @@ internal static class AppProgram
             case "end": return 0;
             case "fail": return 7;
             case "throw": throw new FormatException("the app has a fault");
+            case "cancel": throw new OperationCanceledException("not by System");
+            case "loop":
+                await Task.Delay(Timeout.InfiniteTimeSpan, melody.Stopping);
+                return 7;
             case "wait":
                 await SaveAtTheEndAsync(melody);
                 return 0;

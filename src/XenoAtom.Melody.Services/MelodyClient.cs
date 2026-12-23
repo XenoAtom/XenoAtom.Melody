@@ -45,7 +45,10 @@ public sealed class MelodyClient : IAsyncDisposable
         _contracts = [.. info.Contracts];
     }
 
-    /// <summary>Gets a token that is cancelled when System wants the program to end. An app then has 5 seconds before its process is killed.</summary>
+    /// <summary>
+    /// Gets a token that is cancelled when System wants the program to end. An app then has 5 seconds before its process is killed. The <see cref="OperationCanceledException"/> of the token can
+    /// leave <c>Main</c>: this is a normal end.
+    /// </summary>
     public CancellationToken Stopping => _host.Stopping;
 
     /// <summary>Gets the path of the private directory of the service or of the app. The directory exists, and its files stay over restarts and updates.</summary>
@@ -71,6 +74,12 @@ public sealed class MelodyClient : IAsyncDisposable
         var host = new AppHost(loop, platform.CreateTransport(loop, socket, UnixSocket.MaxRightsFds), platform);
         MelodyClient client = await host.ConnectAsync().ConfigureAwait(false);
         _ = ExitWithSystemAsync(host.Ended);
+        CancellationToken stopping = client.Stopping;
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            // Most apps just wait with this token until their end. That is no crash.
+            if (e.ExceptionObject is OperationCanceledException && stopping.IsCancellationRequested) Environment.Exit(0);
+        };
         return client;
     }
 
