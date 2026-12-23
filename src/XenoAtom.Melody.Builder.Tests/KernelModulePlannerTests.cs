@@ -190,6 +190,18 @@ public sealed class KernelModulePlannerTests
     }
 
     [TestMethod]
+    [DataRow("kernel/drivers/input/mouse/psmouse.ko.gz")] // PS/2
+    [DataRow("kernel/drivers/input/rmi4/rmi_smbus.ko.gz")] // Synaptics at SMBus, found by psmouse
+    [DataRow("kernel/drivers/input/mouse/elan_i2c.ko.gz")] // Elan at I2C, and at SMBus, found by psmouse
+    [DataRow("kernel/drivers/hid/i2c-hid/i2c-hid-acpi.ko.gz")] // HID at I2C
+    [DataRow("kernel/drivers/hid/hid-multitouch.ko.gz")]
+    public void InitramfsFeatureCatalog_HasTheTouchpadsOfLaptops(string module)
+    {
+        string[] features = [.. InitramfsFeatureCatalog.DefaultFeatures, .. InitramfsFeatureCatalog.HardwareFeatures];
+        Assert.IsTrue(InitramfsFeatureCatalog.ExpandFeaturePatterns(features).Any(pattern => InitramfsFeatureCatalog.MatchesModulePattern(pattern, module)));
+    }
+
+    [TestMethod]
     public void InitramfsFeatureCatalog_RejectsUnknownFeature()
     {
         Assert.ThrowsExactly<ArgumentException>(() => InitramfsFeatureCatalog.ExpandFeaturePatterns(["virtio", "nonexistent_feature"]));
