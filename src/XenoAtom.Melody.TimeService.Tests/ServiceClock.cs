@@ -18,6 +18,12 @@ internal sealed class ServiceClock(TimeProvider time) : TimeProvider
         }
     }
 
+    /// <summary>Gets whether the service waits for a time of this length. The deadlines of its calls to other services are such times too.</summary>
+    internal bool IsWaiting(TimeSpan time)
+    {
+        lock (_waits) return _waits.Any(wait => wait.DueTime == time && !wait.HasCome);
+    }
+
     public override long TimestampFrequency => time.TimestampFrequency;
 
     public override DateTimeOffset GetUtcNow() => time.GetUtcNow();
@@ -26,32 +32,38 @@ internal sealed class ServiceClock(TimeProvider time) : TimeProvider
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => new Wait(this, time, callback, state, dueTime, period);
 
-    /// <summary>A timer of <see cref="Task.Delay(TimeSpan, TimeProvider)"/>, which fires once. The wait is over before the service goes on.</summary>
+    /// <summary>A timer. Its wait is over before the service goes on.</summary>
     private sealed class Wait : ITimer
     {
         private readonly ServiceClock _clock;
         private readonly ITimer _timer;
-        private readonly long _start;
-        private readonly TimeSpan _dueTime;
+
+        // Under the lock of the waits.
+        private long _start;
+        private TimeSpan _dueTime;
 
         internal Wait(ServiceClock clock, TimeProvider time, TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             _clock = clock;
-            _dueTime = dueTime;
             _timer = time.CreateTimer(_ =>
             {
                 End();
                 callback(state);
             }, null, dueTime, period);
-
-            // Not earlier: the test moves the clock as soon as it sees the wait, and a timer that starts after that is late.
-            _start = time.GetTimestamp();
-            lock (clock._waits) clock._waits.Add(this);
+            Begin(dueTime);
         }
+
+        internal TimeSpan DueTime => _dueTime;
 
         internal bool HasCome => _clock.GetElapsedTime(_start) >= _dueTime;
 
-        public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            End();
+            bool isChanged = _timer.Change(dueTime, period);
+            Begin(dueTime);
+            return isChanged;
+        }
 
         public void Dispose()
         {
@@ -63,6 +75,18 @@ internal sealed class ServiceClock(TimeProvider time) : TimeProvider
         {
             End();
             return _timer.DisposeAsync();
+        }
+
+        /// <summary>Not before the timer runs: the test moves the clock as soon as it sees the wait, and a timer that starts after that is late.</summary>
+        private void Begin(TimeSpan dueTime)
+        {
+            if (dueTime == Timeout.InfiniteTimeSpan) return;
+            lock (_clock._waits)
+            {
+                _start = _clock.GetTimestamp();
+                _dueTime = dueTime;
+                _clock._waits.Add(this);
+            }
         }
 
         private void End()

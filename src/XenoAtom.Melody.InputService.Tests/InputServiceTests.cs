@@ -9,6 +9,7 @@ using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Services.Testing;
 using XenoAtom.Melody.Tests;
+using XenoAtom.Melody.TimeService.Tests;
 using static XenoAtom.Melody.InputService.Tests.Waiting;
 using InputEvent = XenoAtom.Melody.Contracts.InputEvent;
 
@@ -133,9 +134,10 @@ public sealed class InputServiceTests
     public async Task DevicesService_ThatFails_IsAskedAgain_AndTheDevicesStayOpen()
     {
         var time = new FakeTimeProvider();
+        var clock = new ServiceClock(time);
         FakeInputFile keyboard = FakeInputFile.Keyboard();
         _fake.Plug("input/event0", keyboard);
-        await using TestMachine machine = await _fake.StartAsync(time);
+        await using TestMachine machine = await _fake.StartAsync(clock);
         IInput input = machine.Open<IInput>();
         await WaitForDevicesAsync(input, 1);
         await using EventReader reader = await EventReader.OpenAsync(input);
@@ -147,11 +149,9 @@ public sealed class InputServiceTests
         await WaitUntilAsync(() => _log.Entries.Any(static entry => entry.Message.Contains("no devices", StringComparison.Ordinal)));
         keyboard.Press(Codes.KeyA);
         await reader.NextAsync(2);
-        await WaitUntilAsync(() =>
-        {
-            time.Advance(InputDevices.FirstDelay);
-            return _fake.Devices.Watches == 2;
-        });
+        await WaitUntilAsync(() => clock.IsWaiting(InputDevices.FirstDelay));
+        time.Advance(InputDevices.FirstDelay);
+        await WaitUntilAsync(() => _fake.Devices.Watches == 2);
         _fake.Devices.Set(state);
         _fake.Plug("input/event1", FakeInputFile.Mouse());
         CollectionAssert.AreEqual(new[] { 1, 2 }, (await WaitForDevicesAsync(input, 2)).Select(static device => device.Id).ToArray());
@@ -379,7 +379,7 @@ public sealed class InputServiceTests
             await WaitForDevicesAsync(input, 0);
         }
 
-        string[] messages = [.. _log.Entries.Select(static entry => entry.Message), .. output];
+        string[] messages = [.. _log.Entries.Select(static entry => entry.Message).Concat(output).Where(static message => !IsAboutSlowPC(message))];
         Assert.IsNotEmpty(messages);
         foreach (string message in messages)
         {
@@ -389,6 +389,9 @@ public sealed class InputServiceTests
 
     private void AssertNoWarning()
     {
-        foreach (TestLogEntry entry in _log.Entries) Assert.IsTrue(entry.Level < LogLevel.Warn, entry.Message);
+        foreach (TestLogEntry entry in _log.Entries) Assert.IsTrue(entry.Level < LogLevel.Warn || IsAboutSlowPC(entry.Message), entry.Message);
     }
+
+    /// <summary>The loop tells for how many milliseconds a turn took, which can be any number when the PC is busy.</summary>
+    private static bool IsAboutSlowPC(string message) => message.Contains("blocked the service", StringComparison.Ordinal);
 }

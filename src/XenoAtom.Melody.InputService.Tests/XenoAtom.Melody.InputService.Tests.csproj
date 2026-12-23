@@ -5,6 +5,7 @@
     <OutputType>Exe</OutputType>
     <UsesContracts>true</UsesContracts>
     <IsPackable>false</IsPackable>
+    <ThreadPoolMinThreads>128</ThreadPoolMinThreads>
   </PropertyGroup>
 
   <ItemGroup>
@@ -23,6 +24,7 @@
 
   <ItemGroup>
     <Compile Include="..\XenoAtom.Melody.Tests\TestLog.cs" Link="TestLog.cs" />
+    <Compile Include="..\XenoAtom.Melody.TimeService.Tests\ServiceClock.cs" Link="ServiceClock.cs" />
     <Compile Include="..\XenoAtom.Melody.Services.Tests\LoadedModules.cs" Link="LoadedModules.cs" />
     <Compile Include="..\XenoAtom.Melody.Services.Tests\SandboxMachine.cs" Link="SandboxMachine.cs" />
     <Compile Include="..\XenoAtom.Melody.Services.Tests\TestSystem.cs" Link="TestSystem.cs" />
