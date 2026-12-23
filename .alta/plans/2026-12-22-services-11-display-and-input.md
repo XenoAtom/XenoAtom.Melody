@@ -185,8 +185,8 @@ For each frame, `FramePlanner` chooses the first way that is possible. It is a f
 | `SurfaceStack` | Order, focus, `Alt+Tab`. A surface counts only after its first image, so there is no black moment. After a crash of the display, each app gets its place again, and until the one in front is back, nobody gets the keys. |
 | `SurfaceTable`, `SurfaceImages` | The images of each app and the order in which they are shown, with checks and limits. They replace `ClientSurfaceValidator` and `CompositorSurfaceTable`. |
 | `ScreenCard` | The open card. Imports a dma-buf (`DrmIoctl.ImportPrimeFd`) and makes a framebuffer of it, with modifiers. **The kernel gives the same handle for the same buffer twice**, so it counts the users of each handle. |
-| `DirectImages`, `GpuComposer`, `CpuComposer` | The three ways |
-| `KmsOutput` | As today. The pointer becomes the cursor of the graphics chip (`drmModeSetCursor`, `drmModeMoveCursor`), so moving the mouse costs no frame. |
+| `ScreenCard.TryAddFramebuffer`, `GpuComposer`, `CpuComposer` | The three ways. The CPU reads a memory file with `pread` and never maps it: a page that does not exist would be created and counted for the display. |
+| `CardScreen` | A monitor with its mode and its plane, in place of `KmsOutput`. Every commit brings a fence that is signaled already, because the kernel then ignores the fences that an app can put on its buffer at any time. The pointer becomes the cursor of the graphics chip (`drmModeSetCursor`, `drmModeMoveCursor`), so moving the mouse costs no frame. |
 
 `GpuComposer` uses **`XenoAtom.Graphics`** instead of Vulkan code of its own. It imports the image of an app with `ImportTexture` (`FromDmaBuf`, or `FromLinearDmaBuf` when the device has no modifiers, like llvmpipe). It draws into a buffer of the screen: an exportable texture with a modifier of the plane, or on a device that cannot export, a dumb buffer of the card that is exported with `ExportPrimeFd` and imported as a linear texture. It is loaded at its first use only.
 
@@ -308,7 +308,7 @@ while (!melody.Stopping.IsCancellationRequested)
 - [x] 1. **Objects.** `XenoAtom.JsonRpc` 1.1.0. Here: `MelodyObjectAttribute`, both functions in `ServicePlatform` and in `TestMachine`, the analyzers, the permissions in the SDK.
 - [x] 2. **Contracts and apps.** `Display/IDisplay.cs` and `Input/IInput.cs` in `XenoAtom.Melody.Contracts`. `MelodyAppAttribute`, the other attributes also on an assembly, `MelodyClient.ConnectAsync`, `TestMachine.ConnectAppAsync`. In the SDK and the builder: `MelodyApp`, `"kind": "app"`, contracts from `MethodSpec`. In `ServiceManager`: how an app ends.
 - [x] 3. **Order and choice:** `SurfaceStack`, `SurfaceTable`, `FramePlanner`, without Linux calls.
-- [ ] 4. **The three ways:** `ScreenCard`, `DirectImages`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. The old Vulkan code goes in step 8, because System draws with it until then.
+- [x] 4. **The three ways:** `ScreenCard`, `CardScreen`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. The old Vulkan code goes in step 8, because System draws with it until then.
 - [ ] 5. **`melody.display`** with `KeepAsync`, `CaptureAsync` and `WaitUntilQuietAsync`.
 - [ ] 6. **`melody.input`** with hot-plug, the power button and the calls for the PC.
 - [ ] 7. **`XenoAtom.Melody.Surfaces`**, then `melody.dashboard` and `melody.demo`.

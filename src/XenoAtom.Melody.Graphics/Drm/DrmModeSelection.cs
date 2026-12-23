@@ -37,7 +37,14 @@ public sealed record DrmConnectorSnapshot(
     uint CurrentEncoderId,
     IReadOnlyList<uint> EncoderIds,
     IReadOnlyList<DrmModeSnapshot> Modes,
-    IReadOnlyDictionary<string, uint> Properties);
+    IReadOnlyDictionary<string, uint> Properties)
+{
+    /// <summary>Gets the number of the connector among those of its type.</summary>
+    public uint TypeNumber { get; init; } = 1;
+
+    /// <summary>Gets the name that people know, such as <c>HDMI-A-1</c>.</summary>
+    public string Name => $"{ConnectorTypeName}-{TypeNumber}";
+}
 
 /// <summary>
 /// Snapshot of a DRM encoder (<c>drmModeEncoder</c>).

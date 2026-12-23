@@ -8,6 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <UsesContracts>true</UsesContracts>
+    <ShaderCompilerOption_target_env>vulkan1.3</ShaderCompilerOption_target_env>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -29,10 +30,13 @@
     </PackageReference>
     <PackageReference Include="XenoAtom.Allocators" />
     <PackageReference Include="XenoAtom.Collections" />
+    <PackageReference Include="XenoAtom.Graphics" />
     <PackageReference Include="XenoAtom.Interop" />
     <PackageReference Include="XenoAtom.Interop.libdrm" />
     <PackageReference Include="XenoAtom.Interop.libgbm" />
     <PackageReference Include="XenoAtom.Interop.vulkan" />
+    <!-- Only for the build: compiles Shaders\* into the generated class CompiledShaders -->
+    <PackageReference Include="XenoAtom.ShaderCompiler.Build" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>
