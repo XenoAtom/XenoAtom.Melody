@@ -34,7 +34,7 @@ The kernel package has the drivers, but the image takes only those of a VM. A re
 | `nvme-vmd` | `vmd` (NVMe disks behind Intel VMD). Also in the initramfs, which has to find an installed system there | |
 | `machine` | `thermal`, `fan`, `processor_thermal_device`, `battery`, `ac`, `i2c-hid-acpi`, the `pinctrl` modules | `intel-ucode` (16.8 MB), `amd-ucode` (0.3 MB) |
 
-- **One option turns on all of it: `--hardware`**, with the graphics drivers and their firmware that `--hw-gpu` adds today (`--hw-gpu` disappears). `melody usb` sets it. `GetDeviceAsync` says whether a machine is a VM, and `melody update` then builds the right image by itself.
+- **One option turns on all of it: `--hardware`**, with the graphics drivers and their firmware that `--hw-gpu` adds today (`--hw-gpu` disappears). `melody usb` sets it. `image.json` of such an image has `"hasHardware": true`, and `melody update` without a folder builds the next one like the one that runs. So nothing asks whether a machine is a VM.
 - **Processor updates:** `boot/intel-ucode.img` and `boot/amd-ucode.img` in these packages are small archives without compression. The kernel reads them when they come first in the initramfs, so the builder writes them before the compressed part.
 - The new packages go into `substrate.lock.json` as `hardware`, beside `gpu-firmware`.
 

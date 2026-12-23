@@ -236,9 +236,15 @@ internal sealed class MelodyMcpTools(McpMachines machines)
     [McpServerTool(Name = "image_deploy", Destructive = true)]
     [Description("Replaces the whole system of a machine with an image from the builder: it sends the files, writes the copy of the system that does not run, restarts the machine with it, confirms it, and waits until the new copy is the 'default', because all of it has worked for about 30 seconds. This takes about a minute, and nothing on the machine can be used meanwhile, so tell the person you work for when somebody else could use it. When the new copy does not work or cannot be reached, also after the confirmation, the machine goes back to the old one by itself, and the error tells it. The answer has the copies and the time of each part. For a changed service, use service_deploy or package_install, which need no restart.")]
     public Task<CallToolResult> InstallImageAsync(
-        [Description("The absolute path of the output folder of the builder, with image.json. 'dotnet run --project src/XenoAtom.Melody.Builder -- dev --no-run' in the sources of Melody builds one.")] string folder,
-        IProgress<ProgressNotificationValue> progress, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
-        RunAsync(device, machine => machine.InstallImageAsync(folder, ToolText.CreateProgress(CreateReport(progress)), cancellationToken), ToolJson.Lines.ImageUpdate);
+        [Description("The absolute path of the output folder of the builder, with image.json. With 'build', any folder in the sources of Melody.")] string folder,
+        IProgress<ProgressNotificationValue> progress,
+        [Description("Builds the image from the sources first, with the drivers that this machine needs. This takes about a minute more.")] bool build = false,
+        [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) => RunAsync(device, async machine =>
+        {
+            Action<string> report = CreateReport(progress);
+            string image = build ? await SystemBuild.BuildImageAsync(folder, machine, report, cancellationToken) : folder;
+            return await machine.InstallImageAsync(image, ToolText.CreateProgress(report), cancellationToken);
+        }, ToolJson.Lines.ImageUpdate);
 
     [McpServerTool(Name = "image_rollback", Destructive = true)]
     [Description("Restarts a machine with the other copy of its system, which was the running one before the last image_deploy, confirms it, and waits until it is the default. device_status shows before what is in this copy. The installed packages and all data stay. When the copy does not work, the machine comes back with the one of now, and the error tells it. The answer has both copies.")]

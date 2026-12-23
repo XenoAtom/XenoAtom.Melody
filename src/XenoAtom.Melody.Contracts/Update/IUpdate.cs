@@ -165,7 +165,12 @@ public sealed record SystemVersions(string Running, string Default, SystemVersio
 /// <param name="CanStart">Whether the machine can start it. An update that was interrupted leaves a copy that cannot.</param>
 /// <param name="Version">The version of its image, or <see langword="null"/> when nothing describes it.</param>
 /// <param name="Generation">The generation of its image, or <see langword="null"/>.</param>
-public sealed record SystemVersion(string Copy, bool CanStart, string? Version, string? Generation);
+public sealed record SystemVersion(string Copy, bool CanStart, string? Version, string? Generation)
+{
+    /// <summary>Gets whether its image has the drivers and the firmware of real machines, and not only those of a virtual one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasHardware { get; init; }
+}
 
 /// <summary>A start of a copy that has to prove that it works.</summary>
 /// <param name="Copy">The copy, <c>A</c> or <c>B</c>.</param>

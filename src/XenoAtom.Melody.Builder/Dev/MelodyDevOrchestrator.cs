@@ -909,7 +909,7 @@ public static class MelodyDevOrchestrator
             commandLine,
             osFile,
             SystemImageFile.FromBytes(kernelImage),
-            SystemImageFile.FromBytes(initramfsBytes));
+            SystemImageFile.FromBytes(initramfsBytes)) { HasHardware = options.IncludeHardware };
         ImageSigner.WriteUnsigned(outDir, imageInfo);
 
         string? uefiLoaderPath = null;

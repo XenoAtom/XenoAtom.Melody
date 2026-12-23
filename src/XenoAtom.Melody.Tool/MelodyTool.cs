@@ -75,7 +75,7 @@ internal static class MelodyTool
             }),
             Create("undo", "Take the last installation or removal back, and the next time the one before", UndoAsync, Options.All),
             Create("update", "Replace the whole system with another image, and restart the machine with it. When the new one does not work, the old one comes back", UpdateAsync, Options.All, static (command, values) =>
-                command.Add("<folder>", "The output folder of the builder, with image.json", value => values["folder"] = value)),
+                command.Add("<folder>?", "The output folder of the builder, with image.json. Without it, the image is built, and the current folder has to be in the sources of Melody", value => values["folder"] = value)),
             Create("rollback", "Restart the machine with the system from before the last update", RollBackAsync, Options.All),
             Create("diagnostics", "Open the diagnostic port of a service on this PC until Ctrl+C, for dotnet-trace, dotnet-counters and other tools of .NET", static (run, values) =>
                 DiagnosticsCommand.RunAsync(run, values.Get("service"), values["restart"] is not null), Options.All, static (command, values) =>
@@ -391,7 +391,8 @@ internal static class MelodyTool
     private static async Task<int> UpdateAsync(ToolRun run, Values values)
     {
         MelodyDevice device = await run.ConnectAsync();
-        run.Write(await device.InstallImageAsync(values.Get("folder"), TellProgress(run), run.CancellationToken), ToolJson.Indented.ImageUpdate, ToolText.Format);
+        string folder = values["folder"] ?? await SystemBuild.BuildImageAsync(Environment.CurrentDirectory, device, run.Tell, run.CancellationToken);
+        run.Write(await device.InstallImageAsync(folder, TellProgress(run), run.CancellationToken), ToolJson.Indented.ImageUpdate, ToolText.Format);
         return 0;
     }
 

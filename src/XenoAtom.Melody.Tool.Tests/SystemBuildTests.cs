@@ -11,48 +11,28 @@ namespace XenoAtom.Melody.Tool.Tests;
 [TestClass]
 public sealed class SystemBuildTests
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("melody-build-").FullName;
+    private readonly FakeSources _sources = new(CreateProgram("first"));
 
     public required TestContext TestContext { get; init; }
 
-    private string Builder => Path.Combine(_root, "src", "XenoAtom.Melody.Builder");
-
-    [TestInitialize]
-    public void Initialize()
-    {
-        Directory.CreateDirectory(Path.Combine(Builder, "Properties"));
-        File.WriteAllText(Path.Combine(_root, "substrate.lock.json"), "{}");
-        File.WriteAllText(Path.Combine(Builder, "Properties", "launchSettings.json"), """{ "profiles": { "Dev": { "commandName": "Project", "commandLineArgs": "dev", "environmentVariables": { "PROFILE": "used" } } } }""");
-        File.WriteAllText(Path.Combine(Builder, "XenoAtom.Melody.Builder.csproj"), """
-            <Project Sdk="Microsoft.NET.Sdk">
-              <PropertyGroup>
-                <TargetFramework>net11.0</TargetFramework>
-                <OutputType>Exe</OutputType>
-                <ImplicitUsings>enable</ImplicitUsings>
-              </PropertyGroup>
-            </Project>
-            """);
-        WriteProgram("first");
-    }
-
     [TestCleanup]
-    public void Cleanup() => Directory.Delete(_root, recursive: true);
+    public void Cleanup() => _sources.Dispose();
 
     /// <summary>On Windows, a program that runs locks its files. The builder runs as long as its machine, and that is the one to deploy to.</summary>
     [TestMethod]
     [Timeout(120_000, CooperativeCancellation = true)]
     public async Task System_IsBuilt_WhileTheBuilderRunsAMachine()
     {
-        using Process dev = DotnetRunTests.CreateDotnet(_root, ["run", "--project", Builder, "-c", "Release", "--no-launch-profile", "--", "dev"]);
+        using Process dev = DotnetRunTests.CreateDotnet(_sources.Root, ["run", "--project", _sources.Builder, "-c", "Release", "--no-launch-profile", "--", "dev"]);
         dev.Start();
         try
         {
             Assert.AreEqual("first: dev", await dev.StandardOutput.ReadLineAsync(TestContext.CancellationToken));
-            WriteProgram("second");
+            _sources.WriteProgram(CreateProgram("second"));
 
             var lines = new List<string>();
-            string output = await SystemBuild.RunAsync(Path.Combine(_root, "src"), line => { lock (lines) lines.Add(line); }, TestContext.CancellationToken);
-            Assert.AreEqual(Path.Combine(_root, "out", "deploy"), output);
+            string output = await SystemBuild.RunAsync(Path.Combine(_sources.Root, "src"), line => { lock (lines) lines.Add(line); }, TestContext.CancellationToken);
+            Assert.AreEqual(Path.Combine(_sources.Root, "out", "deploy"), output);
             Assert.AreSequenceEqual([$"second: generation --out {output}"], lines);
             Assert.IsFalse(dev.HasExited);
         }
@@ -67,9 +47,9 @@ public sealed class SystemBuildTests
     [Timeout(120_000, CooperativeCancellation = true)]
     public async Task ErrorOfTheBuild_IsTold()
     {
-        File.WriteAllText(Path.Combine(Builder, "Program.cs"), "#warning Not this one\nint number = \"text\";\nreturn number + missing;\n");
+        _sources.WriteProgram("#warning Not this one\nint number = \"text\";\nreturn number + missing;\n");
         var told = new List<string>();
-        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => SystemBuild.RunAsync(_root, line => { lock (told) told.Add(line); }, TestContext.CancellationToken));
+        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => SystemBuild.RunAsync(_sources.Root, line => { lock (told) told.Add(line); }, TestContext.CancellationToken));
         Assert.IsFalse(told.Any(static line => line.Contains("error CS")), "The person at the PC would read each error twice.");
         string[] lines = exception.Message.Split('\n');
         Assert.HasCount(3, lines, exception.Message);
@@ -82,14 +62,14 @@ public sealed class SystemBuildTests
     [Timeout(120_000, CooperativeCancellation = true)]
     public async Task ErrorOfTheBuilder_IsTold()
     {
-        File.WriteAllText(Path.Combine(Builder, "Program.cs"), "Console.WriteLine(\"Builds.\");\nConsole.Error.WriteLine(\"The image has a mistake.\");\nreturn 1;\n");
-        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => SystemBuild.RunAsync(_root, static _ => { }, TestContext.CancellationToken));
+        _sources.WriteProgram("Console.WriteLine(\"Builds.\");\nConsole.Error.WriteLine(\"The image has a mistake.\");\nreturn 1;\n");
+        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => SystemBuild.RunAsync(_sources.Root, static _ => { }, TestContext.CancellationToken));
         Assert.Contains("The image has a mistake.", exception.Message);
     }
 
     /// <summary>With <c>dev</c>, the program waits like the builder does for its machine.</summary>
-    private void WriteProgram(string version) => File.WriteAllText(Path.Combine(Builder, "Program.cs"), $$"""
+    private static string CreateProgram(string version) => $$"""
         Console.WriteLine($"{{version}}: {string.Join(' ', args)}{Environment.GetEnvironmentVariable("PROFILE")}");
         if (args[0] == "dev") Console.ReadLine();
-        """);
+        """;
 }

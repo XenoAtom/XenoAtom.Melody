@@ -129,6 +129,35 @@ public sealed partial class MelodyMcpTests
         Assert.AreEqual("A", data.GetProperty("system").GetProperty("running").GetString());
     }
 
+    /// <summary>Nobody has to say whether it is a real machine: its image tells it.</summary>
+    [TestMethod]
+    [Timeout(120_000)]
+    public async Task AnImage_IsBuiltForTheMachineThatGetsIt()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        await using Agent agent = await Agent.StartAsync();
+        string image = FakeUpdate.CreateImage(home.Machine.Folder), calls = Path.Combine(home.Machine.Folder, "calls.txt");
+        using var sources = new FakeSources($$""""
+            File.AppendAllText("""{{calls}}""", string.Join(' ', args[..2]) + (args.Contains("--hardware") ? " --hardware" : "") + "\n");
+            string output = Directory.CreateDirectory(args[Array.IndexOf(args, "--out") + 1]).FullName;
+            foreach (string file in Directory.GetFiles("""{{image}}""")) File.Copy(file, Path.Combine(output, Path.GetFileName(file)));
+            """");
+        Dictionary<string, object?> arguments = new() { ["folder"] = Path.Combine(sources.Root, "src"), ["build"] = true };
+        JsonElement error = await agent.CallAsync("image_deploy", arguments, isError: true);
+        Assert.Contains("not started from a disk with two copies", error.GetProperty("error").GetString()!);
+        Assert.IsFalse(File.Exists(calls), "Nobody has to wait for an image that no machine can get.");
+
+        home.Update.System = FakeUpdate.FirstImage;
+        JsonElement data = await agent.CallAsync("image_deploy", arguments);
+        Assert.AreEqual("B", data.GetProperty("system").GetProperty("running").GetString());
+        await home.Update.Restarted;
+
+        home.Update.System = FakeUpdate.FirstImage with { Copies = [new SystemVersion("A", true, "0.1.0", "os-1") { HasHardware = true }, FakeUpdate.FirstImage.Copies[1]] };
+        await agent.CallAsync("image_deploy", arguments);
+        await home.Update.Restarted;
+        Assert.AreSequenceEqual(["dev --no-run", "dev --no-run --hardware"], File.ReadAllLines(calls));
+    }
+
     [TestMethod]
     public async Task AChange_ComesWithTheMessagesThatItCaused()
     {

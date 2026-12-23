@@ -27,6 +27,13 @@ public sealed class SystemImageInfoTests
         Assert.AreEqual(SystemImageFile.FromBytes("abc"u8), info.Os);
         Assert.AreEqual(SystemImageFile.FromStream(new MemoryStream("abc"u8.ToArray())), info.Kernel);
         Assert.AreEqual(info, SystemImageInfo.Parse(info.ToJson()));
+
+        // The description of an image for a virtual machine is as it was before there were others.
+        Assert.IsFalse(info.HasHardware);
+        Assert.DoesNotContain("ardware", Encoding.UTF8.GetString(info.ToJson()));
+        info = info with { HasHardware = true };
+        Assert.Contains("\"hasHardware\": true", Encoding.UTF8.GetString(info.ToJson()));
+        Assert.AreEqual(info, SystemImageInfo.Parse(info.ToJson()));
     }
 
     [TestMethod]

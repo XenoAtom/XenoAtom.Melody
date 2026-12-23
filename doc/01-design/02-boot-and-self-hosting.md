@@ -418,6 +418,7 @@ The builder also writes `image.json` beside `melody-os.erofs`. It describes the 
 ```
 
 - **The command line belongs to the image,** because it switches protections on, such as `module.sig_enforce=1`. `boot.cfg` is always made from it. What belongs to a machine is in `machine.cfg`.
+- **`"hasHardware": true`** is only in the description of an image with the drivers of [real machines](#real-machines). `melody update` then builds the next one with them too.
 - **`melody.install=auto` is part of it,** so that the image also finds the data on the disk of another machine that gets it with an update. Only an image of `usb --stateless` does not have it, and keeps nothing.
 - **A description is refused** when a part is missing or not possible, or when the boot loader would not accept the command line: it has one line of at most 1,976 printable ASCII characters, and closes its quotes.
 

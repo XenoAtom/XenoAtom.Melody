@@ -17,7 +17,7 @@ flowchart LR
 | `melody install <package> [--accept <right>]...` | `package_install` | Installs a package, or another version of it |
 | `melody remove <id> [--delete-state]` | `package_remove` | Removes a package. Its data stays, except with `--delete-state` |
 | `melody undo` | `package_undo` | Takes the last installation or removal back, and the next time the one before |
-| `melody update <folder>` | `image_deploy` | Replaces the whole system with [another image](#a-new-image), and restarts the machine |
+| `melody update [<folder>]` | `image_deploy` | Replaces the whole system with [another image](#a-new-image), and restarts the machine |
 | `melody rollback` | `image_rollback` | Restarts the machine with the system from before the last update |
 | `melody status` | `device_status` | Shows whether the machine answers, what does not work, and the two copies of its system |
 
@@ -49,7 +49,7 @@ Done: install sample.clock 1.2.0.
 
 ### A New Image
 
-`melody update <folder>` takes the output folder of the builder, such as `out/usb-x86_64`. The image needs a [signature](../01-design/06-build-qemu-and-mcp.md#signing-an-image), except on a development image.
+`melody update` in the sources of Melody builds the image, with the drivers of real machines when the image that runs there has them (`hasHardware` in `image.json`). `melody update <folder>` takes the output folder of the builder instead, such as `out/usb-x86_64`. The image needs a [signature](../01-design/06-build-qemu-and-mcp.md#signing-an-image), except on a development image.
 
 ```mermaid
 sequenceDiagram

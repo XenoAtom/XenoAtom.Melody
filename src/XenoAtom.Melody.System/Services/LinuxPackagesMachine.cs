@@ -66,7 +66,7 @@ internal sealed class LinuxPackagesMachine : IPackagesMachine
             HasFailed: trial.Failed || trial.Copy != copies.Current.Letter, WaitsForPc: trial == WaitingTrial);
         return new SystemVersions(copies.Current.Letter.ToString(), copies.Default.ToString(), [Describe(copies.Current), Describe(copies.Other)], last);
 
-        static SystemVersion Describe(SystemCopy copy) => new(copy.Letter.ToString(), copy.CanStart, copy.Image?.Version, copy.Image?.Generation);
+        static SystemVersion Describe(SystemCopy copy) => new(copy.Letter.ToString(), copy.CanStart, copy.Image?.Version, copy.Image?.Generation) { HasHardware = copy.Image is { HasHardware: true } };
     }
 
     /// <inheritdoc />
