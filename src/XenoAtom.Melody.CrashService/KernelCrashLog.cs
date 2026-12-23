@@ -4,18 +4,15 @@
 
 using System.Globalization;
 using System.Text;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Melody.Devices;
-using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Diagnostics;
 
-namespace XenoAtom.Melody.Diagnostics;
+namespace XenoAtom.Melody.CrashService;
 
 /// <summary>A failure of the kernel during an earlier boot. The end of PID 1 is one too: the kernel panics.</summary>
 /// <param name="Reason">The name the kernel gives: <c>Panic</c>, or <c>Oops</c> when it could go on.</param>
 /// <param name="Time">The time of the failure.</param>
 /// <param name="Log">The end of the kernel log.</param>
-public sealed record KernelCrash(string Reason, DateTimeOffset Time, string Log)
+internal sealed record KernelCrash(string Reason, DateTimeOffset Time, string Log)
 {
     private const string PanicMessage = "Kernel panic - not syncing";
 
@@ -78,72 +75,19 @@ public sealed record KernelCrash(string Reason, DateTimeOffset Time, string Log)
 /// The kernel failures of the earlier boots, which the kernel saved in the storage of the firmware (<c>pstore</c>).
 /// </summary>
 /// <remarks>
-/// They stay there until a boot succeeds, so their number is the number of boots in a row that failed.
+/// They stay there until a boot succeeds, because PID 1 counts them as boots in a row that failed.
 /// </remarks>
-public sealed class KernelCrashLog
+internal sealed class KernelCrashLog(string pstoreDirectory)
 {
     /// <summary>Name of the component in the crash reports.</summary>
     internal const string Component = "kernel";
 
-    private const string PstoreDirectory = "/sys/fs/pstore";
-    private const string EfiModule = "kernel/drivers/firmware/efi/efi-pstore.ko";
-
-    private readonly string _pstore;
-    private readonly string _runDirectory;
-    private readonly List<string> _runReports = [];
     private readonly List<string> _readRecords = [];
 
-    /// <summary>Initializes a new <see cref="KernelCrashLog"/>.</summary>
-    public KernelCrashLog() : this(PstoreDirectory, CrashReporter.VolatileDirectory)
-    {
-    }
-
-    internal KernelCrashLog(string pstoreDirectory, string runDirectory)
-    {
-        _pstore = pstoreDirectory;
-        _runDirectory = runDirectory;
-    }
-
     /// <summary>Gets the failures, from the oldest to the newest.</summary>
-    public IReadOnlyList<KernelCrash> Crashes { get; private set; } = [];
+    internal IReadOnlyList<KernelCrash> Crashes { get; private set; } = [];
 
-    /// <summary>
-    /// Mounts <c>pstore</c> and loads the driver that keeps it in the EFI variables. From then on, the kernel saves its log when it
-    /// panics.
-    /// </summary>
-    /// <param name="modules">Loads the driver.</param>
-    /// <param name="kernelRelease">The release of the running kernel.</param>
-    /// <returns>Why the log of a panic is not saved in the EFI variables, or <see langword="null"/>.</returns>
-    /// <exception cref="ArgumentNullException">An argument is null.</exception>
-    public string? Enable(ModuleLoader modules, string kernelRelease)
-    {
-        ArgumentNullException.ThrowIfNull(modules);
-        ArgumentNullException.ThrowIfNull(kernelRelease);
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return "not running on Linux";
-
-        MountStepResult mount = EarlySystemInit.MountVirtualFs(_pstore, "pstore", MountAttrFlags.NoDev | MountAttrFlags.NoSuid | MountAttrFlags.NoExec);
-        if (!mount.Succeeded) return $"pstore cannot be mounted: {mount.Error}";
-        if (!Directory.Exists("/sys/firmware/efi")) return "the machine did not boot with UEFI";
-
-        // Alpine disables it by default.
-        LinuxResult loaded = modules.LoadFromKernel(kernelRelease, EfiModule, "pstore_disable=0");
-        return loaded.IsSuccess ? null : $"efi-pstore cannot be loaded: {loaded.Error}";
-    }
-
-    /// <summary>
-    /// Reads the failures of the earlier boots, and copies them as crash reports in memory until <see cref="SaveAndClear()"/>.
-    /// </summary>
-    /// <exception cref="IOException">The storage cannot be read, or a report cannot be written.</exception>
-    /// <exception cref="UnauthorizedAccessException">Access to the storage or to the reports is denied.</exception>
-    /// <exception cref="LinuxException">The directory of the reports cannot be checked.</exception>
-    public void Read()
-    {
-        if (!ReadRecords(out IOException? failure)) return;
-        foreach (KernelCrash crash in Crashes) _runReports.Add(Write(_runDirectory, crash));
-        if (failure is not null) throw failure;
-    }
-
-    /// <summary>Reads the failures of the earlier boots, and copies nothing. The first call that finds records decides which ones <see cref="EraseRecords"/> erases.</summary>
+    /// <summary>Reads the failures of the earlier boots. The first call that finds records decides which ones <see cref="EraseRecords"/> erases.</summary>
     /// <param name="failure">Why some records could not be read, or <see langword="null"/>. <see cref="Crashes"/> has the others.</param>
     /// <returns><see langword="false"/> if the records were read before, or there is no storage.</returns>
     /// <exception cref="IOException">The storage cannot be read.</exception>
@@ -151,8 +95,8 @@ public sealed class KernelCrashLog
     internal bool ReadRecords(out IOException? failure)
     {
         failure = null;
-        if (_readRecords.Count != 0 || !Directory.Exists(_pstore)) return false;
-        // Bound both the number and size of parts PID 1 takes from firmware, even for damaged records. The kernel writes parts of
+        if (_readRecords.Count != 0 || !Directory.Exists(pstoreDirectory)) return false;
+        // Bound both the number and size of the parts that come from the firmware, even for damaged records. The kernel writes parts of
         // about 2 KiB. A larger one is cut, because a record that is never read is never erased.
         const int MaxParts = 256, MaxPartLength = 16 * 1024;
         var files = new List<(DateTime Time, string Text)>();
@@ -160,7 +104,7 @@ public sealed class KernelCrashLog
         char[] buffer = new char[MaxPartLength];
         Exception? reason = null;
         int count = 0;
-        foreach (string path in Directory.EnumerateFiles(_pstore, "dmesg-*"))
+        foreach (string path in Directory.EnumerateFiles(pstoreDirectory, "dmesg-*"))
         {
             if (++count > MaxParts)
             {
@@ -207,47 +151,6 @@ public sealed class KernelCrashLog
         }
 
         return reason is null ? null : new IOException("Some pstore records could not be erased.", reason);
-    }
-
-    /// <summary>
-    /// Moves the reports to the disk when <c>/melody</c> is on one, and makes room for the next failure. Call it once the boot has
-    /// succeeded.
-    /// </summary>
-    /// <exception cref="IOException">A report cannot be written, or the storage cannot be cleared.</exception>
-    /// <exception cref="UnauthorizedAccessException">Access to the storage or to the reports is denied.</exception>
-    /// <exception cref="LinuxException">The directory of the reports cannot be checked.</exception>
-    public void SaveAndClear() =>
-        SaveAndClear(CrashReporter.IsDiskMount("/melody") ? CrashReporter.PersistentDirectory : null);
-
-    internal void SaveAndClear(string? persistentDirectory)
-    {
-        // Stateless boots and full disks keep the reports in /run. Never erase the only copy.
-        bool copied = _runReports.Count == Crashes.Count;
-        IOException? eraseFailure = null;
-        try
-        {
-            if (persistentDirectory is not null)
-            {
-                foreach (KernelCrash crash in Crashes) Write(persistentDirectory, crash);
-                copied = true;
-                foreach (string path in _runReports) File.Delete(path);
-            }
-        }
-        finally
-        {
-            Crashes = [];
-            _runReports.Clear();
-            if (copied) eraseFailure = EraseRecords();
-            _readRecords.Clear();
-        }
-
-        if (eraseFailure is not null) throw eraseFailure;
-    }
-
-    private static string Write(string directory, KernelCrash crash)
-    {
-        var store = new CrashReportStore(directory);
-        return store.Write(store.Prepare(Component, 0), crash.Format());
     }
 
     /// <summary>

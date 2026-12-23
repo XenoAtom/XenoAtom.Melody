@@ -6,6 +6,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using DiscUtils.Fat;
 using DiscUtils.Streams;
 using XenoAtom.Melody.Builder.Disk;
@@ -20,15 +21,19 @@ namespace XenoAtom.Melody.VmTests;
 /// </summary>
 public sealed class VmDisk : IDisposable
 {
+    private static readonly SemaphoreSlim Preparing = new(1);
+    private static bool s_isPrepared;
+
     private readonly VmTestFolder _folder;
     private readonly VmImageDisk? _origin;
     private string _machineArguments = "";
 
-    private VmDisk(VmTestFolder folder, VmImageDisk? origin)
+    private VmDisk(VmTestFolder folder, QemuDiskFormat format, VmImageDisk? origin = null)
     {
         _folder = folder;
         _origin = origin;
-        Path = folder.NewDiskPath(origin is null ? ".img" : ".qcow2");
+        Format = format;
+        Path = folder.NewDiskPath(format == QemuDiskFormat.Raw ? ".img" : ".qcow2");
     }
 
     /// <summary>
@@ -36,7 +41,7 @@ public sealed class VmDisk : IDisposable
     /// </summary>
     public string Path { get; }
 
-    internal QemuDiskFormat Format => _origin is null ? QemuDiskFormat.Raw : QemuDiskFormat.Qcow2;
+    internal QemuDiskFormat Format { get; }
 
     /// <summary>
     /// Gets the file with the variables of the firmware. It exists after the first start with UEFI.
@@ -44,16 +49,52 @@ public sealed class VmDisk : IDisposable
     internal string FirmwareVarsPath => Path + ".vars";
 
     /// <summary>
-    /// Creates a disk without partitions. Melody installs itself on it at the first start.
+    /// Creates a disk without partitions. The setup mode of Melody prepares it at the first start.
     /// </summary>
-    /// <param name="sizeMiB">The size. A larger disk makes the first start slower, because the installer reads all of it to prove that it is blank.</param>
+    /// <param name="sizeMiB">The size. A larger disk makes the first start slower, because Melody reads all of it to prove that it is blank.</param>
     /// <returns>The disk.</returns>
     public static VmDisk CreateBlank(int sizeMiB = 256)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sizeMiB);
-        var disk = new VmDisk(VmTestFolder.Current, origin: null);
+        var disk = new VmDisk(VmTestFolder.Current, QemuDiskFormat.Raw);
         using var file = new FileStream(disk.Path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         file.SetLength((long)sizeMiB << 20);
+        return disk;
+    }
+
+    /// <summary>
+    /// Creates a disk that <see cref="VmImage.Default"/> has prepared and used once. The first start of a machine is some seconds faster than with a blank one.
+    /// </summary>
+    /// <returns>The disk. Its file contains only what the test changes.</returns>
+    /// <remarks>The first call of a run starts a machine for it, so create the disk before the machine of the test.</remarks>
+    public static async Task<VmDisk> CreatePreparedAsync()
+    {
+        var folder = VmTestFolder.Current;
+        var origin = System.IO.Path.Combine(VmRun.Current.Folder, "prepared.img");
+        await Preparing.WaitAsync(folder.CancellationToken);
+        try
+        {
+            if (!s_isPrepared)
+            {
+                using var blank = CreateBlank();
+                await using (var vm = await MelodyVm.StartAsync(new() { Disk = blank, IsLongTest = true })) // Other tests wait for it.
+                {
+                    await vm.Console.WaitForAsync("Confirmed active generation");
+                    await vm.PressPowerButtonAsync();
+                    await vm.WaitForPowerOffAsync(TimeSpan.FromSeconds(20));
+                }
+
+                File.Move(blank.Path, origin, overwrite: true);
+                s_isPrepared = true;
+            }
+        }
+        finally
+        {
+            Preparing.Release();
+        }
+
+        var disk = new VmDisk(folder, QemuDiskFormat.Qcow2);
+        await disk.CreateOverlayAsync(origin);
         return disk;
     }
 
@@ -65,8 +106,8 @@ public sealed class VmDisk : IDisposable
     public static async Task<VmDisk> FromImageAsync(VmImage? image = null)
     {
         var origin = await (image ?? await VmImage.Default).Disk;
-        var disk = new VmDisk(VmTestFolder.Current, origin);
-        await RunQemuImgAsync(["create", "-q", "-f", "qcow2", "-b", origin.Path, "-F", "raw", disk.Path], disk._folder.CancellationToken);
+        var disk = new VmDisk(VmTestFolder.Current, QemuDiskFormat.Qcow2, origin);
+        await disk.CreateOverlayAsync(origin.Path);
         return disk;
     }
 
@@ -76,10 +117,38 @@ public sealed class VmDisk : IDisposable
     /// <returns>A disk with the same content.</returns>
     public VmDisk Copy()
     {
-        var copy = new VmDisk(_folder, _origin) { _machineArguments = _machineArguments };
+        var copy = new VmDisk(_folder, Format, _origin) { _machineArguments = _machineArguments };
         File.Copy(Path, copy.Path);
         if (File.Exists(FirmwareVarsPath)) File.Copy(FirmwareVarsPath, copy.FirmwareVarsPath);
         return copy;
+    }
+
+    /// <summary>
+    /// Fails when something was written to a part of the disk that belongs neither to the boot loader nor to the data. No machine may use the disk at that time.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The disk was not created with <see cref="FromImageAsync"/>.</exception>
+    public async Task AssertOnlyEspAndDataChangedAsync()
+    {
+        if (_origin is null) throw new InvalidOperationException("Only a disk that was created from an image has known partitions.");
+        long dataOffset;
+        using (var origin = File.OpenRead(_origin.Path))
+        {
+            var data = GptDiskFormatter.Inspect(origin, origin.Length).MelodyDataPartition ?? throw new InvalidOperationException("The disk has no data partition.");
+            dataOffset = (long)data.FirstLba * 512;
+        }
+
+        // The file has what is different from the image, in blocks of 64 KiB.
+        using var map = JsonDocument.Parse(await RunQemuImgAsync(["map", "--output=json", "-f", "qcow2", Path], _folder.CancellationToken));
+        var hasData = false;
+        foreach (var range in map.RootElement.EnumerateArray())
+        {
+            if (range.GetProperty("depth").GetInt32() != 0) continue;
+            long start = range.GetProperty("start").GetInt64(), end = start + range.GetProperty("length").GetInt64();
+            hasData |= end > dataOffset;
+            Assert.IsTrue(start >= dataOffset || (start >= _origin.EspOffset && end <= _origin.EspOffset + _origin.EspLength), $"The bytes {start} to {end} of the disk were written.");
+        }
+
+        Assert.IsTrue(hasData, "Nothing was written to the data partition.");
     }
 
     /// <summary>
@@ -171,7 +240,9 @@ public sealed class VmDisk : IDisposable
         return (offset, content);
     }
 
-    private static async Task RunQemuImgAsync(IEnumerable<string> arguments, CancellationToken cancellationToken)
+    private Task CreateOverlayAsync(string origin) => RunQemuImgAsync(["create", "-q", "-f", "qcow2", "-b", origin, "-F", "raw", Path], _folder.CancellationToken);
+
+    private static async Task<string> RunQemuImgAsync(IEnumerable<string> arguments, CancellationToken cancellationToken)
     {
         var name = OperatingSystem.IsWindows() ? "qemu-img.exe" : "qemu-img";
         var besideQemu = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(QemuProfileBuilder.FindQemuExecutable(TargetArchitecture.X64))!, name);
@@ -179,13 +250,16 @@ public sealed class VmDisk : IDisposable
         {
             CreateNoWindow = true,
             RedirectStandardError = true,
+            RedirectStandardOutput = true,
         };
         using var process = Process.Start(start) ?? throw new InvalidOperationException($"'{name}' did not start.");
         try
         {
+            var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
             var error = await process.StandardError.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken);
             if (process.ExitCode != 0) throw new InvalidOperationException($"{name} ended with exit code {process.ExitCode}: {error.Trim()}");
+            return await output;
         }
         catch (OperationCanceledException)
         {

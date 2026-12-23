@@ -125,6 +125,18 @@ public sealed class ModuleLoader
     public ModuleLoadReport LoadModalias(string modalias) => LoadByNameOrAlias(modalias);
 
     /// <summary>
+    /// Loads the driver of a file system before it is mounted, such as <c>ext4</c> or <c>vfat</c>, with the modules that it needs, such as <c>crc32c</c>.
+    /// </summary>
+    /// <param name="type">The name that the kernel gives to the file system.</param>
+    /// <returns>What was loaded. It is empty without a database, or when the kernel has the driver built in.</returns>
+    public ModuleLoadReport LoadFileSystem(string type)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(type);
+        ModuleLoadReport report = LoadByNameOrAlias("fs-" + type);
+        return report.Items.Count != 0 ? report : LoadByNameOrAlias(type);
+    }
+
+    /// <summary>
     /// Parses a Linux <c>modules.dep</c> file into a dictionary keyed by relative path.
     /// </summary>
     /// <param name="modulesDepContent">Raw UTF-8 text of <c>modules.dep</c>.</param>

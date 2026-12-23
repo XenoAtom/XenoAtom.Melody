@@ -17,6 +17,7 @@ public sealed class SystemLinkTests
     [DataRow(SystemMessageKind.Alive, null, "alive")]
     [DataRow(SystemMessageKind.Ready, "os-0123abcd", "ready os-0123abcd")]
     [DataRow(SystemMessageKind.Restart, "dev-1", "restart dev-1")]
+    [DataRow(SystemMessageKind.Restart, null, "restart")]
     [DataRow(SystemMessageKind.Reboot, null, "reboot")]
     [DataRow(SystemMessageKind.PowerOff, null, "poweroff")]
     [DataRow(SystemMessageKind.Stop, null, "stop")]
@@ -38,7 +39,7 @@ public sealed class SystemLinkTests
     [DataRow("ready ")]
     [DataRow("ready ../os")]
     [DataRow("ready os-1 os-2")]
-    [DataRow("restart")]
+    [DataRow("restart ")]
     [DataRow("7")]
     public void OtherText_IsNoMessage(string text) => Assert.IsFalse(SystemMessage.TryParse(text, out _));
 

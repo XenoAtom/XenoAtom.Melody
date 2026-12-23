@@ -10,22 +10,14 @@ namespace XenoAtom.Melody.DevicesService.Tests;
 
 /// <summary>The service with its loop and its clients, on a machine of folders.</summary>
 [TestClass]
-[DoNotParallelize] // The service has one machine per process.
 public sealed class DevicesServiceTests
 {
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(20);
 
     private readonly FakeDevices _devices = new();
 
-    // The output of the test machine only has the messages from the loop, and the drivers are loaded on other threads.
-    private readonly TestLog _log = new();
-
     [TestCleanup]
-    public void Cleanup()
-    {
-        _log.Dispose();
-        _devices.Dispose();
-    }
+    public void Cleanup() => _devices.Dispose();
 
     [TestMethod]
     public async Task FirstPass_LoadsTheDriversAndSetsTheFiles()
@@ -282,7 +274,7 @@ public sealed class DevicesServiceTests
         Assert.Contains("mouse", _devices.Loaded);
     }
 
-    private string Log => string.Join('\n', _log.Entries.Select(static entry => $"{entry.Level} {entry.Message}"));
+    private string Log => string.Join('\n', _devices.Log);
 
     private static async Task<DeviceEntry[]> ReadAllAsync(IDevices client) => await client.ListAsync().ToArrayAsync().AsTask().WaitAsync(s_timeout);
 

@@ -7,6 +7,7 @@ using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
+using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Diagnostics;
 
@@ -16,8 +17,11 @@ namespace XenoAtom.Melody.Diagnostics;
 /// </summary>
 internal static class CoreDumpSocket
 {
-    /// <summary>The path of the socket. Only root can enter its directory.</summary>
-    internal const string SocketPath = CrashReporter.VolatileDirectory + "/coredump.sock";
+    /// <summary>The directory of the socket, which only root can enter.</summary>
+    internal const string Directory = "/run/melody-crash";
+
+    /// <summary>The path of the socket.</summary>
+    internal const string SocketPath = Directory + "/coredump.sock";
 
     // Crashes that wait for their turn. The kernel ends a process without a dump when the queue is full.
     private const int Backlog = 16;
@@ -39,9 +43,35 @@ internal static class CoreDumpSocket
         }
     }
 
+    /// <summary>
+    /// Has the kernel send all dumps to the socket from now on. A crashed process then ends only when somebody has accepted its connection, so this is for the time while a service does.
+    /// At all other times, <see cref="CoreDumpFiles.Use"/> is right.
+    /// </summary>
+    /// <exception cref="IOException">The kernel has refused it.</exception>
+    /// <exception cref="UnauthorizedAccessException">The caller is not root.</exception>
+    internal static void Use() => File.WriteAllText(CoreDumpFiles.PatternPath, "@@" + SocketPath);
+
+    /// <summary>Closes the connections that wait in the socket. Their processes end without a dump.</summary>
+    /// <returns>How many there were.</returns>
+    /// <exception cref="LinuxException">The kernel does not accept them.</exception>
+    internal static int CloseWaiting()
+    {
+        lock (s_lock)
+        {
+            if (s_listener is null) return 0;
+            using FdLease lease = s_listener.Borrow();
+            for (int count = 0; ; count++)
+            {
+                LinuxResult<OwnedFd> accepted = UnixSocket.Accept4(lease.Fd, SocketType.CloExec);
+                if (accepted.IsError && accepted.Error == LinuxError.TryAgain) return count;
+                accepted.ThrowIfError("accept a crash").Dispose();
+            }
+        }
+    }
+
     private static OwnedFd Listen()
     {
-        CrashReportStore.CreatePrivateDirectory(CrashReporter.VolatileDirectory);
+        PrivateDirectory.CreateOrRestrict(Directory);
         byte[] path = Encoding.UTF8.GetBytes(SocketPath);
         LinuxResult removed = LinuxFs.UnlinkAt(BorrowedFd.AtFdCwd, path);
         if (removed.IsError && removed.Error != LinuxError.NoSuchFileOrDirectory) removed.ThrowIfError("remove the previous coredump socket");

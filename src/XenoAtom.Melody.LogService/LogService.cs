@@ -54,12 +54,12 @@ internal sealed class LogService(ServiceContext context) : ILog, IServiceStart, 
     private int _catchingUp;
     private bool _isStopped;
 
-    /// <summary>What the machine tells the service. A test replaces it.</summary>
-    internal static Func<LogMachine> GetMachine { get; set; } = LogMachine.Get;
+    /// <summary>Gets what the machine tells the service. A test replaces it.</summary>
+    internal LogMachine Machine { get => field ??= LogMachine.Get(); init; }
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        LogMachine machine = GetMachine();
+        LogMachine machine = Machine;
         var own = new OwnLogWriter(Wake) { MinimumLevel = LogLevel.Info };
         SystemLog.AddWriter(own);
         OwnedFd? kernelLog = context.TakeDescriptor("kernel-log");

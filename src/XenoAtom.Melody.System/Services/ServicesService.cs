@@ -16,6 +16,7 @@ internal sealed class ServicesService : IServices
     private readonly ConnectionBroker _broker;
     private readonly ServiceSettings _settings;
     private readonly GenerationStore _generations;
+    private readonly bool _isNormal;
     private readonly Action<SystemMessage, string> _end;
     private readonly Watched<ServiceStatus[]> _services;
 
@@ -24,13 +25,15 @@ internal sealed class ServicesService : IServices
     /// <param name="broker">Knows how many connections wait.</param>
     /// <param name="settings">Knows and saves the settings of the services.</param>
     /// <param name="generations">The generations of the machine.</param>
+    /// <param name="isNormal">Whether this is the normal system, and not the setup or the rescue mode.</param>
     /// <param name="end">Stops everything, and then sends the first argument to PID 1. The second one is who asks for it. It must not wait.</param>
-    internal ServicesService(ServiceManager manager, ConnectionBroker broker, ServiceSettings settings, GenerationStore generations, Action<SystemMessage, string> end)
+    internal ServicesService(ServiceManager manager, ConnectionBroker broker, ServiceSettings settings, GenerationStore generations, bool isNormal, Action<SystemMessage, string> end)
     {
         _manager = manager;
         _broker = broker;
         _settings = settings;
         _generations = generations;
+        _isNormal = isNormal;
         _end = end;
         _services = new(manager.List());
         manager.Changed += () => _services.Value = _manager.List();
@@ -64,6 +67,8 @@ internal sealed class ServicesService : IServices
 
     public Task StartGenerationAsync(string? generation, CancellationToken cancellationToken)
     {
+        // The normal system may have failed only because of something that is repaired now, so PID 1 chooses again as at the start of the machine.
+        if (generation is null && !_isNormal) return EndAsync(new SystemMessage(SystemMessageKind.Restart));
         generation ??= _generations.LoadBootRecord(out _).ConfirmedGenerationId;
         if (generation is null) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "No generation of this image has worked yet.");
 

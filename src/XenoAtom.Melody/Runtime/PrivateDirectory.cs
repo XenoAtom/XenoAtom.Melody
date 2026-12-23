@@ -5,6 +5,7 @@
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.Process;
 
 namespace XenoAtom.Melody.Runtime;
 
@@ -61,6 +62,30 @@ internal static class PrivateDirectory
             current.Dispose();
             throw;
         }
+    }
+
+    /// <summary>Creates a directory that only its owner can enter, or restricts an existing one. Its parent must belong to somebody who is trusted.</summary>
+    /// <exception cref="UnauthorizedAccessException">It is a link, or belongs to somebody else.</exception>
+    /// <exception cref="IOException">It cannot be created.</exception>
+    internal static void CreateOrRestrict(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(path);
+            return;
+        }
+
+        const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        Directory.CreateDirectory(path, OwnerOnly);
+        // Do not chmod the target of a link, or trust the directory of another owner.
+        if (OperatingSystem.IsLinux() &&
+            (LinuxFs.Statx(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), StatxAtFlags.SymlinkNoFollow,
+                StatxMask.Type | StatxMask.Uid, out StatxBuffer stat).IsError || !stat.IsDirectory || stat.Uid != LinuxProcess.GetEuid()))
+        {
+            throw new UnauthorizedAccessException($"Expected a private directory at '{path}'.");
+        }
+
+        File.SetUnixFileMode(path, OwnerOnly);
     }
 
     // Root-owned sticky /tmp is safe for creation: another UID cannot rename our entries.

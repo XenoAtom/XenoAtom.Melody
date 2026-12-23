@@ -196,6 +196,16 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     /// <summary>
+    /// Plugs a USB device in. The machine needs <see cref="VmOptions.HasUsb"/>.
+    /// </summary>
+    /// <param name="driver">The name of the device in QEMU, such as <c>usb-mouse</c>.</param>
+    public async Task AddUsbDeviceAsync(string driver)
+    {
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        await _qmp.ExecuteAsync("device_add", JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["driver"] = driver, ["bus"] = "xhci.0" }), timeout.Token);
+    }
+
+    /// <summary>
     /// Waits until the machine has switched itself off.
     /// </summary>
     /// <param name="limit">How long it may take.</param>
@@ -337,6 +347,7 @@ public sealed class MelodyVm : IAsyncDisposable
             var files = isUefi ? image.Files with { UefiDiskPath = options.Disk!.Path } : image.Files;
             var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken, profile =>
             {
+                profile.HasUsbController = options.HasUsb;
                 profile.ForwardedPorts = forwardedPorts;
                 profile.StartTime = options.StartTime;
                 if (options.Disk is { } disk) profile.DiskImageFormat = disk.Format;

@@ -164,10 +164,8 @@ public sealed class DeviceManager : IDisposable
     }
 
     /// <summary>
-    /// Reloads the <see cref="KernelModuleDatabase"/> after the OS image, which can hold more
-    /// modules than the initramfs and their <c>/lib/firmware</c>, became the root, and runs a fresh multi-wave sysfs coldplug pass so
-    /// firmware-dependent drivers (such as bare-metal GPU modules <c>amdgpu</c>, <c>i915</c>, <c>xe</c>, and
-    /// <c>nouveau</c>) load only once firmware microcode is available.
+    /// Loads the drivers of all devices from the modules of the system image, in several passes over <c>/sys</c>. The image has more modules than the initramfs, and their <c>/lib/firmware</c>.
+    /// So a driver that needs firmware, such as <c>amdgpu</c>, <c>i915</c>, <c>xe</c> or <c>nouveau</c>, only loads when it is there.
     /// </summary>
     /// <param name="modulesRootDirectory">Optional explicit modules directory; defaults to <c>/lib/modules/&lt;release&gt;</c>.</param>
     /// <param name="waveSettleDelay">Optional settle delay between coldplug waves (defaults to 150 ms on Linux).</param>
@@ -294,27 +292,6 @@ public sealed class DeviceManager : IDisposable
         }
 
         return applied.SymlinksEnsured;
-    }
-
-    /// <summary>
-    /// Ensures the kernel filesystem driver for <paramref name="fileSystemType"/> (for example <c>ext4</c> or <c>vfat</c>)
-    /// and its <c>softdep</c> prerequisites (for example <c>crc32c</c>) are loaded before mounting.
-    /// </summary>
-    public ModuleLoadReport EnsureFileSystemModuleLoaded(string fileSystemType)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(fileSystemType);
-        if (_moduleLoader.Database is null)
-        {
-            return new ModuleLoadReport([]);
-        }
-
-        ModuleLoadReport report = _moduleLoader.LoadByNameOrAlias("fs-" + fileSystemType);
-        if (report.Items.Count == 0)
-        {
-            report = _moduleLoader.LoadByNameOrAlias(fileSystemType);
-        }
-
-        return report;
     }
 
     /// <summary>

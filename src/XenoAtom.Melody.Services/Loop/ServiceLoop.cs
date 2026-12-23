@@ -37,7 +37,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
 
     // Only the loop uses these.
     private Queue<Callback> _running = new();
-    private ExecutionContext? _emptyContext;
+    private ExecutionContext? _context;
     private volatile bool _isStopping;
     private int _eventIndex;
     private long _sliceStart;
@@ -88,13 +88,24 @@ public sealed partial class ServiceLoop : SynchronizationContext
     /// <param name="name">The name of the thread.</param>
     /// <returns>The loop. End it with <see cref="Stop"/>.</returns>
     /// <exception cref="LinuxException">The kernel gives no more descriptors.</exception>
-    public static ServiceLoop Start(string name)
+    public static ServiceLoop Start(string name) => Start(name, initialize: null);
+
+    /// <summary>Starts a loop as <see cref="Start(string)"/> does.</summary>
+    /// <param name="name">The name of the thread.</param>
+    /// <param name="initialize">Runs first on the thread. The value that it gives to an <see cref="AsyncLocal{T}"/> is there in all callbacks, and in the work that they start on other threads.</param>
+    /// <returns>The loop. End it with <see cref="Stop"/>.</returns>
+    /// <exception cref="LinuxException">The kernel gives no more descriptors.</exception>
+    internal static ServiceLoop Start(string name, Action? initialize)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
         var loop = new ServiceLoop(name, LinuxRuntimeInfo.IsSupportedLinuxTarget ? new EpollPoller() : new SemaphorePoller());
 
         // Never the main thread: with NativeAOT on musl, runtime async does not know there how much stack is left. And without the context of the caller.
-        new Thread(loop.Run) { IsBackground = true, Name = name }.UnsafeStart();
+        new Thread(() =>
+        {
+            initialize?.Invoke();
+            loop.Run();
+        }) { IsBackground = true, Name = name }.UnsafeStart();
         return loop;
     }
 
@@ -224,7 +235,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
     {
         t_current = this;
         SetSynchronizationContext(this);
-        _emptyContext = ExecutionContext.Capture();
+        _context = ExecutionContext.Capture();
         try
         {
             while (!_isStopping)
@@ -297,7 +308,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
         EndSlice();
         _method = null;
         if (Current != this) SetSynchronizationContext(this);
-        if (ExecutionContext.Capture() != _emptyContext) ExecutionContext.Restore(_emptyContext!);
+        if (ExecutionContext.Capture() != _context) ExecutionContext.Restore(_context!);
     }
 
     /// <summary>Tells once about a group that a callback has left open. The library finds only those of a method that it has called itself.</summary>

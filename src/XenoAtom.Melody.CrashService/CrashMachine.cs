@@ -7,8 +7,10 @@ using Microsoft.Win32.SafeHandles;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Net;
 using XenoAtom.Linux.Process;
-using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Capabilities;
+using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.CrashService;
 
@@ -21,6 +23,8 @@ internal sealed record CrashMachine(Guid BootId, string? GenerationId)
     internal const string BootIdVariable = "MELODY_BOOT_ID", GenerationVariable = "MELODY_GENERATION";
 
     private const string CgroupRoot = "/sys/fs/cgroup";
+
+    private static readonly Logger Log = LogManager.GetLogger("crash");
 
     // Services and their own groups. A machine has some dozens.
     private const int MaxGroups = 10_000;
@@ -41,12 +45,37 @@ internal sealed record CrashMachine(Guid BootId, string? GenerationId)
         return new CrashMachine(boot, string.IsNullOrEmpty(generation) ? null : generation);
     }
 
-    /// <summary>Asks the kernel who crashed. Nothing in the answer comes from the process.</summary>
-    internal CrashReport? ReadPeer(BorrowedFd socket) => ReadPeerOverride is { } read ? read(socket) : CrashReporter.ReadPeer(socket, (report, info, _) =>
+    /// <summary>Asks the kernel who is at the other end of a connection to the coredump socket. Nothing in the answer comes from the process.</summary>
+    /// <returns>The report, or <see langword="null"/> for a process that did not crash.</returns>
+    /// <exception cref="LinuxException">The kernel does not tell it.</exception>
+    internal CrashReport? ReadPeer(BorrowedFd socket)
     {
-        report.GenerationId = GenerationId;
-        if ((info.Mask & PidFdInfoMask.CgroupId) != 0) report.Component = FindComponent(CgroupRoot, info.CgroupId) ?? CrashReport.UnknownComponent;
-    });
+        if (ReadPeerOverride is { } read) return read(socket);
+        UCred peer = UnixSocket.GetPeerCredentials(socket).ThrowIfError("identify a crashed process");
+        using OwnedFd pidFd = UnixSocket.GetPeerPidFd(socket).ThrowIfError("open a crashed process");
+        using FdLease lease = pidFd.Borrow();
+
+        // Exit keeps the information available when the process was killed meanwhile.
+        PidFdInfo info = PidFd.GetInfo(lease.Fd, PidFdInfoMask.CgroupId | PidFdInfoMask.CoreDump | PidFdInfoMask.Exit).ThrowIfError("read the state of a crashed process");
+        const PidFdInfoMask Required = PidFdInfoMask.CoreDump | PidFdInfoMask.CoreDumpSignal | PidFdInfoMask.CoreDumpCode;
+        if ((info.Mask & Required) != Required || (info.CoreDumpState & PidFdCoreDumpState.Dumped) == 0)
+        {
+            Log.Warn($"Refused a connection to the coredump socket from pid {peer.Pid}, which did not crash.");
+            return null;
+        }
+
+        return new CrashReport
+        {
+            Component = (info.Mask & PidFdInfoMask.CgroupId) != 0 ? FindComponent(CgroupRoot, info.CgroupId) ?? CrashReport.UnknownComponent : CrashReport.UnknownComponent,
+            GenerationId = GenerationId,
+            Pid = peer.Pid,
+            Uid = peer.Uid,
+            Signal = (int)info.CoreDumpSignal,
+            SignalCode = unchecked((int)info.CoreDumpCode),
+            Time = DateTimeOffset.UtcNow,
+            Uptime = TimeSpan.FromMilliseconds(Environment.TickCount64),
+        };
+    }
 
     /// <summary>Finds the component whose processes are in a cgroup.</summary>
     /// <param name="root">Where the cgroups are mounted.</param>
@@ -55,7 +84,32 @@ internal sealed record CrashMachine(Guid BootId, string? GenerationId)
     {
         // System moves the group of a service that ends slowly, so a search can miss it once.
         string? group = FindGroup(root, id) ?? FindGroup(root, id);
-        return group is null ? null : CrashReporter.ParseComponent("0::" + group);
+        return group is null ? null : ParseComponent(group);
+    }
+
+    /// <summary>Gets the component from the path of a cgroup. Only System names a cgroup, unlike the name, the command line and the environment of a process.</summary>
+    /// <returns>The component, or <see langword="null"/> for the group of something else.</returns>
+    internal static string? ParseComponent(string group)
+    {
+        // "/melody/system/<service>", "/melody-last/<service>-<number>" or "/melody/<component>-<8 hexadecimal digits>", each with "[/<nested>]"
+        const string Prefix = "/melody/", ServicePrefix = Prefix + "system/", LastPrefix = "/melody-last/";
+        string component;
+        if (group.StartsWith(ServicePrefix, StringComparison.Ordinal))
+        {
+            component = group[ServicePrefix.Length..].Split('/')[0];
+        }
+        else
+        {
+            bool isLast = group.StartsWith(LastPrefix, StringComparison.Ordinal);
+            if (!isLast && !group.StartsWith(Prefix, StringComparison.Ordinal)) return null;
+            string name = group[(isLast ? LastPrefix : Prefix).Length..].Split('/')[0];
+            int suffix = name.LastIndexOf('-');
+            int digits = name.Length - suffix - 1;
+            if (suffix <= 0 || (isLast ? digits == 0 : digits != 8) || name.AsSpan(suffix + 1).ContainsAnyExcept("0123456789abcdefABCDEF")) return null;
+            component = name[..suffix];
+        }
+
+        return ComponentManifest.IsValidLogicalName(component) ? component : null;
     }
 
     private static string? FindGroup(string root, ulong id)

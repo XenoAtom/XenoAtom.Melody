@@ -228,7 +228,7 @@ public static class Program
                 { "firmware-code=", "Explicit OVMF/AAVMF read-only UEFI firmware code path for --uefi {PATH}", v => devFirmwareCode = v },
                 { "firmware-vars=", "Explicit OVMF/AAVMF blank NVRAM template path for --uefi {PATH}", v => devFirmwareVars = v },
                 { "verbose-kernel", "Emit full kernel dmesg boot output to serial instead of loglevel=3", v => verboseKernel = v is not null },
-                { "append=", "Arguments added at the end of the kernel command line, for example \"melody.recovery=1\" {ARGUMENTS}", v => devAppend = v },
+                { "append=", "Arguments added at the end of the kernel command line, for example \"melody.recovery=console\" {ARGUMENTS}", v => devAppend = v },
                 new HelpOption(),
                 async (ctx, _) =>
                 {

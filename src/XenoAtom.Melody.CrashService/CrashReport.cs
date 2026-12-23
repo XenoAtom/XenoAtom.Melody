@@ -5,8 +5,9 @@
 using System.Globalization;
 using System.Text;
 using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Diagnostics;
 
-namespace XenoAtom.Melody.Diagnostics;
+namespace XenoAtom.Melody.CrashService;
 
 /// <summary>
 /// What Melody keeps of the crash of a process. The names in it come from the process, so <see cref="Format"/> and
@@ -17,7 +18,7 @@ internal sealed class CrashReport
     /// <summary>Largest formatted report, in characters.</summary>
     internal const int MaxLength = 64 * 1024;
 
-    /// <summary>Component of a process that runs outside the cgroups of the components, or that was killed before it was read.</summary>
+    /// <summary>Component of a process that runs outside the cgroups of the components, or whose cgroup is gone.</summary>
     internal const string UnknownComponent = "unknown";
 
     private const int MaxNameLength = 1024;
@@ -55,14 +56,8 @@ internal sealed class CrashReport
     /// <summary>Gets or sets the number of threads.</summary>
     internal string? Threads { get; set; }
 
-    /// <summary>Gets or sets the resident memory.</summary>
-    internal string? ResidentMemory { get; set; }
-
     /// <summary>Gets or sets what the start of the core dump tells.</summary>
     internal ElfCoreSummary? Core { get; set; }
-
-    /// <summary>Gets or sets the name and the size of the full dump.</summary>
-    internal string? Dump { get; set; }
 
     /// <summary>Gets or sets why a part of the report is missing.</summary>
     internal string? Incomplete { get; set; }
@@ -89,8 +84,6 @@ internal sealed class CrashReport
         string uptime = Uptime is { } time ? string.Create(CultureInfo.InvariantCulture, $", {time.TotalSeconds:F1} s after the boot") : string.Empty;
         Line("time", string.Create(CultureInfo.InvariantCulture, $"{Time.UtcDateTime:yyyy-MM-dd'T'HH:mm:ss.fff'Z'}{uptime}"));
         if (Threads is not null) Line("threads", Threads);
-        if (ResidentMemory is not null) Line("resident", ResidentMemory);
-        if (Dump is not null) Line("dump", Dump);
         if (Incomplete is not null) Line("incomplete", Incomplete);
 
         if (Core is { Registers.Count: > 0 })

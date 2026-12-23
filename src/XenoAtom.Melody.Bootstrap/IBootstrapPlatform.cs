@@ -9,6 +9,38 @@ using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Bootstrap;
 
+/// <summary>What <see cref="IBootstrapPlatform.MountPersistentStorage"/> has found.</summary>
+public enum StorageState
+{
+    /// <summary><c>/melody</c> is mounted.</summary>
+    Mounted,
+
+    /// <summary>The disk has no file system of Melody yet. System has to prepare it, and refuses when there is something else on it.</summary>
+    NotPrepared,
+
+    /// <summary>There is no disk, or it cannot be mounted. This is never a reason to format one.</summary>
+    Failed,
+}
+
+/// <summary>The result of <see cref="IBootstrapPlatform.MountPersistentStorage"/>.</summary>
+/// <param name="State">What it has found.</param>
+/// <param name="Disk">The whole disk to prepare, with <see cref="StorageState.NotPrepared"/>.</param>
+/// <param name="Reason">What is wrong, with <see cref="StorageState.Failed"/>.</param>
+public sealed record StorageResult(StorageState State, string? Disk = null, string? Reason = null)
+{
+    internal static StorageResult Mounted { get; } = new(StorageState.Mounted);
+
+    internal static StorageResult NotPrepared(string disk) => new(StorageState.NotPrepared, Disk: disk);
+
+    internal static StorageResult Failed(string reason) => new(StorageState.Failed, Reason: reason);
+}
+
+/// <summary>A Stage 2 to start.</summary>
+/// <param name="GenerationId">Its generation.</param>
+/// <param name="GenerationDirectory">The folder of the generation.</param>
+/// <param name="Target">What it has to do.</param>
+public sealed record SystemLaunch(string GenerationId, string GenerationDirectory, BootTarget Target);
+
 /// <summary>
 /// Represents a running Stage 2 <c>XenoAtom.Melody.System</c> instance supervised by PID 1.
 /// </summary>
@@ -50,13 +82,8 @@ public interface IBootstrapPlatform
     /// <summary>Runs Stage 1 kernel filesystem mounts, feature probes, RTC check, entropy wait, and loopback bring-up.</summary>
     EarlySystemInitReport InitializeEarlySystem(BootConfig config);
 
-    /// <summary>Gets the kernel failures of the boots since the last one that succeeded, from the oldest to the newest.</summary>
-    IReadOnlyList<KernelCrash> PreviousCrashes => [];
-
-    /// <summary>Records that this boot succeeded: the earlier failures become crash reports and no longer count.</summary>
-    void ConfirmBoot()
-    {
-    }
+    /// <summary>Gets how many boots in a row have ended with a kernel panic before this one.</summary>
+    int PreviousPanics => 0;
 
     /// <summary>
     /// Records that the image of this boot works. A copy of the system that was on trial, or that replaces a default copy without
@@ -67,7 +94,7 @@ public interface IBootstrapPlatform
     }
 
     /// <summary>Orders the boot loader to start the other copy of the system at the next start.</summary>
-    /// <returns>Whether a restart starts the other copy, and a message for the recovery console.</returns>
+    /// <returns>Whether a restart starts the other copy, and a message for the console.</returns>
     (bool Succeeded, string Message) OrderOtherCopy(BootConfig config) => (false, "This platform has no other copy of the system.");
 
     /// <summary>
@@ -86,10 +113,10 @@ public interface IBootstrapPlatform
     DeviceManagerReport InitializeDeviceManager(string moduleListPath);
 
     /// <summary>
-    /// Drains pending kernel hotplug uevents to autoload drivers for newly plugged devices
-    /// and update <c>/dev</c> permissions and symlinks at runtime.
+    /// Handles the events of new devices: loads the drivers that the initramfs has for them, and sets their rights and links in <c>/dev</c>.
+    /// Only while System does not run, because its devices service does the same. The first call after System reads all devices again.
     /// </summary>
-    /// <returns>The number of kernel uevents processed.</returns>
+    /// <returns>The number of events.</returns>
     int PollHotplugEvents();
 
     /// <summary>
@@ -99,14 +126,24 @@ public interface IBootstrapPlatform
     /// </summary>
     /// <returns>
     /// <see langword="false"/> when the OS image is missing or cannot be the root: the system stays in the writable initramfs, for
-    /// the recovery console.
+    /// the console.
     /// </returns>
     bool EnterSystemRoot(BootConfig config);
 
     /// <summary>
-    /// Mounts the writable <c>/melody</c>: persistent storage if configured (never auto-formats on failure), otherwise a tmpfs.
+    /// Mounts the writable <c>/melody</c>: the partition of the configured disk, or a tmpfs when none is configured. It never writes to a disk without the file system of Melody.
     /// </summary>
-    bool MountPersistentStorage(BootConfig config);
+    StorageResult MountPersistentStorage(BootConfig config);
+
+    /// <summary>
+    /// Mounts an empty <c>/melody</c> in the memory, for a System that prepares or repairs the machine while the disk cannot be used.
+    /// </summary>
+    /// <exception cref="Exception">It cannot be mounted.</exception>
+    void MountTemporaryStorage();
+
+    /// <summary>Lets go of <c>/melody</c>, before it is mounted again. No System runs meanwhile.</summary>
+    /// <exception cref="Exception">It cannot be detached.</exception>
+    void DetachStorage();
 
     /// <summary>
     /// Copies the kernel log to the mounted <c>/melody</c>, for the messages that no process stores while Stage 2 does not run. It does
@@ -116,23 +153,10 @@ public interface IBootstrapPlatform
     {
     }
 
-    /// <summary>Gets the latest messages of this boot from the kernel log, for the Stage 1 recovery console.</summary>
+    /// <summary>Gets the latest messages of this boot from the kernel log, for the console.</summary>
     /// <param name="warningsOnly">Leaves out the messages below a warning.</param>
     /// <returns>The messages of the kernel, PID 1 and Stage 2, or <see langword="null"/> without a kernel log.</returns>
     string? DescribeLog(bool warningsOnly) => null;
-
-    /// <summary>Lists detected block storage devices for the interactive Stage 1 installer/recovery console.</summary>
-    string DescribeBlockDevices() => "Block device enumeration is unavailable on this platform.";
-
-    /// <summary>Lists the crash reports and shows the newest one, for the Stage 1 recovery console.</summary>
-    string DescribeCrashes() => "Crash reports are unavailable on this platform.";
-
-    /// <summary>
-    /// Runs the interactive Melody disk installer onto <paramref name="targetDiskPath"/>
-    /// (pure-C# GPT partitioning + pinned <c>mkfs.fat</c>/<c>mke2fs</c> + mount).
-    /// </summary>
-    Task<(bool Succeeded, string Message)> InstallToDiskAsync(string targetDiskPath, bool allowOverwrite, CancellationToken cancellationToken) =>
-        Task.FromResult((false, "Disk installation is unavailable on this platform."));
 
     /// <summary>Computes the frozen source-tree generation identity hash, or returns <see langword="null"/> if sources are absent.</summary>
     string? ComputeSourceIdentity(BootConfig config);
@@ -149,7 +173,7 @@ public interface IBootstrapPlatform
     }
 
     /// <summary>Launches Stage 2 (<c>XenoAtom.Melody.System.dll</c>) for an exact immutable generation.</summary>
-    ISystemProcessHandle LaunchSystem(string generationId, string generationDirectory, BootConfig config);
+    ISystemProcessHandle LaunchSystem(SystemLaunch launch, BootConfig config);
 
     /// <summary>Reaps all exited orphaned child processes via nonblocking <c>waitid(P_ALL, ...)</c>.</summary>
     /// <returns>The number of reaped children.</returns>

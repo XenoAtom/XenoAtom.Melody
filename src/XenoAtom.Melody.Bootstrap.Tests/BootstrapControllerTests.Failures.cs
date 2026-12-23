@@ -26,7 +26,8 @@ public sealed partial class BootstrapControllerTests
         string console = await boot.RunAsync("");
 
         Assert.HasCount(8, boot.Platform.LaunchedGenerations);
-        Assert.DoesNotContain("RECOVERY CONSOLE", console);
+        Assert.IsTrue(boot.Platform.Targets.TrueForAll(static target => target.IsNormal));
+        Assert.DoesNotContain("CONSOLE OF PID 1", console);
     }
 
     [TestMethod]
@@ -57,8 +58,9 @@ public sealed partial class BootstrapControllerTests
 
         string console = await boot.RunAsync("retry\npoweroff\n");
 
-        Assert.HasCount(6, boot.Platform.LaunchedGenerations);
-        Assert.AreEqual(3, console.Split("RECOVERY CONSOLE").Length);
+        // Each time, the rescue mode fails three times too.
+        Assert.AreEqual("normal normal normal rescue rescue rescue normal normal normal rescue rescue rescue", string.Join(' ', boot.Platform.Targets.Select(static target => target.Name ?? "normal")));
+        Assert.AreEqual(3, console.Split("CONSOLE OF PID 1").Length);
         Assert.AreEqual(RebootCommand.PowerOff, boot.Platform.ExecutedReboot);
     }
 }
