@@ -38,6 +38,9 @@ public sealed class MelodyHostTests
             Assert.IsTrue(states.Current.IsSynchronized);
         }
 
+        // The same process also offers the second version of its contract.
+        Assert.AreEqual("network", (await process.Connect<IClock2>("sample.clock").GetStateAsync().WaitAsync(s_timeout)).Source);
+
         await process.Process.StopAsync(default).WaitAsync(s_timeout);
         Assert.AreEqual(0, await process.WaitForExitAsync());
     }

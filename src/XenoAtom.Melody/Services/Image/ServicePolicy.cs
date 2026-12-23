@@ -78,7 +78,7 @@ public sealed record ServiceRule
     /// <summary>Gets the programs of the image that the service can start.</summary>
     public string[] Programs { get; init => field = value ?? []; } = [];
 
-    /// <summary>Gets the contracts, such as <c>melody.time</c> or <c>melody.time/set</c>, or <see cref="AllContracts"/>.</summary>
+    /// <summary>Gets the contracts in all their major versions, such as <c>melody.time</c> or <c>melody.time/set</c>, or <see cref="AllContracts"/>.</summary>
     public string[] Contracts { get; init => field = value ?? []; } = [];
 
     /// <summary>Gets whether the service can use the network of the machine.</summary>

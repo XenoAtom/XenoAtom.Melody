@@ -8,6 +8,7 @@ using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Generated;
 using XenoAtom.Melody.SystemHost;
 
 namespace XenoAtom.Melody.System.Tests;
@@ -92,6 +93,49 @@ public sealed class ConnectionBrokerTests
         await machine.UntilAsync(() => machine.Caller is not null);
         Assert.AreEqual("a.link", machine.Caller!.Component);
         CollectionAssert.AreEqual(new[] { "a.new/set" }, machine.Caller.Permissions);
+    }
+
+    /// <summary>The plan, the rights, the broker and the generated code of the provider together.</summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ClientsOfTwoMajorVersions_ReachTheSameProcess(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        ServiceEntry provider = ManagerHarness.Service(TwoVersions.Id);
+        ProvidedContract offered = provider.Manifest.Provides[0] with { Permissions = new() { ["set"] = PermissionLevel.Restricted } };
+        provider = provider with { Manifest = provider.Manifest with { Provides = [offered, offered with { Version = new(2, 0) }] } };
+        BootPlan plan = machine.Harness.Manager.Plan;
+        plan = plan with { Services = [.. plan.Services, provider] };
+        await machine.Harness.RunAsync(manager => manager.ChangePlan(plan, manager.Policy));
+        var names = new TwoVersions();
+        machine.Serve = (connection, contract, version) => Assert.IsTrue(MelodyServiceInfo<TwoVersions>.Info.Serve(connection, names, contract, version));
+
+        // Both have the same grant, which does not name a version.
+        BrokerClient oldClient = CreateNameClient("a.old", 1), newClient = CreateNameClient("a.new", 2);
+        IName first = machine.Open<IName>(oldClient);
+        IName2 second = machine.Open<IName2>(newClient);
+        await first.SetAsync("one").WaitAsync(ManagerHarness.Timeout);
+        Assert.AreEqual("one, set by a.old", await second.GetAsync(withOwner: true).WaitAsync(ManagerHarness.Timeout));
+        await second.SetAsync("two").WaitAsync(ManagerHarness.Timeout);
+        Assert.AreEqual("two", await first.GetAsync().WaitAsync(ManagerHarness.Timeout));
+        Assert.HasCount(1, machine.Harness.Launcher.Processes);
+
+        // A client opens only the version that it asks for, also when the provider has the other one.
+        Assert.AreEqual(JsonRpcErrorCodes.Denied, (await machine.GetEndAsync(oldClient, TwoVersions.Id, 2)).Code);
+        Assert.AreEqual(JsonRpcErrorCodes.Denied, (await machine.GetEndAsync(newClient, TwoVersions.Id, 1)).Code);
+
+        // A permission in one version is none in the other one.
+        BrokerClient both = CreateClient(new ContractRight(TwoVersions.Id, 1, ["set"]), new ContractRight(TwoVersions.Id, 2, []));
+        await machine.Open<IName>(both).SetAsync("three").WaitAsync(ManagerHarness.Timeout);
+        JsonRpcException refusal = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Open<IName2>(both).SetAsync("four").WaitAsync(ManagerHarness.Timeout));
+        Assert.AreEqual((JsonRpcErrorCodes.Denied, "test.name/set"), (refusal.Code, refusal.Permission));
+
+        BrokerClient CreateNameClient(string id, int major)
+        {
+            ServiceManifest manifest = ManagerHarness.Service(id).Manifest with { Use = new() { Contracts = [new() { Contract = TwoVersions.Id, Version = new(major, 0), Permissions = ["set"] }] } };
+            return new BrokerClient(id, ServiceRights.Compute(plan, manifest, new ServiceRule { Id = id, Uid = 950, Contracts = ["test.name/set"] }));
+        }
     }
 
     [TestMethod]
@@ -613,6 +657,7 @@ public sealed class ConnectionBrokerTests
             Harness = new ManagerHarness(log);
             _broker = new ConnectionBroker(Harness.Manager, Sockets, Harness.Time);
             var settings = ServiceSettings.Load(() => Harness.Manager.Plan, [], Path.Combine(_folder, "settings.json"));
+            Serve = (connection, _, _) => connection.Serve<ILog>(this);
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {
@@ -635,6 +680,9 @@ public sealed class ConnectionBrokerTests
         internal int Calls { get; private set; }
 
         internal Task BeforeAnswer { get; set; } = Task.CompletedTask;
+
+        /// <summary>Gets or sets how a process offers a contract to a client.</summary>
+        internal Action<JsonRpcConnection, string, int> Serve { get; set; }
 
         internal List<string> Ended { get; } = [];
 
@@ -698,7 +746,7 @@ public sealed class ConnectionBrokerTests
             Caller = caller;
             var connection = new JsonRpcConnection(Sockets.Accept(_clients, end), new JsonRpcOptions { State = caller, Authorize = authorization => caller.HasPermission(authorization.Permission) });
             lock (_connections) _connections.Add(connection);
-            connection.Serve<ILog>(this);
+            Serve(connection, contract, version);
             connection.Start();
             return Task.CompletedTask;
         }

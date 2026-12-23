@@ -92,6 +92,32 @@ public sealed class GeneratorTests
     public void Service_InManyForms_Compiles(string code, string name) => StringAssert.Contains(Assert.ContainsSingle(Compiler.Generate(code)), $"internal sealed class {name} :");
 
     [TestMethod]
+    public void TwoVersionsOfAContract_AreBothOffered()
+    {
+        // The base class has the first version, as when a service gets a new one beside the old code.
+        string code = Assert.ContainsSingle(Compiler.Generate("""
+            class First : Contracts.IClock { public Task<string> GetAsync(CancellationToken cancellationToken) => Task.FromResult("1"); }
+            [MelodyService("sample.clock")] class ClockService : First, Contracts.IClock2 { Task<string> Contracts.IClock2.GetAsync(CancellationToken cancellationToken) => Task.FromResult("2"); }
+            """));
+        StringAssert.Contains(code, """
+                [
+                    global::XenoAtom.JsonRpc.JsonRpcContract<global::Contracts.IClock>.Info,
+                    global::XenoAtom.JsonRpc.JsonRpcContract<global::Contracts.IClock2>.Info,
+                ];
+            """.ReplaceLineEndings("\n"));
+        StringAssert.Contains(code, """
+                        case ("sample.clock", 1):
+                            connection.Serve<global::Contracts.IClock>(service);
+                            return true;
+                        case ("sample.clock", 2):
+                            connection.Serve<global::Contracts.IClock2>(service);
+                            return true;
+                        default:
+                            return false;
+            """.ReplaceLineEndings("\n"));
+    }
+
+    [TestMethod]
     public void TwoServices_InAProjectWithTests_Compile() =>
         Assert.HasCount(2, Compiler.Generate("""namespace A { [MelodyService("a.b")] class S; } namespace B { [MelodyService("b.b")] class S; }"""));
 

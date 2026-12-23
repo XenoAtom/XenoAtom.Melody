@@ -282,7 +282,7 @@ public static class BootPlanBuilder
             foreach (string permission in request.Permissions.Except(right?.Permissions ?? request.Permissions))
             {
                 if (!plan.IsDevelopment && provided!.Permissions.GetValueOrDefault(permission) == PermissionLevel.Development)
-                    errors.Add(new(PlanError.DevelopmentOnly, $"{service.Id} asks for the permission {permission} of {request.Contract}, which is for developers. Only an image with [assembly: DevelopmentImage] can grant it.") { Services = [service.Id] });
+                    AddOnce(PlanError.DevelopmentOnly, $"{service.Id} asks for the permission {permission} of {request.Contract}, which is for developers. Only an image with [assembly: DevelopmentImage] can grant it.");
                 else
                     Add($"the permission {permission} of {request.Contract}", $"Contracts = [\"{request.Contract}{ServiceRule.PermissionSeparator}{permission}\"]");
             }
@@ -303,6 +303,12 @@ public static class BootPlanBuilder
             foreach (int port in network.Listen.Except(rights.Network?.Listen ?? network.Listen)) Add($"the port {port}", $"ListenPorts = [{port}]");
         }
 
-        void Add(string what, string grant) => errors.Add(new(PlanError.NotGranted, $"{service.Id} asks for {what} and the image does not grant it. If it should, its grant needs {grant}.") { Services = [service.Id] });
+        void Add(string what, string grant) => AddOnce(PlanError.NotGranted, $"{service.Id} asks for {what} and the image does not grant it. If it should, its grant needs {grant}.");
+
+        // One grant is for all major versions of a contract, so a service that uses two of them misses it only once.
+        void AddOnce(string code, string message)
+        {
+            if (!errors.Exists(error => error.Code == code && error.Message == message)) errors.Add(new(code, message) { Services = [service.Id] });
+        }
     }
 }
