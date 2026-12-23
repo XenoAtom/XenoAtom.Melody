@@ -37,6 +37,37 @@ public sealed class MelodyVmTests : VmTest
     }
 
     [TestMethod]
+    public async Task Forwards_ports_and_pulls_the_cable()
+    {
+        using var other = new TcpListener(IPAddress.Loopback, 0);
+        other.Start();
+        var attempts = 0;
+
+        await using var vm = await MelodyVm.StartAsync(new()
+        {
+            ForwardedPorts = [7700, 7701],
+            FindPorts = count =>
+            {
+                var ports = MelodyVm.FindFreePorts(count);
+                if (++attempts == 1) ports[^1] = ((IPEndPoint)other.LocalEndpoint).Port;
+                return ports;
+            },
+        });
+
+        Assert.AreEqual(2, attempts, "The last port was taken once.");
+        Assert.AreNotEqual(vm.GetPort(7700), vm.GetPort(7701));
+        foreach (var port in (ReadOnlySpan<int>)[7700, 7701])
+        {
+            using var client = new TcpClient();
+            client.Connect(IPAddress.Loopback, vm.GetPort(port));
+        }
+
+        Assert.ThrowsExactly<ArgumentException>(() => vm.GetPort(80));
+        await vm.SetCableAsync(false);
+        await vm.SetCableAsync(true);
+    }
+
+    [TestMethod]
     public async Task Refuses_a_second_machine_of_one_test()
     {
         await using var vm = await MelodyVm.StartAsync(new());

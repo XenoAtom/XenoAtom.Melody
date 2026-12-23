@@ -47,6 +47,32 @@ public sealed class SystemTestCrashTests
     }
 
     [TestMethod]
+    public async Task AFileIsASignalOnlyWhenAsked()
+    {
+        string directory = Directory.CreateTempSubdirectory("melody-signals-").FullName;
+        using var stop = new CancellationTokenSource();
+        var signals = new List<string>();
+        try
+        {
+            foreach (string name in (string[])["melody.time.kill", "melody.network.stop", "file"]) File.WriteAllText(Path.Combine(directory, name), "");
+            await SystemTestCrash.SendSignalsAsync(BootConfig.Parse("melody.test_crash=services"), "dev-1", directory, static (_, _) => Assert.Fail("Nobody asked."), CancellationToken.None);
+
+            var all = new TaskCompletionSource();
+            Task sending = SystemTestCrash.SendSignalsAsync(BootConfig.Parse("melody.test_crash=service-signals"), "dev-1", directory, (service, signal) =>
+            {
+                signals.Add($"{signal} {service}");
+                if (signals.Count == 2) all.SetResult();
+            }, stop.Token);
+            await all.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await stop.CancelAsync();
+            await sending.WaitAsync(TimeSpan.FromSeconds(10));
+            CollectionAssert.AreEquivalent(new[] { "9 melody.time", "19 melody.network" }, signals);
+            CollectionAssert.AreEqual(new[] { "file" }, Directory.GetFiles(directory).Select(Path.GetFileName).ToArray());
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [TestMethod]
     public async Task AnUpdateStopsAfterTheStepThatIsAsked()
     {
         using var stop = new CancellationTokenSource();

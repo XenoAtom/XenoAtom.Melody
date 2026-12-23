@@ -10,6 +10,8 @@ using XenoAtom.Melody.Services;
 [assembly: Grant("test.one", Uid = 990)]
 [assembly: Grant("test.two", Uid = 991, Devices = ["input", "gpu:write"], KernelRights = [KernelRight.SetTime, KernelRight.ReadKernelLog], Programs = ["mke2fs", "mkfs.fat"], Contracts = ["melody.log/read"], Network = true,
     ListenPorts = [80, 7700], CreateScopes = ["user"], MemoryMiB = 128, Processes = 0, CpuPercent = 50, OpenFiles = 100)]
+[assembly: Setting("test.one", "servers", "a, b")]
+[assembly: Setting("test.one", "servers", "")]
 
 namespace XenoAtom.Melody.Builder.Tests;
 
@@ -54,10 +56,14 @@ public sealed class ImageDeclarationReaderTests
     }
 
     [TestMethod]
+    public void Settings_AreReadInTheirOrder() => CollectionAssert.AreEqual(new ImageSetting[] { new("test.one", "servers", "a, b"), new("test.one", "servers", "") }, s_image.Settings);
+
+    [TestMethod]
     public void AssemblyWithoutDeclarations_IsEmpty()
     {
         ImageDeclaration image = ImageDeclarationReader.Read(typeof(ServiceManifest).Assembly.Location);
         Assert.IsEmpty(image.Targets);
         Assert.IsEmpty(image.Grants);
+        Assert.IsEmpty(image.Settings);
     }
 }

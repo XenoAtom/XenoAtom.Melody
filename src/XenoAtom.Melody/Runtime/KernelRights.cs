@@ -64,6 +64,7 @@ internal static class KernelRights
             Capabilities = [LinuxCapability.SysTime],
             Syscalls = [LinuxSyscallId.ClockSetTime, LinuxSyscallId.SetTimeOfDay],
         },
+        new(KernelRight.ManageNetwork) { Capabilities = [LinuxCapability.NetAdmin] },
         new(KernelRight.ReceiveCrashDumps)
         {
             // The kernel says in which group a process has crashed, by the inode number of its folder.

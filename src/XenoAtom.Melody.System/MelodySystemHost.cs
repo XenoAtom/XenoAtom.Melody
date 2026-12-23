@@ -1369,22 +1369,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             mode = MelodyBootMode.Standard;
         }
 
-        bool? effectivePrebuilt = parsed.RawParameters.ContainsKey("melody.prebuilt")
-            ? parsed.Prebuilt
-            : null;
-
-        return new BootConfig(
-            mode: mode,
-            prebuilt: effectivePrebuilt,
-            consoleDevice: parsed.ConsoleDevice,
-            graceSeconds: parsed.GraceSeconds,
-            devChannelEnabled: devChannel,
-            maxAttempts: parsed.MaxAttempts,
-            rootDevice: parsed.RootDevice,
-            rawParameters: parsed.RawParameters,
-            installTarget: parsed.InstallTarget,
-            installForce: parsed.InstallForce,
-            osImageDevice: parsed.OsImageDevice);
+        return parsed.With(mode, devChannel);
     }
 
     private static string FormatKernelSummary(in KernelFeatures f)

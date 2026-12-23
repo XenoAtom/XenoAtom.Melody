@@ -14,6 +14,7 @@ internal sealed class ServicesService : IServices
 {
     private readonly ServiceManager _manager;
     private readonly ConnectionBroker _broker;
+    private readonly ServiceSettings _settings;
     private readonly GenerationStore _generations;
     private readonly Action<SystemMessage, string> _end;
     private readonly Watched<ServiceStatus[]> _services;
@@ -21,12 +22,14 @@ internal sealed class ServicesService : IServices
     /// <summary>Creates the service. On the loop.</summary>
     /// <param name="manager">Knows and starts the services.</param>
     /// <param name="broker">Knows how many connections wait.</param>
+    /// <param name="settings">Knows and saves the settings of the services.</param>
     /// <param name="generations">The generations of the machine.</param>
     /// <param name="end">Stops everything, and then sends the first argument to PID 1. The second one is who asks for it. It must not wait.</param>
-    internal ServicesService(ServiceManager manager, ConnectionBroker broker, GenerationStore generations, Action<SystemMessage, string> end)
+    internal ServicesService(ServiceManager manager, ConnectionBroker broker, ServiceSettings settings, GenerationStore generations, Action<SystemMessage, string> end)
     {
         _manager = manager;
         _broker = broker;
+        _settings = settings;
         _generations = generations;
         _end = end;
         _services = new(manager.List());
@@ -46,6 +49,14 @@ internal sealed class ServicesService : IServices
     public Task StopAsync(string service, CancellationToken cancellationToken) => _manager.StopAsync(service, cancellationToken);
 
     public Task RestartAsync(string service, CancellationToken cancellationToken) => _manager.RestartAsync(service, ServiceCaller.Current.Component, cancellationToken);
+
+    public Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken) => Task.FromResult(_settings.List(service));
+
+    public async Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken)
+    {
+        string by = ServiceCaller.Current.Component;
+        if (await _settings.ChangeAsync(service, name, value, by, cancellationToken)) await _manager.RenewAsync(service, by, cancellationToken);
+    }
 
     public Task PowerOffAsync(CancellationToken cancellationToken) => EndAsync(new SystemMessage(SystemMessageKind.PowerOff));
 

@@ -35,6 +35,7 @@ public sealed record VmScreenshot(string Path, int ColorCount);
 public sealed class MelodyVm : IAsyncDisposable
 {
     private const int MaxStartAttempts = 5;
+    private const int ControlPortCount = 4;
 
     // Before the arguments of the test, so that it can have another value.
     private const string ConfirmSoon = "melody.confirm_sec=1";
@@ -51,14 +52,16 @@ public sealed class MelodyVm : IAsyncDisposable
     private readonly QmpClient _qmp;
     private readonly int _timeoutFactor;
     private readonly VmRpc _rpc;
+    private readonly ForwardedPort[] _forwardedPorts;
     private int _screenshotCount;
     private int _disposed;
 
-    private MelodyVm(VmTestFolder testFolder, string folder, QemuRunner runner, QmpClient qmp, StringBuilder errors, VmOptions options)
+    private MelodyVm(VmTestFolder testFolder, string folder, QemuRunner runner, QmpClient qmp, StringBuilder errors, VmOptions options, ForwardedPort[] forwardedPorts)
     {
         _testFolder = testFolder;
         _runner = runner;
         _qmp = qmp;
+        _forwardedPorts = forwardedPorts;
         _timeoutFactor = VmRun.Current.TimeoutFactor * (runner.Plan.ResolvedAccelerator == "tcg" ? 6 : 1);
         Folder = folder;
         Console = new VmConsole(runner.Plan.SerialLogPath, new VmConsole.Settings
@@ -142,6 +145,45 @@ public sealed class MelodyVm : IAsyncDisposable
     {
         using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
         await _qmp.SystemResetAsync(timeout.Token);
+    }
+
+    /// <summary>
+    /// Gets where a port of the machine is on this PC.
+    /// </summary>
+    /// <param name="vmPort">One of <see cref="VmOptions.ForwardedPorts"/>.</param>
+    /// <returns>A port of <c>127.0.0.1</c>. QEMU accepts each connection to it, also when nothing in the machine listens.</returns>
+    /// <exception cref="ArgumentException">The options of the machine do not have the port.</exception>
+    public int GetPort(int vmPort)
+    {
+        foreach (var port in _forwardedPorts)
+        {
+            if (port.VmPort == vmPort) return port.PcPort;
+        }
+
+        throw new ArgumentException($"The port {vmPort} is not one of the forwarded ports of this machine.", nameof(vmPort));
+    }
+
+    /// <summary>
+    /// Pulls the cable out of the network card, or plugs it in again.
+    /// </summary>
+    /// <param name="isPluggedIn">Whether the cable is in the card.</param>
+    /// <exception cref="QmpCommandException">The machine has no network card.</exception>
+    public async Task SetCableAsync(bool isPluggedIn)
+    {
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        await _qmp.ExecuteAsync("set_link", JsonSerializer.SerializeToElement(new { name = QemuProfileBuilder.NetworkCardName, up = isPluggedIn }), timeout.Token);
+    }
+
+    /// <summary>
+    /// Reads the hardware clock, which the machine has after a reset. It has full seconds.
+    /// </summary>
+    public async Task<DateTimeOffset> GetHardwareClockAsync()
+    {
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        var time = await _qmp.ExecuteAsync("qom-get", JsonSerializer.SerializeToElement(new { path = "/machine", property = "rtc-time" }), timeout.Token);
+        return new DateTimeOffset(1900 + Get("tm_year"), 1 + Get("tm_mon"), Get("tm_mday"), Get("tm_hour"), Get("tm_min"), Get("tm_sec"), TimeSpan.Zero);
+
+        int Get(string name) => time.GetProperty(name).GetInt32();
     }
 
     /// <summary>
@@ -289,7 +331,8 @@ public sealed class MelodyVm : IAsyncDisposable
                     ?? throw new InvalidOperationException("QEMU has no UEFI firmware here.")
                 : null;
             var folder = testFolder.NewVmFolder();
-            var ports = options.FindPorts(4);
+            var ports = options.FindPorts(ControlPortCount + options.ForwardedPorts.Count);
+            ForwardedPort[] forwardedPorts = [.. options.ForwardedPorts.Select((port, index) => new ForwardedPort(ports[ControlPortCount + index], port))];
             var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
             devOptions.VmStateDirectory = folder;
             devOptions.DiskImagePath = options.Disk?.Path;
@@ -297,6 +340,7 @@ public sealed class MelodyVm : IAsyncDisposable
             if (!isUefi) devOptions.ExtraKernelArguments = string.Join(' ', options.KernelArguments);
             devOptions.MemoryMiB = options.MemoryMiB;
             devOptions.CpuCount = options.CpuCount;
+            devOptions.Network = options.Network;
             (devOptions.QmpPort, devOptions.SerialPort, devOptions.DevChannelPort, devOptions.RpcPort) = (ports[0], ports[1], ports[2], ports[3]);
 
             var reason = new StringWriter();
@@ -304,6 +348,8 @@ public sealed class MelodyVm : IAsyncDisposable
             var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken, profile =>
             {
                 profile.HasUsbController = options.HasUsb;
+                profile.ForwardedPorts = forwardedPorts;
+                profile.StartTime = options.StartTime;
                 if (options.Disk is { } disk) profile.DiskImageFormat = disk.Format;
                 if (options.SecondDisk is { } secondDisk) (profile.SecondDiskImagePath, profile.SecondDiskImageFormat) = (secondDisk.Path, secondDisk.Format);
                 if (isUefi) profile.FirmwareVarsPath = options.Disk!.FirmwareVarsPath;
@@ -317,7 +363,7 @@ public sealed class MelodyVm : IAsyncDisposable
             try
             {
                 runner.Start(onStandardError: line => { lock (errors) errors.AppendLine(line); });
-                if (await TryConnectQmpAsync(runner, testFolder.CancellationToken) is { } qmp) return new MelodyVm(testFolder, folder, runner, qmp, errors, options);
+                if (await TryConnectQmpAsync(runner, testFolder.CancellationToken) is { } qmp) return new MelodyVm(testFolder, folder, runner, qmp, errors, options, forwardedPorts);
 
                 var exitCode = await runner.WaitForExitAsync(testFolder.CancellationToken);
                 var message = ReadErrors(errors);
@@ -352,7 +398,8 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     private static bool IsPortTaken(string errors)
-        => errors.Contains("Failed to find an available port", StringComparison.Ordinal) || errors.Contains("Failed to bind socket", StringComparison.Ordinal);
+        => errors.Contains("Failed to find an available port", StringComparison.Ordinal) || errors.Contains("Failed to bind socket", StringComparison.Ordinal) ||
+           errors.Contains("Could not set up host forwarding rule", StringComparison.Ordinal);
 
     // Returns null when QEMU has ended.
     private static async Task<QmpClient?> TryConnectQmpAsync(QemuRunner runner, CancellationToken cancellationToken)

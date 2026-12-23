@@ -73,6 +73,7 @@ public static class Program
         try
         {
             _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, generationId, () => services.IsConfirmed, services.KillServices, services.Freeze, host.ShutdownToken);
+            _ = SystemTestCrash.SendSignalsAsync(bootConfig, generationId, SystemTestCrash.SignalDirectory, services.SendSignal, host.ShutdownToken);
             await SystemTestCrash.HangAtStartAsync(bootConfig, generationId, host.ShutdownToken).ConfigureAwait(false);
             await services.WaitForDevicesAsync(host.ShutdownToken).ConfigureAwait(false);
             end = await RunHostAsync(host).ConfigureAwait(false);

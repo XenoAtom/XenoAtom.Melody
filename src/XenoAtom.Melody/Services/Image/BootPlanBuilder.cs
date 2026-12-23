@@ -33,6 +33,9 @@ public sealed record PlanError(string Code, string Message)
     /// <summary>A target or a grant is wrong, for example with a service that does not exist, or with a user id that is not free.</summary>
     public const string WrongDeclaration = "PLAN007";
 
+    /// <summary>The image sets something that the service does not have, or to a value that is not possible.</summary>
+    public const string WrongSetting = "PLAN008";
+
     /// <summary>Gets the code and the message.</summary>
     /// <returns>The text.</returns>
     public override string ToString() => $"{Code}: {Message}";
@@ -68,6 +71,7 @@ public static class BootPlanBuilder
         foreach (ServiceEntry reserved in entries.Where(static service => s_reservedIds.Contains(service.Id)))
             errors.Add(new(PlanError.WrongDeclaration, $"No service can have the id {reserved.Id}. It belongs to the system."));
         entries = [.. entries.DistinctBy(static service => service.Id)];
+        entries = AddSettings(image.Settings, entries, errors);
 
         (string defaultTarget, SortedDictionary<string, PlannedTarget> targets) = BuildTargets(image.Targets, entries, errors);
         var plan = new BootPlan { DefaultTarget = defaultTarget, Targets = targets, Services = entries };
@@ -79,6 +83,19 @@ public static class BootPlanBuilder
             if (policy.Find(entry.Id) is { } rule) CheckRights(plan, entry.Manifest, rule, errors);
         }
         return errors.Count == 0 ? new BootPlanResult(plan, policy, []) : new BootPlanResult(null, null, [.. errors]);
+    }
+
+    private static ServiceEntry[] AddSettings(ImageSetting[] settings, ServiceEntry[] services, List<PlanError> errors)
+    {
+        var values = services.ToDictionary(static service => service.Id, static _ => new SortedDictionary<string, string>(StringComparer.Ordinal), StringComparer.Ordinal);
+        foreach (ImageSetting setting in settings)
+        {
+            ServiceEntry? service = Array.Find(services, service => service.Id == setting.Service);
+            string? problem = service is null ? $"The image sets '{setting.Name}' of '{setting.Service}', which is not in the image." : service.FindSettingProblem(setting.Name, setting.Value);
+            if (problem is null) values[setting.Service][setting.Name] = setting.Value;
+            else errors.Add(new(PlanError.WrongSetting, problem));
+        }
+        return [.. services.Select(service => service with { Settings = values[service.Id] })];
     }
 
     private static (string Default, SortedDictionary<string, PlannedTarget> Targets) BuildTargets(ImageTarget[] declared, ServiceEntry[] services, List<PlanError> errors)

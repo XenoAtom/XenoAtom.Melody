@@ -64,11 +64,22 @@ public abstract class VmTest
     }
 
     /// <summary>
-    /// Calls a service until it has the answer. A service that crashes during the answer is unavailable, and the next call starts it.
+    /// Reads the log.
     /// </summary>
-    /// <param name="what">What the test waits for.</param>
-    /// <param name="attempt">Calls the service, and tells whether this is the answer.</param>
-    /// <exception cref="AssertFailedException">There is no such answer after a minute.</exception>
+    protected Task<List<LogEntry>> ReadAsync(ILog log, LogQuery query) => RetryAsync("the messages", async cancellationToken =>
+    {
+        var entries = new List<LogEntry>();
+        await foreach (LogEntry entry in log.QueryAsync(query, cancellationToken)) entries.Add(entry);
+        return (true, entries);
+    });
+
+    /// <summary>
+    /// Asks services until they give the answer that the test waits for. A service that crashes during the answer is unavailable, and the next call starts it.
+    /// </summary>
+    /// <param name="what">What the test waits for, for the message of a failure.</param>
+    /// <param name="attempt">Asks once. It returns whether the answer is the right one.</param>
+    /// <returns>The right answer.</returns>
+    /// <exception cref="AssertFailedException">It did not come in a minute.</exception>
     protected async Task<T> RetryAsync<T>(string what, Func<CancellationToken, Task<(bool IsDone, T Value)>> attempt)
     {
         TimeSpan limit = TimeSpan.FromSeconds(60) * VmRun.Current.TimeoutFactor;

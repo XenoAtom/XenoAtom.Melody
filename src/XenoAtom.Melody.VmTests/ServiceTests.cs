@@ -329,11 +329,4 @@ public sealed class ServiceTests : VmTest
         int current = (await probe.GetProcessAsync(cancellationToken)).ProcessId;
         return (current != processId, current);
     });
-
-    private Task<List<LogEntry>> ReadAsync(ILog log, LogQuery query) => RetryAsync("the messages", async cancellationToken =>
-    {
-        var entries = new List<LogEntry>();
-        await foreach (LogEntry entry in log.QueryAsync(query, cancellationToken)) entries.Add(entry);
-        return (true, entries);
-    });
 }

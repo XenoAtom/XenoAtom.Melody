@@ -21,7 +21,7 @@ Melody uses **capability-oriented policy over Linux**, not a claim that Linux be
 | GPU surface | dma-buf plus explicit fence and metadata | Buffer access, not trusted contents or revocation; validate dimensions, format, planes, offsets, strides and lifetime |
 | Device | Pre-opened DRM/input FD | Device ioctls expose substantial authority. Primary DRM/input stay privileged; render-node access is an explicit trusted graphics profile |
 | Service | Connected `AF_UNIX/SOCK_SEQPACKET` | Bounded typed RPC, with rights bound to the connection; no ambient discovery directory |
-| Network | Dedicated net namespace and socket grants | No external interfaces/routes or inherited network sockets by default. Landlock also refuses to bind, connect or send over TCP and UDP. Its rights select ports, not addresses, so they are a second layer and not a firewall |
+| Network | Dedicated net namespace and socket grants | No external interfaces/routes or inherited network sockets by default. A service with the network shares the one of the machine, and only [`melody.network`](../02-services/03-network-and-time.md#the-network) can change its addresses and routes. Landlock also refuses to bind, connect or send over TCP and UDP. Its rights select ports, not addresses, so they are a second layer and not a firewall |
 
 ## Spawn Confinement
 
@@ -101,7 +101,7 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 | :--- | :--- | :--- |
 | User | A user and a group of its own, never root | |
 | Capabilities | None | Those of a kernel right, such as `CAP_SYS_TIME` |
-| Files | Its folder and .NET (both read-only), a private `/tmp` that can take half of its memory limit, and `/melody/state/<id>` if it asks for it | The directory of a device class |
+| Files | Its folder and .NET (both read-only), a private `/tmp` that can take half of its memory limit, and `/melody/state/<id>` if it asks for it | The directory of a device class. With the network, `/run/melody/network`, read-only |
 | Devices | `/dev/null`, `/dev/zero`, `/dev/urandom` | The group of the device class, which decides what it can open |
 | Network | A network namespace without interfaces | The network of the machine, and the ports to listen on (Landlock) |
 | Sockets | Unix only, without `listen` | TCP, UDP, and netlink for reading the routes |
@@ -136,6 +136,7 @@ A service has no capability and no directory of the kernel, unless the policy of
 | :--- | :--- | :--- | :--- |
 | `ReadKernelLog` | | | Descriptor `kernel-log` of `/dev/kmsg` for reading, `/melody/early-log` to read |
 | `SetTime` | `CAP_SYS_TIME` | `clock_settime`, `settimeofday` | |
+| `ManageNetwork` | `CAP_NET_ADMIN` | | `/run/melody/network` to write, if the service also has the network |
 | `ReceiveCrashDumps` | | | Descriptor `coredump-socket`, `/sys/fs/cgroup` of the whole machine to read |
 | `ReadKernelCrashes` | | | `/sys/fs/pstore`, whose group becomes the one of the service, with the mode 0770: it can delete the records |
 | `LoadModules` | `CAP_SYS_MODULE` | `init_module`, `finit_module`, `delete_module` | |

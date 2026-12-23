@@ -70,6 +70,8 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |
 | `XenoAtom.Melody.CrashService` / `.Tests` | [Crash service](02-boot-and-self-hosting.md#crash-reports): receives the dumps of all processes from the kernel, and keeps the crash reports |
 | `XenoAtom.Melody.LogService` / `.Tests` | The service `melody.log`, the [log service](02-boot-and-self-hosting.md#log-service): stores the messages of all processes with `XenoAtom.Interop.sqlite` and the SQLite library of Alpine |
+| `XenoAtom.Melody.NetworkService` / `.Tests` | The service `melody.network`, which [gives the network cards their addresses](../02-services/03-network-and-time.md#the-network), with a DHCP client of its own |
+| `XenoAtom.Melody.TimeService` / `.Tests` | The service `melody.time`, which [sets the clock from the network](../02-services/03-network-and-time.md#the-time) with SNTP |
 | `XenoAtom.Melody.StorageService` / `.Tests` | The service `melody.storage`: knows the disks, and [prepares one for Melody](02-boot-and-self-hosting.md#preparing-a-disk). Not in the image yet |
 | `XenoAtom.Melody.DevicesService` / `.Tests` | [Devices service](02-boot-and-self-hosting.md#devices-service): loads the drivers of the devices and sets who can open them, with the classes of `XenoAtom.Melody/Devices` |
 | `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanQualification`), interactive V1 diagnostic UI, and V1b client surface protocol |
@@ -93,7 +95,7 @@ Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only 
 | `XenoAtom.Melody.Graphics` | Root: swapchain factory, blitting, diagnostic UI; `.Drm`, `.Vulkan`, `.Compositor` |
 | Host tools (`Builder`, `Qmp`, `Qmp.McpServer`) | Match assembly names (`XenoAtom.Melody.Builder.{Alpine,Cache,Dev,Disk,Elf,Image,Initramfs,Kernel,Native,Packaging,Qemu,Runtime,Substrate}`) |
 
-Use JSON + source-generated `System.Text.Json` for manifests; no extra configuration parser. Defer `XenoAtom.Melody.Net` until external networking exists (`XenoAtom.Linux.Net` already covers Unix sockets, uevents, and loopback rtnetlink).
+Use JSON + source-generated `System.Text.Json` for manifests; no extra configuration parser. There is no library for the network: programs use the sockets of .NET, and `XenoAtom.Linux.Net` covers Unix sockets, uevents and rtnetlink.
 
 ## Dependency and Trust Policy
 

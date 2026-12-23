@@ -384,6 +384,11 @@ public sealed class LinuxIntegrationTests
         Assert.AreEqual("Linux", uts.SysName);
         Assert.IsFalse(string.IsNullOrEmpty(uts.Release));
 
+        // The same name again, so that nothing on this machine changes.
+        LinuxResult named = LinuxProcess.SetHostName(Encoding.UTF8.GetBytes(uts.NodeName));
+        Assert.AreEqual(Environment.IsPrivilegedProcess ? LinuxError.None : LinuxError.OperationNotPermitted, named.Error);
+        Assert.AreEqual(uts.NodeName, LinuxProcess.Uname().ThrowIfError("uname").NodeName);
+
         var info = LinuxProcess.SysInfo().ThrowIfError("sysinfo");
         Assert.IsGreaterThan(0UL, info.TotalRam);
 

@@ -15,11 +15,12 @@ namespace XenoAtom.Melody.SystemHost;
 /// <summary>What <see cref="LinuxServiceLauncher"/> knows about the machine.</summary>
 /// <param name="Plan">The services.</param>
 /// <param name="Policy">What the image grants to them.</param>
+/// <param name="ServiceSettings">The values of their settings.</param>
 /// <param name="Folder">The folder of the generation, to which the paths in the plan are relative.</param>
 /// <param name="GenerationId">The generation.</param>
 /// <param name="BootId">The number that the kernel gave to this boot.</param>
 /// <param name="IsDevelopment">Whether services should help to find mistakes.</param>
-internal sealed record LaunchSettings(BootPlan Plan, ServicePolicy Policy, string Folder, string GenerationId, string BootId, bool IsDevelopment);
+internal sealed record LaunchSettings(BootPlan Plan, ServicePolicy Policy, ServiceSettings ServiceSettings, string Folder, string GenerationId, string BootId, bool IsDevelopment);
 
 /// <summary>Starts each process of a service in a sandbox of its own, with exactly the rights that the image grants.</summary>
 internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSockets sockets) : IServiceLauncher
@@ -77,7 +78,11 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             log?.Start(process.Pid);
 
             var info = new StartInfo(service.Id, service.Manifest.Version, settings.IsDevelopment, rights.State ? $"{_supervisor.StateRoot}/{service.Id}" : null,
-                [.. rights.Contracts.Select(static right => MelodyClient.GetWireName(right.Contract, right.Major))], [.. opened, .. _kept.Get(service.Id)]);
+                [.. rights.Contracts.Select(static right => MelodyClient.GetWireName(right.Contract, right.Major))], [.. opened, .. _kept.Get(service.Id)])
+            {
+                Settings = settings.ServiceSettings.Get(service.Id),
+                ImageTime = settings.Plan.ImageTime,
+            };
             return new ServiceProcess(_manager.Loop, process, control, info, opened, log, _crashes);
         }
         catch
