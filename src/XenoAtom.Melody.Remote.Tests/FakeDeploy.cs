@@ -47,6 +47,8 @@ internal sealed class FakeDeploy : IDeploy
 
     public Task<DeploymentState[]> ListAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
+    public Task<DiskUpdate> UpdateFromDiskAsync(string disk, string? extraArguments, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     private static async IAsyncEnumerable<DeploymentState> WatchSuccess()
     {
         yield return Create(DeploymentResult.Running, "starting");

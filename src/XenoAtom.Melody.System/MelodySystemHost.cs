@@ -85,12 +85,6 @@ public sealed class MelodySystemHostOptions
 
     /// <summary>Gets or sets an optional custom <c>guest_rebuild</c> executor callback.</summary>
     public Func<string?, bool, CancellationToken, Task<GuestRebuildResult>>? RebuildExecutor { get; set; }
-
-    /// <summary>
-    /// Gets or sets how <c>update</c> writes the other copy of the system: the disk with the new version, and the kernel parameters to
-    /// add. After a success, the host ends with <see cref="SystemEnd.Reboot"/>.
-    /// </summary>
-    public Func<string, string?, CancellationToken, Task<GuestUpdateResult>>? UpdateExecutor { get; set; }
 }
 
 /// <summary>
@@ -187,7 +181,7 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
                     ? async (boot, warningsOnly, count, cancellationToken) => new GuestLogsResult(await query(boot, warningsOnly, count, cancellationToken).ConfigureAwait(false))
                     : null,
                 RebuildHandler = HandleGuestRebuildAsync,
-                UpdateHandler = _options.UpdateExecutor is null ? null : HandleGuestUpdateAsync,
+
             });
     }
 
@@ -912,12 +906,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
         return result;
     }
 
-    private async Task<GuestUpdateResult> HandleGuestUpdateAsync(string disk, string? extraArguments, CancellationToken cancellationToken)
-    {
-        GuestUpdateResult result = await _options.UpdateExecutor!(disk, extraArguments, cancellationToken).ConfigureAwait(false);
-        if (result.Succeeded) _activeDevChannelStream?.AfterSuccessfulResponseFlush(() => RequestShutdown(SystemEnd.Reboot));
-        return result;
-    }
 
     private void StartDevChannelIfConfigured(CancellationToken devChannelToken)
     {
@@ -1502,6 +1490,5 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
         ShowDemoApp = source.ShowDemoApp,
         LogQuery = source.LogQuery,
         RebuildExecutor = source.RebuildExecutor,
-        UpdateExecutor = source.UpdateExecutor,
     };
 }

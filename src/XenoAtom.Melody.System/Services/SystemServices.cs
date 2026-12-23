@@ -78,7 +78,8 @@ internal sealed class SystemServices
         {
             // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
             var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
-            var machine = new LinuxDeploymentMachine(_system, generation => End(new SystemMessage(SystemMessageKind.Restart, generation), SystemContracts.Provider));
+            var machine = new LinuxDeploymentMachine(_system, (disk, extraArguments, cancellationToken) => SystemUpdate.RunAsync(config, settings.GenerationId, disk, extraArguments, cancellationToken),
+                message => End(message, SystemContracts.Provider));
             _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time) { Refusal = DescribeRefusal(target) };
         }
         _reporter = new SystemReporter(_manager, Send, settings.GenerationId, config.ConfirmPeriod, _deployments?.CanBeReady ?? Task.CompletedTask, _end, time);

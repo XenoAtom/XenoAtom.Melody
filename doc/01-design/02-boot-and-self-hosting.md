@@ -409,7 +409,7 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 - **The source** is an `ISystemImageSource`. The only one is `SystemDiskSource`: the default copy of another disk with Melody, which is opened read-only.
 - **The order for the trial comes last.** When the firmware refuses it, the update ends with an error and the default stays.
 
-The operation `update` of the development channel does all of this and restarts the machine. The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it.
+`IDeploy.UpdateFromDiskAsync(disk, extraArguments)` does all of this and restarts the machine. Only a development image has it, and only for the paired PC. The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it.
 
 ### A Copy on Trial
 

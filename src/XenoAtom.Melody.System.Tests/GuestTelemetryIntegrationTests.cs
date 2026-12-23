@@ -97,33 +97,6 @@ public sealed class GuestTelemetryIntegrationTests
     }
 
     [TestMethod]
-    public async Task OnlyASuccessfulUpdateRestartsTheMachine()
-    {
-        await using var pair = await ConnectedTcpPair.CreateAsync();
-        using var host = new MelodySystemHost(new MelodySystemHostOptions
-        {
-            GenerationId = "gen-update",
-            BootConfig = new BootConfig(devChannelEnabled: true),
-            PolicyFilePath = null,
-            DevChannelStream = pair.ServerStream,
-            SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200),
-            EnableLinuxInputDevices = false,
-            UpdateExecutor = static (disk, extraArguments, _) => Task.FromResult(new GuestUpdateResult(disk == "/dev/vdb", $"{disk} with '{extraArguments}'")),
-        });
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        Task<SystemEnd> run = host.RunAsync(timeout.Token);
-        await using var client = new McpClient(pair.ClientStream, leaveOpen: true);
-
-        Assert.IsFalse((await client.UpdateAsync("/dev/vdc", cancellationToken: timeout.Token)).Succeeded);
-        Assert.IsNotNull((await client.InspectAsync(cancellationToken: timeout.Token)).Display);
-
-        var result = await client.UpdateAsync("/dev/vdb", "melody.recovery=1", timeout.Token);
-        Assert.IsTrue(result.Succeeded);
-        Assert.AreEqual("/dev/vdb with 'melody.recovery=1'", result.Message);
-        Assert.AreEqual(SystemEnd.Reboot, await run.WaitAsync(timeout.Token));
-    }
-
-    [TestMethod]
     public async Task EndToEndWireRoundTrip_McpClientToSystemHost_InspectSyncAndRebuild()
     {
         string tempRoot = Directory.CreateTempSubdirectory("melody-e2e-telemetry-").FullName;

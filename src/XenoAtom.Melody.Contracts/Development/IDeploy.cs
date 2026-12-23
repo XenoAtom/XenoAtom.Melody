@@ -63,6 +63,19 @@ public interface IDeploy
     [RequiresPermission("deploy", PermissionLevel.Development)]
     [Idempotent]
     Task<DeploymentState[]> ListAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Writes the copy of the system that does not run, with the version on another disk, and restarts the machine to try it once. When it does not work, the copy that runs now starts again. The call
+    /// fails with <see cref="JsonRpcErrorCodes.WrongState"/> when the machine or the disk does not fit, and with <see cref="DeployErrorCodes.Busy"/> while a deployment or another update runs. Nothing
+    /// has changed then.
+    /// </summary>
+    /// <param name="disk">The disk with the new version, such as <c>/dev/vdb</c>.</param>
+    /// <param name="extraArguments">Kernel parameters to add to those of the new version, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Ends the update. The machine then keeps the copy that runs.</param>
+    /// <returns>What was written. The restart follows at once, so the connection can break before the answer arrives.</returns>
+    [RequiresPermission("deploy", PermissionLevel.Development)]
+    [Deadline(900)]
+    Task<DiskUpdate> UpdateFromDiskAsync(string disk, string? extraArguments, CancellationToken cancellationToken = default);
 }
 
 /// <summary>The codes of <see cref="JsonRpcException.Code"/> that <see cref="IDeploy"/> has besides those of <see cref="JsonRpcErrorCodes"/>.</summary>
@@ -128,10 +141,18 @@ public enum DeploymentResult
     Undone = 2,
 }
 
+/// <summary>A copy of the system that was written from a disk, and starts next, on trial.</summary>
+/// <param name="Copy">The copy, <c>A</c> or <c>B</c>.</param>
+/// <param name="Version">The version of its image.</param>
+/// <param name="Generation">The generation of its image.</param>
+public sealed record DiskUpdate(string Copy, string Version, string Generation);
+
 /// <summary>The types of <see cref="IDeploy"/>.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(DeploymentRequest))]
 [JsonSerializable(typeof(DeploymentState))]
 [JsonSerializable(typeof(DeploymentState[]))]
+[JsonSerializable(typeof(DiskUpdate))]
 [JsonSerializable(typeof(int))]
+[JsonSerializable(typeof(string))]
 public sealed partial class DeployJson : JsonSerializerContext;
