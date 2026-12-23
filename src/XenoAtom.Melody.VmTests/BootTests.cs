@@ -43,10 +43,9 @@ public sealed partial class BootTests : VmTest
             await Task.Delay(TimeSpan.FromSeconds(15));
         } // Ends QEMU at once, like a power cut
 
-        await using var again = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.recovery=1"] });
-        await again.Console.WaitForAsync("melody-recovery> ");
-        var logs = await again.Console.RunAsync("logs -1");
-        Assert.Contains("Confirmed active generation", logs);
+        await using var again = await MelodyVm.StartAsync(new() { Disk = disk });
+        await again.Console.WaitForAsync("Confirmed active generation");
+        Assert.Contains("Confirmed active generation", await again.LogsAsync(-1));
     }
 
     [TestMethod]

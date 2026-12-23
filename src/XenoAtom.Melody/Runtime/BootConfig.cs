@@ -151,7 +151,7 @@ public sealed class BootConfig
     /// <summary>
     /// Gets which crash the boot must have, to check what follows it (<c>melody.test_crash=</c>). With <c>managed</c> or
     /// <c>native</c>, PID 1 crashes instead of starting Stage 2. With <c>system-start</c>, Stage 2 crashes before it is ready, each
-    /// time. With <c>system-ready</c>, it crashes one second after it is ready, once per boot. With <c>log-service</c>, it then kills
+    /// time. With <c>system-hang</c>, it never gets ready. With <c>system-ready</c>, it crashes one second after it is ready, once per boot. With <c>log-service</c>, it then kills
     /// the log service instead.
     /// </summary>
     public string? TestCrash { get; }
@@ -342,7 +342,7 @@ public sealed class BootConfig
                 case "melody.test_crash":
                     int separator = value.IndexOf(',');
                     string crash = separator < 0 ? value : value[..separator];
-                    if (value is "managed" or "native" || crash is "system-start" or "system-ready" or "log-service")
+                    if (value is "managed" or "native" || crash is "system-start" or "system-hang" or "system-ready" or "log-service")
                     {
                         testCrash = crash;
                         testCrashGeneration = separator < 0 ? null : value[(separator + 1)..];

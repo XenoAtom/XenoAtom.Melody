@@ -285,7 +285,7 @@ public sealed class GuestDevChannelHost
         GuestChannelRequestEnvelope? request;
         try
         {
-            request = JsonSerializer.Deserialize(frameBytes.Span, MelodyJsonContext.Default.GuestChannelRequestEnvelope);
+            request = JsonSerializer.Deserialize(frameBytes.Span, GuestChannelJsonContext.Default.GuestChannelRequestEnvelope);
         }
         catch (JsonException ex)
         {
@@ -340,12 +340,12 @@ public sealed class GuestDevChannelHost
         bool includeUiTree = false;
         if (request.Payload is { ValueKind: JsonValueKind.Object } payloadElement)
         {
-            GuestInspectRequestPayload? payload = payloadElement.Deserialize(MelodyJsonContext.Default.GuestInspectRequestPayload);
+            GuestInspectRequestPayload? payload = payloadElement.Deserialize(GuestChannelJsonContext.Default.GuestInspectRequestPayload);
             includeUiTree = payload?.IncludeUiTree ?? false;
         }
 
         GuestInspectResult result = await _options.InspectHandler(includeUiTree, cancellationToken).ConfigureAwait(false);
-        JsonElement resultElement = JsonSerializer.SerializeToElement(result, MelodyJsonContext.Default.GuestInspectResult);
+        JsonElement resultElement = JsonSerializer.SerializeToElement(result, GuestChannelJsonContext.Default.GuestInspectResult);
         return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, true, null, resultElement);
     }
 
@@ -359,12 +359,12 @@ public sealed class GuestDevChannelHost
         }
 
         GuestLogsRequestPayload? payload = request.Payload is { ValueKind: JsonValueKind.Object } payloadElement
-            ? payloadElement.Deserialize(MelodyJsonContext.Default.GuestLogsRequestPayload)
+            ? payloadElement.Deserialize(GuestChannelJsonContext.Default.GuestLogsRequestPayload)
             : null;
         payload ??= new GuestLogsRequestPayload();
 
         GuestLogsResult result = await _options.LogsHandler(payload.Boot, payload.WarningsOnly, payload.Count, cancellationToken).ConfigureAwait(false);
-        JsonElement resultElement = JsonSerializer.SerializeToElement(result, MelodyJsonContext.Default.GuestLogsResult);
+        JsonElement resultElement = JsonSerializer.SerializeToElement(result, GuestChannelJsonContext.Default.GuestLogsResult);
         return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, true, null, resultElement);
     }
 
@@ -387,7 +387,7 @@ public sealed class GuestDevChannelHost
             return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, false, "Missing 'sync' request payload.", null);
         }
 
-        GuestSyncRequestPayload? payload = payloadElement.Deserialize(MelodyJsonContext.Default.GuestSyncRequestPayload);
+        GuestSyncRequestPayload? payload = payloadElement.Deserialize(GuestChannelJsonContext.Default.GuestSyncRequestPayload);
         if (payload is null || payload.Files is null || payload.Files.Count is < 1 or > GuestDevChannelHostOptions.MaxSyncFiles)
         {
             return new GuestChannelResponseEnvelope(
@@ -489,7 +489,7 @@ public sealed class GuestDevChannelHost
             TotalBytes: cumulativeBytes,
             Files: acks);
 
-        JsonElement resultElement = JsonSerializer.SerializeToElement(result, MelodyJsonContext.Default.GuestSyncResult);
+        JsonElement resultElement = JsonSerializer.SerializeToElement(result, GuestChannelJsonContext.Default.GuestSyncResult);
         return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, true, null, resultElement);
     }
 
@@ -516,7 +516,7 @@ public sealed class GuestDevChannelHost
         bool restartAfterBuild = true;
         if (request.Payload is { ValueKind: JsonValueKind.Object } payloadElement)
         {
-            GuestRebuildRequestPayload? payload = payloadElement.Deserialize(MelodyJsonContext.Default.GuestRebuildRequestPayload);
+            GuestRebuildRequestPayload? payload = payloadElement.Deserialize(GuestChannelJsonContext.Default.GuestRebuildRequestPayload);
             if (payload is not null)
             {
                 target = payload.Target;
@@ -525,13 +525,13 @@ public sealed class GuestDevChannelHost
         }
 
         GuestRebuildResult result = await _options.RebuildHandler(target, restartAfterBuild, cancellationToken).ConfigureAwait(false);
-        JsonElement resultElement = JsonSerializer.SerializeToElement(result, MelodyJsonContext.Default.GuestRebuildResult);
+        JsonElement resultElement = JsonSerializer.SerializeToElement(result, GuestChannelJsonContext.Default.GuestRebuildResult);
         return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, true, null, resultElement);
     }
 
     private async Task WriteResponseAsync(Stream stream, GuestChannelResponseEnvelope response, byte[] prefix, CancellationToken cancellationToken)
     {
-        byte[] body = JsonSerializer.SerializeToUtf8Bytes(response, MelodyJsonContext.Default.GuestChannelResponseEnvelope);
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(response, GuestChannelJsonContext.Default.GuestChannelResponseEnvelope);
         if (body.Length > _options.MaxFrameBytes)
         {
             var truncatedError = new GuestChannelResponseEnvelope(
@@ -540,7 +540,7 @@ public sealed class GuestDevChannelHost
                 false,
                 $"Response payload exceeded maximum frame size ({_options.MaxFrameBytes} bytes).",
                 null);
-            body = JsonSerializer.SerializeToUtf8Bytes(truncatedError, MelodyJsonContext.Default.GuestChannelResponseEnvelope);
+            body = JsonSerializer.SerializeToUtf8Bytes(truncatedError, GuestChannelJsonContext.Default.GuestChannelResponseEnvelope);
             if (body.Length > _options.MaxFrameBytes)
                 throw new InvalidDataException("Response ID cannot fit in a bounded error frame.");
         }

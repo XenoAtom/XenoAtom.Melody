@@ -143,6 +143,22 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     /// <summary>
+    /// Asks System for the log of a boot through the development channel.
+    /// </summary>
+    /// <param name="boot">0 for the running boot, -1 for the one before.</param>
+    /// <param name="warningsOnly">Whether to leave out the messages below a warning.</param>
+    /// <returns>The latest 1000 messages of PID 1, System, the kernel and the services, one per line.</returns>
+    /// <exception cref="OperationCanceledException">System did not answer. It answers once its generation is confirmed.</exception>
+    /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
+    public async Task<string> LogsAsync(int boot = 0, bool warningsOnly = false)
+    {
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
+        await using var client = new MelodyGuestChannelClient(stream);
+        return (await client.LogsAsync(boot, warningsOnly, count: 1000, timeout.Token)).Text;
+    }
+
+    /// <summary>
     /// Takes a picture of the screen.
     /// </summary>
     /// <returns>The picture, in the folder of the test.</returns>

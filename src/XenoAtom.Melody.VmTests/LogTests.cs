@@ -1,0 +1,109 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+namespace XenoAtom.Melody.VmTests;
+
+/// <summary>
+/// The log has every message once, also when the log service, System or the whole machine ends.
+/// </summary>
+[TestClass]
+public sealed class LogTests : VmTest
+{
+    // The first message of PID 1, long before the disk is there.
+    private const string FirstMessage = "[melody.init] [bootstrap] #1 ";
+
+    [TestMethod]
+    public async Task Stores_what_PID_1_said_before_the_disk()
+    {
+        using var disk = VmDisk.CreateBlank();
+        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk });
+        await vm.Console.WaitForAsync("Confirmed active generation");
+
+        var log = await vm.LogsAsync();
+
+        AssertOnce(FirstMessage, log);
+        AssertOnce("log buffer data + meta data: 2097152 + ", log);
+        AssertOnce("Confirmed active generation", log);
+    }
+
+    [TestMethod]
+    public async Task Keeps_the_last_words_of_System()
+    {
+        using var disk = VmDisk.CreateBlank();
+        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-ready"] });
+        await vm.Console.WaitForAsync("exited unexpectedly");
+        await vm.Console.WaitForAsync("Confirmed active generation");
+
+        var log = await vm.LogsAsync();
+
+        AssertOnce(FirstMessage, log);
+        AssertOnce("Crashing Stage 2 as melody.test_crash=system-ready asks", log);
+        AssertOnce("exited unexpectedly", log);
+        Assert.DoesNotContain("so it is killed", log);
+    }
+
+    [TestMethod]
+    public async Task Keeps_the_log_of_a_boot_without_System()
+    {
+        using var disk = VmDisk.CreateBlank();
+        await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-start"] }))
+        {
+            await vm.Console.WaitForAsync("melody-recovery> ");
+        } // Ends QEMU at once, like a power cut
+
+        await using var again = await StartUpdateAsync(disk);
+
+        var log = await again.LogsAsync(-1);
+        AssertOnce(FirstMessage, log);
+        Assert.Contains("Crashing Stage 2 as melody.test_crash=system-start asks", log);
+        AssertOnce("Entering Stage 1 serial recovery console", log);
+        Assert.Contains("did not end normally", log);
+        AssertOnce(FirstMessage, await again.LogsAsync());
+    }
+
+    [TestMethod]
+    public async Task Does_not_end_a_boot_whose_System_is_not_ready_in_time()
+    {
+        using var disk = VmDisk.CreateBlank();
+        await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-hang", "melody.grace_sec=1"] }))
+        {
+            await vm.Console.WaitForAsync("Started the log service");
+            await vm.Console.WaitForAsync("melody-recovery> ");
+        }
+
+        await using var again = await StartUpdateAsync(disk);
+
+        var log = await again.LogsAsync(-1);
+        Assert.Contains("did not end normally", log);
+        Assert.Contains("Received SIGTERM; initiating clean Stage 2 shutdown.", log);
+        AssertOnce("Entering Stage 1 serial recovery console", log);
+    }
+
+    [TestMethod]
+    public async Task Starts_the_log_service_again()
+    {
+        using var disk = VmDisk.CreateBlank();
+        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=log-service"] });
+        await vm.Console.WaitForAsync("The log service ended");
+        await vm.Console.WaitForAsync("Started the log service");
+
+        var log = await vm.LogsAsync();
+
+        // System wrote the second message while the service did not run.
+        AssertOnce("Killing the log service as melody.test_crash=log-service asks", log);
+        AssertOnce("The log service ended", log);
+        AssertOnce(FirstMessage, log);
+    }
+
+    // PID 1 does not start a generation again that failed three times, but another one.
+    private static async Task<MelodyVm> StartUpdateAsync(VmDisk disk)
+    {
+        var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.BuildAsync("update"), Disk = disk });
+        await vm.Console.WaitForAsync("Confirmed active generation");
+        return vm;
+    }
+
+    private static void AssertOnce(string text, string log)
+        => Assert.AreEqual(1, log.Split(text).Length - 1, $"The log must have '{text}' once:\n{log}");
+}

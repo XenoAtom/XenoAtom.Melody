@@ -34,6 +34,17 @@ public sealed class SystemTestCrashTests
     }
 
     [TestMethod]
+    public async Task AHangEndsWhenPid1StopsTheProcess()
+    {
+        using var stop = new CancellationTokenSource();
+        Assert.IsTrue(SystemTestCrash.HangAtStartAsync(BootConfig.Parse("melody.test_crash=system-start"), "dev-1", stop.Token).IsCompletedSuccessfully);
+        Task hang = SystemTestCrash.HangAtStartAsync(BootConfig.Parse("melody.test_crash=system-hang"), "dev-1", stop.Token);
+        Assert.IsFalse(hang.IsCompleted);
+        await stop.CancelAsync();
+        await hang.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [TestMethod]
     public void OnlyTheFirstProcessOfABootCrashes()
     {
         string marker = Path.Combine(Path.GetTempPath(), $"melody-test-crash-{Guid.NewGuid():N}");

@@ -1,6 +1,6 @@
 ---
 title: "Services 2: the log service leaves PID 1"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: PID 1 and System write to the kernel log and nowhere else. System starts and watches the log service, which also stores what PID 1 said before it ran. After this plan PID 1 starts System and nothing else.
 ---
@@ -32,7 +32,7 @@ PID 1 and System write to `/dev/kmsg` and to no socket. So no message has two wa
 `KernelLog` writes these lines already. Only the name of System is new, with its process id, because System can start several times in one boot:
 
 ```text
-<14>melody-init: [boot] #7 Launching confirmed generation 'dev-68a00699'.
+<14>melody-init: [supervisor] #7 Spawned Stage 2 generation 'dev-68a00699' (pid=604); awaiting readiness within 30s.
 <12>melody-system[604]: [input] No keyboard was found.
 <11>melody-system[604]: [display] The display cannot start.
 <11>melody-system[604]:     System.IO.IOException: Device or resource busy
@@ -43,7 +43,7 @@ PID 1 and System write to `/dev/kmsg` and to no socket. So no message has two wa
 | `melody-init` | Source `melody.init`, process 1 |
 | `melody-system[604]` | Source `melody.system`, process 604 |
 | `<11>` is 8 + the level of the kernel | Level `Error` |
-| `[display]`, `#7` | `logger`, `event_id` |
+| `[supervisor]`, `#7` | `logger`, `event_id` |
 | Same name, then four more spaces | Another line of the message before it: column `exception` |
 | Any other name with a priority above 7 | Not stored, as today |
 
@@ -155,17 +155,18 @@ Boot tests, with `vm.LogsAsync(boot, warningsOnly)` over the development channel
 
 | Test | What it does | What it must see |
 | :--- | :--- | :--- |
-| `Stores_what_PID_1_said_before_the_disk` | Boots | `[melody.init] [boot] #1` exactly once, and the message of the kernel with `log_buf_len: 2097152 bytes` |
+| `Stores_what_PID_1_said_before_the_disk` | Boots | `[melody.init] [bootstrap] #1` exactly once, and the message of the kernel with `log buffer data + meta data: 2097152` |
 | `Keeps_the_last_words_of_System` | `melody.test_crash=system-ready` | After the second start: the last message of the first System, and `exited unexpectedly` of PID 1, each once |
-| `Keeps_the_log_of_a_boot_without_System` | `melody.test_crash=system-start` until the recovery console, power cut, normal boot | `logs -1` shows the messages of that boot |
+| `Keeps_the_log_of_a_boot_without_System` | `melody.test_crash=system-start` until the recovery console, power cut, boot with an update: PID 1 does not start a generation again that failed three times | `logs -1` shows the messages of that boot |
+| `Does_not_end_a_boot_whose_System_is_not_ready_in_time` | `melody.test_crash=system-hang melody.grace_sec=1`, new: PID 1 stops a System that does not get ready. Until the recovery console, power cut, boot with an update | `logs -1` says that the boot did not end normally |
 | `Starts_the_log_service_again` | `melody.test_crash=log-service`: System kills the service once, one second after it is ready | A message written while it was not running is stored, once |
 | `Keeps_its_logs_after_a_power_cut` | Test of plan 1, now with `vm.LogsAsync(-1)` instead of the recovery console | As before |
 
 Unit tests: escaped bytes, two names with kernel records in between, a message cut into three records, an open message at a commit, the same copy imported twice, a copy that ends in the middle of a line, a copy with a wrong first line.
 
-- [ ] All tests above pass, and the tests of plan 1 still do.
-- [ ] `grep -ri logservice src/XenoAtom.Melody.Bootstrap` finds nothing.
-- [ ] By hand: `melody-builder dev`, then the tool `guest_logs` shows PID 1, System and the kernel in the order of time.
+- [x] All tests above pass, and the tests of plan 1 still do.
+- [x] `grep -ri logservice src/XenoAtom.Melody.Bootstrap` finds nothing.
+- [x] By hand: `melody-builder dev`, then the tool `guest_logs` shows PID 1, System and the kernel in the order of time.
 
 ## Parts for sub-sessions
 

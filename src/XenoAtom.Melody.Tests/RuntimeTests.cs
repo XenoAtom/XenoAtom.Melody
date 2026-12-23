@@ -734,6 +734,7 @@ public sealed class RuntimeTests
     [DataRow("melody.test_crash=system-ready,", "system-ready", null, false)]
     [DataRow("melody.test_crash=system-ready,dev-1a2b3c4d melody.recovery=1", "system-ready", "dev-1a2b3c4d", true)]
     [DataRow("melody.test_crash=log-service", "log-service", null, false)]
+    [DataRow("melody.test_crash=system-hang", "system-hang", null, false)]
     [DataRow("melody.test_crash=system-other", null, null, false)]
     public void BootConfig_ReadsTheSwitchesForTests(string commandLine, string? testCrash, string? generation, bool recovery)
     {

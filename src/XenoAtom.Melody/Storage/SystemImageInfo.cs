@@ -41,7 +41,7 @@ public sealed record SystemImageInfo(
         SystemImageInfo? info;
         try
         {
-            info = JsonSerializer.Deserialize(json, MelodyJsonContext.Default.SystemImageInfo);
+            info = JsonSerializer.Deserialize(json, SystemImageJsonContext.Default.SystemImageInfo);
         }
         catch (JsonException exception)
         {
@@ -59,7 +59,7 @@ public sealed record SystemImageInfo(
     /// <summary>
     /// Creates the content of <c>image.json</c>.
     /// </summary>
-    public byte[] ToJson() => JsonSerializer.SerializeToUtf8Bytes(this, MelodyIndentedJsonContext.Default.SystemImageInfo);
+    public byte[] ToJson() => JsonSerializer.SerializeToUtf8Bytes(this, SystemImageJsonContext.Default.SystemImageInfo);
 
     private static bool IsValid(SystemImageFile? file)
         => file is { Length: > 0, Sha256.Length: 64 } && !file.Sha256.AsSpan().ContainsAnyExcept("0123456789abcdef");

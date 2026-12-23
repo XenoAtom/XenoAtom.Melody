@@ -12,8 +12,7 @@ using XenoAtom.Melody.Storage;
 namespace XenoAtom.Melody;
 
 /// <summary>
-/// Source-generated JSON serialization context for Melody manifests, policies, boot records,
-/// and guest dev-channel wire frames.
+/// Source-generated JSON serialization context for Melody manifests, policies and boot records.
 /// </summary>
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
@@ -32,6 +31,36 @@ namespace XenoAtom.Melody;
 [JsonSerializable(typeof(DevicePolicyEntry))]
 [JsonSerializable(typeof(ResourceQuota))]
 [JsonSerializable(typeof(BootRecord))]
+internal sealed partial class MelodyJsonContext : JsonSerializerContext
+{
+}
+
+/// <summary>
+/// Indented source-generated JSON serialization context for durable boot records and policy files.
+/// </summary>
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    PropertyNameCaseInsensitive = true,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    WriteIndented = true,
+    UseStringEnumConverter = true)]
+[JsonSerializable(typeof(BootRecord))]
+[JsonSerializable(typeof(ComponentManifest))]
+[JsonSerializable(typeof(PolicyCatalogDocument))]
+internal sealed partial class MelodyIndentedJsonContext : JsonSerializerContext
+{
+}
+
+/// <summary>
+/// Source-generated JSON serialization context for the frames of the guest dev channel. PID 1 reads its boot record with the
+/// context above, and a program contains all types of a context that it uses.
+/// </summary>
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    PropertyNameCaseInsensitive = true,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    WriteIndented = false,
+    UseStringEnumConverter = true)]
 [JsonSerializable(typeof(GuestChannelRequestEnvelope))]
 [JsonSerializable(typeof(GuestChannelResponseEnvelope))]
 [JsonSerializable(typeof(GuestInspectRequestPayload))]
@@ -46,24 +75,15 @@ namespace XenoAtom.Melody;
 [JsonSerializable(typeof(GuestSyncFileAck))]
 [JsonSerializable(typeof(GuestRebuildRequestPayload))]
 [JsonSerializable(typeof(GuestRebuildResult))]
-[JsonSerializable(typeof(SystemImageInfo))]
-internal sealed partial class MelodyJsonContext : JsonSerializerContext
+internal sealed partial class GuestChannelJsonContext : JsonSerializerContext
 {
 }
 
 /// <summary>
-/// Indented source-generated JSON serialization context for durable boot records, policy files and the description of an image.
+/// Source-generated JSON serialization context for the description of an image.
 /// </summary>
-[JsonSourceGenerationOptions(
-    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    PropertyNameCaseInsensitive = true,
-    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    WriteIndented = true,
-    UseStringEnumConverter = true)]
-[JsonSerializable(typeof(BootRecord))]
-[JsonSerializable(typeof(ComponentManifest))]
-[JsonSerializable(typeof(PolicyCatalogDocument))]
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
 [JsonSerializable(typeof(SystemImageInfo))]
-internal sealed partial class MelodyIndentedJsonContext : JsonSerializerContext
+internal sealed partial class SystemImageJsonContext : JsonSerializerContext
 {
 }

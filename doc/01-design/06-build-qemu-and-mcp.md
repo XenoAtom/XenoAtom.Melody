@@ -112,7 +112,7 @@ Upstream QEMU has no uniform official portable bundle across all hosts.[^qemu-do
 
 ## Boot Tests
 
-`XenoAtom.Melody.VmTests` builds an image of the current sources, starts it in QEMU exactly like `dev`, and checks a boot from a blank disk, a power cut, a crash of Stage 2 and the rollback of a bad update. It also runs the tests that need Linux and root on the x86_64 kernel of Melody. All of it is part of `dotnet test`:
+`XenoAtom.Melody.VmTests` builds an image of the current sources, starts it in QEMU exactly like `dev`, and checks a boot from a blank disk, a power cut, a crash of Stage 2, the rollback of a bad update, and that the log has each message once after all of this. It also runs the tests that need Linux and root on the x86_64 kernel of Melody. All of it is part of `dotnet test`:
 
 ```sh
 cd src
@@ -124,7 +124,7 @@ dotnet test -c Release --filter "TestCategory!=VM"   # everything else
 | Variable | Effect |
 | :--- | :--- |
 | `MELODY_VM_TESTS=0` | The boot tests are inconclusive, as without QEMU |
-| `MELODY_VM_IMAGE=<folder>` | Use the image in the output folder of `dev` instead of building one. The test of the rollback still builds its update |
+| `MELODY_VM_IMAGE=<folder>` | Use the image in the output folder of `dev` instead of building one. The tests that need an update still build it |
 | `MELODY_VM_COUNT=<n>` | How many VMs run at the same time. The default is 3, and they need up to 7 GiB of memory |
 | `MELODY_VM_TIMEOUT_FACTOR=<n>` | Multiplies the limits of the waits (60 seconds) and of the build of an image (10 minutes), for a slow PC or a slow first download |
 
