@@ -99,7 +99,7 @@ public sealed class MelodyVm : IAsyncDisposable
     internal string LastScreenPath => Path.Combine(Folder, "screen.ppm");
 
     /// <summary>
-    /// Starts a machine. Waits before that until fewer machines run than <c>MELODY_VM_COUNT</c> allows, which is three by default.
+    /// Starts a machine. Waits before that until fewer machines run than <c>MELODY_VM_COUNT</c> allows, which is three to six by default.
     /// </summary>
     /// <param name="options">The options.</param>
     /// <returns>The machine. Its kernel has just started.</returns>

@@ -103,15 +103,15 @@ sequenceDiagram
     participant S as System
     P->>T: PrepareDiskAsync(disk, EraseExisting, WithSystem)
     P->>U: InstallToDiskAsync(disk)
-    U->>S: open copy A and the first partition of this disk
-    Note over U: writes copy A from the running copy,<br/>the boot loader, machine.cfg and the pairing
-    U->>S: add the entry "Melody" to the firmware
+    U->>S: install the running system on this disk
+    Note over S: writes copy A from the running copy,<br/>the boot loader, machine.cfg and the pairing
+    Note over S: adds the entry "Melody" to the firmware
     P->>P: "Remove the stick", restart
 ```
 
 - `PrepareOptions` of plan 6 gets `bool WithSystem`, for the four partitions of plan 9. The disk of a VM has only the first and the last one, because QEMU brings the image.
 - `SystemCopies` has the source for it since plan 9: another disk with Melody. The stick is this source now, and the new disk is the target: `SystemCopies.For(disk)`.
-- `IUpdate.InstallToDiskAsync(string disk)` and `IPackages.OpenDiskCopyAsync(string disk)` do for a new disk what `InstallImageAsync` and `OpenOtherCopyAsync` do for the other copy.
+- `InstallToDiskAsync(string disk)`, in `IUpdate` for the tool and in `IPackages` for System, does for a new disk what `InstallImageAsync` and `WriteOtherCopyAsync` do for the other copy.
 - **The firmware gets an entry**, because many PCs start the loader at the default path only from a stick. `EfiBootEntry` in `XenoAtom.Linux/Firmware/` writes `Boot####` and puts it first in `BootOrder`, both with the vendor GUID `8be4df61-93ca-11d2-aa0d-00e098032b8c`:
 
 | Bytes | Content of `Boot####` |
@@ -148,7 +148,7 @@ A graphics card of Intel or AMD tests the most: images in the layout of the GPU,
 ### Part 1: in QEMU
 
 - [ ] 1. **Drivers and firmware.** The two features, the packages in the lock file, the processor updates, `--hardware`, `Problem` of a device, `melody hardware`.
-- [ ] 2. **A VM like a PC.** In `XenoAtom.Melody.Vm`: `VmOptions.Card` (`igb`, `e1000e`, `rtl8139`, `usb-net`), `VmDisk.Bus` (`Usb`, `Nvme`, `Sata`), `VmOptions.SerialPort = false`, and `VmNetwork.Wire`: with `-netdev dgram` the test itself is the other end of the cable, and reads and writes the packets.
+- [ ] 2. **A VM like a PC.** In `XenoAtom.Melody.VmTests`: `VmOptions.Card` (`igb`, `e1000e`, `rtl8139`, `usb-net`), `VmDisk.Bus` (`Usb`, `Nvme`, `Sata`), `VmOptions.SerialPort = false`, and `VmNetwork.Wire`: with `-netdev dgram` the test itself is the other end of the cable, and reads and writes the packets.
 - [ ] 3. **The stick:** `melody usb`, the pairing on the first partition, `machine.cfg`, `report.txt`.
 - [ ] 4. **Finding:** `DnsMessage`, `MdnsResponder`, `DeviceFinder`, `melody devices`.
 - [ ] 5. **Installing:** `EfiBootEntry`, `SystemCopies.For`, the two methods, `melody setup`, the refusal in `contract_call`.

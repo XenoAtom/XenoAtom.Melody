@@ -37,7 +37,7 @@ Each step is one plan. Tick it here when its own plan is `done`.
 - [x] 2. [The log service leaves PID 1](2026-12-22-services-02-log-service-leaves-pid1.md): PID 1 starts System and nothing else.
 - [ ] 3. [XenoAtom.JsonRpc 1.0](../../../XenoAtom.JsonRpc/.alta/plans/2026-12-22-json-rpc-1-0.md), in its own repository: contracts in C#, generated clients and services, on NuGet.
 - [x] 4. [Writing a service](2026-12-22-services-04-writing-a-service.md): attributes, base library, SDK and tests without a machine.
-- [ ] **`XenoAtom.JsonRpc` 1.0.0 is on NuGet, and Melody uses the package** ([rule 6](#6-one-worktree-for-each-plan-and-main-always-builds)). Until plan 5 has tried the library in a running system, it is 0.2.1.
+- [ ] **`XenoAtom.JsonRpc` 1.0.0 is on NuGet, and Melody uses the package** ([rule 6](#6-one-worktree-for-each-plan-and-main-always-builds)). Until plan 5 has tried the library in a running system, it is 0.4.0.
 - [ ] 5. [The service manager](2026-12-22-services-05-service-manager.md): manifest, boot plan, start, restart. `melody.log` becomes the first real service.
 - [ ] 6. [PID 1 at its final size](2026-12-22-services-06-pid1-final-size.md): crash reports, devices and disks become services. Rescue mode.
 - [ ] 7. [Network and time](2026-12-22-services-07-network-and-time.md): the VM has an address and a correct clock.
@@ -92,9 +92,11 @@ All projects for `net11.0` compile with runtime async. It is off today. One plac
 > [!WARNING]
 > With NativeAOT on musl, runtime async fails on the **main thread** when many calls complete one inside the other: the runtime does not know how much stack is left there. A loop therefore runs on a thread of its own.
 
-Two habits keep the contracts simple and robust:
+Four habits keep the contracts simple and robust:
 
 - **`Watch…Async` gives states, not single changes.** The first value is the current state, each later one is the whole state after a change. A slow reader may skip some. The method has `[Idempotent]`, so the stream goes on by itself when the service starts again. A stream of events, such as keys, is called `Read…Async` and ends with its service.
+- **A method that only reads and returns a `Task` has `[Idempotent]`.** When the service restarts during the call, the call is asked again.
+- **What will grow is a text or an optional member** when it is in an answer, and not an enum or a derived type: a client cannot read a value or a type that it does not know. So an event of several kinds is a record with one optional member for each kind. An older client ignores the kinds that it does not know.
 - **A message has at most 64 KiB.** What can become larger is a stream, whose values go in several messages, or a descriptor.
 
 ### 4. Arrays instead of spans in a method with an `await`

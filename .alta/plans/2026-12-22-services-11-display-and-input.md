@@ -7,7 +7,7 @@ summary: The screen, the keyboard and the pointer become services. The dashboard
 
 # Services 11: display and input leave System
 
-System draws the screen, reads the keyboard, starts one demo app and copies its pixels, all in one loop of 1,537 lines that runs 30 times per second. A fault in a graphics driver ends the whole system. After this plan `melody.display` and `melody.input` are services, the dashboard and the demo are apps like any other, and System only manages services.
+System draws the screen, reads the keyboard, starts one demo app and copies its pixels, all in one class of about 1,500 lines whose loop runs 30 times per second. A fault in a graphics driver ends the whole system. After this plan `melody.display` and `melody.input` are services, the dashboard and the demo are apps like any other, and System only manages services.
 
 Read the [overview](2026-12-22-services-00-overview.md) first. This plan needs [plan 6](2026-12-22-services-06-pid1-final-size.md) and [plan 7](2026-12-22-services-07-network-and-time.md). Step 9 needs [plan 8](2026-12-22-services-08-access-from-the-pc.md).
 
@@ -36,15 +36,15 @@ There is no window manager yet. A surface fills the screen, the last one created
 public interface IDisplay
 {
     [Idempotent] IAsyncEnumerable<ScreenInfo[]> WatchScreensAsync(CancellationToken cancellationToken = default);
-    Task<ImageFormats> GetFormatsAsync(CancellationToken cancellationToken = default);
+    [Idempotent] Task<ImageFormats> GetFormatsAsync(CancellationToken cancellationToken = default);
     Task<ISurface> CreateSurfaceAsync(SurfaceOptions options, CancellationToken cancellationToken = default);
 
     /// <summary>One surface, or everything that is on the screen.</summary>
-    [RequiresPermission("capture", PermissionLevel.Sensitive)]
+    [RequiresPermission("capture", PermissionLevel.Sensitive), Idempotent]
     Task<CapturedImage> CaptureAsync(int? surface, CancellationToken cancellationToken = default);
 
     /// <summary>Waits until nothing new was shown for this long. False: that did not happen in time.</summary>
-    [RequiresPermission("capture", PermissionLevel.Sensitive), Deadline(60)]
+    [RequiresPermission("capture", PermissionLevel.Sensitive), Idempotent, Deadline(60)]
     Task<bool> WaitUntilQuietAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken = default);
 }
 
@@ -52,7 +52,7 @@ public interface IDisplay
 [MelodyObject]
 public interface ISurface : IAsyncDisposable
 {
-    /// <summary>Once, and again after <see cref="Resized"/>.</summary>
+    /// <summary>Once, and again after <see cref="SurfaceEvent.Resized"/>.</summary>
     Task AttachImagesAsync(SurfaceImage[] images, CancellationToken cancellationToken = default);
 
     /// <summary>Each frame. The fence says when the GPU has finished the image. Null: it is finished.</summary>
@@ -71,13 +71,28 @@ public enum ImageMemory { DmaBuf, SharedMemory }
 public sealed record CapturedImage(int Width, int Height, int Stride, uint Format, OwnedFd Pixels);     // A sealed memfd
 ```
 
-`SurfaceEvent` is a record with one derived type for each event (`JsonDerivedType`): `Resized(Width, Height)`, `Shown(Image, Time, RefreshTime)`, `ImageFree(Image)`, `FocusChanged(HasFocus)`, `KeyChanged(Key, Code, IsDown, IsRepeat, Modifiers, Text)`, `PointerMoved(X, Y)`, `ButtonChanged(Button, IsDown)`, `Scrolled(X, Y)`, `CloseRequested`.
+```csharp
+/// <summary>What happened: one member is set, and the others are not sent. Without one, it is an event of a newer display, which the app ignores.</summary>
+public sealed record SurfaceEvent(SurfaceSize? Resized = null, ShownImage? Shown = null, int? FreeImage = null, bool? HasFocus = null, bool? CloseRequested = null,
+    KeyEvent? Key = null, PointerEvent? Pointer = null, ButtonEvent? Button = null, ScrollEvent? Scroll = null);
+
+public sealed record SurfaceSize(int Width, int Height);
+public sealed record ShownImage(int Image, TimeSpan Time, TimeSpan RefreshTime);
+
+// These four are in InputEvent too, beside the number of the device
+public sealed record KeyEvent(string Key, int Code, bool IsDown, bool IsRepeat, KeyModifiers Modifiers, string? Text);
+public sealed record PointerEvent(double X, double Y);
+public sealed record ButtonEvent(PointerButton Button, bool IsDown);
+public sealed record ScrollEvent(double X, double Y);
+```
+
+A new kind of event is a new member, so an app that was compiled before goes on working. With a derived type for each kind, its stream would end with an error ([rule 3](2026-12-22-services-00-overview.md#3-every-method-of-a-contract-is-async-and-runtime-async-is-on)).
 
 ```csharp
 [MelodyContract("melody.input", 1, Json = typeof(InputJson))]
 public interface IInput
 {
-    Task<InputDevice[]> ListDevicesAsync(CancellationToken cancellationToken = default);
+    [Idempotent] Task<InputDevice[]> ListDevicesAsync(CancellationToken cancellationToken = default);
 
     /// <summary>All events of all devices. Only the display gets this.</summary>
     [RequiresPermission("read", PermissionLevel.Restricted)]
@@ -108,7 +123,7 @@ public sealed class JsonRpcOptions                                            //
 }
 ```
 
-1. The provider returns an instance of the interface. The generated code creates a pair, serves the instance on its own end, and sends the other end as an attachment: `{"result":{"$fd":0}}`.
+1. The provider returns an instance of the interface. The generated code creates a pair, serves the instance on its own end, and sends the other end as an attachment. In Melody, where it is a descriptor, the answer is `{"result":{"$fd":0}}`.
 2. The client gets a generated client on that end. Its `DisposeAsync` closes the connection.
 3. **When the connection ends, for whatever reason, `DisposeAsync` of the instance is called, once.** So the images of an app that crashes are freed.
 4. The object has the caller, the limits and the loop of the connection that created it.
@@ -180,7 +195,7 @@ An app is a normal program with its own `Main`. System starts it like a service,
 
 ```csharp
 [assembly: MelodyApp("melody.demo")]
-[assembly: UseDevice("gpu")]
+[assembly: UseDevice("gpu", ReadWrite = true)]
 
 await using MelodyClient melody = await MelodyClient.ConnectAsync();
 await using AppSurface surface = await AppSurface.CreateAsync(melody, new SurfaceOptions("Demo"));
@@ -267,7 +282,7 @@ while (!melody.Stopping.IsCancellationRequested)
 
 - `XenoAtom.Melody.Graphics` leaves the shared framework. Only the display service brings it.
 - The checks that the demo app makes of its own sandbox are covered by `A_service_gets_only_what_was_granted` (plan 5).
-- `DotNetSelfTestService` compiles a small program on the machine. It moves behind `ISelfHost.TestSdkAsync()` of plan 8, and exists only with `melody.mode=selfhost`.
+- `DotNetSelfTestService` compiles a small program on the machine. It becomes `TestSdkAsync()`, a new method of `ISelfHost` (plan 8), which exists only with `melody.mode=selfhost`. Until plan 8 is in `main`, it stays in System.
 - Reading what Landlock refused (`LandlockDenialLog`) stays in System, as a watch of the manager's loop.
 
 ### From the PC
@@ -279,7 +294,7 @@ while (!melody.Stopping.IsCancellationRequested)
 ## Steps
 
 - [ ] 1. **Objects in `XenoAtom.JsonRpc`**, in its own repository: attribute, options, generator, `JRPC011`, description of the methods of an object in the OpenRPC file. Tests with memory transports: an object is disposed after `DisposeAsync`, after a lost connection, and when the call was cancelled before the answer arrived. Release 1.1.0.
-- [ ] 2. **Contracts and apps.** `Display/IDisplay.cs` and `Input/IInput.cs` in `XenoAtom.Melody.Contracts`. `MelodyObjectAttribute`, `MelodyAppAttribute`, `MelodyClient.ConnectAsync`, `TestMachine.ConnectApp`. In the SDK and the builder: `MelodyApp`, `"kind": "app"`, contracts from `MethodSpec`. In `ServiceManager`: how an app ends.
+- [ ] 2. **Contracts and apps.** `Display/IDisplay.cs` and `Input/IInput.cs` in `XenoAtom.Melody.Contracts`. `MelodyObjectAttribute`, `MelodyAppAttribute`, the other attributes also on an assembly, `MelodyClient.ConnectAsync`, `TestMachine.ConnectApp`. In the SDK and the builder: `MelodyApp`, `"kind": "app"`, contracts from `MethodSpec`. In `ServiceManager`: how an app ends.
 - [ ] 3. **Order and choice:** `SurfaceStack`, `SurfaceTable`, `FramePlanner`, without Linux calls.
 - [ ] 4. **The three ways:** `ScreenCard`, `DirectImages`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. Delete the old Vulkan code.
 - [ ] 5. **`melody.display`** with `KeepAsync`, `CaptureAsync` and `WaitUntilQuietAsync`.

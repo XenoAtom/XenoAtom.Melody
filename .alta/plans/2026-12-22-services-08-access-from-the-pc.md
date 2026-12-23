@@ -73,20 +73,24 @@ One port, 7700, HTTP/1.1 over TLS. `WebApplication.CreateEmptyBuilder` with `Use
 
 | Address | What it does |
 | :--- | :--- |
-| `/rpc/<contract>?version=1` (WebSocket) | Opens the contract through System like any service, and copies messages in both directions. **It does not read them.** One text message is one packet. |
+| `/rpc/<contract>?version=1` (WebSocket) | Opens the contract through System like any service, and copies messages in both directions. **It does not read them.** One text message is one packet. `MelodyClient.OpenTransport(contract, version)` is new for this: it gives the packets of a connection, and only a service with `Contracts = ["*"]` may use it. |
 | `PUT /files/<sha256>` | Stores a file in its state directory, after checking the hash. 1 GiB at most. Files that nobody used for a day are deleted when 4 GiB are full. |
 
-A message with a descriptor cannot leave the machine. Such a call answers with the error `-32601` and the text "needs a descriptor, not possible from the PC".
+**A descriptor cannot leave the machine.** A call with one fails on the PC before it is sent, because a WebSocket carries none. When an answer has one, `melody.devlink` closes it and passes on the JSON, so only this call fails: the PC reports an answer that it cannot read. The socket has to accept descriptors for this (`maxAttachments: 253`). With 0, the kernel refuses the answer, and the service ends the whole connection.
 
 Its own contract is small:
 
 ```csharp
-[MelodyContract("melody.devlink", 1, Json = typeof(DevlinkJson))]
+[MelodyContract("melody.devlink", 1, Json = typeof(DevlinkJson), MaxAttachments = 1)]
 public interface IDevlink
 {
     /// <summary>Name, version, generation, and the SHA-256 of each assembly of the shared framework.</summary>
-    Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken = default);
-    Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken = default);
+    [Idempotent] Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken = default);
+    [Idempotent] Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken = default);
+
+    /// <summary>Opens a file that came with PUT /files, only to read.</summary>
+    [RequiresPermission("files", PermissionLevel.Restricted), Idempotent]
+    Task<OwnedFd> OpenFileAsync(string sha256, CancellationToken cancellationToken = default);
 
     /// <summary>Says to the other tools who works with this machine.</summary>
     Task<DeviceClaim> ClaimAsync(string owner, int minutes, CancellationToken cancellationToken = default);
@@ -96,15 +100,16 @@ public interface IDevlink
 
 A claim is a courtesy between tools, not a protection: the tools of this plan ask for it before they change something, for 10 minutes, and name the owner when it is taken.
 
+**Whoever needs a file asks for it.** System does so for a deployment, and in plan 10 the service that installs packages. Both copy the content first and check the hash of their copy, because the file still belongs to `melody.devlink`. A descriptor of the whole folder would not help a service: Landlock decides about each file by its place, also when it is opened through a folder that somebody else has given.
+
 ### Deploying a service
 
 System provides `melody.deploy`, only in a development image:
 
 ```csharp
-[MelodyContract("melody.deploy", 1, Json = typeof(DeployJson), MaxAttachments = 1)]
+[MelodyContract("melody.deploy", 1, Json = typeof(DeployJson))]
 public interface IDeploy
 {
-    Task SetFilesAsync(OwnedFd folder, CancellationToken cancellationToken = default);   // Called by melody.devlink when it starts
     Task<int> StartAsync(DeploymentRequest request, CancellationToken cancellationToken = default);
     [Idempotent] IAsyncEnumerable<DeploymentState> WatchAsync(int deployment, CancellationToken cancellationToken = default);
     Task ConfirmAsync(int deployment, CancellationToken cancellationToken = default);
@@ -114,8 +119,8 @@ public interface IDeploy
 public sealed record DeploymentRequest(DeploymentKind Kind, string Id, DeployedFile[] Files);
 public enum DeploymentKind { Service, Generation }
 public sealed record DeployedFile(string Path, string Sha256, long Length);
-public sealed record DeploymentState(int Id, DeploymentStep Step, string? Error, LogEntry[] Messages, string? CrashReport);   // The last 16 KiB of messages, and the id for ICrash
-public enum DeploymentStep { Checking, Stopping, Starting, WaitingForPc, Done, Undone }
+public sealed record DeploymentState(int Id, DeploymentResult Result, string Step, string? Error, LogEntry[] Messages, string? CrashReport);   // The last 16 KiB of messages, and the id for ICrash
+public enum DeploymentResult { Running, Done, Undone }
 ```
 
 ```mermaid
@@ -129,20 +134,22 @@ sequenceDiagram
     P->>D: PUT /files/6b1f…
     P->>S: start(service, files)
     S-->>P: deployment 12
-    Note over S: copies the files, checks hashes and plan
+    S->>D: open these files
+    Note over S: copies them, checks hashes and plan
     S->>X: stop
     S->>X: start the new version
     S-->>P: Done, with the messages since the start
 ```
 
 - **A deployment belongs to System, not to the connection.** It goes on when the connection breaks, and so does the stream of `WatchAsync` when the PC is back.
+- **`Step` is a text for people:** "checking", "stopping", "starting", "waiting for the PC". A client cannot read a value of an enum that it does not know, so a new step would break older tools.
 - **It lives in memory:** `/run/melody/dev/<service>/<number>/`, a `tmpfs` of 256 MiB of its own. It must not be `noexec` as `/run` is, because native libraries and precompiled code are mapped from it. A reboot brings the installed version back. Whoever wants to keep the new one installs it as a package (plan 10).
 - **System computes the plan again** with `BootPlanBuilder` (plan 5) and refuses a deployment with an error, such as a client of a contract that would be missing.
 - **It is undone** when the service is not `Ready` after 10 s, or fails again within 3 s. The previous version returns, and the answer has the last messages and names the crash report.
 - **It is also undone when the PC does not come back.** After a deployment of `melody.network`, `melody.devlink` or a generation, System waits 30 s for `ConfirmAsync`. The tools call it by themselves as soon as they are connected again.
 - **A service that the image does not know** gets what it requests and a user id from 990 to 999. The tool prints the line that the image needs: `[assembly: Grant("sample.hello", Uid = …, MemoryMiB = 64)]`.
 
-**System itself** (`Kind = Generation`): the files go to `/melody/bin/gen-<id>`, and its shared framework to `/melody/shared/XenoAtom.Melody.App/<version>`, where PID 1 already looks for the frameworks of such generations. The new generation belongs to the image that runs (plan 9). System calls `StartGenerationAsync` (plan 6), and when it does not start, PID 1 takes the previous one. The builder gets the command `generation`, which writes only these two folders.
+**System itself** (`Kind = Generation`): the files go to `/melody/bin/gen-<id>`, and its shared framework to `/melody/shared/XenoAtom.Melody.App/<version>`, where PID 1 already looks for the frameworks of such generations. The new generation belongs to the image that runs (plan 9). System calls `StartGenerationAsync` (plan 6), and when it does not start, PID 1 takes the previous one. Before System writes a generation, it deletes the earlier deployed ones and their frameworks, except the one that runs and the previous one. Nothing else deletes them as long as their image is on the disk. The builder gets the command `generation`, which writes only these two folders.
 
 > [!IMPORTANT]
 > **.NET ignores a changed assembly silently.** When a service brings an assembly that the shared framework has too, .NET takes the copy with the higher version, and with equal versions the one of the framework. This was tried. Two builds during development have equal versions. So the tool compares hashes: an identical file is left out, and for a different one it writes `"fileVersion": "65535.0.0.0"` in the `.deps.json` of the service. Then .NET takes the changed copy.
@@ -183,7 +190,7 @@ melody.time does not run.
   Crash report: melody crashes 2026-12-22-7
 ```
 
-`--json` prints the data instead of the text. For `contracts` and `call`, the builder puts each `<contract>.openrpc.json` beside `service.json`, and `IServices` gets `ListContractsAsync` and `DescribeContractAsync`.
+`--json` prints the data instead of the text. For `contracts` and `call`, `IServices` gets `ListContractsAsync`: each contract, its version, and the service that offers it. The description comes from this service itself, because the library answers `rpc.discover` on every connection.
 
 ### One MCP server
 
@@ -219,7 +226,7 @@ The .NET SDK has [targets for devices](https://github.com/dotnet/sdk/blob/releas
 
 ### What disappears
 
-- The serial port `org.xenoatom.melody.rpc`, `RpcPort` and `VmTransport` of plan 5. `vm.Open<T>()` now uses `MelodyDevice`.
+- The serial port `org.xenoatom.melody.rpc` of plan 5, with `RpcPort`, `RpcPortReader` and `VmRpc`. `vm.Open<T>()` now uses `MelodyDevice`.
 - The serial port `org.xenoatom.melody.dev` with `GuestDevChannelHost`, `MelodyGuestChannelClient` and `melody.dev_channel`. `inspect` and `logs` have become contracts. `update` (plan 9) becomes `IDeploy.UpdateFromDiskAsync(disk, extraArguments)`, until plan 10 replaces it. `sync` and `rebuild`, which compile the system on the machine, become `melody.selfhost`, provided by System only with `melody.mode=selfhost`: `ListFilesAsync()` (a stream of paths and hashes), `WriteFilesAsync(DeployedFile[])` for files that were sent with `PUT /files`, and `RebuildAsync()`, with the checks of `GuestDevChannelHost`.
 
 The test without a network card (plan 7) and those that look at the time before the network read the console.
@@ -229,7 +236,7 @@ The test without a network card (plan 7) and those that look at the time before 
 - [ ] 1. **Common types.** `DevelopmentImageAttribute`, `PLAN009`, `KernelRight.ReadPairing`, the contracts `IDevlink`, `IDeploy` and `ISelfHost`, `XenoAtom.Melody.Image.Development`, `ModuleFiles`.
 - [ ] 2. **Keys and pairing.** `PairingFile` in `XenoAtom.Melody/Services/`, `DeviceStore` and `PcKey` in `XenoAtom.Melody.Remote`, `-fw_cfg` in `QemuProfileBuilder`, the descriptor `pairing` in System. On Windows load the key from its PFX file: a key that exists only in memory does not work for a TLS client.
 - [ ] 3. **`XenoAtom.Melody.DevlinkService`**, and Kestrel in the image.
-- [ ] 4. **`XenoAtom.Melody.Remote`:** `MelodyDevice`, a WebSocket transport from `XenoAtom.JsonRpc`, upload, `DeployAsync` with new connection and confirmation. Then `vm.Open<T>()` uses it.
+- [ ] 4. **`XenoAtom.Melody.Remote`:** `MelodyDevice`, upload, `DeployAsync` with new connection and confirmation. Its provider returns a `JsonRpcConnection` that opens the WebSocket itself (`XenoAtom.JsonRpc` 0.4.0). The function that opens it tries again until it works, first after 50 ms and later once a second, so a call waits for a machine that still boots until its own deadline. Only a refusal, such as another key, ends it at once: with an error that has a code. Then `vm.Open<T>()` uses it.
 - [ ] 5. **Deployment in System:** `DeploymentManager` with the steps above, first without Linux calls and with a fake clock, then the folder in memory, and generations. The builder command `generation`.
 - [ ] 6. **`XenoAtom.Melody.Tool`:** the commands. Each prints from a data type, so that `--json` and MCP give the same.
 - [ ] 7. **`melody mcp`.** Delete `XenoAtom.Qmp.McpServer`.
@@ -241,7 +248,7 @@ The test without a network card (plan 7) and those that look at the time before 
 
 **On Windows:** `DeploymentManager` (each step, each reason to undo, two deployments at once), `ModuleFiles` with a real .NET root in a temporary folder: a changed assembly is used. `melody.devlink` with `TestMachine`: a contract that is refused, a slow reader, a file with a wrong hash. MCP: the list of tools equals a committed text.
 
-**In QEMU:**
+**In QEMU.** The tests that change nothing in the machine share one VM, so that the run stays short:
 
 | Test | What it must see |
 | :--- | :--- |
@@ -251,13 +258,13 @@ The test without a network card (plan 7) and those that look at the time before 
 | `A_service_that_does_not_start_is_undone` | The old version answers, and the result has the exception and the last messages |
 | `A_deployment_survives_its_connection` | `melody.network` and `melody.devlink` are deployed, and confirmed after the reconnection. Without a confirmation the old ones are back after 30 s. |
 | `A_service_that_the_image_does_not_know` | `sample.hello` runs with what it requested |
-| `A_new_System_is_deployed` | All services run again within 5 s. A broken one is replaced by the previous one. |
+| `A_new_System_is_deployed` | All services run again within 5 s. A broken one is replaced by the previous one. After three deployments, two deployed generations are on the disk. |
 | `The_command_line_and_the_MCP_server_answer` | `services why`, `logs`, `call`, and over MCP `service_deploy` and `contract_call` |
 | `dotnet_run_deploys_to_the_VM` | A project outside of the repository, with the packages from a folder: text in the output, then Ctrl+C |
 | `Rescue_mode_can_be_reached` | `melody.recovery=1`: `ILog` and `ICrash` answer from the PC |
 | `A_release_image_has_no_door` | An image from `XenoAtom.Melody.Image`: no `melody.devlink`, no `melody.deploy`, no ASP.NET Core, port 7700 closed |
 
-- [ ] All tests pass, and the whole run is not longer than 4 minutes.
+- [ ] All tests pass, and the whole run is not longer than 6 minutes on a PC with 32 logical processors.
 - [ ] **A changed service runs less than 2 s after its build**, a new System less than 5 s. Both figures are printed by the tests and written in the document.
 - [ ] An agent that only knows the MCP server finds out why a broken `test.probe` does not run, and deploys a corrected one.
 
