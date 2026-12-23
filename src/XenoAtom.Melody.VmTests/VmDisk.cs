@@ -5,6 +5,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using DiscUtils.Fat;
@@ -123,6 +124,39 @@ public sealed class VmDisk : IDisposable
     }
 
     /// <summary>
+    /// Creates a disk of a PC that <c>melody setup</c> can use: large enough, at NVMe, with data of a person at its beginning. <see cref="EditEspAsync"/> works when it has the system.
+    /// </summary>
+    /// <returns>The disk. Its file contains only what was written.</returns>
+    public static async Task<VmDisk> CreateForSetupAsync()
+    {
+        // The first partition begins where that of each disk does, and has the smallest size that melody.storage gives it.
+        var disk = new VmDisk(VmTestFolder.Current, QemuDiskFormat.Qcow2, new VmImageDisk("", 1 << 20, 256 << 20)) { Bus = QemuDiskBus.Nvme };
+        var data = disk.Path + ".data";
+        try
+        {
+            File.WriteAllBytes(data, RandomNumberGenerator.GetBytes(1 << 20));
+            await RunQemuImgAsync(["convert", "-f", "raw", "-O", "qcow2", data, disk.Path], disk._folder.CancellationToken);
+        }
+        finally
+        {
+            VmTestFolder.DeleteFile(data);
+        }
+        await RunQemuImgAsync(["resize", "-q", "-f", "qcow2", disk.Path, "8G"], disk._folder.CancellationToken);
+        return disk;
+    }
+
+    /// <summary>
+    /// Puts the disk into the place of the one from which its system was installed: it gets the variables of the firmware. No machine may use one of both at that time.
+    /// </summary>
+    /// <param name="stick">The first disk of the machine that has installed the system.</param>
+    public void TakePlaceOf(VmDisk stick)
+    {
+        ArgumentNullException.ThrowIfNull(stick);
+        File.Copy(stick.FirmwareVarsPath, FirmwareVarsPath, overwrite: true);
+        _machineArguments = stick._machineArguments; // The installation has copied them.
+    }
+
+    /// <summary>
     /// Copies the disk and the variables of its firmware. No machine may use it at that time.
     /// </summary>
     /// <returns>A disk with the same content.</returns>
@@ -199,6 +233,25 @@ public sealed class VmDisk : IDisposable
         {
             VmTestFolder.DeleteFile(esp);
         }
+    }
+
+    /// <summary>
+    /// Reads a file of the first partition. No machine may use the disk at that time.
+    /// </summary>
+    /// <param name="name">The name from <see cref="SystemDiskLayout"/>.</param>
+    /// <returns>The file, or <see langword="null"/> when there is none.</returns>
+    internal async Task<byte[]?> ReadEspFileAsync(string name)
+    {
+        byte[]? content = null;
+        await EditEspAsync(fat =>
+        {
+            var path = name.Replace('/', '\\');
+            if (!fat.FileExists(path)) return;
+            using var file = fat.OpenFile(path, FileMode.Open, FileAccess.Read);
+            content = new byte[file.Length];
+            file.ReadExactly(content);
+        });
+        return content;
     }
 
     /// <summary>

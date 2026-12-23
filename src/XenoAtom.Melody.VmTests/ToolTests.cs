@@ -7,7 +7,6 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using ModelContextProtocol.Client;
-using ModelContextProtocol.Protocol;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Probe;
@@ -199,22 +198,6 @@ public sealed class ToolTests : VmTest
             events.AddRange(await probe.GetEventsAsync(cancellationToken));
             return (events.Exists(condition), string.Join(", ", events));
         });
-    }
-
-    private async Task<McpClient> StartAgentAsync() => await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
-    {
-        Command = "dotnet",
-        Arguments = ["exec", BuiltService.GetTool(), "mcp"],
-        EnvironmentVariables = new Dictionary<string, string?> { [MelodyHome.Variable] = VmTestFolder.Current.Home },
-    }), cancellationToken: TestContext.CancellationToken);
-
-    private async Task<JsonElement> CallToolAsync(McpClient agent, string tool, Dictionary<string, object?> parameters, bool isError = false)
-    {
-        CallToolResult result = await agent.CallToolAsync(tool, parameters, cancellationToken: TestContext.CancellationToken);
-        string text = ((TextContentBlock)result.Content[0]).Text;
-        TestContext.WriteLine($"{tool}\n{text}");
-        Assert.AreEqual(isError, result.IsError ?? false, text);
-        return text.StartsWith('{') ? JsonElement.Parse(text).GetProperty("data") : default;
     }
 
     private static string CreateProbe(string version)

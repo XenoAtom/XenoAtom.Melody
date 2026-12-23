@@ -453,6 +453,7 @@ public sealed class MelodyVm : IAsyncDisposable
             {
                 if (options.HasPairingFromQemu) profile.PairingFilePath = pairingPath;
                 profile.HasUsbController = options.HasUsb;
+                profile.PrefersDisk = !options.FirmwareChoosesDisk;
                 profile.HasUsbInput = options.HasUsbInput;
                 profile.HasSerialPort = options.HasSerialPort;
                 profile.NetworkCards = options.Cards;

@@ -367,6 +367,21 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
+    public void Build_WithoutAPreferredDisk_LeavesTheChoiceToTheFirmware()
+    {
+        QemuLaunchPlan plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            HostPlatform = HostPlatform.Windows,
+            DiskImagePath = @"C:\out\one.img",
+            FirmwareCodePath = "code.fd",
+            PrefersDisk = false,
+            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-order"),
+        });
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-blk-pci,drive=disk0"));
+        Assert.IsFalse(plan.Arguments.Any(static argument => argument.Contains("bootindex")));
+    }
+
+    [TestMethod]
     public void Build_WithADiskAtSata_HasOneController()
     {
         QemuLaunchPlan plan = QemuProfileBuilder.Build(new QemuProfileOptions

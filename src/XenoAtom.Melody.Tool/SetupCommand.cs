@@ -17,10 +17,12 @@ internal static class SetupCommand
 {
     private const string NothingChanged = "Nothing was changed.";
 
-    internal static async Task<int> RunAsync(ToolRun run)
+    /// <param name="run">The run of the command.</param>
+    /// <param name="connectAsync">Connects to the machine. It is not called when nobody can answer the questions.</param>
+    internal static async Task<int> RunAsync(ToolRun run, Func<Task<MelodyDevice>> connectAsync)
     {
         if (!run.CanAsk) throw new MelodyDeviceException("This command erases a disk, so it asks a person, and nobody can answer here.", "Run 'melody setup' at a terminal, without '--json'. No option answers its questions.");
-        MelodyDevice device = await run.ConnectAsync();
+        MelodyDevice device = await connectAsync();
         CancellationToken cancellationToken = run.CancellationToken;
         DiskInfo[] disks = await device.Open<IStorage>().ListDisksAsync(cancellationToken);
         string[] names = GetNames(disks);
