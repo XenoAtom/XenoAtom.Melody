@@ -121,6 +121,25 @@ public sealed class DisplayServiceTests
     }
 
     [TestMethod]
+    public async Task TwoKeyboards_AreOneForTheApp()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await using TestSurface app = await display.ShowSurfaceAsync(1);
+        InputEvent down = Key("A", KeyA, isDown: true, text: "a"), up = Key("A", KeyA, isDown: false), repeat = down with { Key = down.Key! with { IsRepeat = true } };
+        InputEvent press = new(1, Button: new ButtonEvent(PointerButton.Left, IsDown: true)), release = new(1, Button: new ButtonEvent(PointerButton.Left, IsDown: false));
+
+        // The key of the second one types its character, but it is down already. It is up when nobody holds it.
+        await display.Input.SendAsync(down, down with { Device = 2 }, up, repeat with { Device = 2 }, up with { Device = 2 }, press, press with { Device = 2 }, release, release with { Device = 2 }, down);
+        Assert.AreEqual(down.Key, (await app.NextAsync()).Key);
+        Assert.AreEqual(repeat.Key, (await app.NextAsync()).Key);
+        Assert.AreEqual(repeat.Key, (await app.NextAsync()).Key);
+        Assert.AreEqual(up.Key, (await app.NextAsync()).Key);
+        Assert.AreEqual(press.Button, (await app.NextAsync()).Button);
+        Assert.AreEqual(release.Button, (await app.NextAsync()).Button);
+        Assert.AreEqual(down.Key, (await app.NextAsync()).Key);
+    }
+
+    [TestMethod]
     public async Task Pointer_IsInPixels_AndTheCardMovesIt()
     {
         await using TestDisplay display = await TestDisplay.StartAsync();

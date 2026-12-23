@@ -7,11 +7,14 @@ using XenoAtom.Melody.Contracts;
 namespace XenoAtom.Melody.DisplayService;
 
 /// <summary>Gives the events of the keyboards and mice to the surface that has the focus, and to no other one. <c>Alt+Tab</c> and <c>Alt+F4</c> belong to the display.</summary>
-/// <remarks>A key that goes up belongs to the surface in which it went down. So a surface that comes to the front never sees the end of a key that was typed in another one.</remarks>
+/// <remarks>
+/// <para>A key that goes up belongs to the surface in which it went down. So a surface that comes to the front never sees the end of a key that was typed in another one.</para>
+/// <para>For an app, all keyboards are one, and all mice too: a key is down until nobody holds it anymore, on whichever keyboard.</para>
+/// </remarks>
 internal sealed class InputRouter
 {
-    private readonly Dictionary<int, KeyEvent> _keys = [];
-    private readonly HashSet<PointerButton> _buttons = [];
+    private readonly Dictionary<(int Device, int Code), KeyEvent> _keys = [];
+    private readonly HashSet<(int Device, PointerButton Button)> _buttons = [];
     private Surface? _focus;
     private int _width, _height;
     private double _x, _y;
@@ -25,7 +28,7 @@ internal sealed class InputRouter
     /// <summary>Gets where the pointer is on the screen in pixels, or <see langword="null"/> before the first movement.</summary>
     internal (int X, int Y)? Pointer { get; private set; }
 
-    /// <summary>Gives the focus to a surface.</summary>
+    /// <summary>Gives the focus to a surface, and tells it where the pointer is.</summary>
     /// <param name="next">The surface, or <see langword="null"/> when none is in front.</param>
     internal void Focus(Surface? next)
     {
@@ -36,6 +39,7 @@ internal sealed class InputRouter
         _focus = next;
         previous?.Notify(new SurfaceEvent(HasFocus: false));
         next?.Notify(new SurfaceEvent(HasFocus: true));
+        if (Pointer is not null) next?.Notify(new SurfaceEvent(Pointer: new PointerEvent(_x, _y)));
     }
 
     /// <summary>Tells how large the screen is.</summary>
@@ -47,7 +51,7 @@ internal sealed class InputRouter
 
     internal void Handle(InputEvent input)
     {
-        if (input.Key is { } key) Handle(key);
+        if (input.Key is { } key) Handle(input.Device, key);
         if (input.Pointer is { } position) MovePointer(position.X * _width, position.Y * _height, _width, _height);
         if (input.Moved is { } movement)
         {
@@ -55,7 +59,7 @@ internal sealed class InputRouter
             if (Pointer is null) (_x, _y) = (_width / 2.0, _height / 2.0);
             MovePointer(_x + movement.X, _y + movement.Y, _width, _height);
         }
-        if (input.Button is { } button && (button.IsDown ? _focus is not null && _buttons.Add(button.Button) : _buttons.Remove(button.Button))) _focus!.Notify(new SurfaceEvent(Button: button));
+        if (input.Button is { } button) Handle(input.Device, button);
         if (input.Scroll is { } scroll) _focus?.Notify(new SurfaceEvent(Scroll: scroll));
     }
 
@@ -64,15 +68,15 @@ internal sealed class InputRouter
     {
         // An app that has not read its events loses its surface with the next one, and then another surface has the focus.
         Surface? focus = _focus;
-        KeyEvent[] keys = [.. _keys.Values];
-        PointerButton[] buttons = [.. _buttons];
+        KeyEvent[] keys = [.. _keys.Values.DistinctBy(static key => key.Code)];
+        PointerButton[] buttons = [.. _buttons.Select(static item => item.Button).Distinct()];
         _keys.Clear();
         _buttons.Clear();
         foreach (KeyEvent key in keys) focus!.Notify(new SurfaceEvent(Key: key with { IsDown = false, IsRepeat = false, Modifiers = KeyModifiers.None, Text = null }));
         foreach (PointerButton button in buttons) focus!.Notify(new SurfaceEvent(Button: new ButtonEvent(button, IsDown: false)));
     }
 
-    private void Handle(KeyEvent key)
+    private void Handle(int device, KeyEvent key)
     {
         if (key is { IsDown: true, Key: KeyNames.Tab or "F4" } && (key.Modifiers & KeyModifiers.Alt) != 0)
         {
@@ -84,11 +88,26 @@ internal sealed class InputRouter
 
         if (key.IsDown)
         {
-            if (_focus is null || key.IsRepeat && !_keys.ContainsKey(key.Code)) return;
-            _keys[key.Code] = key;
+            if (_focus is null || key.IsRepeat && !_keys.ContainsKey((device, key.Code))) return;
+
+            // On a second keyboard it types its text again, but for the app it is down already.
+            if (IsDown(key.Code)) key = key with { IsRepeat = true };
+            _keys[(device, key.Code)] = key;
         }
-        else if (!_keys.Remove(key.Code)) return;
+        else if (!_keys.Remove((device, key.Code)) || IsDown(key.Code)) return;
         _focus!.Notify(new SurfaceEvent(Key: key));
+
+        bool IsDown(int code) => _keys.Keys.Any(item => item.Code == code);
+    }
+
+    private void Handle(int device, ButtonEvent button)
+    {
+        bool wasDown = IsDown();
+        if (button.IsDown && _focus is not null) _buttons.Add((device, button.Button));
+        else if (!button.IsDown) _buttons.Remove((device, button.Button));
+        if (IsDown() != wasDown) _focus!.Notify(new SurfaceEvent(Button: button));
+
+        bool IsDown() => _buttons.Any(item => item.Button == button.Button);
     }
 
     private void MovePointer(double x, double y, int width, int height)

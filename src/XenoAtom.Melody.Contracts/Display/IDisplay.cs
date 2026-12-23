@@ -165,7 +165,7 @@ public sealed record CapturedImage(int Width, int Height, int Stride, uint Forma
 /// <param name="HasFocus">Whether the keys go to this surface from now on. Without the focus, all keys that were down count as released.</param>
 /// <param name="CloseRequested">The user wants the app to end.</param>
 /// <param name="Key">A key went down or up, or repeats.</param>
-/// <param name="Pointer">The pointer has moved. The position is in pixels of the surface.</param>
+/// <param name="Pointer">The pointer is at this position, in pixels of the surface: it has moved, or the surface has just got the keys.</param>
 /// <param name="Button">A button of the pointer went down or up.</param>
 /// <param name="Scroll">A wheel has turned.</param>
 public sealed record SurfaceEvent(
