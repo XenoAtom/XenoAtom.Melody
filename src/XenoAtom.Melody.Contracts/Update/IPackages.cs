@@ -10,7 +10,7 @@ namespace XenoAtom.Melody.Contracts;
 
 /// <summary>
 /// Runs the installed packages, and writes the copy of the system that does not run. System offers it, for <c>melody.update</c> alone, which has checked what comes from outside. System computes itself what
-/// each package can do, and believes nothing that it can check.
+/// each package can do, checks the signature of an image again, and believes nothing that it can check: a package could have taken <c>melody.update</c> over.
 /// </summary>
 [MelodyContract("melody.packages", 1, Json = typeof(PackagesJson), MaxAttachments = 3)]
 public interface IPackages
@@ -63,18 +63,20 @@ public interface IPackages
     Task<SystemVersions> GetCopiesAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Writes the copy of the system that does not run, and reads it back from the disk. The hashes in <paramref name="imageJson"/> decide whether the files are right, also when somebody changes them in
-    /// the meantime. The stream fails with <see cref="PackagesErrorCodes.CopyFailed"/> when the copy was not written completely: it cannot start then, and the next call begins again. It fails with
-    /// <see cref="JsonRpcErrorCodes.WrongState"/> or <see cref="JsonRpcErrorCodes.InvalidParams"/> when nothing has changed.
+    /// Writes the copy of the system that does not run, and reads it back from the disk. System checks the signature with the keys of the image before it reads anything of the image, and the hashes in
+    /// <paramref name="imageJson"/> decide whether the files are right, also when somebody changes them in the meantime. The stream fails with <see cref="PackagesErrorCodes.Refused"/> when the signature
+    /// is not one of the keys of the image (a development image also accepts an image without a signature), with <see cref="PackagesErrorCodes.CopyFailed"/> when the copy was not written completely: it
+    /// cannot start then, and the next call begins again. It fails with <see cref="JsonRpcErrorCodes.WrongState"/> or <see cref="JsonRpcErrorCodes.InvalidParams"/> when nothing has changed.
     /// </summary>
-    /// <param name="imageJson">The content of <c>image.json</c>, whose signature was checked.</param>
+    /// <param name="imageJson">The content of <c>image.json</c>.</param>
+    /// <param name="signature">The content of <c>image.sig</c>, or <see langword="null"/>.</param>
     /// <param name="os">The read-only image, open to read.</param>
     /// <param name="kernel">The kernel, open to read.</param>
     /// <param name="initramfs">The initramfs, open to read.</param>
     /// <param name="cancellationToken">Ends the stream, and stops to write.</param>
     /// <returns>The progress. The last item has the step <see cref="UpdateSteps.Done"/>.</returns>
     [RequiresPermission("apply", PermissionLevel.Restricted)]
-    IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, CancellationToken cancellationToken = default);
+    IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, string? signature, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Restarts the machine to try the other copy once. When it does not work, the copy that runs now starts again. The call fails with <see cref="JsonRpcErrorCodes.WrongState"/> when the other copy

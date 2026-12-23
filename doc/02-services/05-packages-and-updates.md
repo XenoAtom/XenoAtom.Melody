@@ -86,6 +86,18 @@ A package asks for its rights in `service.json`, as every service does. Each rig
 - What was accepted for the installed version still counts for a new version from the same source. A new version that asks for more asks again.
 - An owner cannot get more than the image trusts them with, also in a development image. There, a package from the paired PC can have everything.
 
+## If a Package Takes melody.update Over
+
+`melody.update` is the only process that reads what strangers have made, so it is the one that a hostile package would attack. It runs without root, and System believes it only as far as it must:
+
+| A taken-over `melody.update` can | It cannot |
+| :--- | :--- |
+| Install, update and remove packages, and choose which of them run | Write an image: System checks its signature again with the keys of the image |
+| Say that a package comes from an owner that the image trusts, and that its rights were accepted | Give a package more than the highest level that the image trusts an owner with, nor anything from the PC in a release image: System computes the rights itself |
+| Delete the data of a package | Delete the data of a service of the image, or replace a service that the image needs |
+
+An image that trusts no owner on nuget.org therefore lets nothing run that it does not contain, whatever happens to `melody.update`.
+
 ## The Installed Packages
 
 ```text

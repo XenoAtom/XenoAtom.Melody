@@ -497,7 +497,7 @@ public sealed class UpdateServiceTests
         Assert.AreEqual(DeploymentResult.Done, state.Result, state.Error);
         Assert.AreEqual(UpdateSteps.Restarting, state.Step);
         Assert.IsTrue(state.NeedsConfirmation);
-        Assert.AreEqual(json, _packages.WrittenImages.Single());
+        Assert.AreEqual(new ImageFiles(json, null), _packages.WrittenImages.Single());
         Assert.IsTrue(_packages.Trials.Single(), "The new copy waits for the PC.");
         CollectionAssert.Contains(_devlink.Opened.ToArray(), sha256);
     }
@@ -516,7 +516,9 @@ public sealed class UpdateServiceTests
         Assert.AreEqual(UpdateErrorCodes.Refused, (await Assert.ThrowsAsync<JsonRpcException>(() => update.InstallImageAsync(new ImageFiles(json, ImageSignature.Sign(Encoding.UTF8.GetBytes(json), other))))).Code);
         Assert.IsEmpty(_packages.WrittenImages);
 
-        await AssertDoneAsync(update, await update.InstallImageAsync(new ImageFiles(json, ImageSignature.Sign(Encoding.UTF8.GetBytes(json), key))));
+        string signature = ImageSignature.Sign(Encoding.UTF8.GetBytes(json), key);
+        await AssertDoneAsync(update, await update.InstallImageAsync(new ImageFiles(json, signature)));
+        Assert.AreEqual(signature, _packages.WrittenImages.Single().Signature, "System checks it again.");
     }
 
     [TestMethod]

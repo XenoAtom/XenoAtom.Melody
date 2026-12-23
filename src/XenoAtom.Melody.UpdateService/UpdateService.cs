@@ -17,8 +17,9 @@ using XenoAtom.Melody.Storage;
 namespace XenoAtom.Melody.UpdateService;
 
 /// <summary>
-/// Installs, updates and removes packages, and writes a new image into the other copy of the system. It checks what comes from the PC before System sees anything of it, and runs without root: a
-/// package that attacks its reader gets the rights of this service, and no more.
+/// Installs, updates and removes packages, and writes a new image into the other copy of the system. It checks what comes from the PC before System sees anything of it, and runs without root. A
+/// package that takes its reader over could install packages in the name of an owner that the image trusts, but System still limits their rights to the level of that owner, and checks the
+/// signature of an image itself.
 /// </summary>
 /// <remarks>
 /// One operation runs at a time. Copying, hashing and extracting run on other threads, so that the loop answers System in the meantime. The installed packages are files in the state directory, laid
@@ -180,7 +181,7 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
                 throw new JsonRpcException(UpdateErrorCodes.Refused, $"The image cannot be installed: {PackageText.Show(exception.Message, 1000)}");
             }
             IDevlink link = devlink ?? throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "This image has no door for the PC (melody.devlink), so the machine has no files from it.");
-            return new OperationStart($"install the image {PackageText.Show(parsed.Version)} ({parsed.Generation})", (operation, stopping) => WriteImageAsync(operation, image.ImageJson, parsed, link, stopping));
+            return new OperationStart($"install the image {PackageText.Show(parsed.Version)} ({parsed.Generation})", (operation, stopping) => WriteImageAsync(operation, image, parsed, link, stopping));
         });
     }
 
@@ -249,13 +250,13 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
     }
 
     /// <summary>Lets System write the other copy of the system from the files of the PC, and restart with it on trial.</summary>
-    private async Task WriteImageAsync(Watched<UpdateState> operation, string imageJson, SystemImageInfo image, IDevlink link, CancellationToken stopping)
+    private async Task WriteImageAsync(Watched<UpdateState> operation, ImageFiles files, SystemImageInfo image, IDevlink link, CancellationToken stopping)
     {
-        // System copies the files and compares their hashes with image.json, so they go to it as they are.
+        // System checks the signature again, copies the files and compares their hashes with image.json, so they go to it as they are.
         using OwnedFd os = await link.OpenFileAsync(image.Os.Sha256, stopping);
         using OwnedFd kernel = await link.OpenFileAsync(image.Kernel.Sha256, stopping);
         using OwnedFd initramfs = await link.OpenFileAsync(image.Initramfs.Sha256, stopping);
-        await foreach (CopyProgress progress in packages.WriteOtherCopyAsync(imageJson, os, kernel, initramfs, stopping))
+        await foreach (CopyProgress progress in packages.WriteOtherCopyAsync(files.ImageJson, files.Signature, os, kernel, initramfs, stopping))
         {
             if (progress.Step != UpdateSteps.Done) operation.Value = operation.Value with { Step = progress.Step, Percent = progress.Percent };
         }

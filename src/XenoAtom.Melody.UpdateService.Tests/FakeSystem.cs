@@ -39,7 +39,7 @@ internal sealed class FakePackages : IPackages
 
     public ConcurrentQueue<(string Package, int User)> DeletedStates { get; } = new();
 
-    public ConcurrentQueue<string> WrittenImages { get; } = new();
+    public ConcurrentQueue<ImageFiles> WrittenImages { get; } = new();
 
     public ConcurrentQueue<bool> Trials { get; } = new();
 
@@ -77,9 +77,9 @@ internal sealed class FakePackages : IPackages
 
     public Task<SystemVersions> GetCopiesAsync(CancellationToken cancellationToken) => Task.FromResult(new SystemVersions("A", "A", [new SystemVersion("A", true, "1.0.0", "g1"), new SystemVersion("B", false, null, null)], null));
 
-    public async IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, [EnumeratorCancellation] CancellationToken cancellationToken)
+    public async IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, string? signature, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        WrittenImages.Enqueue(imageJson);
+        WrittenImages.Enqueue(new ImageFiles(imageJson, signature));
         yield return new CopyProgress(UpdateSteps.Writing, 50);
         await Task.Yield();
         yield return new CopyProgress(UpdateSteps.Verifying, 100);

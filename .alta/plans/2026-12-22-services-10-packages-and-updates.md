@@ -180,7 +180,7 @@ public interface IPackages
     [Idempotent] Task<SystemVersions> GetCopiesAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Writes the other copy of the disk and reads it back.</summary>
-    IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, CancellationToken cancellationToken = default);
+    IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, string? signature, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, CancellationToken cancellationToken = default);
     Task TryOtherCopyAsync(bool waitForPc, CancellationToken cancellationToken = default);   // The order "once", then the restart
     [Idempotent] Task ConfirmAsync(CancellationToken cancellationToken = default);
 }   // Each method: [RequiresPermission("apply", PermissionLevel.Restricted)]
@@ -194,7 +194,7 @@ public sealed record CopyProgress(string Step, int Percent);
 
 1. The PC sends the kernel, the initramfs and the OS image to `PUT /files/<sha256>` (plan 8). What the machine already has is not sent again.
 2. `InstallImageAsync` checks the signature of `image.json` with `ImageKey`. In a development image, the paired PC needs none.
-3. `melody.update` passes `image.json` and its three files, opened, to System. `SystemCopies.WriteOtherAsync` (plan 9) writes the other copy from them, reads it back, and compares the hashes. So a file that somebody changes in the meantime does no harm.
+3. `melody.update` passes `image.json`, its signature and its three files, opened, to System. **System checks the signature again** with the keys of the image before it reads anything of the image: `melody.update` is the only process that reads what strangers have made, and a package that took it over must not get any image written. `SystemCopies.WriteOtherAsync` (plan 9) writes the other copy from them, reads it back, and compares the hashes. So a file that somebody changes in the meantime does no harm.
 4. System orders the copy once and restarts.
 5. **On trial, System also waits for the PC.** `trial.json` has `"waitForPc": true`, so System reports `ready` to PID 1 only after `ConfirmAsync`. The tool calls it as soon as it is connected again.
 
