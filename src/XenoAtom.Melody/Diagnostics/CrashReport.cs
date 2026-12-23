@@ -31,8 +31,8 @@ internal sealed class CrashReport
     /// <summary>Gets the process ID.</summary>
     internal required int Pid { get; init; }
 
-    /// <summary>Gets the user ID.</summary>
-    internal uint Uid { get; init; }
+    /// <summary>Gets the user ID, or <see langword="null"/> when nobody knows it.</summary>
+    internal uint? Uid { get; init; }
 
     /// <summary>Gets the signal that ended the process.</summary>
     internal required int Signal { get; init; }
@@ -83,7 +83,7 @@ internal sealed class CrashReport
         Line("component", Component);
         Line("generation", GenerationId ?? "none");
         string thread = Core is { ThreadId: not 0 } core ? $", thread {core.ThreadId}" : string.Empty;
-        Line("process", string.Create(CultureInfo.InvariantCulture, $"{Name ?? "?"}, pid {Pid}{thread}, uid {Uid}"));
+        Line("process", string.Create(CultureInfo.InvariantCulture, $"{Name ?? "?"}, pid {Pid}{thread}, uid {Uid?.ToString(CultureInfo.InvariantCulture) ?? "?"}"));
         if (CommandLine is not null) Line("command", CommandLine);
         Line("signal", DescribeSignal());
         string uptime = Uptime is { } time ? string.Create(CultureInfo.InvariantCulture, $", {time.TotalSeconds:F1} s after the boot") : string.Empty;

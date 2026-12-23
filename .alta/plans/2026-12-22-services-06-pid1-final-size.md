@@ -55,6 +55,7 @@ public interface ICrash
 
     // Only System has this permission
     [RequiresPermission("system", PermissionLevel.Restricted)] Task AddFileAsync(CrashFile kind, string component, int processId, OwnedFd file, CancellationToken cancellationToken = default);
+    [RequiresPermission("system", PermissionLevel.Restricted)] Task AddExitAsync(string component, int processId, int signal, DateTimeOffset time, CancellationToken cancellationToken = default);
     [RequiresPermission("system", PermissionLevel.Restricted)] Task BootConfirmedAsync(CancellationToken cancellationToken = default);
 }
 
@@ -82,7 +83,7 @@ sequenceDiagram
 
 - **System creates the socket** `/run/melody-crash/coredump.sock`, keeps it for its whole life, and gives a copy to each instance of the service. A crash while the service restarts waits in the queue.
 - **`core_pattern` names the socket only while the service is `Ready`.** Nobody else would accept the connection, and a crashed process then hangs until it gets `SIGKILL` (also tested). At all other times the pattern is the file `/melody/crash-early/core.%p`. Only System can write there, because services do not see this folder. PID 1 gives System a limit of 512 MiB for it (`RLIMIT_CORE`).
-- **The service gives no dump of itself** (`PR_SET_DUMPABLE`, first statement of its program). It would wait for itself.
+- **The service gives no dump of itself** (`PR_SET_DUMPABLE`, first statement of its program). It would wait for itself. Its crash is not lost: System waits for the end of the process, and gives the next one the report of .NET, or with `AddExitAsync` only the signal. After a wrong memory access in native code there is no usable report, because the reporter of .NET crashes itself on musl.
 - **The kernel says which component crashed, not the process.** In `/proc` a service sees only itself. But the connection gives a descriptor of the crashed process (`SO_PEERPIDFD`), and `PidFd.GetInfo` the id of its cgroup. This is the inode number of a folder in `/sys/fs/cgroup`, whose name only the supervisor gives: `melody/system/<service>`, or `melody-last/<service>-<number>` for the log. Name, arguments and number of threads come from the notes of the dump.
 - When System starts, it passes the files in `crash-early` to the service with `AddFileAsync` and deletes them.
 

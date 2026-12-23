@@ -64,6 +64,9 @@ internal enum CrashParts
 
     /// <summary>The log of a crash of the kernel.</summary>
     KernelLog = 4,
+
+    /// <summary>Only the signal, because the process has left nothing.</summary>
+    Exit = 8,
 }
 
 /// <summary>The first line of a file.</summary>

@@ -47,6 +47,20 @@ public interface ICrash
     [Deadline(60)]
     Task AddFileAsync(CrashFile kind, string component, int processId, OwnedFd file, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Adds the crash of a process that has left no file, and whose dump nobody could receive. This is how the service that offers this contract ends itself. Only System calls it: it has started
+    /// the process, so the kernel tells it the signal.
+    /// </summary>
+    /// <param name="component">The id of the service.</param>
+    /// <param name="processId">The process.</param>
+    /// <param name="signal">The number of the signal that ended the process.</param>
+    /// <param name="time">When it ended.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends when the report is stored.</returns>
+    [RequiresPermission("system", PermissionLevel.Restricted)]
+    [Deadline(60)]
+    Task AddExitAsync(string component, int processId, int signal, DateTimeOffset time, CancellationToken cancellationToken = default);
+
     /// <summary>Tells that this boot works. The service then erases what the kernel has kept of its own crashes, which PID 1 counts as boots in a row that failed.</summary>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>A task that ends when the records are erased. Their reports stay.</returns>

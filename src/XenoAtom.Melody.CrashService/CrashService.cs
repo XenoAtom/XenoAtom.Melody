@@ -121,25 +121,15 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
     {
         using (file)
         {
-            if (!ComponentManifest.IsValidLogicalName(component)) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The component has no valid name.");
-            if (processId <= 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The id of the process has to be positive.");
             if (kind is not (CrashFile.RuntimeReport or CrashFile.CoreDump)) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"'{kind}' is not a file of a crash.");
-
-            // The disk can have the other part of the crash.
-            await _loaded.WaitAsync(cancellationToken);
-            try
-            {
-                await Task.Run(() => AddFile(kind, component, processId, file), CancellationToken.None);
-            }
-            catch (InvalidDataException exception)
-            {
-                throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, exception.Message, exception);
-            }
-            catch (Exception exception) when (CrashReporter.IsStorageError(exception))
-            {
-                throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, exception.Message, exception);
-            }
+            await AddAsync(component, processId, () => AddFile(kind, component, processId, file), cancellationToken);
         }
+    }
+
+    public async Task AddExitAsync(string component, int processId, int signal, DateTimeOffset time, CancellationToken cancellationToken)
+    {
+        if (signal is < 1 or > 64) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"{signal} is not a signal.");
+        await AddAsync(component, processId, () => AddExit(component, processId, signal, time), cancellationToken);
     }
 
     public async Task BootConfirmedAsync(CancellationToken cancellationToken)
@@ -148,6 +138,32 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
         try
         {
             await Task.Run(_kernel!.Confirm, CancellationToken.None);
+        }
+        catch (Exception exception) when (CrashReporter.IsStorageError(exception))
+        {
+            throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, exception.Message, exception);
+        }
+    }
+
+    /// <summary>Stores what System tells of a crashed process.</summary>
+    /// <param name="component">The component, which is checked here.</param>
+    /// <param name="processId">The process, which is checked here.</param>
+    /// <param name="add">Stores it. It does not run on the loop.</param>
+    /// <param name="cancellationToken">Cancels the call, as long as nothing was stored.</param>
+    private async Task AddAsync(string component, int processId, Action add, CancellationToken cancellationToken)
+    {
+        if (!ComponentManifest.IsValidLogicalName(component)) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The component has no valid name.");
+        if (processId <= 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The id of the process has to be positive.");
+
+        // The disk can have the other part of the crash.
+        await _loaded.WaitAsync(cancellationToken);
+        try
+        {
+            await Task.Run(add, CancellationToken.None);
+        }
+        catch (InvalidDataException exception)
+        {
+            throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, exception.Message, exception);
         }
         catch (Exception exception) when (CrashReporter.IsStorageError(exception))
         {
@@ -239,13 +255,10 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
         (Stream content, DateTimeOffset time) = _machine.OpenFile(file);
         using (content)
         {
-            DateTimeOffset now = context.Time.GetUtcNow(), start = now - TimeSpan.FromMilliseconds(Environment.TickCount64);
-            if (time > now) time = now;
-            bool isThisBoot = time >= start;
-            Guid boot = isThisBoot ? _machine.BootId : Guid.Empty;
+            (time, TimeSpan? uptime, Guid boot) = Locate(time);
             if (kind == CrashFile.CoreDump)
             {
-                CrashReport report = ReadDump(content, component, processId, time, isThisBoot ? time - start : null);
+                CrashReport report = ReadDump(content, component, processId, time, uptime);
                 _store.Add(CrashReceiver.CreateRecord(report, boot), report.Format(), keepUnsaved: false);
                 context.Log.Error(report.Summarize());
                 return;
@@ -254,10 +267,41 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
             byte[] buffer = new byte[RuntimeReport.MaxBytes + 1];
             RuntimeReport runtime = RuntimeReport.Parse(buffer.AsSpan(0, content.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false)));
             var record = new CrashRecord(time, boot, component, processId, runtime.Signal, CrashParts.Runtime, runtime.Exception, runtime.Method);
-            CrashInfo? crash = _store.Add(record, runtime.Format(component, processId, time), keepUnsaved: false, () => _limit.TryCount(component, CrashReceiver.GetMilliseconds(context.Time)))
-                ?? throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"'{component}' crashes too often, so this crash gets no report.");
+            CrashInfo crash = AddCounted(record, runtime.Format(component, processId, time));
             context.Log.Error($"Component '{component}' crashed (pid={processId}): {crash.Exception ?? crash.Signal} in {crash.Method ?? "unknown code"}. Report: {crash.Id}");
         }
+    }
+
+    /// <summary>Stores the crash of a process that has left nothing. Not on the loop.</summary>
+    private void AddExit(string component, int processId, int signal, DateTimeOffset time)
+    {
+        (time, TimeSpan? uptime, Guid boot) = Locate(time);
+        var report = new CrashReport
+        {
+            Component = component,
+            GenerationId = uptime is null ? null : _machine.GenerationId,
+            Pid = processId,
+            Signal = signal,
+            Time = time,
+            Uptime = uptime,
+            Incomplete = "the process has left no file, and nobody could receive its dump",
+        };
+        CrashInfo crash = AddCounted(CrashReceiver.CreateRecord(report, boot) with { Parts = CrashParts.Exit }, report.Format());
+        context.Log.Error($"{report.Summarize()} Report: {crash.Id}");
+    }
+
+    /// <summary>Stores a crash that is new, or the other part of one that has counted.</summary>
+    private CrashInfo AddCounted(CrashRecord record, string text) =>
+        _store.Add(record, text, keepUnsaved: false, () => _limit.TryCount(record.Component, CrashReceiver.GetMilliseconds(context.Time)))
+            ?? throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"'{record.Component}' crashes too often, so this crash gets no report.");
+
+    /// <summary>Finds the boot of a time.</summary>
+    /// <returns>The time, which is never in the future, then the time since the boot and the boot itself, when it is this one.</returns>
+    private (DateTimeOffset Time, TimeSpan? Uptime, Guid Boot) Locate(DateTimeOffset time)
+    {
+        DateTimeOffset now = context.Time.GetUtcNow(), start = now - TimeSpan.FromMilliseconds(Environment.TickCount64);
+        if (time > now) time = now;
+        return time >= start ? (time, time - start, _machine.BootId) : (time, null, Guid.Empty);
     }
 
     private CrashReport ReadDump(Stream content, string component, int processId, DateTimeOffset time, TimeSpan? uptime)
@@ -270,7 +314,7 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
             Component = component,
             GenerationId = uptime is null ? null : _machine.GenerationId,
             Pid = processId,
-            Uid = notes.Core?.Uid ?? 0,
+            Uid = notes.Core?.Uid,
             Signal = notes.Core?.Signal?.SignalNumber ?? 0,
             SignalCode = notes.Core?.Signal?.Code ?? 0,
             Time = time,

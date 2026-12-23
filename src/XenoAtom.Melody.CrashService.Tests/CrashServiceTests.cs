@@ -111,10 +111,43 @@ public sealed class CrashServiceTests
     }
 
     [TestMethod]
+    public async Task AProcessThatHasLeftNothing_StillGetsAReport()
+    {
+        string id;
+        await using (TestMachine machine = await StartAsync())
+        {
+            ICrash crash = machine.Open<ICrash>();
+            DateTimeOffset time = DateTimeOffset.UtcNow;
+            await crash.AddExitAsync("melody.crash", 7, 11, time);
+            CrashInfo info = (await crash.ListAsync()).Single();
+            id = info.Id;
+            Assert.AreEqual(("melody.crash", 7, "SIGSEGV", null, null), (info.Component, info.ProcessId, info.Signal, info.Exception, info.Method));
+            Assert.AreNotEqual(Guid.Empty, info.Boot);
+            string text = await ReadAsync(crash, id);
+            StringAssert.Contains(text, "\nprocess     ?, pid 7, uid ?\nsignal      SIGSEGV (11)\n");
+            StringAssert.Contains(text, "\nincomplete  the process has left no file, and nobody could receive its dump\n");
+
+            // It is no part of another crash, also not of one with the same process.
+            await AddAsync(crash, CrashFile.RuntimeReport, 7, "{}"u8.ToArray(), "melody.crash");
+            Assert.HasCount(2, await crash.ListAsync());
+
+            // System can tell it after a restart of the machine.
+            await crash.AddExitAsync("melody.crash", 8, 31, time - TimeSpan.FromDays(3650));
+            Assert.AreEqual((Guid.Empty, "SIGSYS"), ((await crash.ListAsync())[0].Boot, (await crash.ListAsync())[0].Signal));
+        }
+
+        await using TestMachine next = await StartAsync();
+        Assert.AreEqual("SIGSEGV", (await next.Open<ICrash>().ListAsync()).Single(crash => crash.Id == id).Signal);
+    }
+
+    [TestMethod]
     public async Task WrongCalls_Fail()
     {
         await using TestMachine machine = await StartAsync();
         ICrash crash = machine.Open<ICrash>();
+        foreach ((string component, int processId, int signal) in new[] { ("../x", 7, 11), ("sample.demo", 0, 11), ("sample.demo", 7, 0), ("sample.demo", 7, 65) })
+            await AssertFailsAsync(JsonRpcErrorCodes.InvalidParams, () => crash.AddExitAsync(component, processId, signal, DateTimeOffset.UtcNow));
+        Assert.IsEmpty(await crash.ListAsync());
         foreach (string component in new[] { "", "../x", "a/b", "a\nb", new string('a', 129) })
             await AssertFailsAsync(JsonRpcErrorCodes.InvalidParams, () => AddAsync(crash, CrashFile.RuntimeReport, 7, "{}"u8.ToArray(), component));
         foreach (int processId in new[] { 0, -1 }) await AssertFailsAsync(JsonRpcErrorCodes.InvalidParams, () => AddAsync(crash, CrashFile.RuntimeReport, processId, "{}"u8.ToArray()));
@@ -124,6 +157,7 @@ public sealed class CrashServiceTests
             await AssertFailsAsync(JsonRpcErrorCodes.NotFound, () => ReadAsync(crash, id));
         ICrash reader = machine.Open<ICrash>(["melody.crash/read"]);
         await AssertFailsAsync(JsonRpcErrorCodes.Denied, () => reader.BootConfirmedAsync());
+        await AssertFailsAsync(JsonRpcErrorCodes.Denied, () => reader.AddExitAsync("sample.demo", 7, 11, DateTimeOffset.UtcNow));
         Assert.HasCount(1, await reader.ListAsync());
     }
 
@@ -135,6 +169,7 @@ public sealed class CrashServiceTests
         ICrash crash = machine.Open<ICrash>();
         for (int i = 1; i <= 5; i++) await AddAsync(crash, CrashFile.RuntimeReport, i, "{}"u8.ToArray());
         await AssertFailsAsync(JsonRpcErrorCodes.Exhausted, () => AddAsync(crash, CrashFile.RuntimeReport, 6, "{}"u8.ToArray()));
+        await AssertFailsAsync(JsonRpcErrorCodes.Exhausted, () => crash.AddExitAsync("sample.demo", 6, 11, time.GetUtcNow()));
         // The other part of a crash that has counted, and another component.
         await AddAsync(crash, CrashFile.CoreDump, 5, CoreDumpBuilder.BuildCore(x64: true));
         await AddAsync(crash, CrashFile.RuntimeReport, 6, "{}"u8.ToArray(), "sample.other");
