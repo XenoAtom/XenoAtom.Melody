@@ -193,7 +193,11 @@ internal sealed class ServiceLogs : IDisposable
                 reason = exception.Message;
             }
             await Task.Delay(s_retryDelay, _time);
-            if (_process == process) Log.Warn($"System opens the log service again: {reason}");
+            if (_process != process) return;
+
+            // Its clients have waited long enough: the next connection can end in the same way.
+            _broker.ReleaseClients(ServiceStopOrder.LogService);
+            Log.Warn($"System opens the log service again: {reason}");
         }
     }
 
@@ -214,7 +218,7 @@ internal sealed class ServiceLogs : IDisposable
             {
                 // It may have the socket. To add it twice does nothing. Its clients have waited long enough.
                 log.Reader = null;
-                ReleaseClients();
+                if (_connection == connection) ReleaseClients();
             }
             catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Unavailable)
             {

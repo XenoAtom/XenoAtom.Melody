@@ -234,6 +234,26 @@ public class ServiceLogsTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task LogServiceThatEndsEachConnectionOfSystem_StillAnswersTheOthers(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        machine.BeforeAnswer = new TaskCompletionSource().Task;
+        await machine.StartProcessAsync(1);
+        await machine.StartLogServiceAsync();
+        await machine.UntilAsync(() => machine.Added.Count == 1);
+
+        // The process goes on and is ready, but System cannot give it the socket.
+        await machine.CloseConnectionsAsync();
+        await machine.UntilAsync(() => !machine.Logs.IsConnected);
+        Task<string> reading = machine.ReadAsync(0);
+        await machine.Harness.AdvanceAsync(1);
+        Assert.StartsWith("The boot of", await reading);
+        Assert.AreEqual(1, machine.Harness.Launcher.Count(LogId));
+    }
+
+    [TestMethod]
     public async Task SocketThatIsRefused_DoesNotStopTheOthers()
     {
         await using var machine = new Machine(isReal: false) { Refused = 1 };
