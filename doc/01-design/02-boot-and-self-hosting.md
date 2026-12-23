@@ -98,6 +98,8 @@ Boot-time OS compilation is **not required** for standard Melody OS images (`mel
 - **No loop:** The [record](#generations-and-recovery) keeps the generation that the machine has left last, because it failed or because somebody went back. It only starts again when somebody asks for it.
 - **The sources decide:** A generation that `StartGenerationAsync` starts runs until its Stage 2 has compiled the sources.
 - **The image needs a compiled Stage 2,** because nothing else can compile the first one.
+- **How long it takes:** In a VM with 4 processors, a build takes about 40 seconds, and its result runs 2 seconds later. To send one changed file takes 2 seconds. The feed has 25 packages (42 MiB). While it works, the build needs about 200 MiB of the disk.
+- **No option of the builder makes such an image yet.** The SDK has to be in `/usr/dotnet` of the image, and the packages on the data partition.
 
 MSBuild `Exec` uses `sh` on Unix[^exec], so the build graph remains audited and shell-free:
 
