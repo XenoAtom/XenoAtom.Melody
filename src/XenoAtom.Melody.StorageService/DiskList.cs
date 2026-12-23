@@ -20,13 +20,16 @@ namespace XenoAtom.Melody.StorageService;
 /// <param name="HasSystemPartitions">Whether it has the partitions for two copies of the system.</param>
 internal sealed record Disk(string Path, string Model, DeviceFacts Facts, IReadOnlyDictionary<string, DeviceFacts> Partitions, bool IsBootDisk, string Content, Guid? Table, bool HasSystemPartitions)
 {
+    /// <summary>Gets the serial number, or <see langword="null"/> when the disk does not tell one.</summary>
+    internal string? Serial { get; init; }
+
     /// <summary>The kernel counts the disks of one start of the machine, and the table can be the same on two disks. So the identity is also one of this process.</summary>
     private static readonly Guid s_process = Guid.NewGuid();
 
     /// <summary>Gets a text that no other disk has, see <see cref="DiskInfo.Id"/>.</summary>
     internal string Id { get; } = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{s_process}|{Path}|{Model}|{Facts.Number}|{Facts.Sequence}|{Facts.Bytes}|{Content}|{Table}"))), 0, 8);
 
-    internal DiskInfo ToInfo() => new(Path, Model, Facts.Bytes, Facts.IsReadOnly, IsBootDisk, Content) { Id = Id, HasSystemPartitions = HasSystemPartitions };
+    internal DiskInfo ToInfo() => new(Path, Model, Facts.Bytes, Facts.IsReadOnly, IsBootDisk, Content) { Id = Id, HasSystemPartitions = HasSystemPartitions, Serial = Serial };
 }
 
 /// <summary>The disks at one moment.</summary>
@@ -63,7 +66,7 @@ internal sealed record DiskList(Disk[] Disks, bool IsBootDiskKnown)
                 Dictionary<string, DeviceFacts> partitions = ReadPartitions(parts[device.Path], machine, onFailure);
                 bool isBootDisk = system.Number is { } number && (facts.Number == number || partitions.Values.Any(partition => partition.Number == number));
                 (string content, Guid? table, bool hasSystemPartitions) = ReadContent(opened);
-                disks.Add(new Disk(path, Clean(device.Name), facts, partitions, isBootDisk, content, table, hasSystemPartitions));
+                disks.Add(new Disk(path, Clean(device.Name), facts, partitions, isBootDisk, content, table, hasSystemPartitions) { Serial = device.Serial });
             }
             catch (IOException exception)
             {

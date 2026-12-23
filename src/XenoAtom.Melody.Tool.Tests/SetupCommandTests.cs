@@ -133,6 +133,20 @@ public sealed class SetupCommandTests
     }
 
     [TestMethod]
+    public async Task DisksWithTheSameName_HaveTheirSerialNumberInIt_WhenTheyTellIt()
+    {
+        DiskInfo first = s_disk with { Serial = "S6Z1NJ0W1" }, second = first with { Path = "/dev/nvme1n1", Id = "id-3", Serial = "S6Z1NJ0W2" };
+        Assert.AreSequenceEqual([$"{Samsung} S6Z1NJ0W1", $"{Samsung} S6Z1NJ0W2", "SanDisk Ultra"], SetupCommand.GetNames([first, second, s_stick with { Serial = "4C5300" }]));
+        foreach (string? serial in (string?[])[null, "", first.Serial, "s6z1nj0w1", "S6Z1\u001b[2J"])
+            Assert.AreSequenceEqual([$"{Samsung} nvme0n1", $"{Samsung} nvme1n1"], SetupCommand.GetNames([first, second with { Serial = serial }]), serial);
+
+        await using ToolHome home = await StartAsync(first, second, s_stick);
+        (int exitCode, _, string error) = await SetupAsync("2", $"{Samsung} S6Z1NJ0W2", "n");
+        Assert.AreEqual(0, exitCode, error);
+        Assert.AreEqual("/dev/nvme1n1", home.Storage.Prepared.Single().Disk);
+    }
+
+    [TestMethod]
     public void ANameThatADiskGivesItself_CanBeTyped_AndIsNeverThatOfAnother()
     {
         AssertNames([("/dev/sda", " Disk\u001b[2J  \u202eOne\n")], ["Disk One"]);

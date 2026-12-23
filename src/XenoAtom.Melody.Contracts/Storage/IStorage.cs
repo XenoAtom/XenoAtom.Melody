@@ -71,6 +71,10 @@ public sealed record DiskInfo(string Path, string Model, long Bytes, bool IsRead
     /// <summary>Gets whether the disk has the partitions for two copies of the system. They can still be empty.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool HasSystemPartitions { get; init; }
+
+    /// <summary>Gets the serial number, which is also printed on the disk, or <see langword="null"/> when the disk does not tell one. With it, a person can tell two disks of the same model apart.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Serial { get; init; }
 }
 
 /// <summary>The values of <see cref="DiskInfo.Content"/>.</summary>

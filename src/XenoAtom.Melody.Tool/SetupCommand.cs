@@ -71,7 +71,15 @@ internal static class SetupCommand
     internal static string[] GetNames(DiskInfo[] disks)
     {
         string[] models = [.. disks.Select(static disk => string.Join(' ', new string([.. ToolText.Clean(disk.Model).Select(static c => c is > ' ' and <= '~' ? c : ' ')]).Split(' ', StringSplitOptions.RemoveEmptyEntries)))];
-        string[] names = [.. disks.Select((disk, index) => models[index].Length == 0 ? GetFileName(disk) : models.Count(other => other.Equals(models[index], StringComparison.OrdinalIgnoreCase)) == 1 ? models[index] : $"{models[index]} {GetFileName(disk)}")];
+        string[] names = [.. disks.Select((disk, index) =>
+        {
+            if (models[index].Length == 0) return GetFileName(disk);
+            DiskInfo[] same = [.. disks.Where((_, other) => models[other].Equals(models[index], StringComparison.OrdinalIgnoreCase))];
+            if (same.Length == 1) return models[index];
+            // The serial number is printed on the disk. The end of the path says only in which order the kernel has found them.
+            bool haveSerials = same.All(static other => other.Serial is { Length: > 0 } serial && serial.All(static c => c is > ' ' and <= '~')) && same.DistinctBy(static other => other.Serial, StringComparer.OrdinalIgnoreCase).Count() == same.Length;
+            return $"{models[index]} {(haveSerials ? disk.Serial : GetFileName(disk))}";
+        })];
 
         // A disk can call itself as it likes, also as another one.
         return names.Distinct(StringComparer.OrdinalIgnoreCase).Count() == names.Length ? names : [.. disks.Select(static disk => disk.Path)];

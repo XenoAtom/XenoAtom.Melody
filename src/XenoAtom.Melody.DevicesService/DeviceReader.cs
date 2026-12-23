@@ -14,6 +14,9 @@ internal static class DeviceReader
     /// <summary>A device can say what it wants, for example a USB stick.</summary>
     internal const int MaxNameLength = 128;
 
+    /// <summary>The disks at NVMe and SATA have at most 20 characters.</summary>
+    internal const int MaxSerialLength = 32;
+
     /// <summary>
     /// How far the hardware is from a device of a class: the disk <c>nvme0n1</c> belongs to the controller <c>nvme0</c>, and this one to a PCI device.
     /// </summary>
@@ -26,7 +29,22 @@ internal static class DeviceReader
         while (folders.Count < MaxLevels && Path.Combine(folders[^1], "device") is var next && Directory.Exists(next)) folders.Add(next);
 
         return new DeviceEntry(device.DevPath, device.Subsystem, ReadName(folders), ReadId(folders, device.Subsystem),
-            First(folders, static folder => ReadLink(folder, "driver")), device.FullDevicePath is null ? null : device.DevName);
+            First(folders, static folder => ReadLink(folder, "driver")), device.FullDevicePath is null ? null : device.DevName)
+        {
+            Serial = device.Subsystem == "block" ? ReadSerial(folders) : null,
+        };
+    }
+
+    /// <summary>Reads the serial number of a disk. The kernel has no file for it in the folder of a partition.</summary>
+    private static string? ReadSerial(List<string> folders)
+    {
+        // A disk at SATA or USB has it behind the four bytes at the begin of a page of SCSI.
+        const string Page = "vpd_pg80";
+        const int PageHeaderLength = 4;
+        string? text = First([.. folders.Take(2)], static folder => ReadText(folder, "serial"));
+        if (text is null && folders.Count > 1 && ReadText(folders[1], Page) is { Length: > PageHeaderLength } page) text = page[PageHeaderLength..];
+        string serial = new([.. (text ?? "").Where(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.').Take(MaxSerialLength)]);
+        return serial.Length == 0 ? null : serial;
     }
 
     private static string? ReadName(List<string> folders)

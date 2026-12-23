@@ -56,6 +56,21 @@ public sealed class DeviceDetailsTests
     }
 
     [TestMethod]
+    public async Task Disk_HasItsSerialNumber()
+    {
+        _devices.Add("nvme0/nvme0n1", "block", "nvme0n1", attributes: ("device/serial", "S6Z1NJ0W123456      "));
+        _devices.Add("nvme0/nvme0n1/nvme0n1p1", "block", "nvme0n1p1", attributes: ("partition", "1"));
+        _devices.Add("scsi/sda", "block", "sda", attributes: [("device/vpd_pg80", "\0\u0080\0\u0014      WD-WX12A34B5678"), ("device/vendor", "ATA")]);
+        _devices.Add("scsi/sdb", "block", "sdb", attributes: ("device/vpd_pg80", "\0\u0080\0\0"));
+        _devices.Add("virtio/vda", "block", "vda", attributes: ("serial", $"\u001b[2J\"{new string('9', 100)}"));
+        _devices.Add("tty/ttyS0", "tty", "ttyS0", attributes: ("serial", "1"));
+        await using TestMachine machine = await _devices.StartAsync();
+        CollectionAssert.AreEqual(new[] { "nvme0n1 S6Z1NJ0W123456", "nvme0n1p1 ", "sda WD-WX12A34B5678", "sdb ", $"vda 2J{new string('9', 30)}" },
+            (await ReadAsync(machine, "block")).Select(static device => $"{device.File} {device.Serial}").ToArray());
+        Assert.IsNull((await ReadAsync(machine, "tty")).Single().Serial);
+    }
+
+    [TestMethod]
     public async Task Firmware_IsMissingAlsoWhenTheDriverRuns_ButOnlyForThisDriver()
     {
         // The port 2-1 had another device before. Its message is still in the log.

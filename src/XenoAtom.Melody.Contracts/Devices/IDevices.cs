@@ -41,6 +41,10 @@ public sealed record DeviceEntry(string Path, string Subsystem, string? Name, st
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Problem { get; init; }
+
+    /// <summary>Gets the serial number of a whole disk, which is also printed on it: only ASCII letters, digits, and <c>-</c>, <c>_</c> or <c>.</c>. <see langword="null"/> when the disk does not tell one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Serial { get; init; }
 }
 
 /// <summary>The types of <see cref="IDevices"/>.</summary>
