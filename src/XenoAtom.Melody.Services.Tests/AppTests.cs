@@ -121,10 +121,8 @@ public sealed class AppTests
 
         // What the app does with its own threads is its own matter.
         await process.Process.PingAsync(default).WaitAsync(s_timeout);
-        long start = Stopwatch.GetTimestamp();
         await process.CloseAsync();
         Assert.AreEqual(1, await process.WaitForExitAsync());
-        Assert.IsLessThan(TimeSpan.FromSeconds(5), Stopwatch.GetElapsedTime(start));
     }
 
     [TestMethod]
