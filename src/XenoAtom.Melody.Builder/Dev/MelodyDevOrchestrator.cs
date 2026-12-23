@@ -422,6 +422,7 @@ public static class MelodyDevOrchestrator
     /// <param name="error">Writer for the reason when the host cannot run this VM.</param>
     /// <param name="logger">Logger instance.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="configure">Changes the QEMU profile before the arguments are composed, or <see langword="null"/>.</param>
     /// <returns>The VM to start, or <see langword="null"/> when this host cannot run it.</returns>
     internal static async Task<MelodyLaunch?> PrepareLaunchAsync(
         MelodyDevOptions options,
@@ -429,7 +430,8 @@ public static class MelodyDevOrchestrator
         TextWriter output,
         TextWriter error,
         Logger logger,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<QemuProfileOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(image);
@@ -572,6 +574,7 @@ public static class MelodyDevOrchestrator
             qemuOptions.ExtraKernelCommandLine = AppendExtraKernelArguments(extraCmdline, options);
         }
 
+        configure?.Invoke(qemuOptions);
         return new MelodyLaunch(QemuProfileBuilder.Build(qemuOptions), firmware, effectiveHeadless);
     }
 
@@ -883,42 +886,9 @@ public static class MelodyDevOrchestrator
         string? uefiLoaderPath = null;
         if (standaloneDiskPath is not null)
         {
-            var efiFileName = options.TargetArchitecture == TargetArchitecture.Arm64 ? "BOOTAA64.EFI" : "BOOTX64.EFI";
-            uefiLoaderPath = Path.Combine(outDir, efiFileName);
-            var uefiBootSourceDir = Path.Combine(repoRoot, "src", "native", "melody_boot");
-            logger.Info($"Cross-building freestanding UEFI loader '{efiFileName}' using Zig...");
-            var uefiBootResult = await NativeUefiBootBuilder.BuildAsync(new NativeUefiBootBuildOptions
-            {
-                SourceDirectory = uefiBootSourceDir,
-                OutputFilePath = uefiLoaderPath,
-                TargetArchitecture = options.TargetArchitecture,
-                ZigExecutablePath = resolvedZig,
-                VerifyPeAudit = true,
-            }, cancellationToken).ConfigureAwait(false);
-            string efiKiB = (new FileInfo(uefiLoaderPath).Length / 1024.0).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
-            logger.Info($"Built verified UEFI loader '{efiFileName}' ({efiKiB} KiB, {uefiBootResult.PeAudit?.Machine}/{uefiBootResult.PeAudit?.Subsystem}).");
-
-            var cmdline = BuildStandaloneUefiCommandLine(options);
-            long blankDataBytes = ShouldIncludeUefiDataPartition(options)
-                ? (long)options.DiskSizeMiB * 1024L * 1024L
-                : 0;
-
-            var efiBytes = await File.ReadAllBytesAsync(uefiLoaderPath, cancellationToken).ConfigureAwait(false);
-            var diskResult = DiskImageBuilder.BuildToFile(standaloneDiskPath, new DiskImageBuildOptions
-            {
-                Architecture = options.TargetArchitecture,
-                // Both copies have their kernel and their initramfs here. An update must find room for larger ones.
-                EspSizeBytes = Math.Max(256L << 20, (kernelImage.LongLength + initramfsBytes.LongLength) * 3 + (1L << 20)),
-                EfiLoaderBytes = efiBytes,
-                KernelBytes = kernelImage,
-                InitramfsBytes = initramfsBytes,
-                ImageInfo = imageInfo,
-                KernelCommandLine = cmdline,
-                OsPartitionImagePath = finalOsImagePath,
-                BlankDataPartitionSizeBytes = blankDataBytes,
-            }, overwrite: false);
-            string diskMiB = (diskResult.TotalSizeBytes / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
-            logger.Info($"Emitted standalone UEFI GPT disk image '{standaloneDiskPath}' ({diskMiB} MiB, ESP + system copy A + empty copy B{(diskResult.HasDataPartition ? " + blank MelodyData" : "")}).");
+            uefiLoaderPath = GetUefiLoaderPath(options);
+            var files = new MelodyDevImage(finalKernelPath, finalInitramfsPath, finalOsImagePath, UefiDiskPath: null);
+            await BuildStandaloneDiskAsync(options, files, standaloneDiskPath, resolvedZig, configure: null, logger, cancellationToken).ConfigureAwait(false);
         }
 
         return new MelodyDevBuildResult(
@@ -931,6 +901,67 @@ public static class MelodyDevOrchestrator
             uefiLoaderPath,
             standaloneDiskPath,
             generationId);
+    }
+
+    private static string GetUefiLoaderPath(MelodyDevOptions options)
+        => Path.Combine(Path.GetFullPath(options.OutputDirectory), options.TargetArchitecture == TargetArchitecture.Arm64 ? "BOOTAA64.EFI" : "BOOTX64.EFI");
+
+    /// <summary>
+    /// Builds the boot loader and writes a new disk that starts an image. The boot tests use it as well, so they start the disk of <c>dev --uefi</c>.
+    /// </summary>
+    /// <param name="options">Workflow options.</param>
+    /// <param name="image">The files of the image, with <see cref="SystemDiskLayout.ImageInfoFileName"/> beside the OS image.</param>
+    /// <param name="diskPath">Path of the new disk.</param>
+    /// <param name="zigPath">Path of the Zig compiler.</param>
+    /// <param name="configure">Changes the disk before it is written, or <see langword="null"/>.</param>
+    /// <param name="logger">Logger instance.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Where the partitions are.</returns>
+    internal static async Task<DiskImageBuildResult> BuildStandaloneDiskAsync(
+        MelodyDevOptions options,
+        MelodyDevImage image,
+        string diskPath,
+        string zigPath,
+        Action<DiskImageBuildOptions>? configure,
+        Logger logger,
+        CancellationToken cancellationToken = default)
+    {
+        var loaderPath = GetUefiLoaderPath(options);
+        var loaderName = Path.GetFileName(loaderPath);
+        logger.Info($"Cross-building freestanding UEFI loader '{loaderName}' using Zig...");
+        var loader = await NativeUefiBootBuilder.BuildAsync(new NativeUefiBootBuildOptions
+        {
+            SourceDirectory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.LockPath))!, "src", "native", "melody_boot"),
+            OutputFilePath = loaderPath,
+            TargetArchitecture = options.TargetArchitecture,
+            ZigExecutablePath = zigPath,
+            VerifyPeAudit = true,
+        }, cancellationToken).ConfigureAwait(false);
+        string efiKiB = (new FileInfo(loaderPath).Length / 1024.0).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+        logger.Info($"Built verified UEFI loader '{loaderName}' ({efiKiB} KiB, {loader.PeAudit?.Machine}/{loader.PeAudit?.Subsystem}).");
+
+        var kernel = await File.ReadAllBytesAsync(image.KernelPath, cancellationToken).ConfigureAwait(false);
+        var initramfs = await File.ReadAllBytesAsync(image.InitramfsPath, cancellationToken).ConfigureAwait(false);
+        var infoPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(image.OsImagePath!))!, SystemDiskLayout.ImageInfoFileName);
+        var disk = new DiskImageBuildOptions
+        {
+            Architecture = options.TargetArchitecture,
+            // Both copies have their kernel and their initramfs here. An update must find room for larger ones.
+            EspSizeBytes = Math.Max(256L << 20, (kernel.LongLength + initramfs.LongLength) * 3 + (1L << 20)),
+            EfiLoaderBytes = await File.ReadAllBytesAsync(loaderPath, cancellationToken).ConfigureAwait(false),
+            KernelBytes = kernel,
+            InitramfsBytes = initramfs,
+            ImageInfo = SystemImageInfo.Parse(await File.ReadAllBytesAsync(infoPath, cancellationToken).ConfigureAwait(false)),
+            KernelCommandLine = BuildStandaloneUefiCommandLine(options),
+            OsPartitionImagePath = image.OsImagePath,
+            BlankDataPartitionSizeBytes = ShouldIncludeUefiDataPartition(options) ? (long)options.DiskSizeMiB << 20 : 0,
+        };
+        configure?.Invoke(disk);
+
+        var result = DiskImageBuilder.BuildToFile(diskPath, disk, overwrite: false);
+        string diskMiB = (result.TotalSizeBytes / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+        logger.Info($"Emitted standalone UEFI GPT disk image '{diskPath}' ({diskMiB} MiB, ESP + system copy A + empty copy B{(result.HasDataPartition ? " + blank MelodyData" : "")}).");
+        return result;
     }
 
     internal static void WriteGenerationLabel(string systemStageDir, string label)

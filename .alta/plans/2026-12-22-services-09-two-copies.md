@@ -1,6 +1,6 @@
 ---
 title: "Services 9: two copies of the system, a broken one is abandoned"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: The disk holds two copies of the system. An update writes the one that does not run and tries it once. When it panics, hangs or fails, the machine comes back alone with the old one. A hardware watchdog covers a hang.
 ---
@@ -65,14 +65,15 @@ melody/b/…
 CHAR16 first = read_default(root);             /* 'A' when the file is missing or wrong */
 CHAR16 once  = take_boot_once(st, esp_guid);   /* deletes the variable; 0: no order */
 
-if (once) start_copy(once, once != first);     /* on trial */
-start_copy(first, 0);
-start_copy(first == 'A' ? 'B' : 'A', 1);       /* the files of the default are missing or damaged */
+if (once && once != first) start_copy(once, ",trial");
+start_copy(first, once && once != first ? ",fallback" : "");
+start_copy(first == 'A' ? 'B' : 'A', ",only"); /* the files of the default are missing or damaged */
 ```
 
-- `start_copy` returns only when a file is missing or the firmware refuses the kernel.
+- `start_copy` returns only when a file is missing or the firmware refuses the kernel. PID 1 learns why its copy was chosen: `trial` (ordered once), `fallback` (the ordered copy could not be started), `only` (the default cannot be started) or nothing. A failure of a copy with `only` must not restart, because the loader would choose the same copy for ever.
+- The timer of the firmware is set to 300 s before the kernel starts, instead of switched off. The kernel stops it when it takes over, so it covers a hang between the two.
 - **The variable** is `MelodyBootOnce-6d656c6f-6479-4f53-9b1e-5a2c7e8f9a01`: one letter, then the 16 bytes of the partition GUID of this ESP. The loader finds its own GUID in the device path of its partition (type 4, subtype 1). An order for another disk is left alone: a USB stick and an internal disk can both contain Melody.
-- **When the variable cannot be deleted, the order is ignored.** Otherwise a broken copy would start for ever.
+- **When the variable cannot be deleted, the order is ignored.** Otherwise a broken copy would start for ever. The loader reads it again after the deletion, because some firmware answers with success and keeps it.
 - `RuntimeServices` is a `void *` in `EFI_SYSTEM_TABLE` today. It gets its type, with `GetVariable` at offset 72 and `SetVariable` at 88, checked by `_Static_assert` as the other tables.
 - `parse_boot_config` stays, without the three `*.fallback` keys: the other copy is the fallback now. `EFI/BOOT/melody-boot.cfg` disappears.
 - The command line is that of `boot.cfg`, then of `machine.cfg`, then what PID 1 needs to know: `melody.esp=<guid> melody.copy=B,trial`. When it is longer than 2,047 characters, this copy is refused.
@@ -186,15 +187,16 @@ public static LinuxResult Delete(string name, Guid vendor);
 ### Boot tests start with UEFI
 
 - `VmOptions.Firmware = VmFirmware.Uefi` starts from the disk through the firmware and the loader. The default stays the direct start, which is 2 s faster.
-- `VmDisk.FromImage(path)` creates an overlay with `qemu-img create -f qcow2 -b <path> -F raw`. The disk image of 1.3 GiB is written once for all tests (`OsPartitionSizeBytes` = 512 MiB, an ESP of 128 MiB).
-- `VmDisk` also owns the file with the firmware variables, so they survive a restart of QEMU. `QemuRunner` writes a fresh one at every start today (`PreparePerVmVars`, `resetBlankNvram`).
+- `VmDisk.FromImageAsync(image)` creates an overlay with `qemu-img create -f qcow2 -b <path> -F raw`. The disk image of 1.4 GiB is written once for all tests (`OsPartitionSizeBytes` = 512 MiB, an ESP of 128 MiB).
+- `VmDisk` also owns the file with the firmware variables, so they survive a restart of QEMU. `QemuRunner` writes a fresh one at every start of `dev`.
+- `VmDisk.EditEspAsync` changes files on the ESP from the PC, for a damaged kernel. The kernel arguments of a UEFI test are written to `melody/machine.cfg` the same way.
 - `VmOptions.SecondDisk` attaches the disk with the new version.
 
 ## Steps
 
-- [ ] 1. **The loader**, as above. `tests/test_boot.c` gets a fake `GetVariable` and `SetVariable`, and one case for each line of the first table below.
-- [ ] 2. **The disk.** `DiskImageBuilder`, `GptInspectionResult`, `image.json` (`SystemImageInfo`), both callers (`MelodyDevOrchestrator`, `Program.cs`), and their tests.
-- [ ] 3. **The harness.** `VmFirmware`, overlays, kept variables, a second disk. First test: `Starts_from_its_own_disk`.
+- [x] 1. **The loader**, as above. `tests/test_boot.c` gets a fake `GetVariable` and `SetVariable`, and one case for each line of the first table below.
+- [x] 2. **The disk.** `DiskImageBuilder`, `GptInspectionResult`, `image.json` (`SystemImageInfo`), both callers (`MelodyDevOrchestrator`, `Program.cs`), and their tests.
+- [x] 3. **The harness.** `VmFirmware`, overlays, kept variables, a second disk. First test: `Starts_from_its_own_disk`.
 - [ ] 4. **A generation belongs to its image.** `GenerationStore` gets the id and the folder of the image. Delete what the table names. The test `Goes_back_when_a_new_generation_fails` of plan 1 becomes `A_failing_System_ends_in_recovery`: the console shows the reason.
 - [ ] 5. **PID 1 chooses, tries and confirms.** `BootConfig.Copy`, `ResolveOsImageDevice`, `LeaveTrial`, `ConfirmCurrent`, `trial.json`, `rollback`. `EfiVariables` with a test on Melody's kernel.
 - [ ] 6. **The watchdog.** `XenoAtom.Linux/Devices/Watchdog.cs`, the modules, the loop of PID 1. New values of `melody.test_crash`: `hang` (the loop of PID 1 stops) and `kernel` (a kernel panic after System is ready).
@@ -208,11 +210,11 @@ public static LinuxResult Delete(string name, Guid vendor);
 | Case | Starts |
 | :--- | :--- |
 | `default` missing, empty, or `X` | A, then B |
-| `default` = B, and `b/boot.cfg` is missing | A, on trial |
+| `default` = B, and `b/boot.cfg` is missing | A, as `only` |
 | Order for B | B on trial. The variable was deleted before. |
 | Order for B with the GUID of another disk | The default. The variable is still there. |
 | Order for B, and deleting fails | The default |
-| Order for B, and its kernel is damaged | The default |
+| Order for B, and its kernel is damaged | The default, as `fallback` |
 
 Also on Windows: `SystemCopies` with a disk in a file, stopped after each write. After every stop, the loader's rules must find a complete copy.
 

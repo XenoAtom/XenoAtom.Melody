@@ -98,12 +98,16 @@ public sealed class MelodyVm : IAsyncDisposable
     /// <returns>The machine. Its kernel has just started.</returns>
     /// <remarks>A test ends its machine before it starts the next one. Tests that hold one and wait for another could wait for each other.</remarks>
     /// <exception cref="InvalidOperationException">QEMU ended at once, or a machine of this test still runs.</exception>
+    /// <exception cref="ArgumentException">A start with UEFI has no disk, or an image that is not on the disk.</exception>
     public static async Task<MelodyVm> StartAsync(VmOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (options.Firmware == VmFirmware.Uefi && (options.Disk is null || options.Image is not null))
+            throw new ArgumentException("With UEFI, the machine starts what is on its disk. Create the disk with the image.", nameof(options));
         var testFolder = VmTestFolder.Current;
         if (testFolder.HasRunningVm) throw new InvalidOperationException("A machine of this test still runs. End it before you start another one.");
         var image = options.Image ?? await VmImage.Default;
+        if (options.Firmware == VmFirmware.Uefi) await options.Disk!.SetMachineArgumentsAsync(options.KernelArguments);
 
         await VmRun.Current.Slots.WaitAsync(testFolder.CancellationToken);
         try
@@ -208,22 +212,31 @@ public sealed class MelodyVm : IAsyncDisposable
     {
         for (var attempt = 1; ; attempt++)
         {
+            var isUefi = options.Firmware == VmFirmware.Uefi;
             var folder = testFolder.NewVmFolder();
             var ports = options.FindPorts(3);
             var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
             devOptions.VmStateDirectory = folder;
             devOptions.DiskImagePath = options.Disk?.Path;
-            devOptions.ExtraKernelArguments = string.Join(' ', options.KernelArguments);
+            devOptions.UseUefiDiskBoot = isUefi;
+            if (!isUefi) devOptions.ExtraKernelArguments = string.Join(' ', options.KernelArguments);
             devOptions.MemoryMiB = options.MemoryMiB;
             devOptions.CpuCount = options.CpuCount;
             (devOptions.QmpPort, devOptions.SerialPort, devOptions.DevChannelPort) = (ports[0], ports[1], ports[2]);
 
             var reason = new StringWriter();
-            var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, image.Files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken)
-                ?? throw new InvalidOperationException(reason.ToString());
+            var files = isUefi ? image.Files with { UefiDiskPath = options.Disk!.Path } : image.Files;
+            var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken, profile =>
+            {
+                if (options.Disk is { } disk) profile.DiskImageFormat = disk.Format;
+                if (options.SecondDisk is { } secondDisk) (profile.SecondDiskImagePath, profile.SecondDiskImageFormat) = (secondDisk.Path, secondDisk.Format);
+                if (isUefi) profile.FirmwareVarsPath = options.Disk!.FirmwareVarsPath;
+            }) ?? throw new InvalidOperationException(reason.ToString());
 
+            // The runner would start with new variables each time. Those of a test survive the end of QEMU, as its disk.
+            if (isUefi) options.Disk!.PrepareFirmware(launch.Firmware!);
             var errors = new StringBuilder();
-            var runner = new QemuRunner(launch.Plan) { FirmwareTemplate = launch.Firmware };
+            var runner = new QemuRunner(launch.Plan);
             try
             {
                 runner.Start(onStandardError: line => { lock (errors) errors.AppendLine(line); });

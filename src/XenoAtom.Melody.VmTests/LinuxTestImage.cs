@@ -114,7 +114,7 @@ internal static class LinuxTestImage
 
         File.Copy(melody.KernelPath, Path.Combine(folder, "vmlinuz"), overwrite: true);
         builder.WriteToFile(Path.Combine(folder, "initramfs.cpio.zst"), new InitramfsBuildOptions { Compression = InitramfsCompression.Zstd });
-        return new VmImage(MelodyDevOrchestrator.ResolveImage(options), generationId: null);
+        return new VmImage("linux-tests", MelodyDevOrchestrator.ResolveImage(options), generationId: null);
     }
 
     // The drivers of real GPUs find no device here.

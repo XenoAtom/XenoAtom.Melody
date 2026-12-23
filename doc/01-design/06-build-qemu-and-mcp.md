@@ -142,6 +142,7 @@ await again.Console.WaitForAsync("melody-recovery> ");
 string status = await again.Console.RunAsync("status");
 ```
 
+- **UEFI:** The default is a direct start: QEMU starts the kernel itself. `VmDisk.FromImageAsync()` creates a disk with the boot loader and the image as copy A, and `Firmware = VmFirmware.Uefi` starts it like a real machine, about 2 seconds slower. The disk of an image is written once per run, and each `VmDisk` stores only its changes to it (qcow2). It also keeps the variables of the firmware until `ForgetFirmware()`. `EditEspAsync` changes files on its EFI system partition while no VM uses it, and `SecondDisk` attaches another disk.
 - **Waits:** Wait for a text, never for a time. `WaitForAsync` continues after its last match, so a second wait for the same text means its next occurrence. It fails after 60 seconds (six times longer with TCG), or at once when QEMU ends or the kernel panics, and shows the last 60 lines of the console. `RunAsync` uses one deadline for connecting to the serial input, typing the command and waiting for its reply; its timeout shows the console too.
 - **Failures:** A test that fails leaves `serial.log` and `screenshot.png` of each VM in `out/vm-tests/tests/<class>.<test>/` until the next run, and attaches them to its result.
 - **Faults:** The [kernel parameters for tests](02-boot-and-self-hosting.md#failures-of-pid-1) crash Stage 2 or open the recovery console. `VmImage.BuildAsync("label")` builds the same sources as another generation.

@@ -32,6 +32,20 @@ public sealed partial class BootTests : VmTest
     }
 
     [TestMethod]
+    public async Task Starts_from_its_own_disk()
+    {
+        using var disk = await VmDisk.FromImageAsync();
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, KernelArguments = ["melody.grace_sec=50"] });
+
+        var generation = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
+
+        if ((await VmImage.Default).GenerationId is { } built) Assert.AreEqual(built, generation);
+        Assert.Contains("melody.grace_sec=50 melody.esp=", await vm.LogsAsync());
+        await vm.ResetAsync();
+        await vm.Console.WaitForAsync(ConfirmedGeneration());
+    }
+
+    [TestMethod]
     public async Task Keeps_its_logs_after_a_power_cut()
     {
         using var disk = VmDisk.CreateBlank();

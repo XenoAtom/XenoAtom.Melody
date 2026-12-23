@@ -68,7 +68,7 @@ internal sealed class VmTestFolder
         }
     }
 
-    public string NewDiskPath() => System.IO.Path.Combine(Path, $"disk-{Interlocked.Increment(ref _diskCount)}.img");
+    public string NewDiskPath(string extension) => System.IO.Path.Combine(Path, $"disk-{Interlocked.Increment(ref _diskCount)}{extension}");
 
     public string NewVmFolder() => Directory.CreateDirectory(System.IO.Path.Combine(Path, $"vm-{Interlocked.Increment(ref _vmCount)}")).FullName;
 
@@ -103,7 +103,7 @@ internal sealed class VmTestFolder
             return;
         }
 
-        foreach (var disk in Directory.EnumerateFiles(Path, "disk-*.img")) DeleteFile(disk);
+        foreach (var disk in Directory.EnumerateFiles(Path, "disk-*")) DeleteFile(disk);
         foreach (var vm in machines)
         {
             _context.WriteLine($"{vm.Folder}{Environment.NewLine}{vm.Console.LastLines()}");

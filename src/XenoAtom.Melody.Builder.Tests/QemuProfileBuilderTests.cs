@@ -252,6 +252,26 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
+    public void Build_TwoDisks_HaveTheirFormatsAndOnlyTheFirstOneStarts()
+    {
+        var plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            HostPlatform = HostPlatform.Linux,
+            HostArchitecture = Architecture.X64,
+            FirmwareCodePath = "/fw/code.fd",
+            DiskImagePath = "/disks/own.qcow2",
+            DiskImageFormat = QemuDiskFormat.Qcow2,
+            SecondDiskImagePath = "/disks/a,b.img",
+            VmStateDirectory = "/tmp/vm",
+        });
+
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-drive", $"id=disk0,if=none,format=qcow2,file={Path.GetFullPath("/disks/own.qcow2")}"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-blk-pci,drive=disk0,bootindex=1"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-drive", $"id=disk1,if=none,format=raw,file={Path.GetFullPath("/disks/a,b.img").Replace(",", ",,", StringComparison.Ordinal)}"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-blk-pci,drive=disk1"));
+    }
+
+    [TestMethod]
     public void ProbeVenusHostSupport_NonLinuxHost_ExplainsMissingRenderServer()
     {
         var winProbe = QemuProfileBuilder.ProbeVenusHostSupport("qemu-system-x86_64.exe", HostPlatform.Windows);

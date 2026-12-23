@@ -5,12 +5,33 @@
 namespace XenoAtom.Melody.VmTests;
 
 /// <summary>
+/// What starts the kernel of a virtual machine.
+/// </summary>
+public enum VmFirmware
+{
+    /// <summary>
+    /// QEMU starts the kernel of <see cref="VmOptions.Image"/>, and shows the read-only image as another disk. This is 2 seconds faster.
+    /// </summary>
+    Direct,
+
+    /// <summary>
+    /// The firmware starts the boot loader on <see cref="VmOptions.Disk"/>, as on a real machine. <see cref="VmDisk.FromImageAsync"/> creates such a disk.
+    /// </summary>
+    Uefi,
+}
+
+/// <summary>
 /// What a test can choose about its virtual machine. Everything else is as in <c>melody-builder dev</c>.
 /// </summary>
 public sealed record VmOptions
 {
     /// <summary>
-    /// Gets the image. Defaults to <see cref="VmImage.Default"/>.
+    /// Gets what starts the kernel.
+    /// </summary>
+    public VmFirmware Firmware { get; init; }
+
+    /// <summary>
+    /// Gets the image of a direct start. Defaults to <see cref="VmImage.Default"/>. With UEFI, the image is on the disk.
     /// </summary>
     public VmImage? Image { get; init; }
 
@@ -20,7 +41,13 @@ public sealed record VmOptions
     public VmDisk? Disk { get; init; }
 
     /// <summary>
-    /// Gets arguments that are added at the end of the kernel command line.
+    /// Gets another disk, for example one with a new version of Melody. The firmware does not start from it.
+    /// </summary>
+    public VmDisk? SecondDisk { get; init; }
+
+    /// <summary>
+    /// Gets arguments that are added at the end of the kernel command line. With UEFI, they are the settings of the machine on
+    /// the disk, so both copies of the system get them.
     /// </summary>
     public IReadOnlyList<string> KernelArguments { get; init; } = [];
 
