@@ -261,6 +261,7 @@ public sealed class LinuxIntegrationTests
         Assert.AreEqual(4, UnixSocket.PeekPacket(copyLease.Fd, buffer).ThrowIfError(), "The copy goes on where the socket is.");
         Assert.IsTrue(buffer.SequenceEqual("four"u8));
         Assert.AreEqual(LinuxError.TryAgain, UnixSocket.PeekPacket(receiver, buffer).Error);
+        Assert.AreEqual(3 + 10 + 4, UnixSocket.GetWaitingBytes(copyLease.Fd).ThrowIfError());
 
         // A packet that comes later is still found, before and after the first ones are removed.
         UnixSocket.SendMsg(aLease.Fd, "five"u8).ThrowIfError();
@@ -277,6 +278,7 @@ public sealed class LinuxIntegrationTests
         Assert.AreEqual(0, UnixSocket.PeekPacket(receiver, buffer).ThrowIfError());
         Assert.AreEqual(4, UnixSocket.RemovePacket(receiver).ThrowIfError());
         Assert.AreEqual(0, UnixSocket.RemovePacket(receiver).ThrowIfError());
+        Assert.AreEqual(0, UnixSocket.GetWaitingBytes(receiver).ThrowIfError());
     }
 
     [TestMethod]

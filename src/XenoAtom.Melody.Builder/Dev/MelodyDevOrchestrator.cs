@@ -687,26 +687,21 @@ public static class MelodyDevOrchestrator
         // First, because a mistake in the path is found in a second.
         var images = await ImageProject.ReadAsync(options.ImageProjectPath ?? ImageProject.GetDefaultPath(repoRoot), options.ArtifactsDirectory, cancellationToken).ConfigureAwait(false);
 
-        // 1. Cross-build the NativeAOT programs (/init and the log service) and Stage 2 CoreCLR assemblies
+        // 1. Cross-build NativeAOT Stage 1 (/init) and Stage 2 CoreCLR assemblies
         var bootstrapProject = Path.Combine(repoRoot, "src", "XenoAtom.Melody.Bootstrap", "XenoAtom.Melody.Bootstrap.csproj");
         var initPath = Path.Combine(outDir, "init");
-        var logServiceProject = Path.Combine(repoRoot, "src", "XenoAtom.Melody.LogService", "XenoAtom.Melody.LogService.csproj");
-        var logServicePath = Path.Combine(outDir, "melody-log");
-        foreach (var (project, output) in new[] { (bootstrapProject, initPath), (logServiceProject, logServicePath) })
-        {
-            await NativeAotCrossBuilder.BuildNativeProgramAsync(
-                project,
-                output,
-                options.TargetArchitecture,
-                resolvedZig,
-                muslApkPath,
-                libgccApkPath,
-                toolsDir,
-                options.ArtifactsDirectory,
-                options.Offline,
-                logger,
-                cancellationToken).ConfigureAwait(false);
-        }
+        await NativeAotCrossBuilder.BuildNativeProgramAsync(
+            bootstrapProject,
+            initPath,
+            options.TargetArchitecture,
+            resolvedZig,
+            muslApkPath,
+            libgccApkPath,
+            toolsDir,
+            options.ArtifactsDirectory,
+            options.Offline,
+            logger,
+            cancellationToken).ConfigureAwait(false);
 
         var stage2StagingDir = Path.Combine(outDir, $"stage2-{sdkRid}");
         var stage2 = await Stage2Publisher.PublishAsync(
@@ -835,10 +830,6 @@ public static class MelodyDevOrchestrator
         bootInitramfs.SetNativeShim(shimBytes);
         bootInitramfs.SetInitBinary(initBytes);
         osBuilder.SetNativeShim(shimBytes);
-
-        // PID 1 starts the log service only after it entered the OS image, which also has its SQLite library.
-        byte[] logServiceBytes = await File.ReadAllBytesAsync(logServicePath, cancellationToken).ConfigureAwait(false);
-        osBuilder.AddOrReplaceFile("/usr/lib/melody/melody-log", logServiceBytes, InitramfsBuilder.Mode0755);
 
         // 4. Audit native ELF closure on both roots: the tiny boot initramfs and the OS image that replaces it.
         var bootClosureAudit = ElfInspector.AuditNativeClosure(bootRootFs);

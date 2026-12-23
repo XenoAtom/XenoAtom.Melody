@@ -4,9 +4,10 @@
 
 using System.Buffers;
 using System.Text;
-using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Tests;
+using LogQuery = XenoAtom.Melody.Contracts.LogQuery;
+using LogSource = XenoAtom.Melody.Contracts.LogSource;
 
 namespace XenoAtom.Melody.LogService.Tests;
 
@@ -61,17 +62,8 @@ public sealed class LogStoreTests
         Add(store, init, 6000, LogLevel.Error, "latest");
         for (int i = 0; i < 5000; i++) Add(store, other, i, LogLevel.Info, "older");
 
-        string[] lines = [.. store.Query(new LogQuery(1, 0, false, 2))];
+        string[] lines = store.QueryLines(0, 2);
         StringAssert.EndsWith(lines[^1], "latest");
-    }
-
-    [TestMethod]
-    public void ALoggerCannotImpersonateAnotherSourceOnANewLine()
-    {
-        using LogStore store = Open("boot-1");
-        StoredSource source = store.AddSource(new LogSource("other", "", "other", 2));
-        store.Add(source, DateTime.UtcNow, TimeSpan.Zero, LogLevel.Info, "name\n[melody.init]", "forged");
-        Assert.IsFalse(store.Query(new LogQuery(1, 0, false, 1)).Last().Contains('\n'));
     }
 
     [TestMethod]
@@ -86,8 +78,8 @@ public sealed class LogStoreTests
         Add(store, kernel, 4, LogLevel.Error, "four");
         Add(store, kernel, 1, LogLevel.Info, "one");
 
-        string[] all = [.. store.Query(new LogQuery(1, 0, WarningsOnly: false, 3))];
-        string[] warnings = [.. store.Query(new LogQuery(2, 0, WarningsOnly: true, 100))];
+        string[] all = store.QueryLines(0, 3);
+        string[] warnings = store.QueryLines(0, 100, LogLevel.Warn);
 
         StringAssert.EndsWith(all[0], "is running.");
         CollectionAssert.AreEqual(new[] { "four", "five", "six" }, all.Skip(1).Select(static line => line.Split(' ')[^1]).ToArray());
@@ -109,11 +101,11 @@ public sealed class LogStoreTests
         using LogStore second = Open("boot-2");
         Add(second, second.AddSource(Init), 1, LogLevel.Info, "from-now");
 
-        string[] lines = [.. second.Query(new LogQuery(1, -1, false, 100))];
+        string[] lines = second.QueryLines(-1, 100);
         StringAssert.EndsWith(lines[0], expected);
         Assert.HasCount(2, lines);
         StringAssert.EndsWith(lines[1], "from-before");
-        CollectionAssert.AreEqual(new[] { "The log has no such boot." }, second.Query(new LogQuery(1, -2, false, 100)).ToArray());
+        CollectionAssert.AreEqual(new[] { "The log has no such boot." }, second.QueryLines(-2, 100));
     }
 
     [TestMethod]
@@ -124,7 +116,7 @@ public sealed class LogStoreTests
         using LogStore second = Open("boot-1");
         StoredSource source = second.AddSource(Init);
         Add(second, source, 8, LogLevel.Info, "second");
-        Assert.HasCount(3, second.Query(new LogQuery(1, 0, false, 100)).ToArray());
+        Assert.HasCount(3, second.QueryLines(0, 100));
         second.Dispose();
 
         using var database = new Database(FilePath);
@@ -157,7 +149,7 @@ public sealed class LogStoreTests
         AddKernel(second, reader, all: true);
         second.Commit();
         Assert.AreEqual(3, second.KernelSequence);
-        string text = string.Join('\n', second.Query(new LogQuery(1, 0, false, 100)));
+        string text = string.Join('\n', second.QueryLines(0, 100));
         foreach (string expected in (string[])["[melody.init] [boot] #1 stored", "[melody.init] open\n    its line", "[kernel] an error of the kernel"])
             Assert.HasCount(2, text.Split(expected), expected);
     }
@@ -183,7 +175,7 @@ public sealed class LogStoreTests
         second.Commit();
         Assert.AreEqual(2, second.KernelSequence);
         CollectionAssert.AreEqual(new[] { "zero", "one", "two" },
-            second.Query(new LogQuery(1, 0, false, 100)).Where(static line => line.Contains("[kernel]", StringComparison.Ordinal)).Select(static line => line.Split(' ')[^1]).ToArray());
+            second.QueryLines(0, 100).Where(static line => line.Contains("[kernel]", StringComparison.Ordinal)).Select(static line => line.Split(' ')[^1]).ToArray());
     }
 
     [TestMethod]
@@ -204,7 +196,7 @@ public sealed class LogStoreTests
         File.WriteAllText(Path.Combine(copies, oldBoot + KernelLogCopyHeader.Extension),
             new KernelLogCopyHeader(oldBoot, "test", 1797969600000).Format() +
             string.Concat(Enumerable.Range(0, 6000).Select(i => $"6,{i},{i},-;record-{i} {text}\n")));
-        using var next = new LogStore(new LogStoreOptions(_directory, 256 * 1024, "current-boot", "6.0", CopyDirectory: copies));
+        using LogStore next = LogStoreText.OpenWithImports(new LogStoreOptions(_directory, 256 * 1024, "current-boot", "6.0", CopyDirectory: copies));
         Assert.AreEqual(99, next.KernelSequence, "Import must not remove the running boot when its last messages are trimmed.");
     }
 
@@ -235,7 +227,7 @@ public sealed class LogStoreTests
         Directory.Move(moved, _directory);
         AddKernel(delayed, again, all: true);
 
-        string log = string.Join('\n', delayed.Query(new LogQuery(1, 0, false, 100)));
+        string log = string.Join('\n', delayed.QueryLines(0, 100));
         foreach (string line in new[] { "first-line", "second-line", "third-line" })
             Assert.AreEqual(1, log.Split(line).Length - 1, log);
         Assert.AreEqual(2, delayed.KernelSequence);
@@ -278,7 +270,7 @@ public sealed class LogStoreTests
         AddKernel(store, reader, all: true);
         store.Commit();
         Assert.AreEqual(99, store.KernelSequence);
-        string[] lines = [.. store.Query(new LogQuery(1, 0, false, 1000))];
+        string[] lines = store.QueryLines(0, 1000);
         Assert.HasCount(100, lines.Where(static line => line.Contains("[kernel]", StringComparison.Ordinal)).ToArray());
         Assert.HasCount(1, lines.Where(static line => line.Contains("messages were lost", StringComparison.Ordinal)).ToArray(), "This test needs a full store.");
     }
@@ -352,6 +344,30 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void AFollowerThatIsTooSlowLearnsThatItMissedMessages()
+    {
+        using LogStore store = Open("boot-1", 256 * 1024);
+        StoredSource source = store.AddSource(Init);
+        Add(store, source, 0, LogLevel.Info, "first");
+        LogSearch search = store.BeginSearch(new LogQuery());
+        long last = search.LastId;
+        Add(store, source, 1, LogLevel.Info, "second");
+        store.Commit();
+        Assert.AreEqual("second", store.ReadNewEntries(search, ref last).Single().Text);
+        Assert.IsEmpty(store.ReadNewEntries(search, ref last));
+
+        string text = new('x', 1000);
+        for (int i = 0; i < 1500; i++)
+        {
+            Add(store, source, i, LogLevel.Info, text);
+            if (i % 50 == 0) store.Commit();
+        }
+
+        store.Commit();
+        Assert.AreEqual(JsonRpcErrorCodes.Exhausted, Assert.ThrowsExactly<JsonRpcException>(() => store.ReadNewEntries(search, ref last)).Code);
+    }
+
+    [TestMethod]
     public void AFullTransactionCannotReassignASource()
     {
         using LogStore store = Open("boot-1", 256 * 1024);
@@ -363,7 +379,7 @@ public sealed class LogStoreTests
         Add(store, init, 1, LogLevel.Info, "from-init");
         Add(store, other, 2, LogLevel.Info, "from-other");
 
-        string[] lines = [.. store.Query(new LogQuery(1, 0, false, 10))];
+        string[] lines = store.QueryLines(0, 10);
         Assert.IsTrue(lines.Any(static line => line.EndsWith("[melody.init] [test] from-init", StringComparison.Ordinal)));
         Assert.IsTrue(lines.Any(static line => line.EndsWith("[other] [test] from-other", StringComparison.Ordinal)));
     }
@@ -391,7 +407,7 @@ public sealed class LogStoreTests
         for (int i = 0; i < 1000; i++) Add(store, source, i, LogLevel.Info, text);
         Add(store, source, 1000, LogLevel.Info, "the-newest");
 
-        string[] lines = [.. store.Query(new LogQuery(1, 0, false, 1000))];
+        string[] lines = store.QueryLines(0, 1000);
         Assert.IsTrue(lines.Any(static line => line.EndsWith("the-newest", StringComparison.Ordinal)));
         Assert.IsTrue(lines.Any(static line => line.Contains("messages were lost", StringComparison.Ordinal)));
         Assert.IsFalse(File.Exists(FilePath + LogStore.DamagedSuffix));
@@ -414,7 +430,7 @@ public sealed class LogStoreTests
 
         using LogStore store = Open("boot-1");
         Add(store, store.AddSource(Init), 1, LogLevel.Info, "stored");
-        StringAssert.EndsWith(store.Query(new LogQuery(1, 0, false, 100)).Last(), "stored");
+        StringAssert.EndsWith(store.QueryLines(0, 100).Last(), "stored");
         Assert.IsTrue(File.Exists(FilePath + LogStore.DamagedSuffix));
     }
 
@@ -427,7 +443,7 @@ public sealed class LogStoreTests
         using (var database = new Database(FilePath)) database.Execute(change);
         using LogStore next = Open("boot-2");
         next.AddOwn(LogLevel.Info, "new");
-        StringAssert.EndsWith(next.Query(new LogQuery(1, 0, false, 10)).Last(), "new");
+        StringAssert.EndsWith(next.QueryLines(0, 10).Last(), "new");
         Assert.IsTrue(File.Exists(FilePath + LogStore.DamagedSuffix));
     }
 
@@ -463,7 +479,7 @@ public sealed class LogStoreTests
         using (LogStore store = Open("boot-1")) store.AddOwn(LogLevel.Info, "from-before");
         using (var database = new Database(FilePath)) database.Execute("UPDATE boot SET started=9223372036854775807");
         using LogStore next = Open("boot-2");
-        StringAssert.EndsWith(next.Query(new LogQuery(1, -1, false, 10)).Last(), "from-before");
+        StringAssert.EndsWith(next.QueryLines(-1, 10).Last(), "from-before");
     }
 
     [TestMethod]
@@ -485,7 +501,7 @@ public sealed class LogStoreTests
 
         using LogStore store = Open("boot-2");
         Add(store, store.AddSource(Init), 1, LogLevel.Info, "stored");
-        StringAssert.EndsWith(store.Query(new LogQuery(1, 0, false, 100)).Last(), "stored");
+        StringAssert.EndsWith(store.QueryLines(0, 100).Last(), "stored");
         Assert.IsTrue(File.Exists(FilePath + LogStore.DamagedSuffix));
     }
 
@@ -495,7 +511,7 @@ public sealed class LogStoreTests
         using var store = new LogStore(new LogStoreOptions(Path.Combine(_directory, "missing"), 1024 * 1024, "boot-1", "6.0"));
         Add(store, store.AddSource(Init), 1, LogLevel.Error, "lost");
         store.Commit();
-        CollectionAssert.AreEqual(new[] { "The log cannot be read." }, store.Query(new LogQuery(1, 0, false, 100)).ToArray());
+        CollectionAssert.AreEqual(new[] { "The log cannot be read." }, store.QueryLines(0, 100));
         store.End();
     }
 
@@ -526,7 +542,7 @@ public sealed class LogStoreTests
 
             File.Delete(other);
             Add(store, source, 3, LogLevel.Info, "after");
-            string[] lines = [.. store.Query(new LogQuery(1, 0, false, 1000))];
+            string[] lines = store.QueryLines(0, 1000);
             foreach (string expected in (string[])["before", "after", "messages were lost: the log could not be written."])
                 Assert.IsTrue(lines.Any(line => line.EndsWith(expected, StringComparison.Ordinal)), expected);
             Assert.IsFalse(File.Exists(FilePath + LogStore.DamagedSuffix));

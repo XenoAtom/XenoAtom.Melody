@@ -10,6 +10,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <MelodyService Include="..\XenoAtom.Melody.LogService\XenoAtom.Melody.LogService.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
   </ItemGroup>
 </Project>

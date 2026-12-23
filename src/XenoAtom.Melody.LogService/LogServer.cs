@@ -8,268 +8,285 @@ using System.Globalization;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
-using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
+using LogSource = XenoAtom.Melody.Contracts.LogSource;
 
 namespace XenoAtom.Melody.LogService;
 
+/// <summary>What a turn of the <see cref="LogServer"/> has left to do.</summary>
+/// <param name="HasMore">Something may still wait that this turn has not read.</param>
+/// <param name="IsImporting">Copies of the kernel log are not stored yet.</param>
+/// <param name="HasOpenSources">A process can still send messages.</param>
+/// <param name="WakeAt">When the next turn has something to do even if nothing arrives, on the clock of <see cref="Environment.TickCount64"/>.</param>
+/// <param name="LastId">The last message that is stored for good.</param>
+internal readonly record struct LogTurn(bool HasMore, bool IsImporting, bool HasOpenSources, long WakeAt, long LastId);
+
 /// <summary>
-/// Receives the messages of all sources on one thread, and stores them at most once per second, or at once after an error.
+/// Reads the messages of all sources in turns, and stores them at most once per second, or at once after an error or a few hundred messages. It never waits for a source. Any thread can use it,
+/// but only one at a time.
 /// </summary>
+/// <remarks>
+/// A message stays in the socket of its source until it is stored: a turn only peeks at the packets, and removes them after the commit. So a process that ends at any point leaves them to the next
+/// one, which at most stores some of them again.
+/// </remarks>
 internal sealed class LogServer : IDisposable
 {
-    // A source with more to say waits for its next turn.
+    /// <summary>A source with more to say waits for its next turn, and a commit first removes these messages from its socket.</summary>
     internal const int MaxMessagesPerTurn = 256;
+    // Messages can be much longer than usual. A socket has space for at least 200 KiB.
+    private const int MaxBytesPerTurn = 128 * 1024;
     private const int CommitDelayMs = 1000;
-    // System waits 3 seconds for an answer.
-    private const int AnswerTimeoutMs = 1000;
-    private const int StopTimeoutMs = 2000;
-    // PID 1 gives the service 2 seconds after the end of System.
-    private const int CloseTimeoutMs = 1000;
+    private const int EndTimeoutMs = 1000;
+    private const PollEvents ReadHangUp = (PollEvents)0x2000; // POLLRDHUP
 
     private readonly LogStore _store;
-    private readonly OwnedFd _control;
-    private readonly FdPin _controlPin;
+    private readonly OwnLogWriter _own;
+    private readonly Source _ownSource;
     private readonly OwnedFd? _kernelLog;
     private readonly FdPin? _kernelPin;
     private readonly KernelLogReader _kernelReader = new();
     // The kernel, PID 1, and each System of this boot. They write few messages, but must not push out those of each other.
-    private readonly Dictionary<(string Component, int ProcessId), KernelSource> _kernelSources = [];
-    private readonly List<Source> _sources = [];
+    private readonly Dictionary<(string Component, int ProcessId), Source> _kernelSources = [];
+    private readonly List<SocketSource> _sources = [];
     private readonly byte[] _buffer = new byte[LogServiceProtocol.MaxPacketSize];
     private bool _readKernel;
     private long _lastRead = -1;
+    private long _commitAt = long.MaxValue;
 
-    /// <summary>Initializes a server that owns its descriptors but not the store.</summary>
-    internal LogServer(LogStore store, OwnedFd control, OwnedFd? kernelLog)
+    /// <summary>Initializes a server that owns the store and the kernel log.</summary>
+    /// <param name="store">The store.</param>
+    /// <param name="own">The messages of the log service itself.</param>
+    /// <param name="kernelLog">The kernel log, or <see langword="null"/>.</param>
+    internal LogServer(LogStore store, OwnLogWriter own, OwnedFd? kernelLog)
     {
         _store = store;
-        _control = control;
-        _controlPin = control.Pin();
+        _own = own;
+        _ownSource = new Source(store.Self);
         _kernelLog = kernelLog;
         if (kernelLog is null) return;
         _kernelPin = kernelLog.Pin();
         _readKernel = true;
+        // The process before may have read messages that it did not store. This fails if it is no kernel log, in a test.
+        _ = LinuxIO.LSeek(_kernelPin.Fd, 0, SeekWhence.Set);
     }
 
-    /// <summary>Runs until System stops the service, or is gone.</summary>
-    internal void Run()
+    internal LogStore Store => _store;
+
+    /// <summary>Adds a source, and takes over its socket.</summary>
+    /// <returns><see langword="false"/> if it has this socket already. The new copy is then closed.</returns>
+    /// <exception cref="JsonRpcException">It is not a socket that keeps the limits of packets.</exception>
+    internal bool AddSource(LogSource source, OwnedFd socket)
     {
-        long commitAt = long.MaxValue;
+        FdPin pin = socket.Pin();
+        try
+        {
+            LinuxResult<SocketType> type = UnixSocket.GetSocketType(pin.Fd);
+            if (type.IsError || type.Value != SocketType.SeqPacket) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The source needs a SOCK_SEQPACKET socket.");
+            ulong cookie = UnixSocket.GetCookie(pin.Fd).ThrowIfError("SO_COOKIE");
+            // Two readers of one socket would remove the packets of each other.
+            if (!_sources.Exists(other => other.Cookie == cookie))
+            {
+                // The process before has left its place, behind messages that it may not have stored.
+                UnixSocket.SetPeekOffset(pin.Fd, 0).ThrowIfError("SO_PEEK_OFF");
+                // Descriptors would only take space. A kernel that cannot refuse them closes them with their packet.
+                _ = UnixSocket.SetPassRights(pin.Fd, false);
+                _sources.Add(new SocketSource(_store.AddSource(source), cookie, socket, pin));
+                return true;
+            }
+        }
+        catch
+        {
+            pin.Dispose();
+            socket.Dispose();
+            throw;
+        }
+
+        pin.Dispose();
+        socket.Dispose();
+        return false;
+    }
+
+    /// <summary>Reads a part of what waits, and commits when it is time.</summary>
+    /// <param name="commit">Commits now.</param>
+    /// <param name="completeKernel">Does not wait for more lines of the last message of the kernel log, when nothing else waits. A line that still comes becomes a message of its own.</param>
+    internal LogTurn Run(bool commit, bool completeKernel)
+    {
+        bool more = Read();
+        long now = Environment.TickCount64;
+        StoreKernel(now, all: completeKernel && !more);
+        long reportAt = ReportLosses(now);
+        _store.FlushIfDue(now);
+
+        bool isWaiting = _store.HasPending, isFull = false;
+        foreach (SocketSource source in _sources)
+        {
+            isWaiting |= source.HasPeeked;
+            isFull |= source.Peeked >= MaxMessagesPerTurn || source.PeekedBytes >= MaxBytesPerTurn;
+        }
+
+        if (!isWaiting) _commitAt = long.MaxValue;
+        else if (_commitAt == long.MaxValue) _commitAt = now + CommitDelayMs;
+        if (commit || isFull || _store.HasPendingError || now >= _commitAt) Commit();
+        RemoveClosedSources();
+        return new LogTurn(more, _store.HasImports, _sources.Count > 0, Math.Min(Math.Min(_store.FlushAt, _kernelReader.DueAt), Math.Min(reportAt, _commitAt)), _store.LastId);
+    }
+
+    /// <summary>Stores what all sources have sent, for at most one second, and marks the boot as ended as it should.</summary>
+    internal void End()
+    {
+        long end = Environment.TickCount64 + EndTimeoutMs;
         while (true)
         {
+            LogTurn turn = Run(commit: true, completeKernel: false);
             long now = Environment.TickCount64;
-            StoreKernel(now);
-            // A quiet source need not send another packet just to report what it lost.
-            long reportAt = long.MaxValue;
-            foreach (Source source in _sources)
+            if (!turn.HasMore && _kernelReader.DueAt == long.MaxValue) break;
+            if (now >= end)
             {
-                if (source.Lost == 0 && !source.Limit.HasSuppressed) continue;
-                if (now >= source.Limit.WindowEnd) ReportLoss(source);
-                else reportAt = Math.Min(reportAt, source.Limit.WindowEnd);
-            }
-            foreach (KernelSource source in _kernelSources.Values)
-            {
-                if (!source.Limit.HasSuppressed) continue;
-                if (now >= source.Limit.WindowEnd) ReportSuppressed(source.Stored, source.Limit.Reset());
-                else reportAt = Math.Min(reportAt, source.Limit.WindowEnd);
+                if (turn.HasMore) AddTimeOver();
+                break;
             }
 
-            _store.FlushIfDue(now);
-            if (_store.HasPending && commitAt == long.MaxValue) commitAt = now + CommitDelayMs;
-            if (_store.HasPendingError || now >= commitAt)
-            {
-                _store.Commit();
-                commitAt = _store.HasPending ? Environment.TickCount64 + CommitDelayMs : long.MaxValue;
-            }
-
-            long wakeAt = Math.Min(Math.Min(_store.FlushAt, _kernelReader.DueAt), Math.Min(reportAt, commitAt));
-            Wait(wakeAt == long.MaxValue ? null : TimeSpan.FromMilliseconds(Math.Max(wakeAt - Environment.TickCount64, 0)));
-            switch (ReadControl())
-            {
-                case ControlResult.Stop:
-                    Drain(StopTimeoutMs, untilClosed: false);
-                    _store.End();
-                    return;
-                case ControlResult.Closed:
-                    // System ended without a stop, and PID 1 ends the other sources. The boot goes on, so it is not marked as ended.
-                    Drain(CloseTimeoutMs, untilClosed: true);
-                    return;
-            }
-
-            ReadSources();
+#pragma warning disable MEL003 // It does not run on the loop.
+            if (!turn.HasMore) Thread.Sleep((int)Math.Clamp(Math.Min(end, _kernelReader.DueAt) - now, 1, EndTimeoutMs));
+#pragma warning restore MEL003
         }
+
+        Finish();
+        _store.End();
+    }
+
+    /// <summary>Stores what is left when System is gone. The boot goes on, so it is not marked as ended.</summary>
+    /// <param name="isTimeOver">Sources can still have messages.</param>
+    internal void EndWithoutSystem(bool isTimeOver)
+    {
+        if (isTimeOver) AddTimeOver();
+        Finish();
     }
 
     public void Dispose()
     {
-        foreach (Source source in _sources) source.Dispose();
+        foreach (SocketSource source in _sources) source.Dispose();
+        _sources.Clear();
         _kernelPin?.Dispose();
         _kernelLog?.Dispose();
-        _controlPin.Dispose();
-        _control.Dispose();
+        _store.Dispose();
     }
 
-    private void Wait(TimeSpan? timeout, bool isStopping = false)
+    private void AddTimeOver() => _store.AddOwn(LogLevel.Warn, "The log service ran out of time while stopping. Unread messages may be lost.");
+
+    private void Finish()
     {
-        int count = _sources.Count + 2;
-        PollFd[] polled = ArrayPool<PollFd>.Shared.Rent(count);
-        // The kernel ignores a negative descriptor. A closed control socket would end each wait at once.
-        polled[0] = new PollFd(isStopping ? BorrowedFd.Invalid : _controlPin.Fd, PollEvents.In);
-        polled[1] = new PollFd(_readKernel ? _kernelPin!.Fd : BorrowedFd.Invalid, PollEvents.In);
-        for (int i = 0; i < _sources.Count; i++) polled[i + 2] = new PollFd(_sources[i].Fd, PollEvents.In);
-        _ = Poll.Wait(polled.AsSpan(0, count), timeout);
-        ArrayPool<PollFd>.Shared.Return(polled);
-    }
-
-    private ControlResult ReadControl()
-    {
-        while (true)
-        {
-            LinuxResult<UnixRecvResult> result = UnixSocket.RecvMsg(_controlPin.Fd, _buffer, maxFds: 1, MsgFlags.DontWait);
-            if (result.IsError) return result.Error == LinuxError.TryAgain || result.Error == LinuxError.Interrupted ? ControlResult.Continue : ControlResult.Closed;
-            using UnixRecvResult packet = result.Value;
-            ReadOnlySpan<byte> data = _buffer.AsSpan(0, packet.BytesReceived);
-            if (data.IsEmpty) return ControlResult.Closed;
-            if (data[0] == (byte)LogControl.Stop) return ControlResult.Stop;
-            if (LogServiceProtocol.TryDecodeQuery(data, out LogQuery query))
-            {
-                Answer(query);
-            }
-            else if (LogServiceProtocol.TryDecodeSource(data, out LogSource source) && packet.ReceivedFds is [var socket])
-            {
-                _sources.Add(new Source(_store.AddSource(source), new OwnedFd(socket.Detach())));
-            }
-        }
-    }
-
-    // System waits for the answer, so this may wait for System.
-    private void Answer(LogQuery query)
-    {
-        // Right after the start, the kernel log has more than one turn reads.
-        long end = Environment.TickCount64 + AnswerTimeoutMs;
-        bool more;
-        do
-        {
-            more = ReadSources();
-            StoreKernel(Environment.TickCount64);
-        }
-        while (more && Environment.TickCount64 < end);
-
-        // The last message of PID 1 or System may still get a line, which then becomes a message of its own.
-        if (!more) StoreKernel(Environment.TickCount64, all: true);
-        foreach (string line in _store.Query(query))
-        {
-            for (int start = 0; start < line.Length; start += MaxAnswerLength)
-            {
-                string lineEnd = start + MaxAnswerLength >= line.Length ? "\n" : string.Empty;
-                if (!Send(string.Concat(line.AsSpan(start, Math.Min(MaxAnswerLength, line.Length - start)), lineEnd))) return;
-            }
-        }
-
-        Send(string.Empty);
-
-        bool Send(string text)
-        {
-            byte[] packet = LogServiceProtocol.EncodeAnswer(query.Id, text);
-            for (int attempt = 0; attempt < 3; attempt++)
-            {
-                LinuxResult<int> sent = UnixSocket.SendMsg(_controlPin.Fd, packet, flags: MsgFlags.DontWait);
-                if (sent.IsSuccess) return true;
-                if (sent.Error != LinuxError.TryAgain) return false;
-                _ = Poll.Wait([new PollFd(_controlPin.Fd, PollEvents.Out)], TimeSpan.FromSeconds(1));
-            }
-
-            return false;
-        }
-    }
-
-    // A UTF-16 character takes at most 3 bytes.
-    private const int MaxAnswerLength = LogServiceProtocol.MaxPacketSize / 4;
-
-    // Reads what the sources sent, or with untilClosed also what they still send, and waits for the end of the last message of the kernel log.
-    private void Drain(int timeoutMs, bool untilClosed)
-    {
-        long end = Environment.TickCount64 + timeoutMs;
-        while (true)
-        {
-            bool more = ReadSources();
-            long now = Environment.TickCount64;
-            StoreKernel(now);
-            bool isOpen = untilClosed && _sources.Count > 0;
-            if (!more && !isOpen && _kernelReader.DueAt == long.MaxValue) break;
-            if (now >= end)
-            {
-                if (more || isOpen) _store.AddOwn(LogLevel.Warn, "The log service ran out of time while stopping. Unread messages may be lost.");
-                break;
-            }
-
-            if (!more) Wait(TimeSpan.FromMilliseconds(Math.Max(Math.Min(end, _kernelReader.DueAt) - now, 0)), isStopping: true);
-        }
-
         StoreKernel(Environment.TickCount64, all: true);
-        foreach (Source source in _sources) ReportLoss(source);
-        foreach (KernelSource source in _kernelSources.Values) ReportSuppressed(source.Stored, source.Limit.Reset());
+        ReportLoss(_ownSource);
+        foreach (SocketSource source in _sources) ReportLoss(source);
+        foreach (Source source in _kernelSources.Values) ReportLoss(source);
+        Commit();
     }
 
-    /// <returns><see langword="true"/> if a source may have more messages.</returns>
-    private bool ReadSources()
+    private void Commit()
     {
-        bool more = _readKernel && ReadKernel();
+        _store.Commit();
+        // Also after a failure: the store has counted what it could not write. A socket that nobody empties would lose the next messages without an end.
+        foreach (SocketSource source in _sources) source.RemovePeeked();
+        _commitAt = _store.HasPending ? Environment.TickCount64 + CommitDelayMs : long.MaxValue;
+    }
+
+    private void RemoveClosedSources()
+    {
         for (int i = _sources.Count - 1; i >= 0; i--)
         {
-            switch (ReadSource(_sources[i]))
-            {
-                case SourceResult.More:
-                    more = true;
-                    break;
-                case SourceResult.Closed:
-                    // Its last messages may have been over the limit.
-                    ReportLoss(_sources[i]);
-                    _store.RemoveSource(_sources[i].Stored);
-                    _sources[i].Dispose();
-                    _sources.RemoveAt(i);
-                    break;
-            }
+            SocketSource source = _sources[i];
+            if (!source.IsClosed || source.HasPeeked) continue;
+            _store.RemoveSource(source.Stored);
+            source.Dispose();
+            _sources.RemoveAt(i);
         }
+    }
 
+    /// <returns><see langword="true"/> if something may have more messages.</returns>
+    private bool Read()
+    {
+        // The store only has one number for all it has of the kernel log, so the copies come first.
+        bool more = _store.HasImports;
+        if (more) _store.ImportNext();
+        else more = _readKernel && ReadKernel();
+
+        more |= ReadOwn();
+        foreach (SocketSource source in _sources) more |= ReadSource(source);
         return more;
     }
 
-    private SourceResult ReadSource(Source source)
+    private bool ReadSource(SocketSource source)
+    {
+        if (source.IsClosed) return false;
+        for (int i = 0, bytes = 0; i < MaxMessagesPerTurn && bytes < MaxBytesPerTurn; i++)
+        {
+            LinuxResult<int> result = UnixSocket.PeekPacket(source.Fd, _buffer);
+            if (result.IsError)
+            {
+                if (result.Error == LinuxError.TryAgain) return false;
+                // A peer that ends with unread packets of its own resets the connection. The error comes once, before the packets.
+                if (result.Error == LinuxError.Interrupted || result.Error == LinuxError.ConnectionReset) continue;
+                AddNote(source.Stored, $"The messages of the source cannot be read: {result.Error}");
+                Close(source);
+                return false;
+            }
+
+            int length = result.Value;
+            if (length == 0 && source.IsAtEnd())
+            {
+                Close(source);
+                return false;
+            }
+
+            source.OnPeeked(length);
+            bytes += length;
+            if (length <= _buffer.Length)
+            {
+                AddPacket(source, _buffer.AsSpan(0, length));
+                continue;
+            }
+
+            // Otherwise, the next peek gives the rest of this packet.
+            _ = UnixSocket.SetPeekOffset(source.Fd, source.PeekedBytes);
+            ReportInvalid(source);
+        }
+
+        return true;
+    }
+
+    private void Close(SocketSource source)
+    {
+        source.IsClosed = true;
+        // Its last messages may have been over the limit.
+        ReportLoss(source);
+    }
+
+    private bool ReadOwn()
     {
         for (int i = 0; i < MaxMessagesPerTurn; i++)
         {
-            LinuxResult<UnixRecvResult> result = UnixSocket.RecvMsg(source.Fd, _buffer, maxFds: 0, MsgFlags.DontWait);
-            if (result.IsError)
-            {
-                if (result.Error == LinuxError.TryAgain) return SourceResult.Empty;
-                if (result.Error == LinuxError.Interrupted) continue;
-                if (result.Error != LinuxError.MessageTooLong && result.Error != LinuxError.BadMessage) return SourceResult.Closed;
-                ReportInvalid(source);
-                continue;
-            }
-
-            int length;
-            using (UnixRecvResult packet = result.Value) length = packet.BytesReceived;
-            if (length == 0) return SourceResult.Closed;
-            ReadOnlySpan<byte> data = _buffer.AsSpan(0, length);
-            if (data.Length <= LogServiceProtocol.HeaderSize ||
-                LogRecord.Read(data[LogServiceProtocol.HeaderSize..], out LogRecord record, out _) != OperationStatus.Done)
-            {
-                ReportInvalid(source);
-                continue;
-            }
-
-            // The loss header comes from the source. It must not bypass the rate limit by creating a row per packet.
-            long now = Environment.TickCount64;
-            if (source.Lost != 0 && now >= source.Limit.WindowEnd) ReportLoss(source);
-            source.Lost += BinaryPrimitives.ReadUInt32LittleEndian(data);
-            if (source.Limit.TryTake(now, out int suppressed)) _store.Add(source.Stored, in record);
-            ReportSuppressed(source.Stored, suppressed);
+            if (!_own.TryTake(out byte[]? packet)) return false;
+            AddPacket(_ownSource, packet);
         }
 
-        return SourceResult.More;
+        return true;
+    }
+
+    private void AddPacket(Source source, ReadOnlySpan<byte> packet)
+    {
+        if (packet.Length <= LogServiceProtocol.HeaderSize || LogRecord.Read(packet[LogServiceProtocol.HeaderSize..], out LogRecord record, out _) != OperationStatus.Done)
+        {
+            ReportInvalid(source);
+            return;
+        }
+
+        // The loss header comes from the source. It must not bypass the rate limit by creating a row per packet.
+        long now = Environment.TickCount64;
+        if (source.Lost != 0 && now >= source.Limit.WindowEnd) ReportLoss(source);
+        source.Lost += BinaryPrimitives.ReadUInt32LittleEndian(packet);
+        if (source.Limit.TryTake(now, out int suppressed)) _store.Add(source.Stored, in record);
+        ReportSuppressed(source.Stored, suppressed);
     }
 
     private bool ReadKernel()
@@ -287,6 +304,13 @@ internal sealed class LogServer : IDisposable
                 return false;
             }
 
+            if (result.Value == 0)
+            {
+                // Only what a test uses as the kernel log has an end.
+                _readKernel = false;
+                return false;
+            }
+
             if (!KernelRecord.TryParse(_buffer.AsSpan(0, result.Value), out KernelRecord record)) continue;
             // The numbers start at 0 and have no gaps. What the kernel overwrote after it was stored is not lost.
             if (record.Sequence > Math.Max(_lastRead, _store.KernelSequence) + 1) _store.AddOwn(LogLevel.Warn, LogStore.OverwrittenText);
@@ -297,16 +321,16 @@ internal sealed class LogServer : IDisposable
         return true;
     }
 
-    private void StoreKernel(long now, bool all = false)
+    private void StoreKernel(long now, bool all)
     {
         IReadOnlyList<KernelMessage> messages = _kernelReader.Take(now, all, out long sequence);
         if (messages.Count == 0) return;
         var accepted = new List<(StoredSource, KernelMessage)>(messages.Count);
         foreach (KernelMessage message in messages)
         {
-            if (!_kernelSources.TryGetValue((message.Component, message.ProcessId), out KernelSource? source))
+            if (!_kernelSources.TryGetValue((message.Component, message.ProcessId), out Source? source))
             {
-                source = new KernelSource(_store.AddSource(LogStore.GetKernelSource(message)));
+                source = new Source(_store.AddSource(LogStore.GetKernelSource(message)));
                 _kernelSources.Add((message.Component, message.ProcessId), source);
             }
 
@@ -325,6 +349,24 @@ internal sealed class LogServer : IDisposable
         AddNote(source.Stored, "The source sent a message that is not valid. More of them are ignored.");
     }
 
+    /// <summary>Reports the losses whose time has come. A quiet source need not send another packet for that.</summary>
+    /// <returns>When the next ones are due.</returns>
+    private long ReportLosses(long now)
+    {
+        long next = ReportLossIfDue(_ownSource, now);
+        foreach (SocketSource source in _sources) next = Math.Min(next, ReportLossIfDue(source, now));
+        foreach (Source source in _kernelSources.Values) next = Math.Min(next, ReportLossIfDue(source, now));
+        return next;
+    }
+
+    private long ReportLossIfDue(Source source, long now)
+    {
+        if (source.Lost == 0 && !source.Limit.HasSuppressed) return long.MaxValue;
+        if (now < source.Limit.WindowEnd) return source.Limit.WindowEnd;
+        ReportLoss(source);
+        return long.MaxValue;
+    }
+
     private void ReportLoss(Source source)
     {
         ReportSuppressed(source.Stored, source.Limit.Reset());
@@ -341,44 +383,78 @@ internal sealed class LogServer : IDisposable
     private void AddNote(StoredSource source, string text) =>
         _store.AddOwn(LogLevel.Warn, $"{source.Source.Component} ({source.Source.ProcessId.ToString(CultureInfo.InvariantCulture)}): {text}");
 
-    private enum ControlResult
-    {
-        Continue,
-        Stop,
-        Closed,
-    }
-
-    private enum SourceResult
-    {
-        Empty,
-        More,
-        Closed,
-    }
-
-    private sealed class KernelSource(StoredSource stored)
+    private class Source(StoredSource stored)
     {
         internal StoredSource Stored { get; } = stored;
-
-        internal RateLimit Limit { get; } = new();
-    }
-
-    private sealed class Source(StoredSource stored, OwnedFd socket) : IDisposable
-    {
-        private readonly FdPin _pin = socket.Pin();
-
-        internal StoredSource Stored { get; } = stored;
-
-        internal BorrowedFd Fd => _pin.Fd;
 
         internal RateLimit Limit { get; } = new();
 
         internal bool InvalidReported { get; set; }
 
         internal long Lost { get; set; }
+    }
+
+    private sealed class SocketSource(StoredSource stored, ulong cookie, OwnedFd socket, FdPin pin) : Source(stored), IDisposable
+    {
+        // A socket cannot hold so many.
+        private const int MaxEmptyPackets = 10_000;
+
+        /// <summary>Packets without content, which are not in <see cref="Peeked"/>.</summary>
+        private int _empty;
+
+        internal ulong Cookie { get; } = cookie;
+
+        internal BorrowedFd Fd => pin.Fd;
+
+        /// <summary>The process has closed its end, and all packets were read.</summary>
+        internal bool IsClosed { get; set; }
+
+        /// <summary>How many packets are read but still in the socket.</summary>
+        internal int Peeked { get; private set; }
+
+        /// <summary>The length of these packets.</summary>
+        internal int PeekedBytes { get; private set; }
+
+        internal bool HasPeeked => Peeked > 0 || _empty > 0;
+
+        internal void OnPeeked(int length)
+        {
+            if (length == 0) _empty++;
+            else Peeked++;
+            PeekedBytes += length;
+        }
+
+        internal void RemovePeeked()
+        {
+            while (HasPeeked)
+            {
+                LinuxResult<int> result = UnixSocket.RemovePacket(Fd);
+                if (result.IsError)
+                {
+                    if (result.Error == LinuxError.Interrupted) continue;
+                    break;
+                }
+
+                // The process before may also have peeked at empty packets. The kernel does not show those again, but they are still there.
+                if (result.Value > 0) Peeked--;
+                else if (--_empty < -MaxEmptyPackets) break;
+            }
+
+            Peeked = PeekedBytes = _empty = 0;
+        }
+
+        /// <summary>The kernel gives a length of 0 for an empty packet and for the end.</summary>
+        internal bool IsAtEnd()
+        {
+            Span<PollFd> state = [new PollFd(Fd, ReadHangUp)];
+            if (Poll.Wait(state, TimeSpan.Zero).IsError || (state[0].ReturnedEvents & (ReadHangUp | PollEvents.HangUp)) == 0) return false;
+            LinuxResult<int> waiting = UnixSocket.GetWaitingBytes(Fd);
+            return waiting.IsError || waiting.Value <= PeekedBytes;
+        }
 
         public void Dispose()
         {
-            _pin.Dispose();
+            pin.Dispose();
             socket.Dispose();
         }
     }
