@@ -123,7 +123,7 @@ public sealed partial class ComponentSupervisor
     }
 
     // What a service has in common with every confined component. Its own rights are added where they are needed.
-    private static ComponentLaunchSpec CreateComponentSpec(ServiceLaunchSpec spec)
+    internal static ComponentLaunchSpec CreateComponentSpec(ServiceLaunchSpec spec)
     {
         ResourceLimits limits = spec.Rights.Limits;
         var quota = new ResourceQuota(limits.MemoryMiB!.Value * 1024L * 1024L, limits.CpuPercent!.Value, limits.Processes!.Value, limits.OpenFiles!.Value);
@@ -145,7 +145,7 @@ public sealed partial class ComponentSupervisor
             Grant = new CapabilityGrant(spec.Id, string.Empty, spec.Entry, IsolationProfile.App, NetworkIsolationMode.None, quota, requireLandlock: true,
                 new Dictionary<string, ResolvedDirectoryGrant>(), new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
             ExecutablePath = Program,
-            Arguments = [Program, $"{folder}/{spec.Entry}"],
+            Arguments = spec.FrameworkVersion is { } version ? [Program, "exec", "--fx-version", version, $"{folder}/{spec.Entry}"] : [Program, $"{folder}/{spec.Entry}"],
             Environment = environment,
             Uid = spec.Rights.UserId,
             Gid = spec.Rights.UserId,

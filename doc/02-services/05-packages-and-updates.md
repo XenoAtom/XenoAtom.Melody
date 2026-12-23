@@ -82,6 +82,8 @@ Sample.Clock.1.2.0.nupkg
 └── melody/app/                                Clock.Service.dll, .deps.json, .runtimeconfig.json, private libraries
 ```
 
+The `.runtimeconfig.json` names Melody's shared framework `XenoAtom.Melody.App` without a version. System starts an installed package with `dotnet exec --fx-version <its own version>`, so the package runs on the framework of the generation that runs, also when `/melody/shared` has another one from the PC.
+
 NuGet resolves the dependencies on the PC. The machine only opens a zip file, and runs no code of the package while it installs it. `melody.update` refuses a package when:
 
 - the file is not one zip file as `dotnet pack` writes it: a comment, several disks, zip64, encryption, an entry with a compression other than none or deflate, bytes that two entries share or that belong to no entry, a local header or a descriptor that differs from the central directory, a second name in an extra field, or a wrong CRC-32. Another reader could see other files in such a file;

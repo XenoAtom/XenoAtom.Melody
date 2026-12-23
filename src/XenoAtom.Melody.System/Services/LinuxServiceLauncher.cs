@@ -42,6 +42,19 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
         _serviceSettings = serviceSettings;
     }
 
+    // The one of System, which an installed package runs with too.
+    private static readonly Lazy<string?> s_frameworkVersion = new(static () => FindFrameworkVersion((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")));
+
+    /// <summary>Finds the version of the shared framework among the assemblies that this process loads: <c>…/XenoAtom.Melody.App/&lt;version&gt;/…</c>.</summary>
+    /// <param name="assemblies">The paths of the assemblies, separated as in <c>TRUSTED_PLATFORM_ASSEMBLIES</c>.</param>
+    /// <returns>The version, or <see langword="null"/> without the framework.</returns>
+    internal static string? FindFrameworkVersion(string? assemblies)
+    {
+        const string name = $"/{MelodySharedFrameworkInfo.DefaultFrameworkName}/";
+        string? assembly = Array.Find((assemblies ?? string.Empty).Split(Path.PathSeparator), static path => path.Replace('\\', '/').Contains(name, StringComparison.Ordinal));
+        return assembly is null ? null : Path.GetFileName(Path.GetDirectoryName(assembly));
+    }
+
     /// <inheritdoc />
     public IServiceProcess Launch(ServiceEntry service, int attempt)
     {
@@ -67,6 +80,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                 Id = service.Id,
                 Folder = service.Path[0] == '/' ? service.Path : $"{settings.Folder.TrimEnd('/')}/{service.Path}",
                 Entry = service.Manifest.Entry,
+                FrameworkVersion = rule.Signer == ServiceRule.ImageSigner ? null : s_frameworkVersion.Value,
                 Rights = rights,
                 Control = controlEnd,
                 Log = log?.Write,
