@@ -230,6 +230,63 @@ public sealed class PacketTransportTests
     }
 
     [TestMethod]
+    public async Task ExpensiveMessages_LeaveTheLoopToOthers()
+    {
+        (PacketTransport one, PacketTransport two) = CreatePair();
+        const int Count = 50;
+        for (int i = 0; i < Count; i++) await one.SendAsync(new JsonRpcMessage("1"u8.ToArray(), []), default);
+
+        // Each one costs the reader 5 ms. The other side chooses what it sends, and must not choose when the timers of this one fire.
+        int received = 0, receivedBefore = -1;
+        await _loop.InvokeAsync(async () =>
+        {
+            Task reading = ReadAsync();
+            _loop.Post(_ => receivedBefore = received, null);
+            await reading;
+        }).WaitAsync(s_timeout);
+        Assert.AreEqual(Count, received);
+        Assert.IsLessThan(Count / 2, receivedBefore);
+        await one.DisposeAsync();
+        await two.DisposeAsync();
+
+        async Task ReadAsync()
+        {
+            while (received < Count && await two.ReceiveAsync(MaxBytes, default) is not null)
+            {
+                received++;
+                Thread.Sleep(5);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task DescriptorWithOthersInIt_DoesNotEndTheConnection()
+    {
+        // A socket in a socket, and so on. The kernel once refused to send such a descriptor, and the one who passes it on cannot know what is in it.
+        (PacketTransport one, PacketTransport two) = CreatePair(maxAttachments: 1);
+        var sockets = new List<OwnedFd>();
+        for (int i = 0; i < 12; i++)
+        {
+            (OwnedFd first, OwnedFd second) = UnixSocket.SocketPair().ThrowIfError("socketpair");
+            if (i > 0) Send(first, sockets[^1]);
+            sockets.AddRange([first, second]);
+        }
+        await one.SendAsync(new JsonRpcMessage("1"u8.ToArray(), [sockets[^1]]), default);
+        (_, IDisposable[] attachments) = await ReceiveAsync(two);
+        attachments.Single().Dispose();
+        foreach (OwnedFd socket in sockets) socket.Dispose();
+        await one.DisposeAsync();
+        await two.DisposeAsync();
+
+        static void Send(OwnedFd socket, OwnedFd attachment)
+        {
+            using FdLease lease = socket.Borrow();
+            using FdLease other = attachment.Borrow();
+            UnixSocket.SendMsg(lease.Fd, "1"u8, [other.Fd]).ThrowIfError("send");
+        }
+    }
+
+    [TestMethod]
     public async Task FullSocket_MakesTheSenderWait()
     {
         (PacketTransport one, PacketTransport two) = CreatePair();

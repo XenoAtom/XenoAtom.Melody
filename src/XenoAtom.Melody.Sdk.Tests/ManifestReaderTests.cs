@@ -98,12 +98,16 @@ public sealed class ManifestReaderTests
             [UseDevice("gpu")]
             [UseKernelRight(KernelRight.SetTime)]
             [UseKernelRight(KernelRight.ReadKernelLog)]
+            [UseProgram("mke2fs")]
+            [UseProgram("mkfs.fat")]
             [UseNetwork(Listen = new[] { 80, 443 })]
             [UseStateDirectory]
             [UseAllContracts]
             [WaitFor("network.online")]
             [SetsCondition("time.synchronized")]
             [SetsCondition("time.zone-known")]
+            [UseSetting("servers", "Time servers, separated by commas")]
+            [UseSetting("zone", "The time zone", Default = "UTC")]
             [ServiceLimits(MemoryMiB = 64, CpuPercent = 150)]
             internal sealed class AllService(ServiceContext context, TimeProvider time, MelodyClient melody, INetwork network, INames? names) : IClock, IClock2, IAsyncDisposable
             {
@@ -169,6 +173,10 @@ public sealed class ManifestReaderTests
                   "set-time",
                   "read-kernel-log"
                 ],
+                "programs": [
+                  "mke2fs",
+                  "mkfs.fat"
+                ],
                 "network": {
                   "listen": [
                     80,
@@ -183,6 +191,17 @@ public sealed class ManifestReaderTests
               "sets": [
                 "time.synchronized",
                 "time.zone-known"
+              ],
+              "settings": [
+                {
+                  "name": "servers",
+                  "description": "Time servers, separated by commas"
+                },
+                {
+                  "name": "zone",
+                  "description": "The time zone",
+                  "default": "UTC"
+                }
               ],
               "limits": {
                 "memoryMiB": 64,
@@ -307,6 +326,11 @@ public sealed class ManifestReaderTests
     [DataRow("[UseNetwork(Listen = new[] { 0 })]", "0 is not a port.")]
     [DataRow("[ServiceLimits(MemoryMiB = 0)]", "The limit for memory is 0.")]
     [DataRow("[UseDevice(\"Input\")]", "'Input' is not the name of a permission or of a class of devices.")]
+    [DataRow("[UseSetting(\"time servers\", \"…\")]", "'time servers' is not the name of a setting.")]
+    [DataRow("[UseSetting(\"servers\", \"\")]", "The setting 'servers' has no description.")]
+    [DataRow("[UseSetting(\"servers\", \"…\", Default = \"a\\nb\")]", "The setting 'servers' has a default value that has a line break or another control character.")]
+    [DataRow("[UseSetting(\"servers\", \"…\")] [UseSetting(\"servers\", \"…\")]", "The service has the setting 'servers' twice.")]
+    [DataRow("[UseProgram(\"/sbin/mke2fs\")]", "'/sbin/mke2fs' is not the name of a program.")]
     public void ValueThatIsNotPossible_IsAnError(string attribute, string message) =>
         StringAssert.StartsWith(Assert.ThrowsExactly<InvalidDataException>(() => Read($"""{attribute} [MelodyService("a.b")] class S;""").ToJson()).Message, message);
 

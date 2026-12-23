@@ -77,17 +77,63 @@ public sealed class ImageProjectTests
     }
 
     [TestMethod]
-    [Ignore("XenoAtom.Melody.Sdk/Sdk/Sdk.targets always looks in bin/. With an artifacts folder, a service is built with an old XenoAtom.Melody.Sdk, or not at all in a new checkout.")]
-    public async Task Service_IsBuiltWithTheSdkOfTheSameBuild()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Service_IsBuiltWithTheSdkOfTheSameBuild(bool hasArtifacts)
     {
-        string src = Path.GetFullPath(Path.Combine(GetFolder(), ".."));
-        string[] options = ["-nologo", .. NativeAotCrossBuilder.GetReleaseProperties(Path.Combine(_root, "artifacts"))];
+        string[] options = NativeAotCrossBuilder.GetReleaseProperties(hasArtifacts ? Path.Combine(_root, "artifacts") : null);
 
-        string written = await NativeAotCrossBuilder.RunDotNetAsync(["msbuild", Path.Combine(src, "XenoAtom.Melody.Sdk", "XenoAtom.Melody.Sdk.csproj"), "-getProperty:TargetPath", .. options], src, TestContext.CancellationToken);
-        string used = await NativeAotCrossBuilder.RunDotNetAsync(["msbuild", Path.Combine(src, "XenoAtom.Melody.SampleNetworkService", "XenoAtom.Melody.SampleNetworkService.csproj"), "-getProperty:MelodySdkAssembly", .. options], src, TestContext.CancellationToken);
+        string written = await GetPropertyAsync(Path.Combine(Source, "XenoAtom.Melody.Sdk", "XenoAtom.Melody.Sdk.csproj"), "TargetPath", options);
+        string used = await GetPropertyAsync(Path.Combine(Source, "XenoAtom.Melody.SampleNetworkService", "XenoAtom.Melody.SampleNetworkService.csproj"), "MelodySdkAssembly", options);
 
-        Assert.AreEqual(written.Trim(), Path.GetFullPath(used.Trim()));
+        Assert.AreEqual(written, Path.GetFullPath(used));
     }
+
+    [TestMethod]
+    public async Task ServiceWithItsOwnArtifacts_DoesNotLookThereForTheSdk()
+    {
+        File.WriteAllText(Path.Combine(_root, "Directory.Build.props"), "<Project><PropertyGroup><ArtifactsPath>$(MSBuildThisFileDirectory)artifacts</ArtifactsPath></PropertyGroup></Project>");
+        string sdk = Path.Combine(Source, "XenoAtom.Melody.Sdk", "Sdk");
+        string project = Path.Combine(_root, "Own.Service.csproj");
+        File.WriteAllText(project, $"""
+            <Project>
+              <Import Project="{sdk}/Sdk.props" />
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <OutputType>MelodyService</OutputType>
+              </PropertyGroup>
+              <Import Project="{sdk}/Sdk.targets" />
+            </Project>
+            """);
+
+        Assert.StartsWith(Path.Combine(_root, "artifacts"), await GetPropertyAsync(project, "TargetPath", "-p:Configuration=Release"));
+        string used = await GetPropertyAsync(project, "MelodySdkAssembly", "-p:Configuration=Release");
+
+        Assert.AreEqual(Path.Combine(Source, "XenoAtom.Melody.Sdk", "bin", "Release", "netstandard2.0", "XenoAtom.Melody.Sdk.dll"), Path.GetFullPath(used));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Contracts_AreBuiltWithTheJsonRpcOfTheSameBuild(bool hasArtifacts)
+    {
+        // A copy of the sources of XenoAtom.JsonRpc, as far as the evaluation needs it.
+        string targets = Path.Combine(_root, "jsonrpc", "XenoAtom.JsonRpc", "buildTransitive", "XenoAtom.JsonRpc.targets");
+        Directory.CreateDirectory(Path.GetDirectoryName(targets)!);
+        File.WriteAllText(targets, "<Project />");
+        string artifacts = Path.Combine(_root, "artifacts");
+
+        string used = await GetPropertyAsync(Path.Combine(Source, "XenoAtom.Melody.Contracts", "XenoAtom.Melody.Contracts.csproj"), "JsonRpcBuildAssembly",
+            [$"-p:XenoAtomJsonRpcPath={Path.Combine(_root, "jsonrpc")}/", .. NativeAotCrossBuilder.GetReleaseProperties(hasArtifacts ? artifacts : null)]);
+
+        string folder = hasArtifacts ? Path.Combine(artifacts, "bin", "XenoAtom.JsonRpc.Build", "release") : Path.Combine(_root, "jsonrpc", "XenoAtom.JsonRpc.Build", "bin", "Release", "netstandard2.0");
+        Assert.AreEqual(Path.Combine(folder, "XenoAtom.JsonRpc.Build.dll"), Path.GetFullPath(used));
+    }
+
+    private static string Source { get; } = Path.GetFullPath(Path.Combine(GetFolder(), ".."));
+
+    private async Task<string> GetPropertyAsync(string project, string property, params string[] options) =>
+        (await NativeAotCrossBuilder.RunDotNetAsync(["msbuild", project, $"-getProperty:{property}", "-nologo", .. options], Source, TestContext.CancellationToken)).Trim();
 
     private static string GetFolder([CallerFilePath] string path = "") => Path.GetDirectoryName(path)!;
 

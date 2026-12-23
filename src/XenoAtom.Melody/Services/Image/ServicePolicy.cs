@@ -71,6 +71,9 @@ public sealed record ServiceRule
     /// <summary>Gets the privileges of the kernel.</summary>
     public KernelRight[] KernelRights { get; init => field = value ?? []; } = [];
 
+    /// <summary>Gets the programs of the image that the service can start.</summary>
+    public string[] Programs { get; init => field = value ?? []; } = [];
+
     /// <summary>Gets the contracts, such as <c>melody.time</c> or <c>melody.time/set</c>, or <see cref="AllContracts"/>.</summary>
     public string[] Contracts { get; init => field = value ?? []; } = [];
 
@@ -107,6 +110,10 @@ public sealed record ServiceRule
         {
             (string name, string? access) = Split(device, AccessSeparator);
             if (!ServiceName.IsWord(name) || access is not (null or WriteAccess)) return $"{Id} has the device '{device}'. It has to be a text such as 'input' or 'input{AccessSeparator}{WriteAccess}'.";
+        }
+        foreach (string program in Programs)
+        {
+            if (!ServiceName.IsProgram(program)) return $"{Id} has the program '{program}', which is not the name of one. {ServiceName.ProgramRule}.";
         }
         if (Array.Find(CreateScopes, static scope => !ServiceName.IsWord(scope)) is { } wrong) return $"{Id} has the scope '{wrong}', which is not a name.";
         foreach (int port in ListenPorts)

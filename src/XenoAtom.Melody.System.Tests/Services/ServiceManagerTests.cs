@@ -453,6 +453,35 @@ public sealed class ServiceManagerTests
     }
 
     [TestMethod]
+    public async Task LostStart_FailsAlsoWhenAnotherOneFollows()
+    {
+        await using var harness = new ManagerHarness(Service("a"));
+        harness.Launcher.Prepare = static process => process.OnStart = process.Attempt == 1 ? FakeProcess.Never : static () => Task.CompletedTask;
+        Task first = await harness.RunAsync(static manager => manager.StartAsync("a", "first"));
+        await harness.ConnectAsync("a");
+        await harness.ProcessAsync("a", static process => process.Disconnect(null));
+        Assert.AreEqual(ServiceState.Stopping, await harness.GetStateAsync("a"));
+
+        // Somebody asks again before the process has told how it ends.
+        await harness.RunAsync(static manager => { _ = IgnoreAsync(manager.StartAsync("a", "second")); });
+        await harness.ProcessAsync("a", static process => process.End(exitCode: 1));
+        const string Reason = "The process has ended with the exit code 1.";
+        Assert.AreEqual(Reason, await GetFailureAsync(first));
+        CollectionAssert.AreEqual(new[] { $"down a: {Reason}", "ready a" }, harness.Events);
+
+        static async Task IgnoreAsync(Task start)
+        {
+            try
+            {
+                await start;
+            }
+            catch (JsonRpcException)
+            {
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task FailedStart_IsKilled_WhenTheProcessDoesNotEnd()
     {
         await using var harness = new ManagerHarness(Service("a"));

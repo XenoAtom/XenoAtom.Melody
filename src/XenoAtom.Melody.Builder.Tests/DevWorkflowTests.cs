@@ -15,6 +15,7 @@ using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Image;
 using XenoAtom.Melody.Builder.Initramfs;
+using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Services;
@@ -550,13 +551,17 @@ public sealed class DevWorkflowTests
     }
 
     [TestMethod]
-    public void DevOrchestrator_PartitionModuleFeatures_DefersDrmHwToOsImage()
+    public void DevOrchestrator_PartitionModuleFeatures_KeepsOnlyTheStartInTheInitramfs()
     {
-        var (swBoot, swOs) = MelodyDevOrchestrator.PartitionModuleFeatures(
-            ["base", "usb", "drm"],
-            includeHardwareGpuSupport: false);
-        CollectionAssert.AreEquivalent(new[] { "base", "usb", "drm", "erofs" }, swBoot.ToArray());
-        Assert.IsNull(swOs);
+        var (defaultBoot, defaultOs) = MelodyDevOrchestrator.PartitionModuleFeatures(InitramfsFeatureCatalog.DefaultFeatures, includeHardwareGpuSupport: false);
+        CollectionAssert.AreEqual(new[] { "base", "watchdog", "virtio", "nvme", "ata", "scsi", "usb", "erofs", "ext4", "vfat" }, defaultBoot.ToArray());
+        Assert.IsNotNull(defaultOs);
+        CollectionAssert.AreEqual(InitramfsFeatureCatalog.DefaultFeatures.ToArray(), defaultOs.ToArray());
+
+        // The initramfs mounts the image, so it always has erofs.
+        var (sameBoot, sameOs) = MelodyDevOrchestrator.PartitionModuleFeatures([" base", "USB", "usb", ""], includeHardwareGpuSupport: false);
+        CollectionAssert.AreEqual(new[] { "base", "USB", "erofs" }, sameBoot.ToArray());
+        Assert.IsNull(sameOs);
 
         var (hwBoot, hwOs) = MelodyDevOrchestrator.PartitionModuleFeatures(
             ["base", "usb", "drm"],

@@ -34,7 +34,16 @@ public sealed class BootstrapControllerOptions
     /// <summary>Gets or sets how often the kernel log is copied while PID 1 waits and Stage 2 does not store it.</summary>
     public TimeSpan KernelLogCopyInterval { get; set; } = TimeSpan.FromSeconds(10);
 
-    /// <summary>Gets or sets how long Stage 2 has to run until its earlier failures do not count any more.</summary>
+    /// <summary>Gets or sets the clock of the supervision.</summary>
+    public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
+
+    /// <summary>Gets or sets how long Stage 2 may say nothing after its first message. After that it hangs.</summary>
+    public TimeSpan AliveTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Gets or sets how long PID 1 waits for the end and the crash report of a Stage 2 that hangs, before it kills it.</summary>
+    public TimeSpan AbortTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Gets or sets how long Stage 2 has to run after its confirmation until its earlier failures do not count any more.</summary>
     public TimeSpan HealthyAfter { get; set; } = TimeSpan.FromMinutes(10);
 
     /// <summary>
@@ -58,11 +67,11 @@ public sealed class BootstrapControllerOptions
 /// </summary>
 public sealed class BootstrapController
 {
-    /// <summary>Exit code returned by Stage 2 (<c>XenoAtom.Melody.System</c>) to request an in-place live rebuild without crash rollback.</summary>
-    public const int RebuildRequestedExitCode = 75;
+    // Stage 2 cannot keep PID 1 busy with its messages.
+    private const int MaxMessages = 64;
 
-    /// <summary>Exit code returned by Stage 2 (<c>XenoAtom.Melody.System</c>) to request a restart of the machine, for example after an update.</summary>
-    public const int MachineRestartRequestedExitCode = 76;
+    // The longest time that a round of the supervision counts.
+    private static readonly TimeSpan MaxRound = TimeSpan.FromSeconds(1);
 
     // How often a wait of PID 1 tells the watchdog that it goes on.
     private static readonly TimeSpan WaitInterval = TimeSpan.FromSeconds(1);
@@ -457,74 +466,83 @@ public sealed class BootstrapController
             Volatile.Write(ref _activeGenerationId, generationId);
             SupervisorLog.Info(BootEvents.SystemStarted, $"Spawned Stage 2 generation '{generationId}' (pid={process.Pid}); awaiting readiness within {_config.GraceSeconds}s.");
 
-            bool ready = await WaitAsync(process.WaitForReadinessAsync(_config.GracePeriod, cancellationToken)).ConfigureAwait(false);
-            ReapOrphans();
-
-            if (!ready || process.TryPollExit(out _))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                string reason = process.TryPollExit(out int earlyCode)
-                    ? $"Generation '{generationId}' exited before readiness (exitCode={earlyCode})."
-                    : $"Generation '{generationId}' timed out waiting for readiness heartbeat ({_config.GraceSeconds}s).";
-
-                SupervisorLog.Error(BootEvents.SystemFailed, reason);
-                if (!LeaveTrial(reason)) _generationStore.RecordLaunchFailure(generationId, reason);
-                return;
-            }
-
-            _generationStore.ConfirmActiveGeneration(generationId);
-            _platform.ConfirmBoot();
-            ConfirmImage();
-            SupervisorLog.Info(BootEvents.SystemReady, $"Confirmed active generation '{generationId}' durably.");
-
-            // Monitor liveness, reap orphaned children, and pump plug-and-play hotplug uevents until exit or shutdown.
-            long start = Environment.TickCount64;
+            // How long PID 1 has watched. When the whole machine stands still, such as a VM whose PC sleeps, PID 1 can go on before Stage 2,
+            // which had no time either.
+            TimeSpan now = TimeSpan.Zero, lastCopy = now;
+            TimeSpan? lastMessage = null, confirmed = null;
             bool ranWell = false;
+            long round = _options.TimeProvider.GetTimestamp();
             while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
             {
-                if (!ranWell && Environment.TickCount64 - start >= _options.HealthyAfter.TotalMilliseconds)
+                _platform.FeedWatchdog();
+                ReapOrphans();
+                PollHotplug();
+
+                // First whether it has ended: all that it said before is then in the socket.
+                bool hasEnded = process.TryPollExit(out int exitCode);
+                long lastRound = round;
+                round = _options.TimeProvider.GetTimestamp();
+                TimeSpan elapsed = _options.TimeProvider.GetElapsedTime(lastRound, round);
+                now += elapsed < MaxRound ? elapsed : MaxRound;
+                for (int i = 0; i < MaxMessages && process.TryReceive(out SystemMessage message); i++)
+                {
+                    lastMessage = now;
+                    switch (message.Kind)
+                    {
+                        case SystemMessageKind.Ready when confirmed is null && message.Generation == generationId:
+                            _generationStore.ConfirmActiveGeneration(generationId);
+                            _platform.ConfirmBoot();
+                            ConfirmImage();
+                            SupervisorLog.Info(BootEvents.SystemReady, $"Confirmed active generation '{generationId}' durably.");
+                            confirmed = now;
+                            break;
+
+                        case SystemMessageKind.Restart:
+                            SupervisorLog.Info($"Stage 2 generation '{generationId}' has stopped everything and asks for generation '{message.Generation}'.");
+                            await StopAndCleanupAsync().ConfigureAwait(false);
+                            await PrepareNextAsync(generationId, message.Generation!, cancellationToken).ConfigureAwait(false);
+                            return;
+
+                        case SystemMessageKind.Reboot or SystemMessageKind.PowerOff:
+                            SupervisorLog.Info($"Stage 2 generation '{generationId}' has stopped everything and asks for: {message.ToString()}.");
+                            if (confirmed is not null && !ranWell) ForgetFailures();
+                            RequestShutdown(message.Kind == SystemMessageKind.Reboot ? RebootCommand.Restart : RebootCommand.PowerOff);
+                            return;
+                    }
+                }
+
+                bool isHanging = !hasEnded && lastMessage is { } last && now - last >= _options.AliveTimeout;
+                string? failure =
+                    hasEnded ? $"Generation '{generationId}' {(confirmed is null ? "exited before readiness" : "exited unexpectedly")} (exitCode={exitCode})."
+                    : isHanging ? $"Generation '{generationId}' has said nothing for {_options.AliveTimeout.TotalSeconds:0} s."
+                    : confirmed is null && now >= _config.GracePeriod ? $"Generation '{generationId}' was not ready within {_config.GraceSeconds} s."
+                    : null;
+                if (failure is not null)
+                {
+                    SupervisorLog.Error(BootEvents.SystemFailed, failure);
+                    if (isHanging) await AbortAsync(process).ConfigureAwait(false);
+                    if (!LeaveTrial(failure)) _generationStore.RecordLaunchFailure(generationId, failure);
+                    return;
+                }
+
+                if (confirmed is { } since && !ranWell && now - since >= _options.HealthyAfter)
                 {
                     ranWell = true;
                     ForgetFailures();
                 }
 
-                _platform.FeedWatchdog();
-                ReapOrphans();
-                PollHotplug();
-
-                if (process.TryPollExit(out int exitCode))
+                // Until then, nobody knows whether something stores the log.
+                if (confirmed is null && now - lastCopy >= _options.KernelLogCopyInterval)
                 {
-                    if (exitCode == RebuildRequestedExitCode)
-                    {
-                        SupervisorLog.Info($"Stage 2 generation '{generationId}' requested live rebuild (exitCode={exitCode}); cleaning up and rebuilding.");
-                        await StopAndCleanupAsync().ConfigureAwait(false);
-                        if (_config.CanSelfHostRebuild)
-                        {
-                            await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
-                        }
-
-                        return;
-                    }
-
-                    if (exitCode == MachineRestartRequestedExitCode)
-                    {
-                        SupervisorLog.Info($"Stage 2 generation '{generationId}' requested a restart of the machine (exitCode={exitCode}).");
-                        if (!ranWell) ForgetFailures();
-                        RequestShutdown(RebootCommand.Restart);
-                        return;
-                    }
-
-                    string crashReason = $"Stage 2 generation '{generationId}' exited unexpectedly (exitCode={exitCode}).";
-                    SupervisorLog.Error(BootEvents.SystemFailed, crashReason);
-                    _generationStore.RecordLaunchFailure(generationId, crashReason);
-                    return;
+                    _platform.CopyKernelLog();
+                    lastCopy = now;
                 }
 
                 await Task.Delay(_options.SupervisionPollInterval, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
 
             // Clean shutdown requested while Stage 2 was healthy.
-            if (!ranWell && !process.TryPollExit(out _)) ForgetFailures();
+            if (confirmed is not null && !ranWell && !process.TryPollExit(out _)) ForgetFailures();
             SupervisorLog.Info($"Stopping Stage 2 generation '{generationId}' for shutdown...");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -549,7 +567,9 @@ public sealed class BootstrapController
             Volatile.Write(ref _activeGenerationId, null);
             try
             {
-                Task stop = Task.Run(() => { using (handle) handle.StopAndCleanup(); });
+                // Stage 2 tells its services whether the machine ends, or only itself.
+                SystemMessageKind reason = _shutdownRequested == 0 ? SystemMessageKind.Stop : _requestedShutdownCommand == RebootCommand.Restart ? SystemMessageKind.Reboot : SystemMessageKind.PowerOff;
+                Task stop = Task.Run(() => { using (handle) handle.StopAndCleanup(reason); });
                 await WaitAsync(stop, feedFor: _options.StopTimeout).ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -560,6 +580,39 @@ public sealed class BootstrapController
 
             _platform.CopyKernelLog();
             ReapOrphans();
+        }
+    }
+
+    // Stage 2 has ended because it was asked to. Whatever goes wrong here is no failure of its generation, which can start again.
+    private async Task PrepareNextAsync(string current, string next, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (next == current && _config.CanSelfHostRebuild)
+            {
+                await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            // It may have been added just now, together with its framework.
+            _platform.ShowAddedFrameworks();
+            if (_generationStore.TryStartNext(next, _options.RequiredSystemFiles)) return;
+            SupervisorLog.Warn($"Generation '{next}' cannot start, so generation '{current}' starts again: it is not there, or not complete.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            SupervisorLog.Warn(ex, $"Generation '{next}' cannot start, so generation '{current}' starts again.");
+        }
+    }
+
+    // The kernel asks this process for the crash report, so its loops go on meanwhile.
+    private async Task AbortAsync(ISystemProcessHandle process)
+    {
+        process.Abort();
+        for (long start = Environment.TickCount64; !process.TryPollExit(out _) && Environment.TickCount64 - start < _options.AbortTimeout.TotalMilliseconds;)
+        {
+            _platform.FeedWatchdog();
+            await Task.Delay(_options.SupervisionPollInterval).ConfigureAwait(false);
         }
     }
 

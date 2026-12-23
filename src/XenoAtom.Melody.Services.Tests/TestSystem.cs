@@ -40,6 +40,9 @@ internal class TestSystem : IMelodySystem, IAsyncDisposable
 
     internal Dictionary<string, OwnedFd> Kept { get; } = [];
 
+    /// <summary>Gets the contracts that the service can open.</summary>
+    internal string[] Contracts => [.. _provided.Keys];
+
     /// <summary>Gets the socket for the service. The caller owns it.</summary>
     internal OwnedFd TakeOther() => Interlocked.Exchange(ref _other, null) ?? throw new InvalidOperationException("The service already has it.");
 

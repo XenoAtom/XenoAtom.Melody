@@ -88,6 +88,8 @@ public static class UsKeyMap
     public const ushort KeyRightCtrl = 97;
     /// <summary><c>KEY_RIGHTALT</c> (100).</summary>
     public const ushort KeyRightAlt = 100;
+    /// <summary><c>KEY_POWER</c> (116), also of the power button of the machine.</summary>
+    public const ushort KeyPower = 116;
     /// <summary><c>KEY_LEFTMETA</c> (125).</summary>
     public const ushort KeyLeftMeta = 125;
     /// <summary><c>KEY_RIGHTMETA</c> (126).</summary>

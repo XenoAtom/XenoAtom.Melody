@@ -56,4 +56,18 @@ public static class ServiceName
         }
         return true;
     }
+
+    /// <summary>What <see cref="IsProgram"/> accepts, for error messages.</summary>
+    internal const string ProgramRule = "It has only letters, digits and the characters '.', '-', '_' and '+', and starts with a letter or a digit";
+
+    /// <summary>Checks the name of a program of the image, such as <c>mkfs.fat</c>. It is a file name, and never a path or an option.</summary>
+    internal static bool IsProgram(string? name)
+    {
+        if (name is null || name.Length is 0 or > MaxLength || name[0] is '.' or '-' or '_' or '+') return false;
+        foreach (char c in name)
+        {
+            if (c is not ((>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '.' or '-' or '_' or '+')) return false;
+        }
+        return true;
+    }
 }

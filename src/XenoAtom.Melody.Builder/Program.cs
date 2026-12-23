@@ -151,6 +151,7 @@ public static class Program
         string? devFirmwareCode = null;
         string? devFirmwareVars = null;
         string? devAppend = null;
+        var devNetwork = VmNetwork.Full;
 
         // usb options
         string? usbOutDir = null;
@@ -220,6 +221,7 @@ public static class Program
                 { "qmp-port=", "Loopback QMP port (default 4444) {PORT}", (int v) => qmpPort = v },
                 { "serial-port=", "Loopback serial console port (default 4445) {PORT}", (int v) => serialPort = v },
                 { "dev-port=", "Loopback Melody dev-channel port (default 4446) {PORT}", (int v) => devPort = v },
+                { "network=", "What the VM reaches: none (no network card), pc (only this PC reaches the VM) or full (default) {NETWORK}", (string? v) => devNetwork = ParseNetwork(v ?? "") },
                 { "persistent", "Attach a persistent disk, or add MelodyData when creating a standalone UEFI disk", v => devPersistent = v is not null },
                 { "disk=", "Persistent disk path; with --uefi create a new disk here or reuse it with --no-build {PATH}", v => devDiskPath = v },
                 { "disk-size=", "Size in MiB: direct disk (min 130) or UEFI MelodyData (min 128), default 1024 {MIB}", (int v) => devDiskSizeMiB = v },
@@ -276,6 +278,7 @@ public static class Program
                             QmpPort = qmpPort,
                             SerialPort = serialPort,
                             DevChannelPort = devPort,
+                            Network = devNetwork,
                             Persistent = devPersistent,
                             DiskImagePath = devDiskPath,
                             DiskSizeMiB = devDiskSizeMiB ?? 1024,
@@ -750,7 +753,7 @@ public static class Program
                             sdkRid,
                             stage2.SystemDirectory,
                             stage2.DemoAppDirectory,
-                            ImageServices.Read(images, stage2.ServiceDirectories),
+                            await ImageServices.ReadAsync(images, stage2.ServiceDirectories, logger, cancellationToken).ConfigureAwait(false),
                             "os",
                             logger);
                         ctx.Out.WriteLine($"Packed prebuilt managed OS generation '{genId}' with shared framework '{fwResult.FrameworkName} {fwResult.FrameworkVersion}'.");
@@ -846,7 +849,6 @@ public static class Program
                         MemoryMiB = runMemoryMiB,
                         CpuCount = runCpus,
                         Headless = runHeadless,
-                        Offline = true,
                     });
 
                     ctx.Out.WriteLine($"QEMU executable: {plan.ExecutablePath}");
@@ -901,6 +903,14 @@ public static class Program
         "venus" or "hw" or "gl" => QemuGpuMode.Venus,
         "auto" => QemuGpuMode.Auto,
         _ => throw new ArgumentException($"Unknown GPU mode '{value}'. Expected sw, venus, or auto."),
+    };
+
+    private static VmNetwork ParseNetwork(string value) => value.ToLowerInvariant() switch
+    {
+        "none" => VmNetwork.None,
+        "pc" => VmNetwork.PcOnly,
+        "full" => VmNetwork.Full,
+        _ => throw new ArgumentException($"Unknown network '{value}'. Expected none, pc, or full."),
     };
 
     private static void RequireFile(string? path, string option)

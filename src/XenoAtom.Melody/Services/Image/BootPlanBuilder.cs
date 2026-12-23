@@ -33,6 +33,9 @@ public sealed record PlanError(string Code, string Message)
     /// <summary>A target or a grant is wrong, for example with a service that does not exist, or with a user id that is not free.</summary>
     public const string WrongDeclaration = "PLAN007";
 
+    /// <summary>The image sets something that the service does not have, or to a value that is not possible.</summary>
+    public const string WrongSetting = "PLAN008";
+
     /// <summary>Something that only a <see cref="DevelopmentImageAttribute">development image</see> can have.</summary>
     public const string DevelopmentOnly = "PLAN009";
 
@@ -71,6 +74,7 @@ public static class BootPlanBuilder
         foreach (ServiceEntry reserved in entries.Where(static service => s_reservedIds.Contains(service.Id)))
             errors.Add(new(PlanError.WrongDeclaration, $"No service can have the id {reserved.Id}. It belongs to the system."));
         entries = [.. entries.DistinctBy(static service => service.Id)];
+        entries = AddSettings(image.Settings, entries, errors);
 
         (string defaultTarget, SortedDictionary<string, PlannedTarget> targets) = BuildTargets(image.Targets, entries, errors);
         var plan = new BootPlan { IsDevelopment = image.IsDevelopment, DefaultTarget = defaultTarget, Targets = targets, Services = entries };
@@ -82,6 +86,19 @@ public static class BootPlanBuilder
             if (policy.Find(entry.Id) is { } rule) CheckRights(plan, entry.Manifest, rule, errors);
         }
         return errors.Count == 0 ? new BootPlanResult(plan, policy, []) : new BootPlanResult(null, null, [.. errors]);
+    }
+
+    private static ServiceEntry[] AddSettings(ImageSetting[] settings, ServiceEntry[] services, List<PlanError> errors)
+    {
+        var values = services.ToDictionary(static service => service.Id, static _ => new SortedDictionary<string, string>(StringComparer.Ordinal), StringComparer.Ordinal);
+        foreach (ImageSetting setting in settings)
+        {
+            ServiceEntry? service = Array.Find(services, service => service.Id == setting.Service);
+            string? problem = service is null ? $"The image sets '{setting.Name}' of '{setting.Service}', which is not in the image." : service.FindSettingProblem(setting.Name, setting.Value);
+            if (problem is null) values[setting.Service][setting.Name] = setting.Value;
+            else errors.Add(new(PlanError.WrongSetting, problem));
+        }
+        return [.. services.Select(service => service with { Settings = values[service.Id] })];
     }
 
     private static (string Default, SortedDictionary<string, PlannedTarget> Targets) BuildTargets(ImageTarget[] declared, ServiceEntry[] services, List<PlanError> errors)
@@ -265,7 +282,10 @@ public static class BootPlanBuilder
             string grant = request.ReadWrite ? $"{request.Class}{ServiceRule.AccessSeparator}{ServiceRule.WriteAccess}" : request.Class;
             if (right is null || right.ReadWrite != request.ReadWrite) Add(request.ReadWrite ? $"the devices of the class {request.Class}, also to write," : $"the devices of the class {request.Class}", $"Devices = [\"{grant}\"]");
         }
+        foreach (DeviceRequest request in service.Use.Devices.Where(static request => !request.ReadWrite && DeviceClass.Find(request.Class) is { IsAlwaysWritten: true }))
+            errors.Add(new(PlanError.WrongDeclaration, $"{service.Id} asks for the devices of the class {request.Class} only to read, but their drivers also draw then. It needs [UseDevice(\"{request.Class}\", ReadWrite = true)]."));
         foreach (KernelRight right in service.Use.Kernel.Except(rights.Kernel)) Add($"the kernel right {right}", $"KernelRights = [KernelRight.{right}]");
+        foreach (string program in service.Use.Programs.Except(rights.Programs)) Add($"the program {program}", $"Programs = [\"{program}\"]");
         if (service.Use.Network is { } network)
         {
             if (rights.Network is null) Add("the network", network.Listen.Length > 0 ? $"ListenPorts = [{string.Join(", ", network.Listen)}]" : "Network = true");

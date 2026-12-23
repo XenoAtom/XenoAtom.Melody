@@ -20,7 +20,7 @@ public static class DemoAppIpcCodec
     /// <summary>Protocol version for the V1b demo IPC handshake and surface submission messages.</summary>
     public const uint ProtocolVersion = 1;
 
-    /// <summary>Default inherited child FD slot for the <c>SOCK_SEQPACKET</c> endpoint (slot 3 is readiness pipe).</summary>
+    /// <summary>Default inherited child FD slot for the <c>SOCK_SEQPACKET</c> endpoint.</summary>
     public const int DefaultIpcFd = 4;
 
     /// <summary>Environment variable name optionally carrying the inherited IPC socket FD.</summary>

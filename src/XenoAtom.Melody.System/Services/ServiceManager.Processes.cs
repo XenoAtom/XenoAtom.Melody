@@ -379,11 +379,13 @@ internal sealed partial class ServiceManager
         if (_stopping is not null)
         {
             SetState(service, ServiceState.Stopped);
-            if (!instance.IsDownRaised && instance.Failure is { } failure) RaiseDown(instance, failure);
+            if (!instance.IsDownRaised && instance.Failure is { } lastFailure) RaiseDown(instance, lastFailure);
             ContinueStopAll();
         }
         else if (service.Pending is { } pending && !service.IsChanging)
         {
+            // Those who waited for this process get its failure, and not the success of the next one.
+            if (!instance.IsDownRaised && instance.Failure is { } failure) RaiseDown(instance, failure);
             service.Pending = null;
             BeginStart(service, pending.Reason, pending.By);
             GoOnWaiting(service);

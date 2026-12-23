@@ -114,6 +114,11 @@ public sealed class InitramfsBuilderTests
         StringAssert.Contains(groupText, "video:x:27:");
         StringAssert.Contains(groupText, "input:x:97:");
         StringAssert.Contains(groupText, "render:x:98:");
+
+        // Names: localhost always, and the others from the servers that the network service learns.
+        Assert.AreEqual("127.0.0.1 localhost\n::1 localhost\n", Encoding.UTF8.GetString(entries["etc/hosts"].Data!));
+        Assert.AreEqual(CpioFileType.SymbolicLink, entries["etc/resolv.conf"].Entry.FileType);
+        Assert.AreEqual("/run/melody/network/resolv.conf", entries["etc/resolv.conf"].Entry.LinkName);
     }
 
     [TestMethod]

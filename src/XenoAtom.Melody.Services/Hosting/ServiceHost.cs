@@ -105,6 +105,9 @@ internal sealed class ServiceHost : IMelodyProcess
             State = caller,
             Authorize = static authorization => ((ServiceCaller)authorization.Connection.State!).HasPermission(authorization.Permission),
             IsTracingEnabled = _isDevelopment,
+
+            // One client can have 128 connections and read none of them. The answers that wait must fit into the memory of the service.
+            MaxQueuedBytes = 256 * 1024,
             TimeProvider = Time,
             OnFailure = OnCallFailed,
         });
@@ -209,7 +212,7 @@ internal sealed class ServiceHost : IMelodyProcess
             _isDevelopment = info.IsDevelopment;
             if (_isDevelopment) LoopMethods.Follow();
             _client = new MelodyClient(this, info.Contracts);
-            _instance = Service.CreateService(new ServiceContext(this, info));
+            _instance = Platform.CreateService(Service, new ServiceContext(this, info));
             if (_instance is IServiceStart service)
             {
                 // It is not disposed, because the service can keep its token.

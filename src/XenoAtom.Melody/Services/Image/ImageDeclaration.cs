@@ -4,7 +4,7 @@
 
 namespace XenoAtom.Melody.Services;
 
-/// <summary>What an image declares with <see cref="TargetAttribute"/> and <see cref="GrantAttribute"/>. <see cref="BootPlanBuilder"/> checks it.</summary>
+/// <summary>What an image declares with <see cref="TargetAttribute"/>, <see cref="GrantAttribute"/> and <see cref="SettingAttribute"/>. <see cref="BootPlanBuilder"/> checks it.</summary>
 public sealed record ImageDeclaration
 {
     /// <summary>Gets the targets. Several ones with the same name add up.</summary>
@@ -12,6 +12,9 @@ public sealed record ImageDeclaration
 
     /// <summary>Gets what each service can get at most.</summary>
     public ServiceRule[] Grants { get; init; } = [];
+
+    /// <summary>Gets the values for the settings of the services. When there are several ones for the same setting, the last one counts.</summary>
+    public ImageSetting[] Settings { get; init; } = [];
 
     /// <summary>Gets whether the image has a <see cref="DevelopmentImageAttribute"/>.</summary>
     public bool IsDevelopment { get; init; }
@@ -22,9 +25,21 @@ public sealed record ImageDeclaration
     public ImageDeclaration Add(ImageDeclaration extension)
     {
         ArgumentNullException.ThrowIfNull(extension);
-        return new ImageDeclaration { Targets = [.. Targets, .. extension.Targets], Grants = [.. Grants, .. extension.Grants], IsDevelopment = IsDevelopment || extension.IsDevelopment };
+        return new ImageDeclaration
+        {
+            Targets = [.. Targets, .. extension.Targets],
+            Grants = [.. Grants, .. extension.Grants],
+            Settings = [.. Settings, .. extension.Settings],
+            IsDevelopment = IsDevelopment || extension.IsDevelopment,
+        };
     }
 }
+
+/// <summary>The content of a <see cref="SettingAttribute"/>.</summary>
+/// <param name="Service">The id of the service.</param>
+/// <param name="Name">The name of the setting.</param>
+/// <param name="Value">The value.</param>
+public sealed record ImageSetting(string Service, string Name, string Value);
 
 /// <summary>The content of a <see cref="TargetAttribute"/>.</summary>
 /// <param name="Name">The name of the target.</param>

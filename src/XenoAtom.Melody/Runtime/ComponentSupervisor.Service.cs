@@ -39,16 +39,15 @@ public sealed partial class ComponentSupervisor
 
     /// <summary>
     /// Starts the process of a service with exactly its rights. It has an unprivileged user of its own, and sees only its folder as
-    /// <c>/melody/services/&lt;id&gt;</c>, .NET, a private <c>/tmp</c>, and its state directory and its devices if it has them. Its descriptors are <c>/dev/null</c> as 0 to 2,
-    /// <see cref="ServiceControlFd"/> and <see cref="ServiceLogFd"/>. The service without a <see cref="ServiceLaunchSpec.Log"/> writes its
-    /// errors to the kernel log instead of <c>/dev/null</c>. This returns when the program was started, not when the service is ready.
+    /// <c>/melody/services/&lt;id&gt;</c>, .NET, a private <c>/tmp</c>, and its state directory, its devices and its programs if it has them. Its descriptors are <c>/dev/null</c> as 0 to 2,
+    /// <see cref="ServiceControlFd"/> and <see cref="ServiceLogFd"/>. This returns when the program was started, not when the service is ready.
     /// </summary>
     /// <param name="spec">The service.</param>
-    /// <returns>The process. It has no readiness pipe: the service answers on its control connection.</returns>
-    /// <exception cref="ArgumentException">A name or a path is not valid, a right is unknown, or two classes of devices in one directory have different access.</exception>
+    /// <returns>The process. The service tells on its control connection when it is ready.</returns>
+    /// <exception cref="ArgumentException">A name or a path is not valid, a right is unknown, or a device that is always to write is only to read.</exception>
     /// <exception cref="PlatformNotSupportedException">The kernel cannot confine the service.</exception>
     /// <exception cref="TimeoutException">Processes of the previous instance cannot be ended.</exception>
-    /// <exception cref="LinuxException">The kernel refused a step, or the folder or the state directory cannot be opened without a link.</exception>
+    /// <exception cref="LinuxException">The kernel refused a step, or the folder, the state directory or a program cannot be opened without a link.</exception>
     /// <exception cref="IOException">The cgroup cannot be set up.</exception>
     /// <exception cref="UnauthorizedAccessException">The user is root, the state directory belongs to somebody else, or a variable is not allowed.</exception>
     internal SupervisedProcess StartService(ServiceLaunchSpec spec)
@@ -73,17 +72,19 @@ public sealed partial class ComponentSupervisor
         ComponentFileView? files = null;
         var mounts = new List<ViewMount>();
         SpawnResult? child = null;
-        groups.KillAndRemoveCgroup(cgroupPath, s_previousInstanceTimeout);
         try
         {
+            // The group stays from one process to the next. What an earlier one has used and somebody still holds, such as a file in memory
+            // that System keeps for the service, counts for the limit of the next one.
+            groups.KillCgroup(cgroupPath, s_previousInstanceTimeout);
             groups.CreateAndConfigureCgroup(spec.Group, component.Grant.Quota, out cgroupFd);
+            long memoryKills = CgroupManager.CountMemoryKills(cgroupPath);
             using FdPin cgroup = cgroupFd!.Pin();
 
             AddServiceMounts(spec, devices, mounts);
             files = ComponentFileView.Create(component, cgroup.Fd, mounts, rights.Network);
             nullDevice = OpenNullDevice();
-            // Otherwise nobody would learn why the service that stores the messages of all others does not work.
-            if (spec.Log is null) KernelLog.OpenWriter().TryGetValue(out kernelLog);
+            if (spec.WritesErrorsToKernelLog) KernelLog.OpenWriter().TryGetValue(out kernelLog);
 
             using FdPin ruleset = files.LandlockRuleset.Pin();
             using FdPin mountNamespace = files.MountNamespace.Pin();
@@ -101,12 +102,11 @@ public sealed partial class ComponentSupervisor
             if (rights.Network is not null) options.CloneFlags &= ~CloneFlags.NewNet;
 
             child = SpawnOrThrow(options);
-            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, readinessReadFd: null, cgroupPath, groups);
+            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, cgroupPath, groups) { MemoryKillsBefore = memoryKills };
         }
         catch
         {
             child?.Dispose();
-            groups.RemoveAfterFailedLaunch(cgroupPath);
             throw;
         }
         finally
@@ -156,7 +156,12 @@ public sealed partial class ComponentSupervisor
         LandlockAccessFs readWrite = MapDirectoryRightsToLandlock(DirectoryRights.ReadWrite);
 
         // The folder has the same path in every generation. In the image it is beneath the second view of the root, which no component may name.
-        AddDirectory(spec.Folder, $"{ServicesDirectory}/{spec.Id}", MapDirectoryRightsToLandlock(DirectoryRights.Read | DirectoryRights.List | DirectoryRights.Execute), isOptional: false);
+        using (OwnedFd folder = OpenWithoutLinks(spec.Folder, OpenFlags.Path | OpenFlags.Directory).ThrowIfError($"open '{spec.Folder}'"))
+        using (FdLease lease = folder.Borrow())
+        {
+            mounts.Add(new ViewMount($"{ServicesDirectory}/{spec.Id}", ComponentFileView.CloneTree(lease.Fd, spec.Folder, recursive: false),
+                MapDirectoryRightsToLandlock(DirectoryRights.Read | DirectoryRights.List | DirectoryRights.Execute)));
+        }
 
         // Its pages count as memory of the service. With half of the limit, a full /tmp is an error for the service and not its end.
         long size = rights.Limits.MemoryMiB!.Value * 1024L * 1024L / 2;
@@ -173,43 +178,122 @@ public sealed partial class ComponentSupervisor
             mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), readWrite));
         }
 
-        foreach (KernelRight right in rights.Kernel.Distinct())
+        if (rights.Network is not null)
         {
-            if (KernelRights.Get(right).Directory is { } path) AddDirectory(path, path, LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir, isOptional: true);
+            // Every service with a network sees who answers names, and only the one that manages the network writes it.
+            bool isManager = rights.Kernel.Contains(KernelRight.ManageNetwork);
+            using OwnedFd directory = ServiceNetwork.OpenDirectory(isManager ? rights.UserId : null);
+            using FdLease lease = directory.Borrow();
+            mounts.Add(new ViewMount(ServiceNetwork.DirectoryPath, ComponentFileView.CloneTree(lease.Fd, ServiceNetwork.DirectoryPath, recursive: false),
+                isManager ? readWrite : LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir));
         }
 
-        // Two classes can be the same directory. The groups of the service then decide which files it can open, but Landlock knows only one
+        foreach (KernelRightDirectory shown in rights.Kernel.Distinct().SelectMany(static right => KernelRights.Get(right).Directories))
+        {
+            LinuxResult<OwnedFd> opened = OpenWithoutLinks(shown.Path, OpenFlags.ReadOnly | OpenFlags.Directory);
+            if (opened.IsError && opened.Error == LinuxError.NoSuchFileOrDirectory) continue;
+            using OwnedFd directory = opened.ThrowIfError($"open '{shown.Path}'");
+            using FdLease lease = directory.Borrow();
+            if (shown.IsForGroup)
+            {
+                // Without its file system, it is an empty folder that nobody can change.
+                LinuxFs.Statx(lease.Fd, [], StatxAtFlags.EmptyPath, StatxMask.BasicStats, out StatxBuffer stat).ThrowIfError($"read the attributes of '{shown.Path}'");
+                if ((stat.Attributes & StatxAttributes.MountRoot) == 0) continue;
+                LinuxFs.Fchown(lease.Fd, 0, rights.UserId).ThrowIfError($"set the group of '{shown.Path}'");
+                LinuxFs.Fchmod(lease.Fd, 0x1F8 /* 0770 */).ThrowIfError($"set the mode of '{shown.Path}'");
+            }
+
+            mounts.Add(new ViewMount(shown.Path, ComponentFileView.CloneTree(lease.Fd, shown.Path, recursive: false), shown.Access));
+        }
+
+        foreach (string name in rights.Programs)
+        {
+            // What it can do follows from the sandbox. Only root can change the image, so nobody else can put another program in its place.
+            string path = $"/sbin/{name}";
+            using OwnedFd program = OpenWithoutLinks(path, OpenFlags.Path).ThrowIfError($"open the program '{path}' of the image");
+            using FdLease lease = program.Borrow();
+            mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), LandlockAccessFs.ReadFile | LandlockAccessFs.Execute) { IsFile = true });
+        }
+
+        AddDevices(rights, devices, mounts);
+    }
+
+    private static void AddDevices(ServiceRights rights, DeviceClass[] devices, List<ViewMount> mounts)
+    {
+        // The directory of a class can be the one of another, or contain it. The groups of the service then decide which files it can open, but Landlock knows only one
         // access for all of them, also for the devices that appear later. More than what was granted is never the answer.
         for (int i = 0; i < devices.Length; i++)
         {
+            for (int j = 0; j < devices.Length; j++)
+            {
+                if (rights.Devices[i].ReadWrite && !rights.Devices[j].ReadWrite && $"{devices[j].Path}/".StartsWith($"{devices[i].Path}/", StringComparison.Ordinal))
+                    throw new ArgumentException($"The service can write to the devices '{devices[i].Name}', and so also to those of '{devices[j].Name}', which are in the same directory. It needs the same access to both.");
+            }
+        }
+
+        for (int i = 0; i < devices.Length; i++)
+        {
+            if (devices[i].IsAlwaysWritten && !rights.Devices[i].ReadWrite) throw new ArgumentException($"The class of devices '{devices[i].Name}' cannot only be read.");
+
             LandlockAccessFs access = LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir | LandlockAccessFs.IoctlDev | (rights.Devices[i].ReadWrite ? LandlockAccessFs.WriteFile : LandlockAccessFs.None);
             string path = devices[i].Path;
             if (mounts.Find(mount => mount.Path == path) is { } other)
             {
-                if (other.Access == access) continue;
-                throw new ArgumentException($"The class of devices '{devices[i].Name}' needs the same access as the other one in '{path}': both to write, or none.", nameof(spec));
+                if (other.HasDevices) continue;
+                throw new ArgumentException($"A service that manages the devices cannot also open those of the class '{devices[i].Name}'.");
             }
 
             using OwnedFd directory = devices[i].OpenDirectory();
             using FdLease lease = directory.Borrow();
             mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), access) { HasDevices = true });
         }
+    }
 
-        void AddDirectory(string source, string path, LandlockAccessFs access, bool isOptional)
-        {
-            var how = OpenHow.Create(OpenFlags.Path | OpenFlags.Directory | OpenFlags.CloExec, resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
-            LinuxResult<OwnedFd> opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(source), in how);
-            if (isOptional && opened.IsError && opened.Error == LinuxError.NoSuchFileOrDirectory) return;
-            using OwnedFd directory = opened.ThrowIfError($"open '{source}'");
-            using FdLease lease = directory.Borrow();
-            mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, source, recursive: false), access));
-        }
+    private static LinuxResult<OwnedFd> OpenWithoutLinks(string path, OpenFlags flags)
+    {
+        var how = OpenHow.Create(flags | OpenFlags.CloExec, resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+        return LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
     }
 }
 
 /// <summary>The network settings that the sandbox of a service relies on.</summary>
 internal static class ServiceNetwork
 {
+    /// <summary>The directory that every service with a network sees. The one that manages the network writes <c>resolv.conf</c> into it, and <c>/etc/resolv.conf</c> of the image is a link to that file.</summary>
+    internal const string DirectoryPath = "/run/melody/network";
+
+    /// <summary>Opens <see cref="DirectoryPath"/>, and creates it when it does not exist: a service can start before the one that writes the files.</summary>
+    /// <param name="owner">The user of the service that manages the network, which gets the directory, or <see langword="null"/> to leave the owner as it is.</param>
+    /// <exception cref="LinuxException">The directory cannot be created, or a link is in its place.</exception>
+    /// <exception cref="UnauthorizedAccessException">The directory belongs to another user.</exception>
+    internal static OwnedFd OpenDirectory(uint? owner)
+    {
+        using OwnedFd parent = PrivateDirectory.OpenOrCreate(Path.GetDirectoryName(DirectoryPath)!);
+        using FdLease parentLease = parent.Borrow();
+        ReadOnlySpan<byte> name = "network"u8;
+        LinuxResult created = LinuxFs.MkdirAt(parentLease.Fd, name, 0x1ED); // 0755
+        if (created.IsError && created.Error != LinuxError.FileExists) created.ThrowIfError($"create {DirectoryPath}");
+
+        var how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec, resolve: ResolveFlags.Beneath | ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+        OwnedFd directory = LinuxFs.OpenAt2(parentLease.Fd, name, in how).ThrowIfError($"open {DirectoryPath}");
+        try
+        {
+            if (owner is { } user)
+            {
+                using FdLease lease = directory.Borrow();
+                LinuxFs.Statx(lease.Fd, [], StatxAtFlags.EmptyPath, StatxMask.BasicStats, out var stat).ThrowIfError($"stat {DirectoryPath}");
+                if (stat.Uid != 0 && stat.Uid != user) throw new UnauthorizedAccessException($"{DirectoryPath} belongs to the user {stat.Uid}.");
+                LinuxFs.Fchown(lease.Fd, user, user).ThrowIfError($"set the owner of {DirectoryPath}");
+            }
+            return directory;
+        }
+        catch
+        {
+            directory.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>
     /// Lets a process without capabilities open a port below 1024. System calls it once, before it starts the first service: from then on
     /// only the ports that the image grants decide, and not their number.

@@ -21,22 +21,22 @@ namespace XenoAtom.Melody.System.Tests;
 public sealed class MelodySystemHostTests
 {
     [TestMethod]
-    public async Task CancellationDuringFirstFrame_DoesNotEmitReadiness()
+    public async Task CancellationDuringFirstFrame_IsNotReady()
     {
         using var cts = new CancellationTokenSource();
-        using var readiness = new MemoryStream();
+        int ready = 0;
         var swapchain = new TrackingSwapchain(LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200), onPresent: cts.Cancel);
         using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             PolicyFilePath = null,
             BootConfig = new BootConfig(),
             SwapchainOverride = swapchain,
-            ReadinessStream = readiness,
+            OnReady = () => ready++,
             EnableLinuxInputDevices = false,
         });
-        Assert.AreEqual(0, await host.RunAsync(cts.Token));
-        Assert.IsFalse(host.IsReadySignaled);
-        Assert.AreEqual(0L, readiness.Length);
+        Assert.AreEqual(SystemEnd.Stop, await host.RunAsync(cts.Token));
+        Assert.IsFalse(host.IsReady);
+        Assert.AreEqual(0, ready);
         Assert.IsTrue(swapchain.IsDisposed);
     }
 
@@ -75,21 +75,21 @@ public sealed class MelodySystemHostTests
     }
 
     [TestMethod]
-    public async Task FirstFrameFailure_DoesNotSignalReadiness_AndCleansPartialInitialization()
+    public async Task FirstFrameFailure_IsNotReady_AndCleansPartialInitialization()
     {
-        using var readiness = new MemoryStream();
+        int ready = 0;
         var swapchain = new TrackingSwapchain(LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200), failPresent: true);
         using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             PolicyFilePath = null,
             BootConfig = new BootConfig(),
             SwapchainOverride = swapchain,
-            ReadinessStream = readiness,
+            OnReady = () => ready++,
             EnableLinuxInputDevices = false,
         });
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => host.RunAsync());
-        Assert.AreEqual(0L, readiness.Length);
-        Assert.IsFalse(host.IsReadySignaled);
+        Assert.AreEqual(0, ready);
+        Assert.IsFalse(host.IsReady);
         Assert.IsNull(host.InputManager);
         Assert.IsTrue(swapchain.IsDisposed);
     }
@@ -110,7 +110,7 @@ public sealed class MelodySystemHostTests
         await Assert.ThrowsExactlyAsync<AggregateException>(() => host.RunAsync());
         Assert.IsNull(host.Renderer);
         Assert.IsFalse(host.IsInitialized);
-        Assert.AreEqual(SystemExitCode.FatalError, host.ExitCode);
+        Assert.AreEqual(SystemEnd.Failure, host.End);
         await Assert.ThrowsExactlyAsync<AggregateException>(() => host.DisposeAsync().AsTask());
     }
 
@@ -129,42 +129,33 @@ public sealed class MelodySystemHostTests
     }
 
     [TestMethod]
-    public void ReadinessWrite_ObservesFirstFrameBrokerAndInput()
+    public void Ready_ComesAfterFirstFrameBrokerAndInput()
     {
         var swapchain = new TrackingSwapchain(LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200));
         MelodySystemHost? host = null;
-        using var readiness = new ObservingReadinessStream(() =>
+        int ready = 0;
+        Action onReady = () =>
         {
+            ready++;
             Assert.IsNotNull(host);
             Assert.AreEqual(1, swapchain.PresentedFrames);
             Assert.IsNotNull(host.InputManager);
             Assert.AreEqual(2, host.Broker.ActiveCatalog.Rules.Count);
-            Assert.IsFalse(host.IsReadySignaled);
-        });
+            Assert.IsFalse(host.IsReady);
+        };
         using (host = new MelodySystemHost(new MelodySystemHostOptions
         {
             PolicyFilePath = null,
             BootConfig = new BootConfig(),
             SwapchainOverride = swapchain,
-            ReadinessStream = readiness,
+            OnReady = onReady,
             EnableLinuxInputDevices = false,
         }))
         {
             host.Initialize();
             host.Initialize();
-            Assert.IsTrue(host.IsReadySignaled);
-            Assert.AreEqual(1, readiness.Writes);
-        }
-    }
-
-    private sealed class ObservingReadinessStream(Action onWrite) : MemoryStream
-    {
-        public int Writes { get; private set; }
-        public override void Write(ReadOnlySpan<byte> buffer)
-        {
-            onWrite();
-            Writes++;
-            base.Write(buffer);
+            Assert.IsTrue(host.IsReady);
+            Assert.AreEqual(1, ready);
         }
     }
 
@@ -212,7 +203,7 @@ public sealed class MelodySystemHostTests
                 await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Task<DotNetSelfTestResult> second = host.TriggerSelfTestAsync();
                 Assert.AreSame(first, second);
-                Task<int> run = host.RunAsync();
+                Task<SystemEnd> run = host.RunAsync();
                 release.TrySetResult();
                 await run.WaitAsync(TimeSpan.FromSeconds(5));
             }
@@ -245,7 +236,7 @@ public sealed class MelodySystemHostTests
             FrameInterval = TimeSpan.FromSeconds(30),
         });
         host.Initialize();
-        Task<int> run = host.RunAsync();
+        Task<SystemEnd> run = host.RunAsync();
         try
         {
             await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => host.RunAsync().WaitAsync(TimeSpan.FromSeconds(2)));
@@ -267,26 +258,21 @@ public sealed class MelodySystemHostTests
             PolicyFilePath = null,
             BootConfig = new BootConfig(devChannelEnabled: false),
             SwapchainOverride = swapchain,
-            ReadinessStream = new FailedReadinessStream(),
+            OnReady = static () => throw new IOException("not ready"),
             EnableLinuxInputDevices = false,
             MaxFrames = 0,
         });
         await Assert.ThrowsExactlyAsync<IOException>(() => host.RunAsync());
-        Assert.IsFalse(host.IsReadySignaled);
+        Assert.IsFalse(host.IsReady);
         Assert.IsFalse(host.IsInitialized);
         Assert.IsTrue(swapchain.IsDisposed);
     }
 
-    private sealed class FailedReadinessStream : MemoryStream
-    {
-        public override void Write(ReadOnlySpan<byte> buffer) => throw new IOException("readiness write failed");
-    }
-
     [TestMethod]
-    public async Task HostStartup_EmitsExactReadinessTokenAfterInitialization_AndDisposesSwapchainOnShutdown()
+    public async Task HostStartup_IsReadyAfterInitialization_AndDisposesSwapchainOnShutdown()
     {
         const string generationId = "gen-test-0042";
-        using var readinessBuffer = new MemoryStream();
+        int ready = 0;
         using var logWriter = new StringWriter();
         using var logs = new TestLog(logWriter);
         var swapchain = new TrackingSwapchain(LavapipeDrmSwapchain.CreateHeadlessSoftware(640, 360));
@@ -295,7 +281,7 @@ public sealed class MelodySystemHostTests
         {
             GenerationId = generationId,
             BootConfig = new BootConfig(mode: MelodyBootMode.Dev, devChannelEnabled: false),
-            ReadinessStream = readinessBuffer,
+            OnReady = () => ready++,
             PolicyFilePath = null,
             SwapchainOverride = swapchain,
             EnableLinuxInputDevices = false,
@@ -303,18 +289,13 @@ public sealed class MelodySystemHostTests
             MaxFrames = 2,
         });
 
-        // Readiness must NEVER be signaled before Initialize() / RunAsync().
-        Assert.IsFalse(host.IsReadySignaled);
-        Assert.AreEqual(0L, readinessBuffer.Length);
+        // It must NEVER be ready before Initialize() / RunAsync().
+        Assert.IsFalse(host.IsReady);
+        Assert.AreEqual(0, ready);
 
-        int exitCode = await host.RunAsync();
-        Assert.AreEqual((int)SystemExitCode.Success, exitCode);
-        Assert.IsTrue(host.IsReadySignaled);
-
-        // Verify exact byte-for-byte readiness token matching BootstrapController / SupervisedProcess.
-        string emitted = Encoding.UTF8.GetString(readinessBuffer.ToArray());
-        Assert.AreEqual(SupervisedProcess.FormatReadinessToken(generationId), emitted);
-        Assert.AreEqual($"MELODY_READY:{generationId}\n", emitted);
+        Assert.AreEqual(SystemEnd.Stop, await host.RunAsync());
+        Assert.IsTrue(host.IsReady);
+        Assert.AreEqual(1, ready);
 
         // Initial frame during Initialize() + 2 loop frames = 3 presented frames.
         Assert.IsTrue(swapchain.PresentedFrames >= 3);
@@ -330,14 +311,12 @@ public sealed class MelodySystemHostTests
     {
         const int width = 1024;
         const int height = 600;
-        using var readinessBuffer = new MemoryStream();
         var swapchain = LavapipeDrmSwapchain.CreateHeadlessSoftware(width, height);
 
         using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             GenerationId = "gen-interactive-1",
             BootConfig = new BootConfig(mode: MelodyBootMode.Dev, devChannelEnabled: false),
-            ReadinessStream = readinessBuffer,
             PolicyFilePath = null,
             SwapchainOverride = swapchain,
             EnableLinuxInputDevices = false,
@@ -396,18 +375,16 @@ public sealed class MelodySystemHostTests
     }
 
     [TestMethod]
-    public async Task ClickingRebuildButton_RendersQueuedStateAndExitsWithRebuildExitCode()
+    public async Task ClickingRebuildButton_RendersQueuedStateAndEndsForARestart()
     {
         const int width = 800;
         const int height = 600;
-        using var readinessBuffer = new MemoryStream();
         var swapchain = new TrackingSwapchain(LavapipeDrmSwapchain.CreateHeadlessSoftware(width, height));
 
         using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             GenerationId = "gen-rebuild-btn",
             BootConfig = new BootConfig(mode: MelodyBootMode.SelfHost, devChannelEnabled: false),
-            ReadinessStream = readinessBuffer,
             PolicyFilePath = null,
             SwapchainOverride = swapchain,
             EnableLinuxInputDevices = false,
@@ -423,9 +400,44 @@ public sealed class MelodySystemHostTests
         host.EnqueueInputEvent(new MelodyInputEvent(MelodyInputEventKind.PointerButton, UsKeyMap.BtnLeft, KeyTransition.Press, KeyModifiers.None, null, rx, ry, 110));
         host.EnqueueInputEvent(new MelodyInputEvent(MelodyInputEventKind.PointerButton, UsKeyMap.BtnLeft, KeyTransition.Release, KeyModifiers.None, null, rx, ry, 120));
 
-        int exitCode = await host.RunAsync();
-        Assert.AreEqual((int)SystemExitCode.RebuildRequested, exitCode);
+        Assert.AreEqual(SystemEnd.Restart, await host.RunAsync());
         Assert.IsTrue(swapchain.IsDisposed);
+    }
+
+    [TestMethod]
+    public async Task PowerButton_SwitchesTheMachineOff()
+    {
+        var swapchain = new TrackingSwapchain(LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200));
+        using var host = new MelodySystemHost(new MelodySystemHostOptions
+        {
+            BootConfig = new BootConfig(),
+            PolicyFilePath = null,
+            SwapchainOverride = swapchain,
+            EnableLinuxInputDevices = false,
+            FrameInterval = TimeSpan.FromMilliseconds(5),
+        });
+        host.EnqueueInputEvent(new MelodyInputEvent(MelodyInputEventKind.Key, UsKeyMap.KeyPower, KeyTransition.Press, KeyModifiers.None, null, 0, 0, 100));
+        Assert.AreEqual(SystemEnd.PowerOff, await host.RunAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.IsTrue(swapchain.IsDisposed);
+    }
+
+    [TestMethod]
+    public async Task ShutdownBeforeTheRun_KeepsItsReason()
+    {
+        var swapchain = new TrackingSwapchain(LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200));
+        using var host = new MelodySystemHost(new MelodySystemHostOptions
+        {
+            BootConfig = new BootConfig(),
+            PolicyFilePath = null,
+            SwapchainOverride = swapchain,
+            EnableLinuxInputDevices = false,
+        });
+        host.RequestShutdown(SystemEnd.Failure);
+        host.RequestShutdown(SystemEnd.PowerOff);
+        Assert.IsTrue(host.ShutdownToken.IsCancellationRequested);
+        Assert.AreEqual(SystemEnd.Failure, await host.RunAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.IsFalse(host.IsReady);
+        Assert.AreEqual(0, swapchain.PresentedFrames);
     }
 
     [TestMethod]
@@ -683,7 +695,7 @@ public sealed class MelodySystemHostTests
 
             host.Initialize();
 
-            // Clicking REBUILD button must be rejected cleanly without queuing exit 75.
+            // Clicking REBUILD button must be rejected cleanly without an end.
             DiagnosticRect rebuildRect = DiagnosticSurfaceCanvas.GetButtonRect(width, height, DiagnosticButtonId.Rebuild);
             int rx = rebuildRect.X + (rebuildRect.Width / 2);
             int ry = rebuildRect.Y + (rebuildRect.Height / 2);
@@ -691,12 +703,30 @@ public sealed class MelodySystemHostTests
             host.EnqueueInputEvent(new MelodyInputEvent(MelodyInputEventKind.PointerButton, UsKeyMap.BtnLeft, KeyTransition.Press, KeyModifiers.None, null, rx, ry, 20));
             host.EnqueueInputEvent(new MelodyInputEvent(MelodyInputEventKind.PointerButton, UsKeyMap.BtnLeft, KeyTransition.Release, KeyModifiers.None, null, rx, ry, 30));
             host.StepOnce();
-            Assert.AreNotEqual(SystemExitCode.RebuildRequested, host.ExitCode, $"Mode {mode} must not queue exit 75 on REBUILD click.");
+            Assert.IsFalse(host.ShutdownToken.IsCancellationRequested, $"Mode {mode} must not end on REBUILD click.");
 
             // Direct guest_rebuild RPC must also be rejected cleanly.
             var rpcResult = await host.HandleGuestRebuildAsync(null, restartAfterBuild: true, CancellationToken.None);
             Assert.IsFalse(rpcResult.Succeeded);
             StringAssert.Contains(rpcResult.Output, "melody.mode=selfhost");
+        }
+    }
+
+    [TestMethod]
+    public void ApplyBootEnvironment_KeepsEverythingElse()
+    {
+        BootConfig parsed = BootConfig.Parse("melody.name=kitchen melody.set=melody.time:servers=a melody.set=wrong melody.watchdog_sec=50 melody.test_crash=system-start,dev-1a2b3c4d " +
+            "melody.recovery=1 efi_pstore.pstore_disable=1 melody.esp=01020304-0506-0708-090a-0b0c0d0e0f10 melody.copy=B,trial");
+
+        BootConfig applied = MelodySystemHost.ApplyBootEnvironment(parsed, envDevChannel: "1", envBootMode: "dev");
+
+        Assert.IsTrue(applied.DevChannelEnabled);
+        Assert.AreEqual(MelodyBootMode.Dev, applied.Mode);
+        Assert.IsFalse(parsed.DevChannelEnabled);
+        Assert.AreEqual(MelodyBootMode.Standard, parsed.Mode);
+        foreach (var property in typeof(BootConfig).GetProperties().Where(static property => property.Name is not (nameof(BootConfig.DevChannelEnabled) or nameof(BootConfig.Mode))))
+        {
+            Assert.AreEqual(property.GetValue(parsed), property.GetValue(applied), property.Name);
         }
     }
 

@@ -26,8 +26,11 @@ public enum MelodyBootMode
 /// </summary>
 public sealed class BootConfig
 {
-    /// <summary>Default readiness grace period in seconds.</summary>
-    public const int DefaultGraceSeconds = 30;
+    /// <summary>Default time in seconds until Stage 2 has to be ready, with <see cref="DefaultConfirmSeconds"/>.</summary>
+    public const int DefaultGraceSeconds = 90;
+
+    /// <summary>Default time in seconds that everything has to work until Stage 2 is ready.</summary>
+    public const int DefaultConfirmSeconds = 30;
 
     /// <summary>Default maximum consecutive launch attempts for a pending generation before rollback.</summary>
     public const int DefaultMaxAttempts = 3;
@@ -46,6 +49,11 @@ public sealed class BootConfig
 
     /// <summary>Maximum time in seconds that the hardware watchdog waits for a sign of PID 1.</summary>
     public const int MaxWatchdogSeconds = 600;
+
+    /// <summary>The name of a machine that has no other one.</summary>
+    public const string DefaultMachineName = "melody";
+
+    private const int MaxMachineNameLength = 63;
 
     private readonly Dictionary<string, string> _rawParameters;
 
@@ -70,12 +78,17 @@ public sealed class BootConfig
         string? testCrashGeneration = null,
         bool startInRecovery = false,
         BootCopy? copy = null,
-        int watchdogSeconds = DefaultWatchdogSeconds)
+        int watchdogSeconds = DefaultWatchdogSeconds,
+        int confirmSeconds = DefaultConfirmSeconds,
+        string? machineName = null,
+        IReadOnlyList<BootSetting>? settings = null,
+        IReadOnlyList<string>? ignoredParameters = null)
     {
         Mode = mode;
         Prebuilt = prebuilt ?? (mode != MelodyBootMode.SelfHost);
         ConsoleDevice = string.IsNullOrWhiteSpace(consoleDevice) ? null : consoleDevice;
         GraceSeconds = Math.Clamp(graceSeconds, MinGraceSeconds, MaxGraceSeconds);
+        ConfirmPeriod = TimeSpan.FromSeconds(Math.Clamp(confirmSeconds, 0, GraceSeconds / 2));
         DevChannelEnabled = devChannelEnabled;
         MaxAttempts = Math.Clamp(maxAttempts, 1, 10);
         RootDevice = string.IsNullOrWhiteSpace(rootDevice) ? null : rootDevice;
@@ -89,20 +102,23 @@ public sealed class BootConfig
         StartInRecovery = startInRecovery;
         Copy = copy;
         WatchdogTimeout = TimeSpan.FromSeconds(watchdogSeconds <= 0 ? 0 : Math.Clamp(watchdogSeconds, MinWatchdogSeconds, MaxWatchdogSeconds));
+        MachineName = IsMachineName(machineName) ? machineName! : DefaultMachineName;
+        Settings = settings ?? [];
+        IgnoredParameters = ignoredParameters ?? [];
         _rawParameters = rawParameters is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(rawParameters, StringComparer.Ordinal);
     }
 
     /// <summary>Gets the boot mode (<c>melody.mode=standard|dev|selfhost</c>, defaulting to <see cref="MelodyBootMode.Standard"/>).</summary>
-    public MelodyBootMode Mode { get; }
+    public MelodyBootMode Mode { get; private set; }
 
     /// <summary>
     /// Gets a value indicating whether prebuilt generation launch without boot-time source compilation is active
     /// (defaults to <see langword="true"/> in <see cref="MelodyBootMode.Standard"/> and <see cref="MelodyBootMode.Dev"/>,
     /// and <see langword="false"/> in opt-in <see cref="MelodyBootMode.SelfHost"/> unless <c>melody.prebuilt=1</c> is set).
     /// </summary>
-    public bool Prebuilt { get; }
+    public bool Prebuilt { get; private set; }
 
     /// <summary>
     /// Gets a value indicating whether on-device OS self-hosting rebuilds are permitted in this boot mode
@@ -120,11 +136,17 @@ public sealed class BootConfig
     public TimeSpan GracePeriod => TimeSpan.FromSeconds(GraceSeconds);
 
     /// <summary>
+    /// Gets how long the required services and the display have to work until Stage 2 is ready and PID 1 confirms the generation
+    /// (<c>melody.confirm_sec=</c>). It is part of <see cref="GracePeriod"/>, and at most half of it: Stage 2 also needs time to start.
+    /// </summary>
+    public TimeSpan ConfirmPeriod { get; }
+
+    /// <summary>
     /// Gets a value indicating whether the admin-equivalent virtio-serial dev channel
     /// (<c>guest_sync</c> and <c>guest_rebuild</c>) is explicitly enabled (<c>melody.dev_channel=1</c>).
     /// Always <see langword="false"/> unless explicitly opted in.
     /// </summary>
-    public bool DevChannelEnabled { get; }
+    public bool DevChannelEnabled { get; private set; }
 
     /// <summary>Gets the maximum launch attempts for a pending generation before automatic rollback (<c>melody.max_attempts=</c>).</summary>
     public int MaxAttempts { get; }
@@ -171,8 +193,8 @@ public sealed class BootConfig
     /// Gets which crash the boot must have, to check what follows it (<c>melody.test_crash=</c>). With <c>managed</c> or
     /// <c>native</c>, PID 1 crashes instead of starting Stage 2. With <c>hang</c>, it stops there. With <c>system-start</c>, Stage 2
     /// crashes before it is ready, each time. With <c>system-hang</c>, it never gets ready. With <c>system-ready</c>, it crashes one
-    /// second after it is ready, once per boot. With <c>log-service</c>, it then kills the log service instead, and with <c>kernel</c>
-    /// it brings the kernel down. With <c>update-1</c> to <c>update-6</c>, it stops for ever after this step of an update.
+    /// second after it is ready, once per boot. With <c>system-freeze</c>, it then hangs instead, with <c>log-service</c> it kills the
+    /// log service, and with <c>kernel</c> it brings the kernel down. With <c>service-signals</c>, a test says itself which service dies or hangs. With <c>update-1</c> to <c>update-6</c>, it stops for ever after this step of an update.
     /// </summary>
     public string? TestCrash { get; }
 
@@ -194,8 +216,49 @@ public sealed class BootConfig
     /// </summary>
     public BootCopy? Copy { get; }
 
+    /// <summary>
+    /// Gets the name of the machine in its network (<c>melody.name=</c>), or <see cref="DefaultMachineName"/>.
+    /// </summary>
+    public string MachineName { get; }
+
+    /// <summary>
+    /// Gets the values for settings of services (<c>melody.set=&lt;service&gt;:&lt;name&gt;=&lt;value&gt;</c>, once for each), in their order.
+    /// When a setting is there twice, the last value counts.
+    /// </summary>
+    public IReadOnlyList<BootSetting> Settings { get; }
+
+    /// <summary>
+    /// Gets each <c>melody.name</c> and <c>melody.set</c> that cannot be used, as it is on the command line. Somebody should hear about them.
+    /// </summary>
+    public IReadOnlyList<string> IgnoredParameters { get; }
+
     /// <summary>Gets all raw parsed command-line key/value tokens.</summary>
     public IReadOnlyDictionary<string, string> RawParameters => _rawParameters;
+
+    /// <summary>
+    /// Checks the name of a machine: 1 to 63 letters from <c>a</c> to <c>z</c>, digits and hyphens. A hyphen is neither first nor last.
+    /// <c>localhost</c> is every machine for itself, so it is not a name either.
+    /// </summary>
+    /// <param name="name">The name.</param>
+    /// <returns><see langword="true"/> if a network accepts the name.</returns>
+    public static bool IsMachineName(string? name) =>
+        name is { Length: > 0 and <= MaxMachineNameLength } && name[0] != '-' && name[^1] != '-' && name.All(static c => char.IsAsciiLetterOrDigit(c) || c == '-') &&
+        !name.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Creates a copy with another mode and development channel. The rest stays as it is.
+    /// </summary>
+    /// <param name="mode">The boot mode. It decides about <see cref="Prebuilt"/> unless the command line does.</param>
+    /// <param name="devChannelEnabled">Whether the development channel is on.</param>
+    /// <returns>The copy.</returns>
+    public BootConfig With(MelodyBootMode mode, bool devChannelEnabled)
+    {
+        var copy = (BootConfig)MemberwiseClone();
+        copy.Mode = mode;
+        copy.DevChannelEnabled = devChannelEnabled;
+        if (!_rawParameters.ContainsKey("melody.prebuilt")) copy.Prebuilt = mode != MelodyBootMode.SelfHost;
+        return copy;
+    }
 
     /// <summary>
     /// Reads and parses <c>/proc/cmdline</c>, returning default <see cref="BootConfig"/> if unavailable.
@@ -253,6 +316,10 @@ public sealed class BootConfig
         string? testCrashGeneration = null;
         bool startInRecovery = false;
         int watchdogSec = DefaultWatchdogSeconds;
+        string? machineName = null;
+        var settings = new List<BootSetting>();
+        var ignored = new List<string>();
+        int confirmSec = DefaultConfirmSeconds;
 
         foreach (string token in tokens)
         {
@@ -325,6 +392,14 @@ public sealed class BootConfig
 
                     break;
 
+                case "melody.confirm_sec":
+                    if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedConfirm))
+                    {
+                        confirmSec = parsedConfirm;
+                    }
+
+                    break;
+
                 case "melody.dev_channel":
                     devChannel = ParseBoolFlag(value);
                     break;
@@ -369,7 +444,7 @@ public sealed class BootConfig
                 case "melody.test_crash":
                     int separator = value.IndexOf(',');
                     string crash = separator < 0 ? value : value[..separator];
-                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-hang" or "system-ready" or "log-service" or "kernel" ||
+                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-hang" or "system-ready" or "system-freeze" or "log-service" or "service-signals" or "kernel" ||
                         crash is ['u', 'p', 'd', 'a', 't', 'e', '-', >= '1' and <= '6'])
                     {
                         testCrash = crash;
@@ -382,6 +457,30 @@ public sealed class BootConfig
                     if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedWatchdog))
                     {
                         watchdogSec = parsedWatchdog;
+                    }
+
+                    break;
+
+                case "melody.name":
+                    if (IsMachineName(value))
+                    {
+                        machineName = value;
+                    }
+                    else
+                    {
+                        ignored.Add(token);
+                    }
+
+                    break;
+
+                case "melody.set":
+                    if (BootSetting.Parse(value) is { } setting)
+                    {
+                        settings.Add(setting);
+                    }
+                    else
+                    {
+                        ignored.Add(token);
                     }
 
                     break;
@@ -418,13 +517,17 @@ public sealed class BootConfig
             testCrashGeneration: testCrashGeneration,
             startInRecovery: startInRecovery,
             copy: BootCopy.Parse(raw.GetValueOrDefault("melody.copy"), raw.GetValueOrDefault("melody.esp")),
-            watchdogSeconds: watchdogSec);
+            watchdogSeconds: watchdogSec,
+            confirmSeconds: confirmSec,
+            machineName: machineName,
+            settings: settings,
+            ignoredParameters: ignored);
     }
 
     private static bool ParseBoolFlag(string value) =>
         value is "1" or "true" or "TRUE" or "True" or "yes" or "on";
 
-    private static string Unquote(string value)
+    internal static string Unquote(string value)
     {
         if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
         {

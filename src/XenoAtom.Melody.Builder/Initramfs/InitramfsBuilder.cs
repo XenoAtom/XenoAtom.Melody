@@ -9,6 +9,7 @@ using System.IO.Compression;
 using System.Text;
 using XenoAtom.Melody.Builder.Alpine;
 using XenoAtom.Melody.Builder.Kernel;
+using XenoAtom.Melody.Runtime;
 using XenoAtom.UnixTools;
 using XenoAtom.UnixTools.Cpio;
 
@@ -120,6 +121,14 @@ public sealed class InitramfsBuilder
         "/melody/apps",
     ];
 
+    // The image is read-only, and melody.network learns the name servers from the network.
+    private const string ResolverPath = "/etc/resolv.conf";
+
+    // The name also has to work without a network and without a name server.
+    private const string DefaultEtcHosts =
+        "127.0.0.1 localhost\n" +
+        "::1 localhost\n";
+
     private const string DefaultEtcPasswd =
         "root:x:0:0:root:/root:/sbin/nologin\n" +
         "nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin\n";
@@ -206,6 +215,16 @@ public sealed class InitramfsBuilder
         if (!FileSystem.TryGetEntry("/etc/group", out _))
         {
             AddOrReplaceFile("/etc/group", Encoding.UTF8.GetBytes(DefaultEtcGroup), Mode0644);
+        }
+
+        if (!FileSystem.TryGetEntry("/etc/hosts", out _))
+        {
+            AddOrReplaceFile("/etc/hosts", Encoding.UTF8.GetBytes(DefaultEtcHosts), Mode0644);
+        }
+
+        if (!FileSystem.TryGetEntry(ResolverPath, out _))
+        {
+            FileSystem.CreateSymbolicLink(ResolverPath, $"{ServiceNetwork.DirectoryPath}/resolv.conf", createIntermediateDirectories: true).Mode = Mode0777;
         }
     }
 

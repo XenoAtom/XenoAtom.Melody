@@ -17,11 +17,14 @@ public sealed class GrantAttribute(string id) : Attribute
     /// <summary>Gets or sets the id of the user and of the group under which the service runs, from 900 to 999. No other service has the same one.</summary>
     public int Uid { get; set; }
 
-    /// <summary>Gets or sets the classes of devices. <c>input</c> can be read, <c>input:write</c> also written.</summary>
+    /// <summary>Gets or sets the classes of devices. <c>input</c> and <c>disks</c> can be read, <c>input:write</c> and <c>disks:write</c> also written. The others are only complete: <c>gpu:write</c> and <c>display:write</c>.</summary>
     public string[] Devices { get; set; } = [];
 
     /// <summary>Gets or sets the privileges of the kernel.</summary>
     public KernelRight[] KernelRights { get; set; } = [];
+
+    /// <summary>Gets or sets the programs of the image that the service can start, such as <c>mke2fs</c>. They have the rights of the service, and no others.</summary>
+    public string[] Programs { get; set; } = [];
 
     /// <summary>
     /// Gets or sets the contracts of other services. <c>melody.time</c> is the contract with everything that is harmless, <c>melody.time/set</c> also has the permission <c>set</c>.

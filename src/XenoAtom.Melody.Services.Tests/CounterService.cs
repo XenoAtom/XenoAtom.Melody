@@ -76,10 +76,15 @@ internal sealed class FakeNames : INames
 [MelodyService("test.counter")]
 [SetsCondition("counter.full")]
 [UseStateDirectory]
+[UseSetting("unit", "What the service counts")]
+[UseSetting("language", "The language of the texts", Default = "en")]
 internal sealed class CounterService(ServiceContext context, TimeProvider time, IStore store, INames? names) : ICounter, IServiceStart, IServiceStop, IAsyncDisposable
 {
     private readonly Watched<int> _count = new(0);
     private readonly TaskCompletionSource _never = new();
+
+    /// <summary>What the service has instead of the kernel in a test.</summary>
+    internal string Part { get; init; } = "real";
 
     /// <summary>Tells the test that "block for the test" has begun.</summary>
     internal static SemaphoreSlim Blocked { get; } = new(0);
@@ -118,11 +123,17 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
     {
         switch (what)
         {
+            case "count and write much":
+                _count.Value++;
+                return new string('x', 60_000);
             case "caller": return $"{ServiceCaller.Current.Component} {ServiceCaller.Current.User} {ServiceCaller.Current.HasPermission("test.counter/reset")}";
             case "name": return names is null ? "none" : await names.GetAsync(cancellationToken);
             case "thread": return $"{Thread.CurrentThread.Name} {context.Loop.IsCurrent}";
             case "context": return $"{context.Id} {context.Version} {context.IsDevelopment}";
             case "directory": return context.StateDirectory;
+            case "settings": return $"{context.GetSetting("unit") ?? "null"} {context.GetSetting("language") ?? "null"}";
+            case "wrong setting": return context.GetSetting("color") ?? "null";
+            case "part": return Part;
             case "write": await store.WriteAsync(_count.Value, cancellationToken); return "";
             case "fail": throw new FormatException("not for the caller");
             case "error": throw new JsonRpcException(7, "for the caller");
@@ -162,6 +173,13 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
                 });
                 return "";
             case "void": FailLater(); return "";
+            case "program":
+                using (var program = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/bin/ls", ["-l", "/proc/self/fd"]) { RedirectStandardOutput = true })!)
+                {
+                    string descriptors = await program.StandardOutput.ReadToEndAsync(cancellationToken);
+                    await program.WaitForExitAsync(cancellationToken);
+                    return descriptors;
+                }
             case "keep":
                 using (OwnedFd file = CreateFile("kept", 1234)) await context.KeepAsync("file", file, cancellationToken);
                 return "";

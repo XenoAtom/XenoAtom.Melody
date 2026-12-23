@@ -79,6 +79,7 @@
     { "name": "socketpair", "csharpName": "SocketPair", "category": "net" },
     { "name": "setsockopt", "csharpName": "SetSockOpt", "category": "net" },
     { "name": "getsockopt", "csharpName": "GetSockOpt", "category": "net" },
+    { "name": "getpeername", "csharpName": "GetPeerName", "category": "net" },
     { "name": "clone3", "csharpName": "Clone3", "category": "process" },
     { "name": "execveat", "csharpName": "ExecveAt", "category": "process" },
     { "name": "exit_group", "csharpName": "ExitGroup", "category": "process" },
@@ -190,7 +191,8 @@
     { "name": "clock_settime", "csharpName": "ClockSetTime", "category": "process" },
     { "name": "iopl", "csharpName": "Iopl", "category": "devices", "architecture": "x86_64" },
     { "name": "ioperm", "csharpName": "IoPerm", "category": "devices", "architecture": "x86_64" },
-    { "name": "modify_ldt", "csharpName": "ModifyLdt", "category": "memory", "architecture": "x86_64" }
+    { "name": "modify_ldt", "csharpName": "ModifyLdt", "category": "memory", "architecture": "x86_64" },
+    { "name": "adjtimex", "csharpName": "AdjTimex", "category": "process" }
   ],
   "nativeShimSyscalls": [
     "read",
@@ -452,6 +454,13 @@
       "aarch64": { "size": 32, "alignment": 8 }
     },
     {
+      "name": "struct __kernel_timex",
+      "csharpType": "XenoAtom.Linux.Time.KernelTimex",
+      "header": "uapi/linux/timex.h",
+      "x86_64": { "size": 208, "alignment": 8, "fieldOffsets": { "offset": 8, "maxerror": 24, "esterror": 32, "status": 40, "constant": 48, "time": 72, "tick": 88 } },
+      "aarch64": { "size": 208, "alignment": 8, "fieldOffsets": { "offset": 8, "maxerror": 24, "esterror": 32, "status": 40, "constant": 48, "time": 72, "tick": 88 } }
+    },
+    {
       "name": "struct signalfd_siginfo",
       "csharpType": "XenoAtom.Linux.IO.SignalFdSigInfo",
       "header": "uapi/linux/signalfd.h",
@@ -682,6 +691,27 @@
       "header": "uapi/linux/rtnetlink.h",
       "x86_64": { "size": 16, "alignment": 4 },
       "aarch64": { "size": 16, "alignment": 4 }
+    },
+    {
+      "name": "struct ifaddrmsg",
+      "csharpType": "XenoAtom.Linux.Net.IfAddrMsg",
+      "header": "uapi/linux/if_addr.h",
+      "x86_64": { "size": 8, "alignment": 4 },
+      "aarch64": { "size": 8, "alignment": 4 }
+    },
+    {
+      "name": "struct ifa_cacheinfo",
+      "csharpType": "XenoAtom.Linux.Net.IfaCacheInfo",
+      "header": "uapi/linux/if_addr.h",
+      "x86_64": { "size": 16, "alignment": 4 },
+      "aarch64": { "size": 16, "alignment": 4 }
+    },
+    {
+      "name": "struct rtmsg",
+      "csharpType": "XenoAtom.Linux.Net.RtMsg",
+      "header": "uapi/linux/rtnetlink.h",
+      "x86_64": { "size": 12, "alignment": 4 },
+      "aarch64": { "size": 12, "alignment": 4 }
     },
     {
       "name": "struct rtattr",

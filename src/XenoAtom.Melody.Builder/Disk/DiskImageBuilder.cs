@@ -598,9 +598,9 @@ public static class DiskImageBuilder
 
     private static string GetDefaultCommandLine(TargetArchitecture arch) => arch switch
     {
-        TargetArchitecture.X64 => $"console=ttyS0 rdinit=/init quiet {KernelCommandLine.Diagnostics}",
-        TargetArchitecture.Arm64 => $"console=ttyAMA0 rdinit=/init quiet {KernelCommandLine.Diagnostics}",
-        _ => $"rdinit=/init {KernelCommandLine.Diagnostics}",
+        TargetArchitecture.X64 => $"console=ttyS0 rdinit=/init quiet {KernelCommandLine.Shared}",
+        TargetArchitecture.Arm64 => $"console=ttyAMA0 rdinit=/init quiet {KernelCommandLine.Shared}",
+        _ => $"rdinit=/init {KernelCommandLine.Shared}",
     };
 
     private static void WriteFatFile(FatFileSystem fat, string unixPath, byte[] bytes)

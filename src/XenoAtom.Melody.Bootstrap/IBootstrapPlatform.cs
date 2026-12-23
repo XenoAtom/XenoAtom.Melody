@@ -20,21 +20,25 @@ public interface ISystemProcessHandle : IDisposable
     /// <summary>Gets the immutable generation identifier launched by this handle.</summary>
     string GenerationId { get; }
 
-    /// <summary>
-    /// Waits for the generation-bound readiness heartbeat within <paramref name="gracePeriod"/>.
-    /// </summary>
-    Task<bool> WaitForReadinessAsync(TimeSpan gracePeriod, CancellationToken cancellationToken);
+    /// <summary>Gets the next message that Stage 2 has sent. It never waits.</summary>
+    /// <param name="message">The message.</param>
+    /// <returns><see langword="false"/> when there is none.</returns>
+    bool TryReceive(out SystemMessage message);
 
     /// <summary>
     /// Checks whether the Stage 2 process has exited and returns its exit code or terminating signal.
     /// </summary>
     bool TryPollExit(out int exitCode);
 
+    /// <summary>Ends a Stage 2 that hangs, so that a crash report tells where. It returns at once, and the process ends a moment later.</summary>
+    void Abort();
+
     /// <summary>
-    /// Stops Stage 2 and attempts bounded cleanup of its cgroup and those of its components.
+    /// Has Stage 2 stop its services and itself, and attempts bounded cleanup of its cgroup and those of its components.
     /// The controller logs cleanup failures without retrying the stop or changing the exit status.
     /// </summary>
-    void StopAndCleanup();
+    /// <param name="reason"><see cref="SystemMessageKind.Stop"/> when the boot goes on, otherwise what happens to the machine.</param>
+    void StopAndCleanup(SystemMessageKind reason);
 }
 
 /// <summary>
@@ -135,6 +139,14 @@ public interface IBootstrapPlatform
 
     /// <summary>Executes the isolated offline build worker to build and install <paramref name="generationId"/>.</summary>
     Task<BuildWorkerResult> RunBuildAsync(string generationId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Shows the shared frameworks that were added to <c>/melody</c> since it was mounted. A generation can need one, and is only complete
+    /// with it. No Stage 2 runs meanwhile.
+    /// </summary>
+    void ShowAddedFrameworks()
+    {
+    }
 
     /// <summary>Launches Stage 2 (<c>XenoAtom.Melody.System.dll</c>) for an exact immutable generation.</summary>
     ISystemProcessHandle LaunchSystem(string generationId, string generationDirectory, BootConfig config);

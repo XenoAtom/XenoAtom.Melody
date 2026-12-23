@@ -4,7 +4,7 @@
 
 ## ABI, Code Generation, and Ownership Rules
 
-- `XenoAtom.Linux.CodeGen` pins upstream Linux `v7.3` kernel syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (153 managed syscalls, three of them `x86_64` only, 33 native shim syscalls, per-arch `O_*` flags, 15 `_IOC` ioctl encodings, and 55 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Checked-in generated sources carry explicit `.g.*` filenames and top-of-file provenance headers (`src/XenoAtom.Linux/SyscallNumbers.g.cs`, `src/native/xenoatom_linux/arch_x86_64.g.h`, `src/native/xenoatom_linux/arch_aarch64.g.h`). Regenerate in place via `dotnet run --project src/XenoAtom.Linux.CodeGen -- generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .` and verify zero drift via `verify` / `XenoAtom.Linux.CodeGen.Tests`.
+- `XenoAtom.Linux.CodeGen` pins upstream Linux `v7.3` kernel syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (155 managed syscalls, three of them `x86_64` only, 33 native shim syscalls, per-arch `O_*` flags, 15 `_IOC` ioctl encodings, and 59 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Checked-in generated sources carry explicit `.g.*` filenames and top-of-file provenance headers (`src/XenoAtom.Linux/SyscallNumbers.g.cs`, `src/native/xenoatom_linux/arch_x86_64.g.h`, `src/native/xenoatom_linux/arch_aarch64.g.h`). Regenerate in place via `dotnet run --project src/XenoAtom.Linux.CodeGen -- generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .` and verify zero drift via `verify` / `XenoAtom.Linux.CodeGen.Tests`.
 - Zero-initialize extensible structs; pass supported sizes and inspect returned masks. Query page size rather than assuming 4 KiB, especially on arm64.
 - Raw calls return a value or negative errno; recognize the kernel error range, not every pointer with its high bit set. `LinuxResult<T>` is a value type; throwing is opt-in.
 - Use a reference-owned FD (`OwnedFd`, `SafeHandle`-style lifetime), not a copyable owning struct. Borrowed FDs carry a scoped `FdLease`; prevent disposal/FD-number reuse while calls or async operations are active. Steady-state I/O and streaming paths pool buffers via `ArrayPool<byte>.Shared` to avoid large-object-heap allocations.
@@ -36,7 +36,7 @@ The launcher is an audited state machine, not a single “race-free syscall”:
 4. **Set up:** For a confined child, join the prepared mount namespace with `setns(2)`, which resets both root and working directory. Apply resource limits before dropping privileges.
 5. **Remap FDs:** Handle source/target cycles and reserved descriptors. Close everything except granted slots, stdio and setup channels; one indiscriminate `close_range` would close the grants too. Mark only intended inherited slots non-CLOEXEC.
 6. **Confine and exec:** Drop groups, credentials and capabilities in the tested order. Enter the working directory with the final credentials. Ensure `no_new_privs`, apply Landlock, reset child signals and apply seccomp. `execveat` the approved ELF, never a shell script. Report stage + errno on setup failure and exit natively.
-7. **Complete:** Error-pipe closure is not app readiness: observe pidfd/exit status and the separate readiness protocol. Kill on cancellation or timeout; release every temporary FD.
+7. **Complete:** Error-pipe closure is not app readiness: observe pidfd/exit status and what the program says over its own connection. Kill on cancellation or timeout; release every temporary FD.
 
 Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile. User namespaces are optional after the handshake is tested. A child created with `CLONE_NEWPID` becomes its namespace's PID 1 and needs signal/reaping semantics; do not enable it for ordinary apps without a reaper design.
 
@@ -71,6 +71,7 @@ PID 1 writes `@@/run/melody-crash/coredump.sock` to `/proc/sys/kernel/core_patte
 - **`RLIMIT_CORE` has no effect** in this mode, so Melody does not set it. PID 1 bounds the dump.
 - **Lifetime:** `PidFd.WaitForExit` returns once the dump ends or PID 1 closes the connection. `SIGKILL` and `cgroup.kill` interrupt a dump. `SIGTERM` does not, so a stop first waits its whole grace period.
 - **Losses:** The listener requests a backlog of 16. The kernel connects without blocking; if the queue is full or nothing listens, the process ends without a dump.
+- **`COREDUMP_WAIT`:** The [crash service](02-boot-and-self-hosting.md#crash-service) will receive the dumps in place of PID 1. It also asks for this mode: the process then stays until the service has closed the connection. A parent that crashes keeps its children until then, so the service can receive the crash of System, which has started it.
 - **PID 1 is not dumpable** (`PR_SET_DUMPABLE`): it would wait for itself instead of ending with a kernel panic. `execve` resets this for its children.
 
 ## Runtime Coexistence
@@ -91,7 +92,7 @@ PID 1 writes `@@/run/melody-crash/coredump.sock` to `/proc/sys/kernel/core_patte
 | `.IO`         | Ordinary I/O, `ppoll`, `epoll_pwait2`, `eventfd`, timers, `memfd`, seals, mappings, `io_uring` |
 | `.Process`    | Native spawn, pidfd signaling/polling, `PIDFD_GET_INFO`, `waitid`, coredump socket protocol, limits, child setup, shutdown |
 | `.Security`   | Landlock, seccomp, Linux credential/capability setup; distinct from Melody capabilities |
-| `.Net`        | Unix sockets/ancillary FDs, peer credentials and pidfd, rtnetlink, uevents; bounded multipart parsing and resynchronization |
+| `.Net`        | Unix sockets/ancillary FDs, peer credentials and pidfd, rtnetlink (cards, addresses, routes and their events), uevents; bounded multipart parsing and resynchronization |
 | `.Devices`    | Typed/versioned DRM, evdev, dma-buf/fence and module-loading ioctls; no generic unchecked struct casts |
 
 Use `openat2` resolution flags in the caller's policy; the Linux layer must not invent authority. Exclude legacy convenience APIs where a better interface exists, not necessary kernel functionality.

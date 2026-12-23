@@ -9,7 +9,7 @@ using AssemblyFile = XenoAtom.Melody.Services.Build.AssemblyFile;
 
 namespace XenoAtom.Melody.Builder.Image;
 
-/// <summary>Reads the targets and the grants of an image from its compiled assembly, without loading it.</summary>
+/// <summary>Reads the targets, the grants and the settings of an image from its compiled assembly, without loading it.</summary>
 internal static class ImageDeclarationReader
 {
     private const string Namespace = "XenoAtom.Melody.Services.";
@@ -41,6 +41,7 @@ internal static class ImageDeclarationReader
                     Uid = grant.Get(nameof(GrantAttribute.Uid), 0),
                     Devices = grant.GetArray<string>(nameof(GrantAttribute.Devices)),
                     KernelRights = [.. grant.GetArray<int>(nameof(GrantAttribute.KernelRights)).Select(static right => (KernelRight)right)],
+                    Programs = grant.GetArray<string>(nameof(GrantAttribute.Programs)),
                     Contracts = grant.GetArray<string>(nameof(GrantAttribute.Contracts)),
                     Network = grant.Get(nameof(GrantAttribute.Network), false),
                     ListenPorts = grant.GetArray<int>(nameof(GrantAttribute.ListenPorts)),
@@ -54,6 +55,7 @@ internal static class ImageDeclarationReader
                     },
                 }),
             ],
+            Settings = [.. file.GetAttributes(attributes, $"{Namespace}{nameof(SettingAttribute)}").Select(static setting => new ImageSetting(setting.Get<string>(0), setting.Get<string>(1), setting.Get<string>(2)))],
         };
     }
 

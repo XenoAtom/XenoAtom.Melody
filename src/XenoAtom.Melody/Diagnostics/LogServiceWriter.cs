@@ -5,6 +5,7 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using XenoAtom.Linux;
+using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
 using XenoAtom.Logging;
 
@@ -38,14 +39,22 @@ public sealed class LogServiceWriter : LogWriter
     }
 
     /// <summary>
-    /// Creates a writer for the descriptor that <see cref="SocketEnvironmentVariable"/> names.
+    /// Creates a writer for the descriptor that <see cref="SocketEnvironmentVariable"/> names. A program that this process starts does not get the descriptor.
     /// </summary>
     /// <returns>The writer, or <see langword="null"/> if this process got no descriptor.</returns>
-    public static LogServiceWriter? FromEnvironment() =>
-        LinuxRuntimeInfo.IsSupportedLinuxTarget &&
-        int.TryParse(Environment.GetEnvironmentVariable(SocketEnvironmentVariable), NumberStyles.None, CultureInfo.InvariantCulture, out int fd) && fd > 2
-            ? new LogServiceWriter(new OwnedFd(fd))
-            : null;
+    /// <exception cref="LinuxException">The kernel refused to keep the descriptor from other programs.</exception>
+    public static LogServiceWriter? FromEnvironment()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget ||
+            !int.TryParse(Environment.GetEnvironmentVariable(SocketEnvironmentVariable), NumberStyles.None, CultureInfo.InvariantCulture, out int fd) || fd <= 2)
+        {
+            return null;
+        }
+
+        // Such a program could write messages in the name of this process.
+        LinuxIO.CloseRange((uint)fd, (uint)fd, CloseRangeFlags.CloExec).ThrowIfError("close_range");
+        return new LogServiceWriter(new OwnedFd(fd));
+    }
 
     /// <inheritdoc />
     public override void Dispose() => _socket.Dispose();

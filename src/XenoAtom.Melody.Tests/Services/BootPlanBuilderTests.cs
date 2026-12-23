@@ -20,7 +20,8 @@ public sealed class BootPlanBuilderTests
         (ImageDeclaration image, ServiceEntry[] services) = GetTwelveServices();
         BootPlanResult result = BootPlanBuilder.Build(image, services.Reverse());
         Assert.IsEmpty(result.Errors);
-        string json = name == BootPlan.FileName ? result.Plan!.ToJson() : result.Policy!.ToJson();
+        BootPlan plan = result.Plan! with { ImageTime = new(2026, 12, 23, 4, 13, 19, TimeSpan.Zero) };
+        string json = name == BootPlan.FileName ? plan.ToJson() : result.Policy!.ToJson();
 
         string file = $"twelve.{name}";
         if (Environment.GetEnvironmentVariable("MELODY_UPDATE_EXPECTED") == "1") File.WriteAllText(Path.Combine(GetFolder(), file), json);
@@ -38,6 +39,7 @@ public sealed class BootPlanBuilderTests
 
         Assert.IsEmpty(result.Errors);
         Assert.IsEmpty(BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson())).Services);
+        Assert.AreEqual(DateTimeOffset.UnixEpoch, BootPlan.Parse("""{ "format": 1, "defaultTarget": "rescue", "targets": { "rescue": { "services": [] } }, "services": [] }"""u8).ImageTime);
         Assert.IsEmpty(ServicePolicy.Parse(Encoding.UTF8.GetBytes(result.Policy!.ToJson())).Rules);
     }
 
@@ -94,6 +96,7 @@ public sealed class BootPlanBuilderTests
     [DataRow("device", "the devices of the class input and the image does not grant it. If it should, its grant needs Devices = [\"input\"].")]
     [DataRow("write", "the devices of the class input, also to write, and the image does not grant it. If it should, its grant needs Devices = [\"input:write\"].")]
     [DataRow("kernel", "the kernel right SetTime and the image does not grant it. If it should, its grant needs KernelRights = [KernelRight.SetTime].")]
+    [DataRow("program", "the program mkfs.fat and the image does not grant it. If it should, its grant needs Programs = [\"mkfs.fat\"].")]
     [DataRow("network", "the network and the image does not grant it. If it should, its grant needs Network = true.")]
     [DataRow("port", "the port 7701 and the image does not grant it. If it should, its grant needs ListenPorts = [7701].")]
     public void WhatIsNotGranted_IsRefused(string what, string message)
@@ -105,6 +108,7 @@ public sealed class BootPlanBuilderTests
             "device" => (new ServiceRequests { Devices = [new DeviceRequest { Class = "input" }] }, Grant("a.client", 900) with { Devices = ["gpu"] }),
             "write" => (new ServiceRequests { Devices = [new DeviceRequest { Class = "input", ReadWrite = true }] }, Grant("a.client", 900) with { Devices = ["input"] }),
             "kernel" => (new ServiceRequests { Kernel = [KernelRight.SetTime] }, Grant("a.client", 900) with { KernelRights = [KernelRight.ReadKernelLog] }),
+            "program" => (new ServiceRequests { Programs = ["mke2fs", "mkfs.fat"] }, Grant("a.client", 900) with { Programs = ["mke2fs"] }),
             "network" => (new ServiceRequests { Network = new() }, Grant("a.client", 900)),
             _ => (new ServiceRequests { Network = new() { Listen = [7700, 7701] } }, Grant("a.client", 900) with { ListenPorts = [7700] }),
         };
@@ -172,6 +176,20 @@ public sealed class BootPlanBuilderTests
     }
 
     [TestMethod]
+    public void Card_CannotOnlyBeRead()
+    {
+        ServiceRule grant = Grant("a.client", 900) with { Devices = ["display:write", "gpu:write", "input"] };
+        AssertErrors([grant], [Client(isDisplayWritten: false)], "PLAN007: a.client asks for the devices of the class display only to read, but their drivers also draw then. It needs [UseDevice(\"display\", ReadWrite = true)].");
+        Assert.IsEmpty(Build([grant], [Client(isDisplayWritten: true)]).Errors);
+
+        static ServiceEntry Client(bool isDisplayWritten) => new()
+        {
+            Path = "client",
+            Manifest = Manifest("a.client") with { Use = new() { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display", ReadWrite = isDisplayWritten }, new() { Class = "input" }] } },
+        };
+    }
+
+    [TestMethod]
     [DataRow("1.3", "PLAN005: a.client needs a.clock 1.3, and a.clock offers 1.1.")]
     [DataRow("2.0", "PLAN005: a.client needs a.clock 2.0, and a.clock offers 1.1.")]
     public void ProviderThatIsTooOld_IsRefused(string version, string message) =>
@@ -201,7 +219,8 @@ public sealed class BootPlanBuilderTests
         AssertErrors([Grant("a.a", 900) with { Contracts = ["a.b/set/read"] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the contract 'a.b/set/read'. It has to be a text such as 'melody.time' or 'melody.time/set'.");
         AssertErrors([Grant("a.a", 900) with { Contracts = [null!] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the contract ''. It has to be a text such as 'melody.time' or 'melody.time/set'.");
         AssertErrors([Grant("a.a", 900) with { Devices = ["input:read"] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the device 'input:read'. It has to be a text such as 'input' or 'input:write'.");
-        AssertErrors([Grant("a.a", 900) with { Devices = ["mouse"] }], [a], "PLAN007: The grant for a.a has the class of devices 'mouse', which does not exist. There are display, gpu, input.");
+        AssertErrors([Grant("a.a", 900) with { Devices = ["mouse"] }], [a], "PLAN007: The grant for a.a has the class of devices 'mouse', which does not exist. There are disks, display, gpu, input.");
+        AssertErrors([Grant("a.a", 900) with { Programs = ["/sbin/mke2fs"] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the program '/sbin/mke2fs', which is not the name of one. It has only letters, digits and the characters '.', '-', '_' and '+', and starts with a letter or a digit.");
         AssertErrors([Grant("a.a", 900) with { ListenPorts = [0] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the port 0. A port is a number from 1 to 65535.");
         AssertErrors([Grant("a.a", 900) with { Limits = new() { MemoryMiB = 0 } }], [a], "PLAN007: The grant for a.a is not valid: The limit for memory is 0. It has to be greater than 0.");
     }
@@ -217,6 +236,38 @@ public sealed class BootPlanBuilderTests
         AssertErrors(grants, [a, b], "PLAN007: The target main includes itself.", new ImageTarget("main", ["a.a"]) { IsDefault = true, Includes = ["main"] });
         AssertErrors(grants, [a, b], "PLAN007: No target has IsDefault = true, so the machine would not know what to start.", new ImageTarget("main", ["a.a"]));
         AssertErrors(grants, [a, b], "PLAN007: 'a.main' is not the name of a target. It has only letters from a to z, digits and hyphens, and starts with a letter.", new ImageTarget("a.main", ["a.a"]) { IsDefault = true });
+    }
+
+    [TestMethod]
+    public void Settings_OfTheImage_AreInThePlanAndTheLastOneCounts()
+    {
+        ServiceEntry time = WithSettings("a.time", "servers", "zone");
+        var image = new ImageDeclaration { Targets = [new("main", ["a.time"]) { IsDefault = true }], Grants = [Grant("a.time", 900)], Settings = [new("a.time", "servers", "one"), new("a.time", "zone", "")] };
+        BootPlanResult result = BootPlanBuilder.Build(image.Add(new ImageDeclaration { Settings = [new("a.time", "servers", "two")] }), [time]);
+        Assert.IsEmpty(result.Errors);
+
+        // System reads what the builder has written.
+        SortedDictionary<string, string> settings = BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson())).Find("a.time")!.Settings;
+        Assert.AreEqual("servers=two zone=", string.Join(" ", settings.Select(static setting => $"{setting.Key}={setting.Value}")));
+    }
+
+    [TestMethod]
+    public void WrongSetting_IsRefused()
+    {
+        ServiceEntry time = WithSettings("a.time", "servers", "zone");
+        ServiceRule[] grants = [Grant("a.time", 900), Grant("a.a", 901)];
+        AssertSettingError(new("a.x", "servers", "one"), "PLAN008: The image sets 'servers' of 'a.x', which is not in the image.");
+        AssertSettingError(new("a.time", "server", "one"), "PLAN008: a.time has no setting 'server'. It has: servers, zone.");
+        AssertSettingError(new("a.a", "servers", "one"), "PLAN008: a.a has no setting 'servers'. It has none at all.");
+        AssertSettingError(new("a.time", "servers", "one\ntwo"), "PLAN008: The value for the setting 'servers' of a.time has a line break or another control character.");
+        AssertSettingError(new("a.time", "servers", new string('a', 1025)), "PLAN008: The value for the setting 'servers' of a.time has more than 1024 characters.");
+        AssertSettingError(new("a.time", "servers", null!), "PLAN008: The value for the setting 'servers' of a.time is null.");
+
+        void AssertSettingError(ImageSetting setting, string message)
+        {
+            BootPlanResult result = BootPlanBuilder.Build(new ImageDeclaration { Targets = [new("main", ["a.time", "a.a"]) { IsDefault = true }], Grants = grants, Settings = [setting] }, [time, Service("a.a")]);
+            Assert.AreEqual(message, Assert.ContainsSingle(result.Errors).ToString());
+        }
     }
 
     [TestMethod]
@@ -260,12 +311,14 @@ public sealed class BootPlanBuilderTests
             Contracts = [Uses("a.clock", permissions: ["ask", "read"])],
             Devices = [new() { Class = "input" }],
             Kernel = [KernelRight.SetTime],
+            Programs = ["mke2fs"],
             Network = new() { Listen = [7700] },
         };
         ServiceRule granted = Grant("a.client", 900, contracts: ["a.clock/read", "a.clock/set", "melody.services/power"]) with
         {
             Devices = ["input:write", "gpu"],
             KernelRights = [KernelRight.ReadKernelLog, KernelRight.SetTime],
+            Programs = ["mkfs.fat", "mke2fs"],
             ListenPorts = [7700, 7701],
             Limits = new() { MemoryMiB = 100, Processes = 10 },
         };
@@ -280,13 +333,15 @@ public sealed class BootPlanBuilderTests
         CollectionAssert.AreEqual(new[] { "ask", "read" }, contract.Permissions, "A harmless permission needs no grant, and one that is not asked for is not given.");
         Assert.AreEqual(new DeviceRequest { Class = "input" }, rights.Devices.Single());
         CollectionAssert.AreEqual(new[] { KernelRight.SetTime }, rights.Kernel);
+        CollectionAssert.AreEqual(new[] { "mke2fs" }, rights.Programs);
         CollectionAssert.AreEqual(new[] { 7700 }, rights.Network!.Listen);
         Assert.IsFalse(rights.State);
         Assert.AreEqual(new ResourceLimits { MemoryMiB = 50, Processes = 10, CpuPercent = 100, OpenFiles = 512 }, rights.Limits);
 
         // System computes them again. A changed service cannot get more than the policy has.
-        ServiceRights changed = ServiceRights.Compute(result.Plan!, client.Manifest with { Use = asks with { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display" }], Network = new() { Listen = [80] } } }, result.Policy!.Find("a.client")!);
+        ServiceRights changed = ServiceRights.Compute(result.Plan!, client.Manifest with { Use = asks with { Programs = ["e2fsck"], Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display" }], Network = new() { Listen = [80] } } }, result.Policy!.Find("a.client")!);
         Assert.AreEqual(new DeviceRequest { Class = "gpu" }, changed.Devices.Single());
+        Assert.IsEmpty(changed.Programs);
         Assert.IsEmpty(changed.Network!.Listen);
         Assert.ThrowsExactly<ArgumentException>(() => ServiceRights.Compute(result.Plan!, client.Manifest, result.Policy!.Find("a.clock")!));
     }
@@ -302,6 +357,7 @@ public sealed class BootPlanBuilderTests
     [DataRow("      \"services\": [", "      \"required\": [null], \"services\": [", "The target main is null, or has a value that is null.")]
     [DataRow("\"start\": \"demand\"", "\"start\": 1", "boot-plan.json cannot be read")]
     [DataRow("\"start\": \"demand\"", "\"start\": \"demand\", \"later\": true", "boot-plan.json cannot be read")]
+    [DataRow("\"path\": \"services/a.a\"", "\"path\": \"services/a.a\", \"settings\": { \"color\": \"red\" }", "a.a has no setting 'color'. It has none at all.")]
     public void WrongPlan_IsRefusedWithTheReason(string text, string replacement, string message)
     {
         string json = Build([Grant("a.a", 900)], [Service("a.a") with { Path = "services/a.a" }]).Plan!.ToJson();
@@ -347,6 +403,9 @@ public sealed class BootPlanBuilderTests
 
     private static ServiceEntry Service(string id, ProvidedContract[]? provides = null, ContractRequest[]? uses = null) =>
         new() { Path = $"services/{id}", Manifest = Manifest(id) with { Provides = provides ?? [], Use = new() { Contracts = uses ?? [] } } };
+
+    private static ServiceEntry WithSettings(string id, params string[] settings) =>
+        new() { Path = $"services/{id}", Manifest = Manifest(id) with { Settings = [.. settings.Select(static name => new SettingDefinition { Name = name, Description = "…" })] } };
 
     private static ContractVersion Version(string text) => ContractVersion.TryParse(text, out ContractVersion version) ? version : throw new ArgumentException(text);
 

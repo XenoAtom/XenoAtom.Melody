@@ -39,9 +39,16 @@
     <InternalsVisibleTo Include="XenoAtom.Melody.Builder" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Bootstrap" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Bootstrap.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.CrashService" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.CrashService.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.DevlinkService" />
     <InternalsVisibleTo Include="XenoAtom.Melody.LogService" />
     <InternalsVisibleTo Include="XenoAtom.Melody.LogService.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.DevicesService" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.DevicesService.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.Services.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.StorageService" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.StorageService.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.System" />
     <InternalsVisibleTo Include="XenoAtom.Melody.System.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.VmTests" />

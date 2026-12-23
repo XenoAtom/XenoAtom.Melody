@@ -22,7 +22,8 @@ internal sealed record DeploymentPlan(BootPlan Plan, ServicePolicy Policy, strin
     /// <returns>The new plan, or <see langword="null"/> when there is no free user for the service.</returns>
     internal static DeploymentPlan? Create(DeploymentPlan installed, DeploymentPlan current, ServiceEntry service)
     {
-        // The rule of the image is the limit for each version of its service. Another service can ask for something else each time.
+        // The rule of the image is the limit for each version of its service, and its values for the settings stay. Another service can ask for something else each time.
+        if (installed.Plan.Find(service.Id) is { } known) service = service with { Settings = known.Settings };
         ServiceRule? rule = installed.Policy.Find(service.Id);
         string? missing = null;
         if (rule is null)
@@ -50,6 +51,7 @@ internal sealed record DeploymentPlan(BootPlan Plan, ServicePolicy Policy, strin
         {
             Targets = [.. Plan.Targets.Select(target => new ImageTarget(target.Key, target.Value.Services) { Required = target.Value.Required, IsDefault = target.Key == Plan.DefaultTarget })],
             Grants = Policy.Rules,
+            Settings = [.. Plan.Services.SelectMany(static service => service.Settings.Select(setting => new ImageSetting(service.Id, setting.Key, setting.Value)))],
             IsDevelopment = Plan.IsDevelopment,
         };
         PlanError[] errors = BootPlanBuilder.Build(image, Plan.Services).Errors;
@@ -68,6 +70,7 @@ internal sealed record DeploymentPlan(BootPlan Plan, ServicePolicy Policy, strin
         Uid = uid,
         Devices = [.. service.Use.Devices.Select(static device => device.ReadWrite ? $"{device.Class}{ServiceRule.AccessSeparator}{ServiceRule.WriteAccess}" : device.Class).Distinct()],
         KernelRights = [.. service.Use.Kernel.Distinct()],
+        Programs = [.. service.Use.Programs.Distinct()],
         Contracts = service.Use.AllContracts ? [ServiceRule.AllContracts] : [.. service.Use.Contracts.SelectMany(request => GetGrants(plan, request)).Distinct()],
         Network = service.Use.Network is { Listen.Length: 0 },
         ListenPorts = [.. (service.Use.Network?.Listen ?? []).Distinct()],
@@ -95,6 +98,7 @@ internal sealed record DeploymentPlan(BootPlan Plan, ServicePolicy Policy, strin
         AddList(nameof(GrantAttribute.Contracts), rule.Contracts.Select(static contract => $"\"{contract}\""));
         AddList(nameof(GrantAttribute.Devices), rule.Devices.Select(static device => $"\"{device}\""));
         AddList(nameof(GrantAttribute.KernelRights), rule.KernelRights.Select(static right => $"{nameof(KernelRight)}.{right}"));
+        AddList(nameof(GrantAttribute.Programs), rule.Programs.Select(static program => $"\"{program}\""));
         if (rule.Network) parts.Add($"{nameof(GrantAttribute.Network)} = true");
         AddList(nameof(GrantAttribute.ListenPorts), rule.ListenPorts.Select(static port => port.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         AddLimit(nameof(GrantAttribute.MemoryMiB), static limits => limits.MemoryMiB);

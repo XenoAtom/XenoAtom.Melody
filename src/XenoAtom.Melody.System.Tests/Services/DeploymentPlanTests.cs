@@ -21,12 +21,22 @@ public sealed class DeploymentPlanTests
         DeploymentPlan plan = DeploymentPlan.Create(s_installed, s_installed, changed)!;
         Assert.IsNull(plan.FindProblem());
         Assert.IsNull(plan.MissingGrant);
-        Assert.AreSame(changed, plan.Plan.Find("sample.clock"));
+        Assert.AreSame(changed.Manifest, plan.Plan.Find("sample.clock")!.Manifest);
+        Assert.AreEqual(changed.Path, plan.Plan.Find("sample.clock")!.Path);
         Assert.AreSame(s_installed.Plan.Find("sample.log"), plan.Plan.Find("sample.log"), "The manager sees by this that nothing has changed.");
         Assert.AreEqual(s_installed.Policy.ToJson(), plan.Policy.ToJson());
     }
 
     [TestMethod]
+    public void ServiceOfTheImage_KeepsTheSettingsOfTheImage()
+    {
+        DeploymentPlan plan = DeploymentPlan.Create(s_installed, s_installed, Read("sample.set", """ "settings": [{ "name": "zone", "description": "x" }, { "name": "more", "description": "x" }]"""))!;
+        Assert.IsNull(plan.FindProblem());
+        Assert.AreEqual("Europe/Paris", plan.Plan.Find("sample.set")!.Settings["zone"]);
+    }
+
+    [TestMethod]
+    [DataRow("sample.set", """ "settings": [{ "name": "place", "description": "x" }]""", "PLAN008: sample.set has no setting 'zone'. It has: place.")]
     [DataRow("sample.clock", """ "use": { "kernel": ["set-time"] }""", "PLAN004: sample.clock asks for the kernel right SetTime and the image does not grant it. If it should, its grant needs KernelRights = [KernelRight.SetTime].")]
     [DataRow("sample.log", """ "provides": []""", "PLAN001: sample.clock uses sample.log 1.0, and no service offers it.")]
     [DataRow("sample.new", """ "provides": [{ "contract": "sample.log", "version": "1.0", "hash": "" }]""", "PLAN002: sample.log and sample.new offer the same contract sample.log 1.")]
@@ -45,6 +55,7 @@ public sealed class DeploymentPlanTests
                     { "contract": "sample.maybe", "version": "2.1", "optional": true, "permissions": ["set"] }],
                 "devices": [{ "class": "input" }, { "class": "gpu", "readWrite": true }],
                 "kernel": ["set-time", "read-kernel-log"],
+                "programs": ["mke2fs"],
                 "network": { "listen": [80, 443] }
             },
             "limits": { "memoryMiB": 200, "openFiles": 512 }
@@ -52,9 +63,10 @@ public sealed class DeploymentPlanTests
         DeploymentPlan plan = DeploymentPlan.Create(s_installed, s_installed, service)!;
         Assert.IsNull(plan.FindProblem());
         Assert.AreEqual("[assembly: Grant(\"sample.new\", Uid = 991, Contracts = [\"sample.log/read\", \"melody.services\", \"sample.maybe/set\"], Devices = [\"input\", \"gpu:write\"], " +
-            "KernelRights = [KernelRight.SetTime, KernelRight.ReadKernelLog], ListenPorts = [80, 443], MemoryMiB = 200)]", plan.MissingGrant);
+            "KernelRights = [KernelRight.SetTime, KernelRight.ReadKernelLog], Programs = [\"mke2fs\"], ListenPorts = [80, 443], MemoryMiB = 200)]", plan.MissingGrant);
         ServiceRights rights = ServiceRights.Compute(plan.Plan, service.Manifest, plan.Policy.Find("sample.new")!);
         CollectionAssert.AreEqual(new[] { "read", "tail" }, rights.Contracts[0].Permissions, "One comes with the contract, so its grant is not in the line.");
+        CollectionAssert.AreEqual(new[] { "mke2fs" }, rights.Programs);
         Assert.AreEqual((200, 32), (rights.Limits.MemoryMiB, rights.Limits.Processes));
 
         // The next version of it keeps the user, whose files are in its folder. It has the new requests, not those of the version before.
@@ -104,12 +116,19 @@ public sealed class DeploymentPlanTests
         {
             IsDevelopment = true,
             Targets = [new ImageTarget("base", ["sample.log"]) { Required = ["sample.log"] }, new ImageTarget("full", ["sample.clock"]) { Includes = ["base"], IsDefault = true }],
-            Grants = [new ServiceRule { Id = "sample.log", Uid = 990 }, new ServiceRule { Id = "sample.clock", Uid = 910, Contracts = ["sample.log/read"] }],
+            Grants =
+            [
+                new ServiceRule { Id = "sample.log", Uid = 990 },
+                new ServiceRule { Id = "sample.clock", Uid = 910, Contracts = ["sample.log/read"] },
+                new ServiceRule { Id = "sample.set", Uid = 911 },
+            ],
+            Settings = [new ImageSetting("sample.set", "zone", "Europe/Paris")],
         };
         BootPlanResult result = BootPlanBuilder.Build(image,
         [
             Read("sample.log", """ "provides": [{ "contract": "sample.log", "version": "1.0", "hash": "", "permissions": { "read": "sensitive", "tail": "normal" } }]"""),
             Read("sample.clock", """ "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }] }"""),
+            Read("sample.set", """ "settings": [{ "name": "zone", "description": "x" }]"""),
         ]);
         Assert.IsEmpty(result.Errors);
         return new DeploymentPlan(result.Plan!, result.Policy!, null);

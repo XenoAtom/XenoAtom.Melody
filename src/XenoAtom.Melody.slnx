@@ -9,6 +9,8 @@
     <File Path="../doc/01-design/05-graphics-and-runtime.md" />
     <File Path="../doc/01-design/06-build-qemu-and-mcp.md" />
     <File Path="../doc/01-design/07-open-questions.md" />
+    <File Path="../doc/02-services/01-writing-a-service.md" />
+    <File Path="../doc/02-services/03-network-and-time.md" />
   </Folder>
   <Folder Name="/general/">
     <File Path="../.editorconfig" />
@@ -49,6 +51,8 @@
   <Project Path="XenoAtom.Melody.SampleNetworkService/XenoAtom.Melody.SampleNetworkService.csproj" />
   <Project Path="XenoAtom.Melody.Bootstrap/XenoAtom.Melody.Bootstrap.csproj" />
   <Project Path="XenoAtom.Melody.Bootstrap.Tests/XenoAtom.Melody.Bootstrap.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.CrashService/XenoAtom.Melody.CrashService.csproj" />
+  <Project Path="XenoAtom.Melody.CrashService.Tests/XenoAtom.Melody.CrashService.Tests.csproj" />
   <Project Path="XenoAtom.Melody.DevlinkService/XenoAtom.Melody.DevlinkService.csproj" />
   <Project Path="XenoAtom.Melody.LogService/XenoAtom.Melody.LogService.csproj" />
   <Project Path="XenoAtom.Melody.Remote.Tests/XenoAtom.Melody.Remote.Tests.csproj" />
@@ -56,6 +60,14 @@
   <Project Path="XenoAtom.Melody.Tool.Tests/XenoAtom.Melody.Tool.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Tool/XenoAtom.Melody.Tool.csproj" />
   <Project Path="XenoAtom.Melody.LogService.Tests/XenoAtom.Melody.LogService.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.NetworkService/XenoAtom.Melody.NetworkService.csproj" />
+  <Project Path="XenoAtom.Melody.NetworkService.Tests/XenoAtom.Melody.NetworkService.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.TimeService/XenoAtom.Melody.TimeService.csproj" />
+  <Project Path="XenoAtom.Melody.TimeService.Tests/XenoAtom.Melody.TimeService.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.StorageService/XenoAtom.Melody.StorageService.csproj" />
+  <Project Path="XenoAtom.Melody.StorageService.Tests/XenoAtom.Melody.StorageService.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.DevicesService/XenoAtom.Melody.DevicesService.csproj" />
+  <Project Path="XenoAtom.Melody.DevicesService.Tests/XenoAtom.Melody.DevicesService.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Graphics/XenoAtom.Melody.Graphics.csproj" />
   <Project Path="XenoAtom.Melody.Graphics.Tests/XenoAtom.Melody.Graphics.Tests.csproj" />
   <Project Path="XenoAtom.Melody.System/XenoAtom.Melody.System.csproj" />
@@ -70,5 +82,6 @@
   <Project Path="XenoAtom.Melody.Probe/XenoAtom.Melody.Probe.csproj" />
   <Project Path="XenoAtom.Melody.ProbeService/XenoAtom.Melody.ProbeService.csproj" />
   <Project Path="XenoAtom.Melody.GrantedProbeService/XenoAtom.Melody.GrantedProbeService.csproj" />
+  <Project Path="XenoAtom.Melody.FailingService/XenoAtom.Melody.FailingService.csproj" />
   <Project Path="XenoAtom.Melody.VmTests/XenoAtom.Melody.VmTests.csproj" />
 </Solution>

@@ -25,12 +25,13 @@ public sealed class SystemTestCrashTests
     [TestMethod]
     [DataRow("melody.test_crash=log-service,dev-2")]
     [DataRow("melody.test_crash=kernel,dev-2")]
+    [DataRow("melody.test_crash=system-freeze,dev-2")]
     [DataRow("melody.test_crash=system-start")]
     [DataRow("quiet")]
     public async Task TheLogServiceIsOnlyKilledWhenAsked(string commandLine)
     {
         // The other generation never becomes ready here, so a wait for it would not end.
-        await SystemTestCrash.CrashWhenReadyAsync(BootConfig.Parse(commandLine), "dev-1", static () => false, static () => Assert.Fail("Nobody asked."), CancellationToken.None)
+        await SystemTestCrash.CrashWhenReadyAsync(BootConfig.Parse(commandLine), "dev-1", static () => false, static () => Assert.Fail("Nobody asked."), static () => Assert.Fail("Nobody asked."), CancellationToken.None)
             .WaitAsync(TimeSpan.FromSeconds(10));
     }
 
@@ -43,6 +44,32 @@ public sealed class SystemTestCrashTests
         Assert.IsFalse(hang.IsCompleted);
         await stop.CancelAsync();
         await hang.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [TestMethod]
+    public async Task AFileIsASignalOnlyWhenAsked()
+    {
+        string directory = Directory.CreateTempSubdirectory("melody-signals-").FullName;
+        using var stop = new CancellationTokenSource();
+        var signals = new List<string>();
+        try
+        {
+            foreach (string name in (string[])["melody.time.kill", "melody.network.stop", "file"]) File.WriteAllText(Path.Combine(directory, name), "");
+            await SystemTestCrash.SendSignalsAsync(BootConfig.Parse("melody.test_crash=log-service"), "dev-1", directory, static (_, _) => Assert.Fail("Nobody asked."), CancellationToken.None);
+
+            var all = new TaskCompletionSource();
+            Task sending = SystemTestCrash.SendSignalsAsync(BootConfig.Parse("melody.test_crash=service-signals"), "dev-1", directory, (service, signal) =>
+            {
+                signals.Add($"{signal} {service}");
+                if (signals.Count == 2) all.SetResult();
+            }, stop.Token);
+            await all.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await stop.CancelAsync();
+            await sending.WaitAsync(TimeSpan.FromSeconds(10));
+            CollectionAssert.AreEquivalent(new[] { "9 melody.time", "19 melody.network" }, signals);
+            CollectionAssert.AreEqual(new[] { "file" }, Directory.GetFiles(directory).Select(Path.GetFileName).ToArray());
+        }
+        finally { Directory.Delete(directory, recursive: true); }
     }
 
     [TestMethod]

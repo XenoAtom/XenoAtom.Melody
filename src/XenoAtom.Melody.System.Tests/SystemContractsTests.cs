@@ -41,7 +41,7 @@ public sealed class SystemContractsTests
                 .Where(static method => method.IsDefined(typeof(IdempotentAttribute)) && method.ReturnType.IsGenericType && method.ReturnType.GetGenericTypeDefinition() == typeof(IAsyncEnumerable<>))
                 .Select(static method => $"{method.DeclaringType!.Name}.{method.Name}").Order(StringComparer.Ordinal),
         ];
-        Assert.AreSequenceEqual(["IDeploy.WatchAsync", "IServices.WatchAsync"], repeated);
+        Assert.AreSequenceEqual(["ICrash.WatchAsync", "IDeploy.WatchAsync", "IDevices.WatchAsync", "INetwork.WatchStateAsync", "IServices.WatchAsync", "IStorage.WatchDisksAsync", "ITime.WatchStateAsync"], repeated);
     }
 
     private static void AssertList(ProvidedContract[] list, params Type[] contracts)

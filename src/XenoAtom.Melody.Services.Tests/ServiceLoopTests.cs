@@ -116,30 +116,45 @@ public sealed class ServiceLoopTests
     [TestMethod]
     public async Task Timers_FireInTheOrderOfTheirTimes()
     {
-        var order = new List<int>();
-        var last = new TaskCompletionSource();
         var random = new Random(1);
         int[] delays = [.. Enumerable.Range(1, 200)];
         random.Shuffle(delays);
-        ITimer[] timers = [];
-        await RunAsync(() => timers = [.. delays.Select(delay => _loop.Time.CreateTimer(_ =>
-        {
-            order.Add(delay);
-            if (delay == 200) last.SetResult();
-        }, null, TimeSpan.FromMilliseconds(delay), Timeout.InfiniteTimeSpan))]);
 
-        // Every third one is disposed, from the middle of the heap.
-        for (int i = 0; i < timers.Length; i += 3)
+        // A timer is due at its creation plus its delay. The creation of all takes longer than a millisecond on a busy machine, so the order of the delays is not always the right one.
+        var earliest = new TimeSpan[delays.Length];
+        var latest = new TimeSpan[delays.Length];
+        TaskCompletionSource[] fired = [.. delays.Select(static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))];
+        var order = new List<int>();
+        var timers = new ITimer[delays.Length];
+        long start = Stopwatch.GetTimestamp();
+        await RunAsync(() =>
         {
-            if (delays[i] != 200) timers[i].Dispose();
-        }
-        await last.Task.WaitAsync(s_timeout);
+            for (int i = 0; i < delays.Length; i++)
+            {
+                int index = i;
+                TimeSpan delay = TimeSpan.FromMilliseconds(delays[i]);
+                earliest[i] = Stopwatch.GetElapsedTime(start) + delay;
+                timers[i] = _loop.Time.CreateTimer(_ =>
+                {
+                    order.Add(index);
+                    fired[index].SetResult();
+                }, null, delay, Timeout.InfiniteTimeSpan);
+                latest[i] = Stopwatch.GetElapsedTime(start) + delay + TimeSpan.FromTicks(1); // It was cut to 100 ns.
+            }
+        });
 
-        // The first ones can have fired before they were disposed.
-        CollectionAssert.AreEqual(order.Order().ToArray(), order);
-        for (int i = 0; i < timers.Length; i++)
+        // Every third one is disposed, from the middle of the heap. The first ones can have fired before.
+        for (int i = 0; i < timers.Length; i += 3) timers[i].Dispose();
+        await Task.WhenAll(fired.Where(static (_, i) => i % 3 != 0).Select(static source => source.Task)).WaitAsync(s_timeout);
+
+        // On the loop, because one that was disposed too late can still fire.
+        int[] all = [];
+        await RunAsync(() => all = [.. order]);
+        TimeSpan before = TimeSpan.Zero;
+        foreach (int i in all)
         {
-            if (i % 3 != 0 || delays[i] == 200) Assert.Contains(delays[i], order);
+            Assert.IsLessThanOrEqualTo(latest[i], before, $"The timer of {delays[i]} ms is late.");
+            if (earliest[i] > before) before = earliest[i];
         }
     }
 

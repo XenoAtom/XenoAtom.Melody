@@ -436,6 +436,26 @@ public sealed class GenerationStore
     }
 
     /// <summary>
+    /// Makes a generation the next one, because somebody asks for it. It gets all <see cref="MaxAttempts"/> again, and when it fails, the
+    /// confirmed one follows.
+    /// </summary>
+    /// <param name="generationId">The generation.</param>
+    /// <param name="requiredRelativeFiles">Optional list of required files inside the generation directory.</param>
+    /// <returns><see langword="false"/> when it is not there or not complete. Nothing is written then.</returns>
+    public bool TryStartNext(string generationId, IReadOnlyList<string>? requiredRelativeFiles = null)
+    {
+        if (!IsGenerationDirectoryValid(generationId, requiredRelativeFiles)) return false;
+        BootRecord record = LoadBootRecord(out _);
+        bool isConfirmed = record.ConfirmedGenerationId == generationId;
+        record.PendingGenerationId = isConfirmed ? null : generationId;
+        record.PendingAttempts = 0;
+        if (isConfirmed) record.ConfirmedFailures = 0;
+        record.LastFailureReason = null;
+        SaveBootRecordAtomic(record);
+        return true;
+    }
+
+    /// <summary>
     /// Selects the next immutable generation to launch according to the durable boot record,
     /// incrementing attempt counters and performing automatic rollback when retries are exhausted.
     /// </summary>

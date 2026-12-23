@@ -10,9 +10,14 @@ namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>Opens contracts for System itself. It goes through the broker as every client, so it also waits for a service that starts.</summary>
 /// <remarks>Everything runs on the loop of the manager.</remarks>
-internal sealed class SystemClient(ServiceManager manager, ConnectionBroker broker, ServiceSockets sockets, TimeProvider time)
+/// <param name="manager">Has the loop.</param>
+/// <param name="broker">Connects System with the services.</param>
+/// <param name="sockets">Creates the connections.</param>
+/// <param name="time">The clock.</param>
+/// <param name="preparesProviders">Whether it reaches a service before its other clients. See <see cref="ConnectionBroker.HoldClients"/>.</param>
+internal sealed class SystemClient(ServiceManager manager, ConnectionBroker broker, ServiceSockets sockets, TimeProvider time, bool preparesProviders = false)
 {
-    private readonly BrokerClient _client = new(SystemContracts.Provider, 0, null);
+    private readonly BrokerClient _client = new(SystemContracts.Provider, 0, null) { PreparesProviders = preparesProviders };
 
     /// <summary>Opens a contract.</summary>
     /// <typeparam name="T">The interface of the contract.</typeparam>

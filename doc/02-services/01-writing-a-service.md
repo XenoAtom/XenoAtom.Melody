@@ -2,8 +2,7 @@
 
 A service is a process that offers something to the other programs of the machine: the time, the network, the settings. You write a C# interface, a class and one line in `Program.cs`. The build writes the rest, and a normal test runs the service on your PC, also on Windows, without a machine.
 
-> [!NOTE]
-> Today a service runs only in its tests. No image starts one yet.
+An [image](02-service-manager.md) says which services a machine has, and what each of them can get at most.
 
 A service has three projects. This guide builds a small clock, which is complete in [`samples/Clock`](../../samples/Clock).
 
@@ -229,7 +228,7 @@ dotnet test samples/Clock/Clock.Tests
 | Start | The constructor runs, then `IServiceStart.StartAsync` if the class has it. When it returns, the service is ready and gets its first call. When it fails, the start has failed. |
 | Work | Calls arrive. `context.RunInBackground` runs work beside them. |
 | Stop | The clients are disconnected, and all tokens are cancelled. The calls and the work in the background have two seconds to end. Then `IServiceStop.StopAsync` runs, which can still call other services, then `Dispose`. |
-| Failure | An exception in `RunInBackground` or in an `async void` method ends the process, and System starts it again: a service that starts again is better than half a service. An exception in a call ends only this call. |
+| Failure | An exception in `RunInBackground` or in an `async void` method ends the process, and System [starts it again](02-service-manager.md#the-life-of-a-process): a service that starts again is better than half a service. An exception in a call ends only this call. |
 
 - **Do not wait for another service in `StartAsync`.** Use `RunInBackground`. The machine starts faster, and it works when the other service does not.
 - **Only a stop runs `StopAsync` and `Dispose`.** A crash, a failure and a start that failed do not. So nothing important may depend on them.
@@ -272,12 +271,32 @@ The attributes of the class ask for the rest. A service gets nothing that it doe
 | `[MelodyService("id", Start = ServiceStart.Boot)]` | The id of the service. It starts with the machine, or with `ServiceStart.Demand`, the default, at the first call. |
 | `[UseStateDirectory]` | A private directory that stays when the service starts again or is updated. See [Files That Stay](#files-that-stay). |
 | `[UseNetwork(Listen = [443])]` | The network of the machine, and the ports to listen on |
-| `[UseDevice("input", ReadWrite = true)]` | A class of devices |
+| `[UseDevice("input")]` | A class of devices: `input`, `disks`, `gpu` or `display`. With `ReadWrite = true` also to write, which `gpu` and `display` always need |
+| `[UseProgram("mke2fs")]` | A program of the image, in `/sbin`. Start it with `System.Diagnostics.Process`: it has the rights of the service, but none of its connections. |
 | `[UseKernelRight(KernelRight.SetTime)]` | One privilege of the kernel |
+| `[UseSetting("servers", "…")]` | A value from outside: [settings](#settings) |
 | `[UseAllContracts]` | Every contract of the machine with every permission, for a service that passes the calls of others on. Only a development image can grant it. |
 | `[SetsCondition("clock.synchronized")]` | The service may set this condition with `context.SetConditionAsync` |
 | `[WaitFor("time.synchronized")]` | The service starts only when this condition is true. Rarely needed: a call to another service waits by itself. |
 | `[ServiceLimits(MemoryMiB = 64)]` | Also `Processes`, `CpuPercent` and `OpenFiles`. What is not set has the default of the image. |
+
+## Settings
+
+A value that depends on the product or on the place of the machine is a setting. The class declares it with a text for the person who sets it, and reads it from its context:
+
+```csharp
+[UseSetting("servers", "Time servers, separated by commas. Empty: those of DHCP.")]
+```
+
+```csharp
+string? servers = context.GetSetting("servers");
+```
+
+- The value is `Default` of the attribute, unless the [image, the machine or the kernel command line](02-service-manager.md#settings) has another one. Without any, it is `null`.
+- It does not change while the service runs. When somebody changes it, System starts the service again.
+- **A person has written it, so it can be wrong.** Say so in the log and go on without it: a service that ends because of a wrong value cannot help to correct it.
+- **It is never a secret.** Everybody who can list the services can read it.
+- The name has only letters from `a` to `z`, digits and hyphens. A value is one line of at most 1,024 characters.
 
 ## Files That Stay
 
@@ -362,7 +381,7 @@ An open file, a socket or shared memory travels as an `OwnedFd` (`XenoAtom.Linux
 - **As a parameter**, the descriptor still belongs to the caller. The method gets a copy, and disposes it.
 - **As a result**, it goes to the caller for good, who disposes it. The service must not use it any more.
 
-`context.KeepAsync(name, descriptor)` gives System a copy to hold. The next process of the service finds it with `context.TakeDescriptor(name)`, also after a crash.
+`context.KeepAsync(name, descriptor)` gives System a copy to hold. The next process of the service finds it with `context.TakeDescriptor(name)`, also after a crash. Shared memory that System holds still counts for the memory limit of the service. A connection to another service cannot be kept: it ends with the process.
 
 ## Errors
 
@@ -419,7 +438,8 @@ A new version is a second interface, `[MelodyContract("sample.clock", 2)]`. The 
 | `TestMachine` | What it does |
 | :--- | :--- |
 | `StartAsync<T>(provide: …)` | Starts the service, with objects that implement the contracts of its constructor. Without such contracts, it is `StartAsync<T>()`. |
-| `StartAsync<T>(TestMachineOptions)` | Also with another clock (`Time`), `StateDirectory`, `Descriptors`, `Version`, `IsDevelopment` and `Output` |
+| `StartAsync<T>(TestMachineOptions)` | Also with another clock (`Time`), `Settings`, `StateDirectory`, `Descriptors`, `Version`, `ImageTime`, `IsDevelopment` and `Output` |
+| `StartAsync(options, context => …)` | The test creates the service itself, see below |
 | `Open<T>()` | A client with all permissions of the contract |
 | `Open<T>(permissions: ["sample.clock/set"])` | A client with only these. An empty list tests the refusal. |
 | `Open<T>(new ServiceCaller(…))` | A client that the service sees as this caller |
@@ -443,6 +463,7 @@ A new version is a second interface, `[MelodyContract("sample.clock", 2)]`. The 
 
 - Nothing waits longer than 10 seconds, except in a debugger.
 - For a clock that stands still, add the package `Microsoft.Extensions.TimeProvider.Testing` and set `Time = new FakeTimeProvider(…)`.
+- A service that calls the kernel or the network does it through an `internal` property with a default, such as `internal IKernelClock Kernel { get; init; } = new KernelClock();`. A test replaces it when it creates the service: `StartAsync(options, context => new TimeService(context, context.Time) { Kernel = fake })`. A second constructor would be an error.
 - Descriptors are real only on Linux. A test that opens files or devices needs a condition such as `[OSCondition(OperatingSystems.Linux)]`.
 
 ## Limits

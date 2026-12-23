@@ -4,6 +4,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
+    <!-- MSTest blocks one thread of the pool for each test that runs, up to one per processor. When most memory of the PC is used, .NET adds others so slowly that all tests stand still for up to a minute. -->
+    <ThreadPoolMinThreads>128</ThreadPoolMinThreads>
   </PropertyGroup>
 
   <ItemGroup>
@@ -14,6 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="..\XenoAtom.Melody.Builder\XenoAtom.Melody.Builder.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Probe\XenoAtom.Melody.Probe.csproj" />
     <ProjectReference Include="..\XenoAtom.Qmp\XenoAtom.Qmp.csproj" />
     <ProjectReference Include="..\XenoAtom.Qmp.McpServer\XenoAtom.Qmp.McpServer.csproj" />
   </ItemGroup>
@@ -24,7 +27,12 @@
     <LinuxTestProject Include="..\XenoAtom.Melody.Tests\XenoAtom.Melody.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Services.Tests\XenoAtom.Melody.Services.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Bootstrap.Tests\XenoAtom.Melody.Bootstrap.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.CrashService.Tests\XenoAtom.Melody.CrashService.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.LogService.Tests\XenoAtom.Melody.LogService.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.NetworkService.Tests\XenoAtom.Melody.NetworkService.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.TimeService.Tests\XenoAtom.Melody.TimeService.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.StorageService.Tests\XenoAtom.Melody.StorageService.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.DevicesService.Tests\XenoAtom.Melody.DevicesService.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.System.Tests\XenoAtom.Melody.System.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Graphics.Tests\XenoAtom.Melody.Graphics.Tests.csproj" />
     <ProjectReference Include="@(LinuxTestProject)" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />

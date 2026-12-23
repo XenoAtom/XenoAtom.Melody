@@ -59,7 +59,7 @@ internal static class GenerationBuilder
         // Always the same folder: MSBuild keeps a list of the published files in obj/ for each one.
         Stage2Output programs = await Stage2Publisher.PublishAsync(repoRoot, Path.Combine(repoRoot, "out", $"generation-stage-{rid}"), images, options.Architecture, artifactsDirectory: null, options.Offline, logger, cancellationToken).ConfigureAwait(false);
         Measure("publish");
-        GenerationBuildResult result = Write(options.OutputDirectory, programs.SystemDirectory, ImageServices.Read(images, programs.ServiceDirectories), rid, runtimeVersion);
+        GenerationBuildResult result = Write(options.OutputDirectory, programs.SystemDirectory, await ImageServices.ReadAsync(images, programs.ServiceDirectories, logger, cancellationToken).ConfigureAwait(false), rid, runtimeVersion);
         Measure("pack and write");
         logger.Info($"Built the generation '{result.Id}' in {Stopwatch.GetElapsedTime(start).TotalSeconds:F1} s ({times}).");
         return result;

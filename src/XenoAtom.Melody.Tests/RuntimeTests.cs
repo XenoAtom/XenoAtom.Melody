@@ -34,7 +34,6 @@ public sealed class RuntimeTests
         Assert.IsTrue(options.CloneFlags.HasFlag(ComponentSupervisor.SupervisedCloneFlags), "Stage 2 lives as long as its pidfd too.");
         Assert.IsFalse(options.CgroupFd.IsValid);
         Assert.IsFalse(options.LandlockRulesetFd.IsValid);
-        Assert.IsFalse(options.Environment.Any(e => e.StartsWith("MELODY_READY_FD=", StringComparison.Ordinal)));
     }
 
     [TestMethod]
@@ -49,15 +48,6 @@ public sealed class RuntimeTests
             Assert.IsTrue(corrupt);
         }
         finally { Directory.Delete(root, true); }
-    }
-
-    [TestMethod]
-    public void ReadinessRequiresAnExactCompleteLine()
-    {
-        Assert.IsTrue(SupervisedProcess.HasCompleteReadinessToken("log\nMELODY_READY:gen-1\n", "gen-1"));
-        Assert.IsFalse(SupervisedProcess.HasCompleteReadinessToken("MELODY_READY:gen-10\n", "gen-1"));
-        Assert.IsFalse(SupervisedProcess.HasCompleteReadinessToken("MELODY_READY:gen-1", "gen-1"));
-        Assert.IsFalse(SupervisedProcess.HasCompleteReadinessToken("prefix-MELODY_READY:gen-1\n", "gen-1"));
     }
 
     [TestMethod]
@@ -114,6 +104,44 @@ public sealed class RuntimeTests
                 store.UseImage(root);
                 return store;
             }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public void AGenerationThatSomebodyAsksForStartsNextWithAllItsAttempts()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-start-next-").FullName;
+        try
+        {
+            CreateGeneration(root, "os-1");
+            var store = new GenerationStore(Path.Combine(root, "bin"), maxAttempts: 2);
+            store.UseImage(root);
+            CreateGeneration(store.RootDirectory, "added");
+            store.RecordLaunchFailure("os-1", "ended");
+
+            Assert.IsFalse(store.TryStartNext("missing", RequiredFiles));
+            Assert.IsFalse(store.TryStartNext("../os-1", RequiredFiles));
+            Assert.AreEqual("ended", store.LoadBootRecord(out _).LastFailureReason, "Nothing is written.");
+
+            // When it fails, the one that worked before follows, with the failures that it already had.
+            for (int round = 0; round < 2; round++)
+            {
+                Assert.IsTrue(store.TryStartNext("added", RequiredFiles));
+                for (int attempt = 0; attempt < 2; attempt++) Assert.AreEqual("added", store.SelectGenerationToLaunch(RequiredFiles).GenerationId);
+                Assert.AreEqual("os-1", store.SelectGenerationToLaunch(RequiredFiles).GenerationId);
+            }
+
+            Assert.AreEqual(1, store.LoadBootRecord(out _).ConfirmedFailures);
+            store.RecordLaunchFailure("os-1", "ended again");
+            Assert.IsTrue(store.SelectGenerationToLaunch(RequiredFiles).EnterRecovery);
+
+            // The one that worked can replace one that waits.
+            store.RecordPendingGeneration("added");
+            Assert.IsTrue(store.TryStartNext("os-1", RequiredFiles));
+            BootRecord record = store.LoadBootRecord(out _);
+            Assert.AreEqual(("os-1", null, 0, null), (record.ConfirmedGenerationId, record.PendingGenerationId, record.ConfirmedFailures, record.LastFailureReason));
+            Assert.AreEqual("os-1", store.SelectGenerationToLaunch(RequiredFiles).GenerationId);
         }
         finally { Directory.Delete(root, true); }
     }
@@ -420,7 +448,7 @@ public sealed class RuntimeTests
             CloneFlags = ComponentSupervisor.SupervisedCloneFlags,
         });
         Assert.IsTrue(child.IsSuccess, ComponentSupervisor.DescribeSpawnFailure(child));
-        return new SupervisedProcess("test", "test", child.Pid, child.PidFd, null, null, null);
+        return new SupervisedProcess("test", "test", child.Pid, child.PidFd, null, null);
     }
 
     [TestMethod]
@@ -449,6 +477,21 @@ public sealed class RuntimeTests
         BootConfig selfHost = BootConfig.Parse("melody.mode=selfhost");
         Assert.AreEqual(MelodyBootMode.SelfHost, selfHost.Mode);
         Assert.IsFalse(selfHost.Prebuilt);
+    }
+
+    [TestMethod]
+    [DataRow("", 90, 30)]
+    [DataRow("melody.confirm_sec=1", 90, 1)]
+    [DataRow("melody.confirm_sec=0", 90, 0)]
+    [DataRow("melody.confirm_sec=-5", 90, 0)]
+    [DataRow("melody.confirm_sec=soon", 90, 30)]
+    [DataRow("melody.grace_sec=10", 10, 5)] // The rest is for the start.
+    [DataRow("melody.confirm_sec=20 melody.grace_sec=50", 50, 20)]
+    public void ConfirmPeriod_IsPartOfTheGracePeriod(string commandLine, int grace, int confirm)
+    {
+        BootConfig config = BootConfig.Parse(commandLine);
+        Assert.AreEqual(grace, config.GraceSeconds);
+        Assert.AreEqual(TimeSpan.FromSeconds(confirm), config.ConfirmPeriod);
     }
 
     [TestMethod]
@@ -801,7 +844,7 @@ public sealed class RuntimeTests
         Assert.ThrowsExactly<InvalidOperationException>(() => supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64,
             cgroupFd: BorrowedFd.FromRaw(5), landlockRulesetFd: BorrowedFd.FromRaw(6)), "The system view must never be the default.");
         SpawnOptions spawn = supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64, cgroupFd: BorrowedFd.FromRaw(5),
-            landlockRulesetFd: BorrowedFd.FromRaw(6), readinessWriteFd: BorrowedFd.FromRaw(7), mountNamespaceFd: BorrowedFd.FromRaw(8));
+            landlockRulesetFd: BorrowedFd.FromRaw(6), mountNamespaceFd: BorrowedFd.FromRaw(8));
         Assert.AreEqual(8, spawn.MountNamespaceFd.RawFd);
         Assert.IsTrue(spawn.Flags.HasFlag(SpawnFlags.CloseOtherFds));
         Assert.IsTrue(spawn.CloneFlags.HasFlag(CloneFlags.PidFdAutoKill | CloneFlags.AutoReap));
@@ -810,7 +853,6 @@ public sealed class RuntimeTests
         Assert.IsTrue(spawn.CloneFlags.HasFlag(CloneFlags.NewNet));
         Assert.IsNotNull(spawn.SeccompFilter);
         Assert.IsTrue(spawn.SeccompFilter.Count > 10);
-        CollectionAssert.Contains(spawn.Environment.ToList(), "MELODY_READY_FD=3");
     }
 
     [TestMethod]
@@ -942,7 +984,9 @@ public sealed class RuntimeTests
     [DataRow("melody.test_crash=system-ready,", "system-ready", null, false)]
     [DataRow("melody.test_crash=system-ready,dev-1a2b3c4d melody.recovery=1", "system-ready", "dev-1a2b3c4d", true)]
     [DataRow("melody.test_crash=log-service", "log-service", null, false)]
+    [DataRow("melody.test_crash=service-signals", "service-signals", null, false)]
     [DataRow("melody.test_crash=system-hang", "system-hang", null, false)]
+    [DataRow("melody.test_crash=system-freeze,dev-1a2b3c4d", "system-freeze", "dev-1a2b3c4d", false)]
     [DataRow("melody.test_crash=system-other", null, null, false)]
     [DataRow("melody.test_crash=update-6", "update-6", null, false)]
     [DataRow("melody.test_crash=update-7", null, null, false)]
@@ -976,6 +1020,76 @@ public sealed class RuntimeTests
         // The boot loader adds its parameters at the end, so those of an image or of a machine never win.
         BootCopy? copy = BootConfig.Parse($"melody.copy=C melody.esp=1 quiet melody.esp=01020304-0506-0708-090a-0b0c0d0e0f10 melody.copy=\"{value}\"").Copy;
         Assert.AreEqual(new BootCopy(letter, reason, new Guid("01020304-0506-0708-090a-0b0c0d0e0f10")), copy);
+    }
+
+    [TestMethod]
+    [DataRow("quiet", "melody")]
+    [DataRow("melody.name=kitchen", "kitchen")]
+    [DataRow("melody.name=melody-vm quiet melody.name=PC-2", "PC-2")]
+    [DataRow("melody.name=\"kitchen\"", "kitchen")]
+    [DataRow("melody.name=a23456789012345678901234567890123456789012345678901234567890123", "a23456789012345678901234567890123456789012345678901234567890123")]
+    public void BootConfig_ReadsTheNameOfTheMachine(string commandLine, string name)
+    {
+        BootConfig config = BootConfig.Parse(commandLine);
+        Assert.AreEqual(name, config.MachineName);
+        Assert.IsEmpty(config.IgnoredParameters);
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("-kitchen")]
+    [DataRow("kitchen-")]
+    [DataRow("my.kitchen")]
+    [DataRow("my_kitchen")]
+    [DataRow("k\u00fcche")]
+    [DataRow("localhost")]
+    [DataRow("(none)")]
+    [DataRow("a234567890123456789012345678901234567890123456789012345678901234")]
+    public void BootConfig_IgnoresANameThatNoNetworkAccepts(string name)
+    {
+        BootConfig config = BootConfig.Parse($"melody.name=melody-vm melody.name={name}");
+        Assert.AreEqual("melody-vm", config.MachineName);
+        CollectionAssert.AreEqual(new[] { $"melody.name={name}" }, config.IgnoredParameters.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("melody.set=melody.time:servers=10.0.2.2:10123", "melody.time", "servers", "10.0.2.2:10123")]
+    [DataRow("melody.set=melody.time:servers=", "melody.time", "servers", "")]
+    [DataRow("melody.set=sample.clock:text=a=b", "sample.clock", "text", "a=b")]
+    [DataRow("melody.set=\"sample.clock:text=good morning\"", "sample.clock", "text", "good morning")]
+    [DataRow("melody.set=sample.clock:text=\"good  morning\"", "sample.clock", "text", "good  morning")]
+    public void BootConfig_ReadsASetting(string commandLine, string service, string name, string value)
+    {
+        BootConfig config = BootConfig.Parse($"quiet {commandLine} loglevel=3");
+        CollectionAssert.AreEqual(new[] { new BootSetting(service, name, value) }, config.Settings.ToArray());
+        Assert.IsEmpty(config.IgnoredParameters);
+        Assert.AreEqual("3", config.RawParameters["loglevel"]);
+    }
+
+    [TestMethod]
+    public void BootConfig_KeepsAllSettingsInTheirOrder()
+    {
+        BootConfig config = BootConfig.Parse("melody.set=melody.time:servers=a melody.set=melody.network:address=10.0.2.50/24 melody.set=melody.time:servers=b");
+        BootSetting[] expected = [new("melody.time", "servers", "a"), new("melody.network", "address", "10.0.2.50/24"), new("melody.time", "servers", "b")];
+        CollectionAssert.AreEqual(expected, config.Settings.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("melody.set")]
+    [DataRow("melody.set=")]
+    [DataRow("melody.set=melody.time")]
+    [DataRow("melody.set=servers=a")]
+    [DataRow("melody.set=melody.time:servers")]
+    [DataRow("melody.set=time:servers=a")]
+    [DataRow("melody.set=../time:servers=a")]
+    [DataRow("melody.set=melody.time:=a")]
+    [DataRow("melody.set=melody.time:Servers=a")]
+    [DataRow("melody.set=melody.time:servers=\"a\tb\"")]
+    public void BootConfig_NamesASettingThatCannotBeOne(string parameter)
+    {
+        BootConfig config = BootConfig.Parse($"quiet {parameter} melody.set=melody.time:servers=b");
+        CollectionAssert.AreEqual(new[] { new BootSetting("melody.time", "servers", "b") }, config.Settings.ToArray());
+        CollectionAssert.AreEqual(new[] { parameter }, config.IgnoredParameters.ToArray());
     }
 
     [TestMethod]

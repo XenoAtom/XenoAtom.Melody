@@ -94,12 +94,10 @@ public sealed class DevChannelStreamTests
         });
 
         int openCount = 0;
-        using var readyBuffer = new MemoryStream();
         await using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             GenerationId = "test-gen-reconnect",
             BootConfig = new BootConfig(MelodyBootMode.Dev, devChannelEnabled: true),
-            ReadinessStream = readyBuffer,
             PolicyFilePath = null,
             EnableLinuxInputDevices = false,
             SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200),
@@ -134,12 +132,10 @@ public sealed class DevChannelStreamTests
         var replyReceived = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         int openCount = 0;
 
-        using var readyBuffer = new MemoryStream();
         await using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             GenerationId = "test-gen-reopen",
             BootConfig = new BootConfig(MelodyBootMode.Dev, devChannelEnabled: true),
-            ReadinessStream = readyBuffer,
             PolicyFilePath = null,
             EnableLinuxInputDevices = false,
             SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200),

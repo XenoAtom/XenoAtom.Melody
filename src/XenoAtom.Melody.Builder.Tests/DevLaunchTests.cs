@@ -36,7 +36,7 @@ public sealed class DevLaunchTests
         Assert.AreEqual(MelodyDevOrchestrator.ResolveVmStateDirectory(options, QemuProfileOptions.DetectCurrentHostPlatform()), plan.VmStateDirectory);
         Assert.AreEqual(130L << 20, new FileInfo(options.DiskImagePath).Length);
         Assert.AreEqual(
-            "console=ttyS0 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M loglevel=3 melody.mode=dev melody.dev_channel=1 melody.os=auto melody.install=auto",
+            "console=ttyS0 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1 loglevel=3 melody.mode=dev melody.dev_channel=1 melody.name=melody-vm melody.os=auto melody.install=auto",
             ValueOf(plan, "-append"));
 
         // The arguments that do not depend on the host, in their order. Those of the three channels follow.
@@ -61,7 +61,8 @@ public sealed class DevLaunchTests
             "-device", "virtio-tablet-pci",
             "-object", "rng-builtin,id=rng0",
             "-device", "virtio-rng-pci,rng=rng0",
-            "-nic", "none",
+            "-netdev", "user,id=net0",
+            "-device", "virtio-net-pci,netdev=net0",
         ];
         CollectionAssert.AreEqual(expected, plan.Arguments.Take(expected.Length).ToArray());
         CollectionAssert.Contains(plan.Arguments.ToArray(), $"virtserialport,bus=vserial0.0,chardev=melodydev,name={QemuProfileBuilder.MelodyDevPortName}");
@@ -76,6 +77,25 @@ public sealed class DevLaunchTests
         Assert.AreEqual(usual + " melody.recovery=1 loglevel=7", ValueOf(Prepare(options, image).Plan, "-append"));
         StringAssert.EndsWith(MelodyDevOrchestrator.BuildStandaloneUefiCommandLine(options), " melody.recovery=1 loglevel=7");
     });
+
+    [TestMethod]
+    public void PrepareLaunch_WithoutNetwork_HasNoCard() => WithImage((options, image) =>
+    {
+        options.Network = VmNetwork.None;
+
+        var plan = Prepare(options, image).Plan;
+
+        Assert.AreEqual("none", ValueOf(plan, "-nic"));
+        Assert.DoesNotContain("-netdev", plan.Arguments);
+    });
+
+    [TestMethod]
+    [DataRow("none", 0)]
+    [DataRow("pc", 0)]
+    [DataRow("full", 0)]
+    [DataRow("lan", 1)]
+    public void Network_IsOneOfThree(string network, int exitCode) => WithImage((options, _) =>
+        Assert.AreEqual(exitCode, Program.Main(["dev", "--network", network, "--no-build", "--no-run", "--out", options.OutputDirectory]).GetAwaiter().GetResult()));
 
     [TestMethod]
     public void PrepareLaunch_VmsOfOneImageHaveTheirOwnDirectories() => WithImage((options, image) =>

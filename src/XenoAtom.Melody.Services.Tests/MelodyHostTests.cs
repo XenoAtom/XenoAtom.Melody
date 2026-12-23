@@ -6,6 +6,7 @@ using System.Diagnostics;
 using Clock.Contracts;
 using Clock.Tests;
 using XenoAtom.JsonRpc;
+using XenoAtom.Melody.Services.Control;
 
 namespace XenoAtom.Melody.Services.Tests;
 
@@ -14,8 +15,6 @@ namespace XenoAtom.Melody.Services.Tests;
 [DoNotParallelize] // The time of the start is measured.
 public sealed class MelodyHostTests
 {
-    private const int CloseOnExec = 0x80000; // O_CLOEXEC
-
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(30);
 
     public required TestContext TestContext { get; init; }
@@ -38,10 +37,6 @@ public sealed class MelodyHostTests
             Assert.IsTrue(await states.MoveNextAsync().AsTask().WaitAsync(s_timeout));
             Assert.IsTrue(states.Current.IsSynchronized);
         }
-
-        // A program that the service starts does not get the connection to System.
-        string flags = File.ReadLines($"/proc/{process.Id}/fdinfo/{MelodyHost.ControlFd}").First(static line => line.StartsWith("flags:", StringComparison.Ordinal))["flags:".Length..].Trim();
-        Assert.AreNotEqual(0, Convert.ToInt32(flags, 8) & CloseOnExec);
 
         await process.Process.StopAsync(default).WaitAsync(s_timeout);
         Assert.AreEqual(0, await process.WaitForExitAsync());
@@ -78,6 +73,16 @@ public sealed class MelodyHostTests
     }
 
     [TestMethod]
+    public async Task ProgramOfAService_HasNoneOfItsConnections()
+    {
+        LinuxOnly.Require();
+        await using ServiceProcess process = await StartCounterAsync();
+        string descriptors = await process.Connect<ICounter>("test.counter", maxAttachments: 1).DoAsync("program").WaitAsync(s_timeout);
+        StringAssert.Contains(descriptors, " 1 -> pipe:");
+        Assert.IsFalse(descriptors.Contains("socket:", StringComparison.Ordinal) || descriptors.Contains("anon_inode:", StringComparison.Ordinal), descriptors);
+    }
+
+    [TestMethod]
     public async Task SystemThatEnds_EndsAServiceThatHangs()
     {
         LinuxOnly.Require();
@@ -85,13 +90,28 @@ public sealed class MelodyHostTests
         ICounter counter = process.Connect<ICounter>("test.counter", maxAttachments: 1);
         await counter.DoAsync("thread").WaitAsync(s_timeout);
         Task<string> hangs = counter.DoAsync("hang");
-        await Assert.ThrowsExactlyAsync<TimeoutException>(() => process.Process.PingAsync(default).WaitAsync(TimeSpan.FromMilliseconds(300)));
-
+        // The call and the pings come over two connections, so the service can answer some pings before it hangs.
         long start = Stopwatch.GetTimestamp();
+        while (await AnswersAsync(process.Process)) Assert.IsLessThan(s_timeout, Stopwatch.GetElapsedTime(start));
+
+        start = Stopwatch.GetTimestamp();
         await process.CloseAsync();
         Assert.AreEqual(1, await process.WaitForExitAsync());
         Assert.IsLessThan(TimeSpan.FromSeconds(5), Stopwatch.GetElapsedTime(start));
         await Assert.ThrowsExactlyAsync<JsonRpcException>(() => hangs.WaitAsync(s_timeout));
+
+        static async Task<bool> AnswersAsync(IMelodyProcess process)
+        {
+            try
+            {
+                await process.PingAsync(default).WaitAsync(TimeSpan.FromMilliseconds(300));
+                return true;
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+        }
     }
 
     [TestMethod]

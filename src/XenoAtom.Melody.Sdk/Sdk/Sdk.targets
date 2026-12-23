@@ -14,8 +14,10 @@
     <RollForward Condition="'$(RollForward)' == ''">Major</RollForward>
   </PropertyGroup>
 
-  <PropertyGroup>
-    <MelodySdkAssembly Condition="'$(MelodySdkAssembly)' == ''">$(MelodySourcePath)XenoAtom.Melody.Sdk\bin\$(Configuration)\netstandard2.0\XenoAtom.Melody.Sdk.dll</MelodySdkAssembly>
+  <PropertyGroup Condition="'$(MelodySdkAssembly)' == ''">
+    <MelodySdkAssembly Condition="'$(MelodySdkArtifactsPath)' == ''">$(MelodySourcePath)XenoAtom.Melody.Sdk\bin\$(Configuration)\netstandard2.0\XenoAtom.Melody.Sdk.dll</MelodySdkAssembly>
+    <!-- A relative path begins at the project that writes the assembly. -->
+    <MelodySdkAssembly Condition="'$(MelodySdkArtifactsPath)' != ''">$([System.IO.Path]::Combine('$(MelodySourcePath)XenoAtom.Melody.Sdk', '$(MelodySdkArtifactsPath)', 'bin\XenoAtom.Melody.Sdk\$(Configuration.ToLowerInvariant())\XenoAtom.Melody.Sdk.dll'))</MelodySdkAssembly>
   </PropertyGroup>
 
   <ItemGroup>

@@ -68,6 +68,26 @@ public interface IServices
     [Deadline(75)]
     Task RestartAsync(string service, CancellationToken cancellationToken = default);
 
+    /// <summary>Gets the settings of a service, with the values that it gets at its next start. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the image has no such service.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>All settings that the service declares.</returns>
+    [Idempotent]
+    Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Changes the value of this machine for a setting. A service that runs with another value starts again, and the call waits until it is ready. It fails with
+    /// <see cref="ServicesErrorCodes.StartFailed"/> and the reason when the service does not start with the new value, which is saved all the same.
+    /// </summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="name">The name of the setting.</param>
+    /// <param name="value">The value. <see langword="null"/> removes the value of this machine, so that the one of the image or of the service counts again.</param>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    /// <returns>A task that ends when the value is saved, and the service has it.</returns>
+    [RequiresPermission("control", PermissionLevel.Restricted)]
+    [Deadline(75)]
+    Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken = default);
+
     /// <summary>Stops all services and switches the machine off.</summary>
     /// <param name="cancellationToken">Has no effect after the machine has begun to stop.</param>
     /// <returns>A task that ends when the machine has begun to stop.</returns>
@@ -79,6 +99,16 @@ public interface IServices
     /// <returns>A task that ends when the machine has begun to stop.</returns>
     [RequiresPermission("power", PermissionLevel.Restricted)]
     Task RebootAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Stops all services and starts a generation of this image, without a restart of the machine. Its earlier failures do not count any more. When it does not work, the last one
+    /// that worked starts again. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the machine does not have the generation.
+    /// </summary>
+    /// <param name="generation">The id of the generation, or <see langword="null"/> for the last one that worked.</param>
+    /// <param name="cancellationToken">Has no effect after the services have begun to stop.</param>
+    /// <returns>A task that ends when the services have begun to stop.</returns>
+    [RequiresPermission("power", PermissionLevel.Restricted)]
+    Task StartGenerationAsync(string? generation, CancellationToken cancellationToken = default);
 }
 
 /// <summary>The codes of <see cref="JsonRpcException.Code"/> that <see cref="IServices"/> has besides those of <see cref="JsonRpcErrorCodes"/>.</summary>
@@ -153,10 +183,19 @@ public sealed record ServiceTrace(string Service, string Reason, string Requeste
 /// <param name="Permissions">The permissions that some of its methods need.</param>
 public sealed record ContractInfo(string Name, string Version, string Provider, string[] Permissions);
 
+/// <summary>A setting of a service.</summary>
+/// <param name="Name">The name.</param>
+/// <param name="Value">The value that counts, or <see langword="null"/> when nobody sets one. It is never a secret.</param>
+/// <param name="Source">Who sets it: <c>default</c> is the service itself, <c>image</c> the image, <c>machine</c> a value of <see cref="IServices.ChangeSettingAsync"/>, and <c>command-line</c> the
+/// kernel parameter <c>melody.set</c>. The later one of these wins. There can be more of them in the future.</param>
+/// <param name="Description">What the setting does and what a value looks like.</param>
+public sealed record ServiceSetting(string Name, string? Value, string Source, string Description);
+
 /// <summary>The types of <see cref="IServices"/>.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(ServiceStatus[]))]
 [JsonSerializable(typeof(ServiceExplanation))]
 [JsonSerializable(typeof(BootTrace))]
 [JsonSerializable(typeof(ContractInfo[]))]
+[JsonSerializable(typeof(ServiceSetting[]))]
 public sealed partial class ServicesJson : JsonSerializerContext;

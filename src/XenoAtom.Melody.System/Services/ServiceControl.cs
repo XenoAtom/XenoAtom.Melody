@@ -28,7 +28,7 @@ internal sealed class ServiceControl : IMelodySystem, IDisposable
     private readonly KeptDescriptors _kept;
     private readonly JsonRpcConnection _connection;
     private string? _violation;
-    private bool _hasFailed;
+    private bool _hasReportedFailure;
     private bool _isDisposed;
 
     /// <summary>Starts to listen to a process.</summary>
@@ -67,11 +67,13 @@ internal sealed class ServiceControl : IMelodySystem, IDisposable
     /// </summary>
     internal Task<string?> Disconnected { get; }
 
-    /// <summary>Ends the connection. What the process has sent before and nobody has read has no effect anymore, because the next process of the service has the same id.</summary>
+    /// <summary>The process has ended, so its connection and all that it has opened end too. What it has sent before and nobody has read has no effect anymore, because the next process of the service has the same id.</summary>
     public void Dispose()
     {
+        if (_isDisposed) return;
         _isDisposed = true;
         _ = _connection.CloseAsync();
+        _broker.EndClient(_client);
     }
 
     Task IMelodySystem.OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken)
@@ -98,17 +100,17 @@ internal sealed class ServiceControl : IMelodySystem, IDisposable
     /// <summary>A call has failed, and the process does not get the reason.</summary>
     private void OnFailure(JsonRpcFailure failure)
     {
-        // Only the first one: the process can repeat it as fast as it likes.
-        if (_hasFailed) return;
-        _hasFailed = true;
-        if (failure.Exception is JsonRpcException exception && failure.Method is not { IsOneWay: false })
+        if (failure.Exception is JsonRpcException exception)
         {
-            // A message without an answer that System cannot read. The process would wait for ever for its connection to another service. One of the SDK never sends such a message.
+            // A message without an answer that System cannot read or must refuse. The process would wait for ever for its connection to another service. One of the SDK never sends such a message.
+            if (_violation is not null) return;
             _violation = exception.Message;
             _ = _connection.CloseAsync(exception);
         }
-        else
+        else if (!_hasReportedFailure)
         {
+            // Only the first one: the process can repeat it as fast as it likes.
+            _hasReportedFailure = true;
             Log.Error(failure.Exception, $"System has failed in a call of {_client.Id}, reference {failure.Reference}.");
         }
     }

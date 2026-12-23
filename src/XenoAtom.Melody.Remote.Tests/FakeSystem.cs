@@ -60,6 +60,12 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     public Task RestartAsync(string service, CancellationToken cancellationToken) => Record($"restart {service}");
 
+    public Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task StartGenerationAsync(string? generation, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     public Task PowerOffAsync(CancellationToken cancellationToken)
     {
         OnPowerOff?.Invoke();

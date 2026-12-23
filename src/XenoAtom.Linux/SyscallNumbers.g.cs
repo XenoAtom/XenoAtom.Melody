@@ -97,6 +97,8 @@ public enum LinuxSyscallId
     SetSockOpt,
     /// <summary><c>getsockopt</c></summary>
     GetSockOpt,
+    /// <summary><c>getpeername</c></summary>
+    GetPeerName,
     /// <summary><c>clone3</c></summary>
     Clone3,
     /// <summary><c>execveat</c></summary>
@@ -321,6 +323,8 @@ public enum LinuxSyscallId
     IoPerm,
     /// <summary><c>modify_ldt</c> (<c>x86_64</c> only)</summary>
     ModifyLdt,
+    /// <summary><c>adjtimex</c></summary>
+    AdjTimex,
 }
 
 /// <summary>
@@ -383,6 +387,8 @@ public static class SyscallNumbers
         public const int Bind = 49;
         /// <summary><c>__NR_listen</c></summary>
         public const int Listen = 50;
+        /// <summary><c>__NR_getpeername</c></summary>
+        public const int GetPeerName = 52;
         /// <summary><c>__NR_socketpair</c></summary>
         public const int SocketPair = 53;
         /// <summary><c>__NR_setsockopt</c></summary>
@@ -449,6 +455,8 @@ public static class SyscallNumbers
         public const int PivotRoot = 155;
         /// <summary><c>__NR_prctl</c></summary>
         public const int Prctl = 157;
+        /// <summary><c>__NR_adjtimex</c></summary>
+        public const int AdjTimex = 159;
         /// <summary><c>__NR_chroot</c></summary>
         public const int Chroot = 161;
         /// <summary><c>__NR_acct</c></summary>
@@ -784,6 +792,8 @@ public static class SyscallNumbers
         public const int Prctl = 167;
         /// <summary><c>__NR_settimeofday</c></summary>
         public const int SetTimeOfDay = 170;
+        /// <summary><c>__NR_adjtimex</c></summary>
+        public const int AdjTimex = 171;
         /// <summary><c>__NR_getpid</c></summary>
         public const int GetPid = 172;
         /// <summary><c>__NR_getppid</c></summary>
@@ -810,6 +820,8 @@ public static class SyscallNumbers
         public const int Listen = 201;
         /// <summary><c>__NR_connect</c></summary>
         public const int Connect = 203;
+        /// <summary><c>__NR_getpeername</c></summary>
+        public const int GetPeerName = 205;
         /// <summary><c>__NR_sendto</c></summary>
         public const int SendTo = 206;
         /// <summary><c>__NR_recvfrom</c></summary>
@@ -1016,6 +1028,7 @@ public static class SyscallNumbers
         LinuxSyscallId.SocketPair => X64.SocketPair,
         LinuxSyscallId.SetSockOpt => X64.SetSockOpt,
         LinuxSyscallId.GetSockOpt => X64.GetSockOpt,
+        LinuxSyscallId.GetPeerName => X64.GetPeerName,
         LinuxSyscallId.Clone3 => X64.Clone3,
         LinuxSyscallId.ExecveAt => X64.ExecveAt,
         LinuxSyscallId.ExitGroup => X64.ExitGroup,
@@ -1128,6 +1141,7 @@ public static class SyscallNumbers
         LinuxSyscallId.Iopl => X64.Iopl,
         LinuxSyscallId.IoPerm => X64.IoPerm,
         LinuxSyscallId.ModifyLdt => X64.ModifyLdt,
+        LinuxSyscallId.AdjTimex => X64.AdjTimex,
         _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, "Unknown Linux syscall identifier for this architecture."),
     };
 
@@ -1174,6 +1188,7 @@ public static class SyscallNumbers
         LinuxSyscallId.SocketPair => Arm64.SocketPair,
         LinuxSyscallId.SetSockOpt => Arm64.SetSockOpt,
         LinuxSyscallId.GetSockOpt => Arm64.GetSockOpt,
+        LinuxSyscallId.GetPeerName => Arm64.GetPeerName,
         LinuxSyscallId.Clone3 => Arm64.Clone3,
         LinuxSyscallId.ExecveAt => Arm64.ExecveAt,
         LinuxSyscallId.ExitGroup => Arm64.ExitGroup,
@@ -1283,6 +1298,7 @@ public static class SyscallNumbers
         LinuxSyscallId.SetDomainName => Arm64.SetDomainName,
         LinuxSyscallId.SetTimeOfDay => Arm64.SetTimeOfDay,
         LinuxSyscallId.ClockSetTime => Arm64.ClockSetTime,
+        LinuxSyscallId.AdjTimex => Arm64.AdjTimex,
         _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, "Unknown Linux syscall identifier for this architecture."),
     };
 }

@@ -53,6 +53,29 @@ public sealed class ServiceManagerConditionTests
     }
 
     [TestMethod]
+    public async Task ConditionThatNeverRests_FillsNoMemory()
+    {
+        await using ManagerHarness harness = Create();
+        await harness.ConnectAsync("time");
+
+        // The service can send this as fast as it likes. What the loop still has to do must not grow with it.
+        long kept = await harness.RunAsync(static manager =>
+        {
+            long before = GC.GetTotalMemory(forceFullCollection: true);
+            for (int i = 0; i < 10_000; i++)
+            {
+                manager.SetCondition("online", true, "network");
+                manager.SetCondition("online", false, "network");
+            }
+            return GC.GetTotalMemory(forceFullCollection: true) - before;
+        });
+        Assert.IsLessThan(100_000, kept);
+        Assert.AreEqual(ServiceState.Waiting, await harness.GetStateAsync("time"));
+        await SetAsync(harness, true);
+        Assert.AreEqual(ServiceState.Ready, await harness.GetStateAsync("time"));
+    }
+
+    [TestMethod]
     public async Task FalseBeforeTheStart_IsSeen()
     {
         await using ManagerHarness harness = Create();

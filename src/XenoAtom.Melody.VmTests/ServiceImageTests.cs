@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Reflection.PortableExecutable;
 using XenoAtom.Melody.Services;
 using XenoAtom.UnixTools.Erofs;
 using XenoAtom.UnixTools;
@@ -26,23 +27,33 @@ public sealed class ServiceImageTests : VmTest
         Assert.IsNotNull(plan.Find("sample.clock"));
 
         // System loads these. A second copy in a service would be another type, and memory for nothing.
-        string[] shared = [.. Names("/usr/dotnet/shared/XenoAtom.Melody.App").SelectMany(version => Names($"/usr/dotnet/shared/XenoAtom.Melody.App/{version}")).Where(static name => name.EndsWith(".dll", StringComparison.Ordinal))];
+        string framework = $"/usr/dotnet/shared/XenoAtom.Melody.App/{Names("/usr/dotnet/shared/XenoAtom.Melody.App").Single()}";
+        string[] shared = [.. Names(framework).Where(static name => name.EndsWith(".dll", StringComparison.Ordinal))];
         CollectionAssert.Contains(shared, "XenoAtom.Melody.Services.dll");
+        AssertPrecompiled($"{framework}/XenoAtom.Melody.Services.dll");
+        AssertPrecompiled($"{generation}/XenoAtom.Melody.System.dll");
         foreach (ServiceEntry service in plan.Services)
         {
             Assert.IsNotNull(policy.Find(service.Id), $"{service.Id} has no rights.");
             string[] names = Names($"{generation}/{service.Path}");
             CollectionAssert.Contains(names, service.Manifest.Entry);
             CollectionAssert.Contains(names, ServiceManifest.FileName);
+            AssertPrecompiled($"{generation}/{service.Path}/{service.Manifest.Entry}");
             Assert.IsEmpty(names.Intersect(shared), $"{service.Id} contains assemblies of the shared framework.");
         }
 
-        // The machine compares every file of a generation with its hash before it starts System. Nothing starts the services yet.
+        // The machine compares every file of a generation with its hash before it starts System.
         using var disk = VmDisk.CreateBlank();
         await using var vm = await MelodyVm.StartAsync(new() { Image = image, Disk = disk });
         await vm.Console.WaitForAsync($"Confirmed active generation '{image.GenerationId}'");
 
         string[] Names(string folder) => [.. ((UnixDirectory)files.GetEntry(folder)).Entries.Select(static entry => entry.Name)];
+
+        void AssertPrecompiled(string path)
+        {
+            using var assembly = new PEReader(new MemoryStream(Read(path)));
+            Assert.AreNotEqual(0, assembly.PEHeaders.CorHeader!.ManagedNativeHeaderDirectory.Size, $"{path} has no precompiled code.");
+        }
 
         byte[] Read(string path)
         {

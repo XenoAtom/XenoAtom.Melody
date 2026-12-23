@@ -205,6 +205,23 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     }
 
     /// <summary>
+    /// Starts a service again after something has changed that a process only gets at its start, and waits until it is ready. A service that has failed starts too, because this can have been the
+    /// reason. One that nobody needs does not start, and one that waits for a condition gets the change anyway. On the loop.
+    /// </summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="by">Who has changed it.</param>
+    /// <param name="cancellationToken">Stops to wait. The service still starts again.</param>
+    /// <returns>A task that ends as the one of <see cref="RestartAsync"/>, or at once.</returns>
+    /// <exception cref="JsonRpcException">The image has no such service (<see cref="JsonRpcErrorCodes.NotFound"/>).</exception>
+    internal Task RenewAsync(string service, string by, CancellationToken cancellationToken = default)
+    {
+        using Scope scope = Enter();
+        Service found = Find(service);
+        bool isStopped = found.State is ServiceState.Stopped or ServiceState.Waiting || (found.State == ServiceState.Stopping && found.Instance!.IsStopWanted && found.Pending is null);
+        return isStopped ? Task.CompletedTask : RestartAsync(service, by, cancellationToken);
+    }
+
+    /// <summary>
     /// Gets the process of a service that is ready, to give it a connection. A client whose service has none calls <see cref="Request(string, string, string)"/> and waits for
     /// <see cref="Ready"/> or <see cref="Down"/>, unless this gives a reason. On the loop.
     /// </summary>
@@ -348,11 +365,21 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     }
 
     /// <summary>Starts a service whose conditions are true, but later: so a caller of a member has its result before anything happens, and the loop does other things between two starts.</summary>
-    private void PostLaunch(Service service) => Loop.Post(_ =>
+    private void PostLaunch(Service service)
+    {
+        // A service can change its condition as often as it likes, so the callbacks must not add up.
+        if (service.IsLaunchPosted) return;
+        service.IsLaunchPosted = true;
+        Loop.Post(OnLaunchPosted, service);
+    }
+
+    private void OnLaunchPosted(object? state)
     {
         using Scope scope = Enter();
+        var service = (Service)state!;
+        service.IsLaunchPosted = false;
         if (service.State == ServiceState.Waiting && Array.TrueForAll(service.Entry.Manifest.WaitFor, IsTrue)) Launch(service);
-    }, null);
+    }
 
     /// <summary>Asks for the services that set what a service waits for, and for those that these wait for.</summary>
     private void RequestSetters(Service service, HashSet<Service> visited)
@@ -517,6 +544,9 @@ internal sealed partial class ServiceManager : IAsyncDisposable
 
         /// <summary>The process, until the kernel has removed it.</summary>
         internal Instance? Instance;
+
+        /// <summary>Whether the loop still comes to the callback that starts the service.</summary>
+        internal bool IsLaunchPosted;
 
         /// <summary>The start that follows the end of the process, or <see cref="ChangePlan"/>.</summary>
         internal (string Reason, string By)? Pending;

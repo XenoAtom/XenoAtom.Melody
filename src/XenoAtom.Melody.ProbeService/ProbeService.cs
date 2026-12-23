@@ -17,21 +17,20 @@ internal sealed class ProbeService(ServiceContext context) : IProbe
 {
     public Task<ProbeProcess> GetProcessAsync(CancellationToken cancellationToken) => Task.FromResult(ProbeActions.GetProcess());
 
-    public Task<string> TryAsync(string action, string argument, CancellationToken cancellationToken) => ProbeActions.TryAsync(context.Loop, action, argument, cancellationToken);
+    public Task<string> TryAsync(string action, string argument, CancellationToken cancellationToken) => ProbeActions.TryAsync(context, action, argument, cancellationToken);
 
     public Task FailAsync(string how, CancellationToken cancellationToken)
     {
         context.Log.Warn($"The probe is asked to fail: {how}");
         switch (how)
         {
-            case "crash": Marshal.WriteByte(0, 1); break;
+            case "crash": Marshal.WriteByte(0x7FFF_0000, 1); break; // At a lower address, it is an exception that can be caught.
             case "throw": context.RunInBackground(static _ => throw new InvalidOperationException("The probe was asked to throw.")); break;
             case "exit": Environment.Exit(0); break;
 #pragma warning disable MEL003 // This is what a bad service does.
             case "hang": new ManualResetEventSlim().Wait(CancellationToken.None); break;
 #pragma warning restore MEL003
-            case "memory":
-                for (var blocks = new List<byte[]>(); ; blocks.Add(GC.AllocateUninitializedArray<byte>(1024 * 1024))) blocks.LastOrDefault()?.AsSpan().Fill(1);
+            case "memory": TakeMemory(); break;
 
             // On descriptor 3, where System listens
             case "nonsense": ProbeActions.SendToSystem("This is no JSON."); break;
@@ -47,6 +46,13 @@ internal sealed class ProbeService(ServiceContext context) : IProbe
     {
         for (int number = first; number < first + count; number++) context.Log.Info($"{text} {number}");
         return Task.CompletedTask;
+    }
+
+    /// <summary>Not on the heap of .NET, which has a limit of its own: beyond it, only the call would fail.</summary>
+    private static unsafe void TakeMemory()
+    {
+        const int Size = 1024 * 1024;
+        while (true) new Span<byte>(NativeMemory.Alloc(Size), Size).Fill(1);
     }
 
     private static OwnedFd OpenNull()

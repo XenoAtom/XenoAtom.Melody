@@ -126,7 +126,7 @@ public sealed class SeccompProfileTests
     public void ServiceProfile_DiffersFromTheConfinedOneOnlyInItsRights(LinuxArchitecture architecture)
     {
         var none = new SandboxRights([], null);
-        foreach (SandboxRights rights in new[] { none, new([], []), new([], [80]), new([KernelRight.ReadKernelLog], null), new([KernelRight.SetTime], null), new([KernelRight.SetTime], [80]) })
+        foreach (SandboxRights rights in new[] { none, new([], []), new([], [80]), new([KernelRight.ReadKernelLog], null), new([KernelRight.SetTime], null), new([KernelRight.LoadModules], null), new([KernelRight.SetTime, KernelRight.LoadModules], [80]), new([], [80], "input") })
         {
             SeccompFilter filter = SeccompProfiles.BuildServiceProfile(architecture, rights.Compute());
             var changed = new List<LinuxSyscallId>();
@@ -141,6 +141,7 @@ public sealed class SeccompProfileTests
             var expected = new List<LinuxSyscallId> { LinuxSyscallId.Socket, LinuxSyscallId.SocketPair }; // Family 0 is refused.
             if (rights.Listen is null or []) expected.Add(LinuxSyscallId.Listen);
             if (rights.Kernel.Contains(KernelRight.SetTime)) expected.AddRange([LinuxSyscallId.ClockSetTime, LinuxSyscallId.SetTimeOfDay]);
+            if (rights.Kernel.Contains(KernelRight.LoadModules)) expected.AddRange([LinuxSyscallId.InitModule, LinuxSyscallId.FinitModule, LinuxSyscallId.DeleteModule]);
             CollectionAssert.AreEquivalent(expected, changed, rights.ToString());
 
             // The checks for sockets come before the others, which must still see the number.
@@ -200,15 +201,45 @@ public sealed class SeccompProfileTests
         }
     }
 
+    [TestMethod]
+    [DataRow(LinuxArchitecture.X64)]
+    [DataRow(LinuxArchitecture.Arm64)]
+    public void InputThatIsOnlyRead_CannotBeChanged(LinuxArchitecture architecture)
+    {
+        uint ioctl = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Ioctl, architecture);
+        SeccompFilter read = Build("input"), write = Build("input:write"), none = Build();
+        const uint Read = 0x80000000, Write = 0x40000000;
+        foreach (uint direction in new uint[] { 0, Read, Write, Read | Write })
+        {
+            foreach (char type in "ETjdV")
+            {
+                for (uint number = 0; number < 256; number++)
+                {
+                    // Of one open file: its clock, which events it gets, and its end.
+                    bool isOwn = type == 'E' && number is 0x91 /* EVIOCREVOKE */ or 0x93 /* EVIOCSMASK */ or 0xA0 /* EVIOCSCLOCKID */;
+                    foreach (uint size in new uint[] { 0, 4, 0x3FFF })
+                    {
+                        uint command = direction | (size << 16) | ((uint)type << 8) | number;
+                        bool isChange = type is 'E' or 'j' && (direction & Write) != 0 && !(type == 'E' && isOwn);
+                        Assert.AreEqual(isChange ? Denied : (uint)SeccompReturn.Allow, Evaluate(read, architecture, ioctl, 7, command), $"{command:x}");
+                        foreach (SeccompFilter filter in new[] { write, none }) Assert.AreEqual((uint)SeccompReturn.Allow, Evaluate(filter, architecture, ioctl, 7, command), $"{command:x}");
+                    }
+                }
+            }
+        }
+
+        SeccompFilter Build(params string[] devices) => SeccompProfiles.BuildServiceProfile(architecture, new SandboxRights([], null, devices).Compute());
+    }
+
     /// <summary>The rights that change the profile. <see cref="ServiceRights"/> only come from a manifest and a rule.</summary>
-    private sealed record SandboxRights(KernelRight[] Kernel, int[]? Listen)
+    private sealed record SandboxRights(KernelRight[] Kernel, int[]? Listen, params string[] Devices)
     {
         public override string ToString() => $"{string.Join(',', Kernel)} {(Listen is null ? "no network" : $"ports {string.Join(',', Listen)}")}";
 
         internal ServiceRights Compute()
         {
-            var manifest = new ServiceManifest { Id = "a.service", Version = "1.0.0", Entry = "a.dll", Start = ServiceStart.Demand, Use = new() { Kernel = Kernel, Network = Listen is null ? null : new() { Listen = Listen } } };
-            var rule = new ServiceRule { Id = manifest.Id, Uid = 900, Network = Listen is not null, ListenPorts = Listen ?? [], KernelRights = Kernel };
+            var manifest = new ServiceManifest { Id = "a.service", Version = "1.0.0", Entry = "a.dll", Start = ServiceStart.Demand, Use = new() { Kernel = Kernel, Devices = [.. Devices.Select(static device => new DeviceRequest { Class = device.Split(':')[0], ReadWrite = device.Contains(':') })], Network = Listen is null ? null : new() { Listen = Listen } } };
+            var rule = new ServiceRule { Id = manifest.Id, Uid = 900, Network = Listen is not null, ListenPorts = Listen ?? [], KernelRights = Kernel, Devices = Devices };
             BootPlan plan = BootPlanBuilder.Build(new ImageDeclaration { Grants = [new() { Id = "a.other", Uid = 901 }], Targets = [new("main", ["a.other"]) { IsDefault = true }] },
                 [new() { Path = "services/a.other", Manifest = manifest with { Id = "a.other", Use = new() } }]).Plan!;
             return ServiceRights.Compute(plan, manifest, rule);

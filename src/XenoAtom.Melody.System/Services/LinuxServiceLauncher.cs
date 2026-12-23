@@ -13,6 +13,7 @@ using XenoAtom.Melody.Services.Control;
 namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>What <see cref="LinuxServiceLauncher"/> knows about the machine.</summary>
+
 /// <param name="Folder">The folder of the generation, to which the paths in the plan are relative.</param>
 /// <param name="GenerationId">The generation.</param>
 /// <param name="BootId">The number that the kernel gave to this boot.</param>
@@ -27,14 +28,16 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
     private ConnectionBroker _broker = null!;
     private ServiceLogs _logs = null!;
     private KeptDescriptors _kept = null!;
+    private ServiceSettings _serviceSettings = null!;
 
     /// <summary>Tells the launcher to whom the processes talk. It must be called before the first start, and cannot be part of the constructor, because the manager needs the launcher.</summary>
-    internal void Attach(ServiceManager manager, ConnectionBroker broker, ServiceLogs logs, KeptDescriptors kept)
+    internal void Attach(ServiceManager manager, ConnectionBroker broker, ServiceLogs logs, KeptDescriptors kept, ServiceSettings serviceSettings)
     {
         _manager = manager;
         _broker = broker;
         _logs = logs;
         _kept = kept;
+        _serviceSettings = serviceSettings;
     }
 
     /// <inheritdoc />
@@ -65,6 +68,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                 Rights = rights,
                 Control = controlEnd,
                 Log = log?.Write,
+                WritesErrorsToKernelLog = isLast,
                 Group = isLast ? $"{service.Id}-0" : $"system/{service.Id}",
                 OutlivesParent = isLast,
                 Environment = new Dictionary<string, string> { ["MELODY_GENERATION"] = settings.GenerationId, ["MELODY_BOOT_ID"] = settings.BootId },
@@ -72,7 +76,11 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             log?.Start(process.Pid);
 
             var info = new StartInfo(service.Id, service.Manifest.Version, settings.IsDevelopment, rights.State ? $"{_supervisor.StateRoot}/{service.Id}" : null,
-                [.. rights.Contracts.Select(static right => MelodyClient.GetWireName(right.Contract, right.Major))], [.. opened, .. _kept.Get(service.Id)]);
+                [.. rights.Contracts.Select(static right => MelodyClient.GetWireName(right.Contract, right.Major))], [.. opened, .. _kept.Get(service.Id)])
+            {
+                Settings = _serviceSettings.Get(service.Id),
+                ImageTime = _manager.Plan.ImageTime,
+            };
             return new ServiceProcess(_manager.Loop, process, control, info, opened, log);
         }
         catch
@@ -144,26 +152,13 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                         if (!_process.TryPollExit(out _)) await watch.WaitAsync(EpollEvents.In);
                     }
                     if (_process.TryPollExit(out ProcessExitStatus status))
-                        return status.Signal == 0 ? new ServiceExit(status.ExitCode, null) : new ServiceExit(null, status.Signal, status.Signal == 9 && HasUsedAllMemory());
+                        return status.Signal == 0 ? new ServiceExit(status.ExitCode, null) : new ServiceExit(null, status.Signal, status.Signal == 9 && _process.HasUsedAllMemory());
                 }
                 catch (LinuxException)
                 {
                     // The kernel watches no more descriptors. Nobody else would see the end, so ask again.
                 }
                 await Task.Delay(s_pollInterval, _loop.Time);
-            }
-        }
-
-        /// <summary>The kernel kills a process of a group that reaches its limit. Without a word of System, nobody could tell this from another SIGKILL.</summary>
-        private bool HasUsedAllMemory()
-        {
-            try
-            {
-                return File.ReadLines($"{_process.CgroupPath}/memory.events").Any(static line => line.StartsWith("oom_kill ", StringComparison.Ordinal) && line != "oom_kill 0");
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                return false;
             }
         }
     }
