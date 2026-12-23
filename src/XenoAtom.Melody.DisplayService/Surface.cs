@@ -1,0 +1,139 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.Linux;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Graphics.Surfaces;
+
+namespace XenoAtom.Melody.DisplayService;
+
+/// <summary>A surface of an app. It ends with its connection, or when the app does something that the display cannot accept.</summary>
+internal sealed class Surface(DisplayService display, int id, ServiceCaller owner, string title, SurfaceImages images) : ISurface
+{
+    private readonly SurfaceEventQueue _events = new();
+    private JsonRpcConnection? _connection;
+    private JsonRpcException? _reason;
+    private bool _isAttaching;
+    private bool _hasEnded;
+
+    /// <summary>Gets the number for <see cref="IDisplay.CaptureAsync"/>.</summary>
+    internal int Id => id;
+
+    /// <summary>Gets the id of the app.</summary>
+    internal string App => owner.Component;
+
+    internal string Title => title;
+
+    internal SurfaceImages Images => images;
+
+    /// <summary>Gets whether an image is on its way that the screen has not shown yet.</summary>
+    internal bool HasNewImage => images.Next is not null;
+
+    public async Task<int> AttachImagesAsync(SurfaceImage[] added, CancellationToken cancellationToken)
+    {
+        AppImage[] accepted = images.Table.Check(owner.User, added);
+        try
+        {
+            BeginCall();
+            if (_isAttaching) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The images of the call before are not attached yet.");
+            _isAttaching = true;
+            try
+            {
+                foreach (AppImage image in accepted) await display.PrepareAsync(image, cancellationToken);
+            }
+            finally
+            {
+                _isAttaching = false;
+            }
+            BeginCall();
+        }
+        catch
+        {
+            foreach (AppImage image in accepted) image.Detach();
+            throw;
+        }
+        return images.Attach(accepted);
+    }
+
+    public async Task PresentAsync(int image, OwnedFd? rendered, CancellationToken cancellationToken)
+    {
+        using (rendered)
+        {
+            if (_hasEnded) return;
+            BeginCall();
+            WaitingImage? waiting;
+            try
+            {
+                waiting = images.Present(image);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                End(new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"The surface never had an image {image}."));
+                return;
+            }
+            if (waiting is null) return;
+            try
+            {
+                await display.WaitUntilFinishedAsync(waiting.Image, rendered, waiting.Dropped);
+            }
+            catch (OperationCanceledException) when (waiting.Dropped.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (InvalidOperationException exception)
+            {
+                End(new JsonRpcException(JsonRpcErrorCodes.InvalidParams, exception.Message));
+                return;
+            }
+
+            waiting.IsReady = true;
+            display.OnImageReady(this);
+        }
+    }
+
+    public IAsyncEnumerable<SurfaceEvent> ReadEventsAsync(CancellationToken cancellationToken)
+    {
+        BeginCall();
+        return _events.ReadAsync(cancellationToken);
+    }
+
+    /// <summary>Tells the app what has happened.</summary>
+    internal void Notify(SurfaceEvent happened)
+    {
+        if (!_hasEnded && !_events.TryAdd(happened)) End(new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"The app has not read {SurfaceEventQueue.Limit} events of its surface."));
+    }
+
+    /// <summary>Ends the surface. The app gets the reason.</summary>
+    internal void End(JsonRpcException reason)
+    {
+        if (_hasEnded) return;
+        _reason = reason;
+        Release();
+        display.Log.Info($"The surface {id} of {App} ends: {reason.Message}");
+
+        // Before its first call, the app has not used the connection, so it gets the reason with that call.
+        if (_connection is not null) _ = _connection.CloseAsync(reason);
+    }
+
+    /// <summary>The connection has ended.</summary>
+    public ValueTask DisposeAsync()
+    {
+        Release();
+        return ValueTask.CompletedTask;
+    }
+
+    private void BeginCall()
+    {
+        _connection ??= JsonRpcConnection.Current;
+        if (_hasEnded) throw _reason ?? new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The surface has ended.");
+    }
+
+    private void Release()
+    {
+        if (_hasEnded) return;
+        _hasEnded = true;
+        display.Remove(this);
+        images.Dispose();
+    }
+}

@@ -8,3 +8,4 @@ Melody is an experimental C#/.NET OS on Linux. `XenoAtom.Melody` is its project/
 - [02 — Writing a Service in C#](02-services/01-writing-a-service.md): Contract, service and test of a small clock in ten minutes, then the rules of a service, its permissions, errors and versions.
 - [02 — How Services Run](02-services/02-service-manager.md): What an image contains and grants, when a service starts, what happens after a failure, and how to find out why a service does not run.
 - [02 — Network and Time](02-services/03-network-and-time.md): What `melody.network` and `melody.time` do in each situation, which answers of the network they believe, and their settings.
+- [02 — Display and Input](02-services/06-display-and-input.md): How the pictures of the apps come to the screen, and what an app cannot do to the others.

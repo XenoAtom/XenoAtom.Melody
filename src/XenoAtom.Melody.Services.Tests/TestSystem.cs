@@ -94,6 +94,7 @@ internal class TestSystem : IMelodySystem, IAsyncDisposable
 
     public Task KeepAsync(string name, OwnedFd descriptor, CancellationToken cancellationToken)
     {
+        if (Kept.Remove(name, out OwnedFd? previous)) previous.Dispose();
         Kept.Add(name, descriptor);
         return Task.CompletedTask;
     }

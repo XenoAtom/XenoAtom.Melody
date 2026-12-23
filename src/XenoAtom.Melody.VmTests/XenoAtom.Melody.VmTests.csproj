@@ -33,6 +33,7 @@
     <LinuxTestProject Include="..\XenoAtom.Melody.TimeService.Tests\XenoAtom.Melody.TimeService.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.StorageService.Tests\XenoAtom.Melody.StorageService.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.DevicesService.Tests\XenoAtom.Melody.DevicesService.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.DisplayService.Tests\XenoAtom.Melody.DisplayService.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.InputService.Tests\XenoAtom.Melody.InputService.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.System.Tests\XenoAtom.Melody.System.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Graphics.Tests\XenoAtom.Melody.Graphics.Tests.csproj" />

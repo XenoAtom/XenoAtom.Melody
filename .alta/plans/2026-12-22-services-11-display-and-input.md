@@ -25,7 +25,7 @@ flowchart LR
     IN -->|"power button"| SYS["System"]
 ```
 
-There is no window manager yet. A surface fills the screen, the last one created is in front, and `Alt+Tab` brings the next one to the front.
+There is no window manager yet. A surface fills the screen, the last one created is in front, `Alt+Tab` brings the next one to the front, and `Alt+F4` asks the one in front to end.
 
 ## What changes
 
@@ -157,7 +157,7 @@ sequenceDiagram
     D-->>A: shown(1), imageFree(0)
 ```
 
-- **The display waits for the fence itself**, with `context.Loop.Watch`, before it takes the image. Until then the old image stays. If it gave an unfinished fence to the kernel, an app that hangs would stop the screen for everybody.
+- **The display waits for the fence itself**, with `context.Loop.Watch`, before it takes the image. It also waits for the fences that the kernel keeps for the buffer, because an app does not have to mention them. Until then the old image stays. If it gave an unfinished fence to the kernel, an app that hangs would stop the screen for everybody.
 - **The images of a surface are shown in their order, each for one refresh at least**, and only while it is in front. So an app that draws all the time gets the speed of the screen, and one that is behind another one soon has no free image and waits.
 - **An image is free when nobody reads it any more:** after the next image is on the screen, and after the GPU of the display has finished with it.
 - An app that does not read its events loses no important one. Pointer movements are merged. After 1,000 events that wait, its surface is closed with `Exhausted`.
@@ -309,7 +309,7 @@ while (!melody.Stopping.IsCancellationRequested)
 - [x] 2. **Contracts and apps.** `Display/IDisplay.cs` and `Input/IInput.cs` in `XenoAtom.Melody.Contracts`. `MelodyAppAttribute`, the other attributes also on an assembly, `MelodyClient.ConnectAsync`, `TestMachine.ConnectAppAsync`. In the SDK and the builder: `MelodyApp`, `"kind": "app"`, contracts from `MethodSpec`. In `ServiceManager`: how an app ends.
 - [x] 3. **Order and choice:** `SurfaceStack`, `SurfaceTable`, `FramePlanner`, without Linux calls.
 - [x] 4. **The three ways:** `ScreenCard`, `CardScreen`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. The old Vulkan code goes in step 8, because System draws with it until then.
-- [ ] 5. **`melody.display`** with `KeepAsync`, `CaptureAsync` and `WaitUntilQuietAsync`.
+- [x] 5. **`melody.display`** with `KeepAsync`, `CaptureAsync` and `WaitUntilQuietAsync`.
 - [x] 6. **`melody.input`** with hot-plug, the power button and the calls for the PC.
 - [ ] 7. **`XenoAtom.Melody.Surfaces`**, then `melody.dashboard` and `melody.demo`.
 - [ ] 8. **System without a screen.** Change the targets, delete everything in the table above, and `test.probe` gets `ShowAsync(color)`, `HideAsync()` and `GetEventsAsync()`.
