@@ -77,6 +77,7 @@ internal static class MelodyTool
             Create("update", "Replace the whole system with another image, and restart the machine with it. When the new one does not work, the old one comes back", UpdateAsync, Options.All, static (command, values) =>
                 command.Add("<folder>?", "The output folder of the builder, with image.json. Without it, the image is built, and the current folder has to be in the sources of Melody", value => values["folder"] = value)),
             Create("rollback", "Restart the machine with the system from before the last update", RollBackAsync, Options.All),
+            Create("setup", "Install the system that runs from a stick on a disk of the machine. It asks for the disk, and erases it", static (run, _) => SetupCommand.RunAsync(run), Options.All),
             Create("diagnostics", "Open the diagnostic port of a service on this PC until Ctrl+C, for dotnet-trace, dotnet-counters and other tools of .NET", static (run, values) =>
                 DiagnosticsCommand.RunAsync(run, values.Get("service"), values["restart"] is not null), Options.All, static (command, values) =>
             {
@@ -529,7 +530,7 @@ internal static class MelodyTool
         return await WaitForStartAsync(run, device, device.RebootAsync(run.CancellationToken));
     }
 
-    private static async Task<int> WaitForStartAsync(ToolRun run, MelodyDevice device, Task<MachineStart> starting)
+    internal static async Task<int> WaitForStartAsync(ToolRun run, MelodyDevice device, Task<MachineStart> starting)
     {
         long start = Stopwatch.GetTimestamp();
         run.Tell($"{device.Name} starts.");

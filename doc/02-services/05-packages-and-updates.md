@@ -19,6 +19,7 @@ flowchart LR
 | `melody undo` | `package_undo` | Takes the last installation or removal back, and the next time the one before |
 | `melody update [<folder>]` | `image_deploy` | Replaces the whole system with [another image](#a-new-image), and restarts the machine |
 | `melody rollback` | `image_rollback` | Restarts the machine with the system from before the last update |
+| `melody setup` | none | [Installs the system](#the-first-installation) that runs from a USB stick on a disk of the machine. It erases the disk, so only a person can do it |
 | `melody status` | `device_status` | Shows whether the machine answers, what does not work, and the two copies of its system |
 
 ```
@@ -70,6 +71,35 @@ sequenceDiagram
 - **`melody rollback`** does the same with the copy that is already there. Packages and data are not in the copies, so they stay.
 
 `melody status` on a machine that was not started from a disk with two copies says so, and shows the rest.
+
+### The First Installation
+
+A machine that was started from a USB stick gets the system on one of its own disks:
+
+```text
+> melody setup --device lab-pc
+   DISK                     SIZE
+1  Samsung SSD 990 PRO 1TB  1000 GB  contains other data
+2  SanDisk Ultra            31 GB    started from here
+Disk: 1
+Everything on "Samsung SSD 990 PRO 1TB" will be lost.
+Type this name to go on: Samsung SSD 990 PRO 1TB
+  partitioning
+  formatting
+  checking
+  writing
+  verifying
+Done: install the system on /dev/nvme0n1.
+Remove the stick as soon as the machine starts again, and not before.
+Start lab-pc again now? [y/N] y
+```
+
+- **A person types the name of the disk, exactly.** Anything else changes nothing. Without a terminal or with `--json`, the command ends with an error before it connects, and no option answers a question. [An agent cannot do it](../01-design/04-capabilities-and-security.md#only-a-person-erases-a-disk).
+- **The chosen disk is erased, and never another one:** `melody.storage` gives each disk an `id`, which the tool sends back. When the path belongs to another disk by then, for example because a stick was plugged in, or when somebody has changed the partitions, the disk stays as it is.
+- **Two disks with the same name** have the end of their path in it, such as `Samsung SSD 990 PRO 1TB nvme1n1`. The disk with the running system, and one that cannot be written, are in the list and cannot be chosen.
+- **The new disk has** [the running copy as copy A](../01-design/02-boot-and-self-hosting.md#installing-on-another-disk), the settings and the pairing of the machine, so the PC reaches it as before. Packages, settings of services and data stay on the stick.
+- **After an interruption**, run it again. A disk that has its partitions already is not erased a second time.
+- **A warning about the firmware** at the end means that it has not taken the entry `Melody` for its boot menu. Most machines start the disk without it.
 
 ## A Package
 

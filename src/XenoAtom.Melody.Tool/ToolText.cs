@@ -184,10 +184,28 @@ internal static partial class ToolText
 
     public static string Format(UpdateState state) => Clean(state.Result switch
     {
-        DeploymentResult.Done => $"Done: {state.Title}.",
+        DeploymentResult.Done => $"Done: {state.Title}.{(state.Warning is { } warning ? $"\nWarning: {warning}" : "")}",
         DeploymentResult.Undone => $"Not done: {state.Title}. {state.Error}",
         _ => $"{state.Title}: {state.Step}.",
     });
+
+    /// <summary>Shows the disks with the numbers from 1.</summary>
+    public static string Format(DiskInfo[] disks, string[] names) => Clean(FormatTable(["", "DISK", "SIZE", ""], disks.Select((disk, index) => new[]
+    {
+        (index + 1).ToString(CultureInfo.InvariantCulture),
+        names[index],
+        disk.Bytes >= 1_000_000_000 ? $"{disk.Bytes / 1_000_000_000} GB" : $"{disk.Bytes / 1_000_000} MB", // As it is written on the disk.
+        disk switch
+        {
+            { IsBootDisk: true } => "started from here",
+            { IsReadOnly: true } => "nothing can be written to it",
+            { HasSystemPartitions: true } => "prepared for Melody",
+            { Content: DiskContent.Blank } => "seems to be empty",
+            { Content: DiskContent.Melody } => "contains data of Melody",
+            { Content: DiskContent.Damaged } => "is damaged, or has data that is not known",
+            _ => "contains other data",
+        },
+    })));
 
     public static string Format(CrashInfo[] crashes) => crashes.Length == 0
         ? "The machine knows no crash."
