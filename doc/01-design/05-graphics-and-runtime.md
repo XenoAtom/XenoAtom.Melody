@@ -22,7 +22,7 @@ flowchart LR
 | QEMU with `virtio-gpu` (`--gpu sw`, all hosts) | Copied. The apps draw with llvmpipe or the CPU | Each boot test uses it |
 | `vkms` and `vgem`, the test drivers of the kernel | All three | The [Linux tests](06-build-qemu-and-mcp.md#boot-tests) use them. The GPU of the display is llvmpipe there, which only reads images without a layout of their own (linear) |
 | QEMU with Venus (`--gpu venus`, Linux host) | Direct or drawn | Not tried yet |
-| A real graphics card (`--hardware`) | Direct or drawn | Not tried yet |
+| A real graphics card (`--hardware`) | Direct or drawn | Melody has run on a real x64 PC. The way that its card uses is not checked yet |
 
 ### Cards
 
