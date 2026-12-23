@@ -17,9 +17,6 @@ namespace XenoAtom.Melody.DisplayService;
 /// <summary>A card of the kernel, with its GPU.</summary>
 internal sealed class DrmCard : DisplayCard
 {
-    /// <summary>How many programs of the GPU can still wait for the images of apps. Each one has the memory of a driver.</summary>
-    private const int MaxLostGpus = 3;
-
     /// <summary>How long a screen can need for a picture. To change its mode takes much longer than a refresh.</summary>
     private static readonly TimeSpan s_showTimeout = TimeSpan.FromSeconds(5);
 
@@ -28,7 +25,7 @@ internal sealed class DrmCard : DisplayCard
     private readonly ScreenCard _card;
     private readonly LoopWatch _events;
     private readonly bool _onlyCopies;
-    private readonly List<GpuComposer> _lostGpus = [];
+    private readonly StoppedGpus _stoppedGpus = new();
     private DrmResources? _found;
     private CardScreen? _screen;
     private Task<GpuComposer?>? _gpuStart;
@@ -142,7 +139,7 @@ internal sealed class DrmCard : DisplayCard
                 await ShowCopyAsync(image, pointer);
                 break;
             case FrameWay.Drawn:
-                await ShowDrawnAsync((GpuImage)image!.OnGpu!);
+                await ShowDrawnAsync(image!);
                 break;
         }
         return plan;
@@ -245,7 +242,7 @@ internal sealed class DrmCard : DisplayCard
         _nextPicture ^= 1;
     }
 
-    private async Task ShowDrawnAsync(GpuImage image)
+    private async Task ShowDrawnAsync(AppImage image)
     {
         GpuComposer gpu = (await GetGpuAsync())!;
         try
@@ -259,7 +256,7 @@ internal sealed class DrmCard : DisplayCard
                     _drawn[_nextPicture] = null;
                     _drawn[_nextPicture] = picture = await CreatePictureAsync(gpu, _screen!);
                 }
-                if (!await gpu.DrawAsync(image, picture.Picture, _machine.DrawTimeout)) throw OnGpuTooSlow(gpu);
+                if (!await gpu.DrawAsync((GpuImage)image.OnGpu!, picture.Picture, _machine.DrawTimeout)) throw OnGpuTooSlow(gpu, image);
                 if (await TryShowAsync(picture.Framebuffer)) break;
                 if (_usesLinearPictures) throw new InvalidOperationException($"The screen {_screen!.Info.Name} refuses the pictures of {gpu.Name}.");
 
@@ -271,7 +268,7 @@ internal sealed class DrmCard : DisplayCard
         }
         catch (GraphicsException exception)
         {
-            throw OnGpuFailed(gpu, exception);
+            throw OnGpuFailed(gpu, image, exception);
         }
         _way = FrameWay.Drawn;
         _nextPicture ^= 1;
@@ -333,6 +330,7 @@ internal sealed class DrmCard : DisplayCard
     /// <returns>Why the GPU does not take it, or <see langword="null"/> if it does.</returns>
     private async Task<string?> ImportAsync(AppImage image)
     {
+        if (_stoppedGpus.WaitsFor(image.User)) return "The GPU of the display still waits for an earlier image of this app.";
         image.Use();
         try
         {
@@ -348,7 +346,7 @@ internal sealed class DrmCard : DisplayCard
                 }
                 catch (GraphicsException exception)
                 {
-                    if (gpu.IsLost) OnGpuFailed(gpu, exception);
+                    if (gpu.IsLost) OnGpuFailed(gpu, image, exception);
 
                     // While it waited, the image of another app has stopped the GPU.
                     if (!gpu.IsLost || isAgain) return $"The GPU of the display does not take the image: {exception.Message}";
@@ -367,11 +365,11 @@ internal sealed class DrmCard : DisplayCard
         GpuComposer gpu = (await GetGpuAsync())!;
         try
         {
-            if (!await gpu.ReadAsync((GpuImage)image.OnGpu!, width, height, (y, line) => line.CopyTo(memory.AsSpan()[(y * stride)..]), _machine.DrawTimeout)) throw OnGpuTooSlow(gpu);
+            if (!await gpu.ReadAsync((GpuImage)image.OnGpu!, width, height, (y, line) => line.CopyTo(memory.AsSpan()[(y * stride)..]), _machine.DrawTimeout)) throw OnGpuTooSlow(gpu, image);
         }
         catch (GraphicsException exception)
         {
-            throw OnGpuFailed(gpu, exception);
+            throw OnGpuFailed(gpu, image, exception);
         }
     }
 
@@ -391,11 +389,7 @@ internal sealed class DrmCard : DisplayCard
     private Task<GpuComposer?> GetGpuAsync()
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
-        if (_gpuStart is null)
-        {
-            _lostGpus.RemoveAll(static gpu => gpu.HasEnded);
-            if (_lostGpus.Count >= MaxLostGpus) return Task.FromResult<GpuComposer?>(null);
-        }
+        if (_gpuStart is null && _stoppedGpus.IsFull) return Task.FromResult<GpuComposer?>(null);
         return _gpuStart ??= StartAsync();
 
         async Task<GpuComposer?> StartAsync()
@@ -449,26 +443,26 @@ internal sealed class DrmCard : DisplayCard
     }
 
     /// <summary>After a reset of the GPU, everything that it knew is gone. The surface that was drawn ends, because its image can be the reason. For the others, the next picture starts the GPU again.</summary>
-    private JsonRpcException OnGpuFailed(GpuComposer gpu, GraphicsException exception)
+    private JsonRpcException OnGpuFailed(GpuComposer gpu, AppImage image, GraphicsException exception)
     {
         if (gpu == _gpu) _context.Log.Error(exception, "The GPU has failed.");
-        if (gpu.IsLost) Replace(gpu);
+        if (gpu.IsLost) Replace(gpu, image);
         return new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The GPU of the display has failed. Create the surface again.", exception);
     }
 
     /// <summary>An app can let the GPU wait for its image after the display has looked at it. Only its own surface ends.</summary>
-    private JsonRpcException OnGpuTooSlow(GpuComposer gpu)
+    private JsonRpcException OnGpuTooSlow(GpuComposer gpu, AppImage image)
     {
-        Replace(gpu);
+        Replace(gpu, image);
         return new JsonRpcException(JsonRpcErrorCodes.DeadlineExceeded, $"The GPU did not finish the image in {_machine.DrawTimeout.TotalSeconds:0} seconds.");
     }
 
     /// <summary>Lets the next image start the GPU again.</summary>
-    private void Replace(GpuComposer gpu)
+    private void Replace(GpuComposer gpu, AppImage image)
     {
         if (gpu != _gpu) return;
         gpu.Dispose();
-        _lostGpus.Add(gpu);
+        _stoppedGpus.Add(image.User, () => gpu.HasEnded);
         _gpu = null;
         _gpuStart = null;
     }
