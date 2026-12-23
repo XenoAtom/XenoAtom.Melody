@@ -101,7 +101,7 @@ The machine never waits for it. Without a network, or without an answer, everyth
 
 | Situation | What happens |
 | :--- | :--- |
-| The machine starts, and the clock is before the build of the image or before the last known time | The clock is set to the later one of the two, with a warning in the log. So a PC with an empty battery still accepts certificates. |
+| The machine starts, and the clock is before the build of the image or before the last known time | The clock is set to the later one of the two, with a warning in the log. So a PC with an empty battery still accepts certificates. "Build of the image" here is a day before the [time of the image](02-service-manager.md#time-of-the-image), because the clock of the PC that made it can be wrong too. |
 | The network is there | One server gets four questions, 250 ms apart. The answer with the shortest way counts. |
 | The clock is wrong by more than 128 ms | It jumps to the right time. The log has the old and the new time. When the clock was synchronized before, this needs [a second answer](#which-answers-count-1). |
 | The clock is wrong by less | It runs a little faster or slower, until most of the difference is gone after some minutes. |

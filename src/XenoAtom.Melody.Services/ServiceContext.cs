@@ -29,6 +29,9 @@ public sealed class ServiceContext
     /// <summary>Gets whether the machine runs a development image, or a test runs the service.</summary>
     public bool IsDevelopment => _info.IsDevelopment;
 
+    /// <summary>Gets the time of the source of the image, such as the one of its last commit. A clock that shows an earlier time is wrong. It is 1970 when nobody knows it.</summary>
+    public DateTimeOffset ImageTime => _info.ImageTime;
+
     /// <summary>Gets the path of the private directory of the service. The directory exists, and its files stay over restarts and updates.</summary>
     /// <exception cref="InvalidOperationException">The service has no <see cref="UseStateDirectoryAttribute"/>.</exception>
     public string StateDirectory => _info.StateDirectory

@@ -70,6 +70,16 @@ A service [declares its settings](01-writing-a-service.md#settings). The last on
 - A file that System cannot read is an error in the log, and the services start without it. The next change moves it to `settings.json.bad`.
 - A value stays in the file when the image does not have the setting, because the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) can have it.
 
+### Time of the Image
+
+An image contains the time of its source, and a service reads it as `context.ImageTime`. No clock of a machine with this image can be right before that time. The builder takes the first one of these that exists:
+
+1. The environment variable `SOURCE_DATE_EPOCH`, the usual one for builds that can be repeated: the seconds since 1970
+2. The last commit of the git repository that contains the project of the image
+3. 2026-12-01, with a warning
+
+It is not the time of the build, because the same source has to give the same image.
+
 ### Errors of the Image
 
 `BootPlanBuilder` checks the image and its services together. It reports all errors at once:
@@ -89,7 +99,7 @@ The result is a part of the generation, `/melody/bin/gen-<id>/`, and goes into i
 
 | File | Contains |
 | :--- | :--- |
-| `boot-plan.json` | The targets, and the `service.json` of each service with its settings of the image. System reads no other file to start them |
+| `boot-plan.json` | The targets, the `service.json` of each service with its settings of the image, and the [time of the image](#time-of-the-image). System reads no other file to start them |
 | `policy.json` | What each service can get at most |
 | `services/<id>/` | The files of the service. It sees them as `/melody/services/<id>`, whatever the generation |
 

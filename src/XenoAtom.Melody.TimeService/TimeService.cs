@@ -59,9 +59,9 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
     internal ITimePlatform Platform { get; init; } = new LinuxTimePlatform(context);
 
     /// <summary>
-    /// Gets the build of the image: no time before it can be right. The image does not say yet when it was built, so this is a day before the first one.
+    /// Gets the earliest time that can be right. It is a day before the time of the image, because the clock of the PC that made the last commit can be wrong too, and a right server must not be refused for that.
     /// </summary>
-    internal DateTimeOffset ImageTime { get; init; } = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+    private DateTimeOffset ImageTime { get; } = context.ImageTime.AddDays(-1);
 
     /// <summary>What is known of the clock. All of it is lost with a boot, and not with the process.</summary>
     /// <param name="IsKnown">Whether a server or a person has given the time.</param>

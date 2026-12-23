@@ -21,6 +21,7 @@ public sealed class TimeServiceTests
     private const string B = "10.0.0.2";
     private const string C = "10.0.0.3";
 
+    // The earliest time that the service believes: a day before the time that the image has.
     private static readonly DateTimeOffset s_imageTime = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset s_start = new(2027, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan s_step = TimeSpan.FromMilliseconds(250);
@@ -740,6 +741,7 @@ public sealed class TimeServiceTests
     {
         var options = new TestMachineOptions
         {
+            ImageTime = s_imageTime.AddDays(1),
             Provide = [_network],
             Time = _clock,
             StateDirectory = _directory,
@@ -749,7 +751,7 @@ public sealed class TimeServiceTests
         _machine = await TestMachine.StartAsync(options, context =>
         {
             _seenNetwork = new SeenNetwork(context.Melody.Open<INetwork>());
-            return new TimeService(context, context.Time, _seenNetwork) { Platform = _platform, ImageTime = s_imageTime };
+            return new TimeService(context, context.Time, _seenNetwork) { Platform = _platform };
         });
         _time = _machine.Open<ITime>();
     }

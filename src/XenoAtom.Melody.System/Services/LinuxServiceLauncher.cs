@@ -79,6 +79,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                 [.. rights.Contracts.Select(static right => MelodyClient.GetWireName(right.Contract, right.Major))], [.. opened, .. _kept.Get(service.Id)])
             {
                 Settings = settings.ServiceSettings.Get(service.Id),
+                ImageTime = settings.Plan.ImageTime,
             };
             return new ServiceProcess(_manager.Loop, process, control, info, opened, log);
         }

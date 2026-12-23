@@ -20,7 +20,8 @@ public sealed class BootPlanBuilderTests
         (ImageDeclaration image, ServiceEntry[] services) = GetTwelveServices();
         BootPlanResult result = BootPlanBuilder.Build(image, services.Reverse());
         Assert.IsEmpty(result.Errors);
-        string json = name == BootPlan.FileName ? result.Plan!.ToJson() : result.Policy!.ToJson();
+        BootPlan plan = result.Plan! with { ImageTime = new(2026, 12, 23, 4, 13, 19, TimeSpan.Zero) };
+        string json = name == BootPlan.FileName ? plan.ToJson() : result.Policy!.ToJson();
 
         string file = $"twelve.{name}";
         if (Environment.GetEnvironmentVariable("MELODY_UPDATE_EXPECTED") == "1") File.WriteAllText(Path.Combine(GetFolder(), file), json);
@@ -38,6 +39,7 @@ public sealed class BootPlanBuilderTests
 
         Assert.IsEmpty(result.Errors);
         Assert.IsEmpty(BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson())).Services);
+        Assert.AreEqual(DateTimeOffset.UnixEpoch, BootPlan.Parse("""{ "format": 1, "defaultTarget": "rescue", "targets": { "rescue": { "services": [] } }, "services": [] }"""u8).ImageTime);
         Assert.IsEmpty(ServicePolicy.Parse(Encoding.UTF8.GetBytes(result.Policy!.ToJson())).Rules);
     }
 

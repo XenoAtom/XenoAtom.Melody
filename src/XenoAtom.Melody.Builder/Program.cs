@@ -730,7 +730,7 @@ public static class Program
                             sdkRid,
                             stage2.SystemDirectory,
                             stage2.DemoAppDirectory,
-                            ImageServices.Read(images, stage2.ServiceDirectories),
+                            await ImageServices.ReadAsync(images, stage2.ServiceDirectories, logger, cancellationToken).ConfigureAwait(false),
                             "os",
                             logger);
                         ctx.Out.WriteLine($"Packed prebuilt managed OS generation '{genId}' with shared framework '{fwResult.FrameworkName} {fwResult.FrameworkVersion}'.");
