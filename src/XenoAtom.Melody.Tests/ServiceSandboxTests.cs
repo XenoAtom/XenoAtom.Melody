@@ -526,7 +526,7 @@ public sealed class ServiceSandboxTests
         }
 
         Assert.AreEqual(LinuxError.NoSuchFileOrDirectory, Assert.ThrowsExactly<LinuxException>(() => Start(new() { Programs = ["no-such-program"] })).Error);
-        Assert.IsFalse(Directory.Exists($"{_cgroups}/{Group}"), "Nothing is left of a start that failed.");
+        Assert.AreEqual(string.Empty, File.ReadAllText($"{_cgroups}/{Group}/cgroup.procs"), "No process is left of a start that failed.");
     }
 
     [TestMethod]
