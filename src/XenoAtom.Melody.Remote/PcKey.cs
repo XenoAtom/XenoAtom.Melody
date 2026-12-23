@@ -26,7 +26,7 @@ public sealed class PcKey : IDisposable
     /// <summary>Gets the <see cref="PublicKeyHash"/>, by which a machine knows this PC.</summary>
     public string Hash { get; }
 
-    /// <summary>Reads the key of the user, and creates it at the first use.</summary>
+    /// <summary>Reads the key of the user, and creates it at the first use. The file has no password: it is protected as the keys of SSH are, by the rights that only its user has.</summary>
     /// <param name="folder">Where it is, or <see langword="null"/> for <see cref="MelodyHome.Folder"/>.</param>
     /// <returns>The key.</returns>
     /// <exception cref="MelodyDeviceException">The file is there and cannot be used.</exception>
@@ -48,7 +48,7 @@ public sealed class PcKey : IDisposable
                     // Another program has created it at the same moment.
                 }
             }
-            return new PcKey(X509CertificateLoader.LoadPkcs12FromFile(path, password: null));
+            return new PcKey(X509CertificateLoader.LoadPkcs12(MelodyHome.ReadPrivateFile(path), password: null));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
         {

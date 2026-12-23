@@ -32,6 +32,41 @@ public sealed class MelodyHomeTests
 
         string path = Path.Combine(home, PcKey.FileName);
         Assert.AreSequenceEqual([path], Directory.GetFiles(home));
+        AssertPrivate(path);
+        if (!OperatingSystem.IsWindows()) Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(home));
+    }
+
+    [TestMethod]
+    public void AKeyThatOthersCanRead_IsTakenFromThem()
+    {
+        string keyPath = Path.Combine(_folder, PcKey.FileName), pairingPath = Path.Combine(_folder, "vm", PairingFile.FileName);
+        using PcKey key = PcKey.LoadOrCreate(_folder);
+        PairingFile pairing = VmPairing.Prepare(pairingPath, "melody-vm", key);
+        foreach (string path in (string[])[keyPath, pairingPath])
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                // As after a copy: the file has the rights of its folder.
+                var security = new FileSecurity();
+                security.SetAccessRuleProtection(isProtected: false, preserveInheritance: false);
+                security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), FileSystemRights.Read, AccessControlType.Allow));
+                new FileInfo(path).SetAccessControl(security);
+            }
+            else
+            {
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+            }
+        }
+
+        using PcKey again = PcKey.LoadOrCreate(_folder);
+        Assert.AreEqual(key.Hash, again.Hash);
+        Assert.AreEqual(pairing.GetMachineKeyHash(), VmPairing.Prepare(pairingPath, "melody-vm", again).GetMachineKeyHash());
+        AssertPrivate(keyPath);
+        AssertPrivate(pairingPath);
+    }
+
+    private static void AssertPrivate(string path)
+    {
         if (OperatingSystem.IsWindows())
         {
             using WindowsIdentity user = WindowsIdentity.GetCurrent();

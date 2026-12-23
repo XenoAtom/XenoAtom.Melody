@@ -20,7 +20,7 @@ public static class VmPairing
         ArgumentNullException.ThrowIfNull(key);
         try
         {
-            if (File.Exists(path) && PairingFile.Parse(File.ReadAllBytes(path)) is { } existing && existing.Name == name && existing.PcKey == key.Hash) return existing;
+            if (File.Exists(path) && PairingFile.Parse(MelodyHome.ReadPrivateFile(path)) is { } existing && existing.Name == name && existing.PcKey == key.Hash) return existing;
         }
         catch (InvalidDataException)
         {
