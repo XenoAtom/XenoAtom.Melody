@@ -47,6 +47,9 @@ public sealed class DevicesSandboxTests
             await using (SandboxedService service = await StartAsync(machine))
             {
                 Assert.IsTrue(Directory.Exists($"/sys/module/{s_driver.Module}"));
+
+                // The command line of this machine has i2c-i801.disable_features=0x10. The watchdog has no option that can be read.
+                if (RuntimeInformation.ProcessArchitecture == Architecture.X64) Assert.AreEqual("16", SandboxMachine.Shell("cat /sys/module/i2c_i801/parameters/disable_features"));
                 DeviceEntry[] devices = await ReadAsync(await OpenAsync(service), "pci");
                 foreach (DeviceEntry device in devices) TestContext.WriteLine(device.ToString());
                 Assert.AreEqual(s_driver.Name, devices.Single(static device => device.Id == s_driver.Device).Driver);

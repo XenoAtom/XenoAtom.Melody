@@ -26,7 +26,7 @@ public sealed partial class BootTests : VmTest
     public async Task The_first_boot_prepares_a_blank_disk()
     {
         using var disk = VmDisk.CreateBlank();
-        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = [SettingWithSpaces] });
+        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = [SettingWithSpaces, "virtio-blk.queue_depth=64"] });
 
         await vm.Console.WaitForAsync("Starting the setup mode, because ");
         await vm.Console.WaitForAsync("The setup mode works.");
@@ -41,6 +41,7 @@ public sealed partial class BootTests : VmTest
             return (screenshot.ColorCount > 1, screenshot);
         });
         AssertNameAndSetting(await vm.LogsAsync());
+        Assert.Contains("The module 'virtio_blk' got the options 'queue_depth=64' of the kernel command line.", vm.Console.Text);
 
         await vm.ResetAsync();
         Assert.AreEqual(generation, (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value);

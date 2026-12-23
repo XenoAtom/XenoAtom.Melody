@@ -5,6 +5,7 @@
 using System.Buffers;
 using System.IO.Compression;
 using System.Text;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Linux.Devices;
 using XenoAtom.Melody.Linux.FileSystem;
@@ -49,7 +50,8 @@ public sealed record ModuleLoadReport(IReadOnlyList<ModuleLoadItemResult> Items)
 /// <summary>
 /// Parses Linux <c>modules.dep</c> and <c>/etc/melody/boot-modules.list</c> and loads prebuilt <c>.ko</c>
 /// kernel modules via <see cref="KernelModule.FinitModule"/> while strictly preserving kernel release matching,
-/// vermagic, and module signature enforcement (never passing ignore/force flags).
+/// vermagic, and module signature enforcement (never passing ignore/force flags). A module gets the options that the command
+/// line of the kernel has for it, such as <c>usbcore.autosuspend=-1</c>.
 /// </summary>
 public sealed class ModuleLoader
 {
@@ -58,6 +60,8 @@ public sealed class ModuleLoader
 
     /// <summary>Maximum uncompressed module size permitted when falling back to in-memory decompression (128 MiB).</summary>
     public const long MaximumDecompressedModuleBytes = 128L * 1024 * 1024;
+
+    private static readonly Logger Log = LogManager.GetLogger("devices");
 
     private readonly Func<string, LinuxResult> _moduleLoadDelegate;
     private readonly object _cacheLock = new();
@@ -70,7 +74,7 @@ public sealed class ModuleLoader
     /// </summary>
     public ModuleLoader()
     {
-        _moduleLoadDelegate = path => LoadSingleModuleViaFinit(path, []);
+        _moduleLoadDelegate = path => LoadFile(path, "");
     }
 
     /// <summary>
@@ -82,6 +86,9 @@ public sealed class ModuleLoader
         ArgumentNullException.ThrowIfNull(moduleLoadDelegate);
         _moduleLoadDelegate = moduleLoadDelegate;
     }
+
+    /// <summary>Gets the options for modules of the command line. PID 1 reads them with the first module, because it creates the loader before it mounts <c>/proc</c>.</summary>
+    internal ModuleOptions Options { get => field ??= ModuleOptions.Load(); init; }
 
     /// <summary>Gets the attached <see cref="KernelModuleDatabase"/>, if any.</summary>
     public KernelModuleDatabase? Database => Volatile.Read(ref _database);
@@ -407,7 +414,7 @@ public sealed class ModuleLoader
     /// Loads one module that has no dependency, with parameters.
     /// </summary>
     /// <param name="modulePath">The absolute path of the module.</param>
-    /// <param name="parameters">The parameters, such as <c>name=value</c>, separated by spaces.</param>
+    /// <param name="parameters">The parameters, such as <c>name=value</c>, separated by spaces. Those of the command line of the kernel follow, and win.</param>
     /// <returns>The result of the kernel: <see cref="LinuxError.FileExists"/> if the module is already loaded.</returns>
     /// <exception cref="ArgumentException"><paramref name="modulePath"/> is empty.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="parameters"/> is null.</exception>
@@ -415,7 +422,14 @@ public sealed class ModuleLoader
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modulePath);
         ArgumentNullException.ThrowIfNull(parameters);
-        return LoadSingleModuleViaFinit(modulePath, Encoding.UTF8.GetBytes(parameters));
+        string options = Options.Get(modulePath);
+        if (options.Length == 0) return LoadSingleModuleViaFinit(modulePath, Encoding.UTF8.GetBytes(parameters));
+
+        LinuxResult result = LoadSingleModuleViaFinit(modulePath, Encoding.UTF8.GetBytes(parameters.Length == 0 ? options : $"{parameters} {options}"));
+        string module = NormalizeModuleName(modulePath);
+        if (result.IsSuccess) Log.Info($"The module '{module}' got the options '{options}' of the kernel command line.");
+        else if (result.Error != LinuxError.FileExists) Log.Warn($"The module '{module}' does not start with the options '{options}' of the kernel command line: {result.Error}");
+        return result;
     }
 
     /// <summary>

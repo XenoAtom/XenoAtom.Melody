@@ -335,7 +335,7 @@ public sealed partial class ServiceSandboxTests
             (string Name, OwnedFd Descriptor)[] opened = KernelRights.OpenDescriptors([right]);
             foreach ((_, OwnedFd descriptor) in opened) descriptor.Dispose();
             // The kernel that runs these tests has no pairing file. That is no failure: the service starts without the descriptor.
-            string? name = right switch { KernelRight.ReadKernelLog => "kernel-log", KernelRight.ReceiveCrashDumps => "coredump-socket", KernelRight.ManageDevices => "uevents", _ => null };
+            string? name = right switch { KernelRight.ReadKernelLog => "kernel-log", KernelRight.ReceiveCrashDumps => "coredump-socket", KernelRight.ManageDevices => "uevents", KernelRight.LoadModules => "kernel-command-line", _ => null };
             CollectionAssert.AreEqual(name is null ? [] : new[] { name }, opened.Select(static item => item.Name).ToArray());
         }
     }

@@ -136,6 +136,7 @@ The file `melody\machine.cfg` on the same drive has one line, `cmdline=console=t
 | Word | Effect |
 | :--- | :--- |
 | `module_blacklist=amdgpu` | The driver is not loaded. The machine then uses the screen of the firmware: slower, but it works. For Intel it is `i915` or `xe`, for Nvidia `nouveau` |
+| `i915.enable_psr=0` | An option for a driver, as `<module>.<option>=<value>`. This one is for an Intel screen that flickers. `melody logs` shows which driver got which option |
 | `melody.recovery=1` | Starts the rescue mode, with the network but without the dashboard |
 | `melody.recovery=console` | Starts only the console, with nothing else |
 | `loglevel=7` | Shows all messages of the kernel, for a photo of the last ones |
