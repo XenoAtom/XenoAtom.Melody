@@ -255,6 +255,7 @@ Plans 6 and 7 add rows for crashes, modules, devices and the network.
 | `display` | `/dev/dri` | `video` (27), `render` |
 
 - The mount has no `nodev`. Landlock gives `ReadFile`, `ReadDir` and `IoctlDev`, and `WriteFile` with `ReadWrite = true`.
+- The drivers do not ask how a device was opened. So `gpu` and `display` need `ReadWrite = true`, and for `input` without it the seccomp filter refuses the `ioctl` calls that change a device.
 - Device files belong to root and a group with mode 0660. The launcher removes all groups today. `SpawnOptions.SupplementaryGroups` is new, and `XENOLINUX_ABI_VERSION` becomes 3.
 
 A service sees nothing else that is new: its own folder as `/melody/services/<id>`, whatever the generation, and `/usr/dotnet`, both read-only, `/tmp` of its own, and its state directory `/melody/state/<id>` with mode 0700.
@@ -360,8 +361,8 @@ ServiceStatus log = (await services.ListAsync()).Single(s => s.Id == "melody.log
 | `A_bad_required_service_brings_back_the_other_copy` | With UEFI: copy B has a required service that always fails. A runs again, and its log names the service. |
 | `A_System_that_hangs_is_replaced` | The loop of System stops. PID 1 aborts it after 30 s, its crash report exists, and the services run again. |
 
-- [ ] All tests pass, with those of plans 1 and 2.
-- [x] PID 1 contains no JSON-RPC (checked in the map of the linker). It has grown by 0.6 percent, from 6,410,992 to 6,447,616 bytes: the link, the second `SIGABRT`, and the common part of the sandbox.
+- [x] All tests pass, with those of plans 1 and 2. The 50 boot tests take 2 min 25 s.
+- [x] PID 1 contains no JSON-RPC (checked in the map of the linker). It has grown by 0.6 percent, from 6,410,992 to 6,448,320 bytes: the link, the second `SIGABRT`, and the common part of the sandbox.
 - [x] The boot trace of the test VM shows when `melody.log` is ready, and the document has the figure: 100 to 200 ms after its start in a quiet machine. The 150 ms that this plan wanted at the boot are not reached: two processors start System, the display and all services at the same time, so it takes 250 to 650 ms, after 660 to 1,120 ms without precompiled code (ReadyToRun), which this plan has added. The boot is confirmed `melody.confirm_sec` after the moment in which it was confirmed before, because the required services are ready earlier than the display.
 
 ## Parts for sub-sessions
