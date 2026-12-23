@@ -266,8 +266,8 @@ The test without a network card (plan 7) and those that look at the time before 
 | `A_broken_system_ends_in_rescue_mode` | `ILog` and `ICrash` answer from the PC, and a deployment is refused with the reason |
 | `A_release_image_has_no_door` | An image from `XenoAtom.Melody.Image`: no `melody.devlink`, no `melody.deploy`, no ASP.NET Core, port 7700 closed |
 
-- [ ] All tests pass, and the whole run is not longer than 6 minutes on a PC with 32 logical processors.
-- [ ] **A changed service runs less than 2 s after its build**, a new System less than 5 s. Both figures are printed by the tests and written in the document.
+- [x] All tests pass, and the whole run is not longer than 6 minutes on a PC with 32 logical processors. It took 5 min 9 s, with 77 boot tests.
+- [x] **A changed service runs less than 2 s after its build**, a new System less than 5 s. Both figures are printed by the tests and written in the document: 1.0 s and 1.5 s.
 - [x] An agent that only knows the MCP server finds out why a broken service does not run, and deploys a corrected one. A child session did it with `sample.hello` in 15 calls. What had slowed it down is corrected.
 
 ## Parts for sub-sessions
