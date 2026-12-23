@@ -199,6 +199,12 @@ public static unsafe class UnixSocket
     /// <summary><c>SO_DOMAIN</c>.</summary>
     public const int SoDomain = 39;
 
+    /// <summary><c>SO_PEEK_OFF</c> socket option (42 on x86_64 and aarch64).</summary>
+    public const int SoPeekOff = 42;
+
+    /// <summary><c>SO_COOKIE</c> socket option (57 on x86_64 and aarch64).</summary>
+    public const int SoCookie = 57;
+
     /// <summary><c>SO_PEERPIDFD</c> socket option (77 on x86_64 and aarch64).</summary>
     public const int SoPeerPidFd = 77;
 
@@ -289,6 +295,54 @@ public static unsafe class UnixSocket
     {
         int value = isAllowed ? 1 : 0;
         return LinuxResult.FromRaw(LinuxSyscall.Syscall5(LinuxSyscallId.SetSockOpt, socketFd.RawFd, SolSocket, SoPassRights, (nint)(&value), sizeof(int)));
+    }
+
+    /// <summary>
+    /// Sets where the next <see cref="PeekPacket"/> begins, in bytes after the start of the first packet that waits, with <c>SO_PEEK_OFF</c>. After that, each peek goes on behind the one before,
+    /// and each packet that is removed moves the place back by its length.
+    /// </summary>
+    /// <param name="socketFd">The socket that receives. The place belongs to it, and not to the descriptor: all copies and all processes share it.</param>
+    /// <param name="offset">The place, or -1 to peek at the first packet each time, which is the default of the kernel.</param>
+    /// <returns><see cref="LinuxResult.Success"/>, or the kernel error.</returns>
+    public static LinuxResult SetPeekOffset(BorrowedFd socketFd, int offset) =>
+        LinuxResult.FromRaw(LinuxSyscall.Syscall5(LinuxSyscallId.SetSockOpt, socketFd.RawFd, SolSocket, SoPeekOff, (nint)(&offset), sizeof(int)));
+
+    /// <summary>Gets the number of a socket with <c>SO_COOKIE</c>. All its copies have the same one, and no other socket has it until the machine restarts.</summary>
+    /// <param name="socketFd">The socket.</param>
+    /// <returns>The number, or the kernel error.</returns>
+    public static LinuxResult<ulong> GetCookie(BorrowedFd socketFd)
+    {
+        ulong cookie = 0;
+        uint len = sizeof(ulong);
+        nint raw = LinuxSyscall.Syscall5(LinuxSyscallId.GetSockOpt, socketFd.RawFd, SolSocket, SoCookie, (nint)(&cookie), (nint)(&len));
+        return LinuxError.TryGetError(raw, out var err) ? err : LinuxResult<ulong>.Success(cookie);
+    }
+
+    /// <summary>
+    /// Copies the next packet without removing it, and never waits. See <see cref="SetPeekOffset"/> for which one is the next. Descriptors in the packet are left out.
+    /// </summary>
+    /// <param name="socketFd">The <c>SOCK_SEQPACKET</c> socket.</param>
+    /// <param name="buffer">Gets the start of the packet.</param>
+    /// <returns>
+    /// The length of the packet, or 0 at the end of the connection. When it is longer than <paramref name="buffer"/>, the next peek begins in the middle of this packet, unless
+    /// <see cref="SetPeekOffset"/> moves the place behind it. The error is <see cref="LinuxError.TryAgain"/> when no packet waits.
+    /// </returns>
+    public static LinuxResult<int> PeekPacket(BorrowedFd socketFd, Span<byte> buffer) => ReceivePacket(socketFd, buffer, MsgFlags.Peek);
+
+    /// <summary>Removes the first packet that waits, with its descriptors, and never waits.</summary>
+    /// <param name="socketFd">The <c>SOCK_SEQPACKET</c> socket.</param>
+    /// <returns>The length of the packet, or 0 at the end of the connection. The error is <see cref="LinuxError.TryAgain"/> when no packet waits.</returns>
+    public static LinuxResult<int> RemovePacket(BorrowedFd socketFd) => ReceivePacket(socketFd, default, MsgFlags.None);
+
+    private static LinuxResult<int> ReceivePacket(BorrowedFd socketFd, Span<byte> buffer, MsgFlags flags)
+    {
+        byte nothing = 0;
+        fixed (byte* start = buffer)
+        {
+            // With MSG_TRUNC, the kernel tells the whole length.
+            nint raw = LinuxSyscall.Syscall6(LinuxSyscallId.RecvFrom, socketFd.RawFd, (nint)(start is null ? &nothing : start), buffer.Length, (nint)(uint)(flags | MsgFlags.DontWait | MsgFlags.Trunc), 0, 0);
+            return LinuxError.TryGetError(raw, out var err) ? err : LinuxResult<int>.Success((int)raw);
+        }
     }
 
     /// <summary>Binds a UNIX domain socket to a filesystem path or abstract name (when starting with a NUL byte).</summary>

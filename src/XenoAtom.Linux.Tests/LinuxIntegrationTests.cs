@@ -227,6 +227,59 @@ public sealed class LinuxIntegrationTests
     }
 
     [TestMethod]
+    public void Linux_UnixSocket_PeeksAtPacketsAndRemovesThemLater()
+    {
+        RequireLinux();
+        var (first, second) = UnixSocket.SocketPair().ThrowIfError();
+        using var a = first;
+        using var b = second;
+        using var memory = MemFd.Create("peek"u8).ThrowIfError();
+        using var aLease = a.Borrow();
+        using var bLease = b.Borrow();
+        using var memoryLease = memory.Borrow();
+        using var copy = new OwnedFd((int)LinuxIO.Fcntl(bLease.Fd, FcntlCommand.DupFdCloExec).ThrowIfError());
+        using var copyLease = copy.Borrow();
+        var receiver = bLease.Fd;
+        Span<byte> buffer = stackalloc byte[4];
+
+        Assert.AreEqual(UnixSocket.GetCookie(receiver).ThrowIfError(), UnixSocket.GetCookie(copyLease.Fd).ThrowIfError());
+        Assert.AreNotEqual(UnixSocket.GetCookie(receiver).ThrowIfError(), UnixSocket.GetCookie(aLease.Fd).ThrowIfError());
+
+        UnixSocket.SetPeekOffset(receiver, 0).ThrowIfError();
+        Assert.AreEqual(LinuxError.TryAgain, UnixSocket.PeekPacket(receiver, buffer).Error);
+        UnixSocket.SendMsg(aLease.Fd, "one"u8).ThrowIfError();
+        UnixSocket.SendMsg(aLease.Fd, "a long one"u8, [memoryLease.Fd]).ThrowIfError();
+        UnixSocket.SendMsg(aLease.Fd, []).ThrowIfError();
+        UnixSocket.SendMsg(aLease.Fd, "four"u8).ThrowIfError();
+
+        Assert.AreEqual(3, UnixSocket.PeekPacket(receiver, buffer).ThrowIfError());
+        Assert.IsTrue(buffer[..3].SequenceEqual("one"u8));
+        Assert.AreEqual(10, UnixSocket.PeekPacket(receiver, buffer).ThrowIfError());
+        Assert.IsTrue(buffer.SequenceEqual("a lo"u8));
+        UnixSocket.SetPeekOffset(receiver, 3 + 10).ThrowIfError();
+        Assert.AreEqual(0, UnixSocket.PeekPacket(receiver, buffer).ThrowIfError());
+        Assert.AreEqual(4, UnixSocket.PeekPacket(copyLease.Fd, buffer).ThrowIfError(), "The copy goes on where the socket is.");
+        Assert.IsTrue(buffer.SequenceEqual("four"u8));
+        Assert.AreEqual(LinuxError.TryAgain, UnixSocket.PeekPacket(receiver, buffer).Error);
+
+        // A packet that comes later is still found, before and after the first ones are removed.
+        UnixSocket.SendMsg(aLease.Fd, "five"u8).ThrowIfError();
+        foreach (int length in new[] { 3, 10 }) Assert.AreEqual(length, UnixSocket.RemovePacket(receiver).ThrowIfError());
+        Assert.AreEqual(4, UnixSocket.PeekPacket(receiver, buffer).ThrowIfError());
+        Assert.IsTrue(buffer.SequenceEqual("five"u8));
+        foreach (int length in new[] { 0, 4 }) Assert.AreEqual(length, UnixSocket.RemovePacket(receiver).ThrowIfError());
+
+        // Another reader begins again with what was not removed.
+        UnixSocket.SetPeekOffset(copyLease.Fd, 0).ThrowIfError();
+        Assert.AreEqual(4, UnixSocket.PeekPacket(copyLease.Fd, buffer).ThrowIfError());
+        Assert.IsTrue(buffer.SequenceEqual("five"u8));
+        UnixSocket.Shutdown(aLease.Fd, ShutdownHow.ReadWrite).ThrowIfError();
+        Assert.AreEqual(0, UnixSocket.PeekPacket(receiver, buffer).ThrowIfError());
+        Assert.AreEqual(4, UnixSocket.RemovePacket(receiver).ThrowIfError());
+        Assert.AreEqual(0, UnixSocket.RemovePacket(receiver).ThrowIfError());
+    }
+
+    [TestMethod]
     public void Linux_RecvMsg_TruncationAndCapacityRejectionCloseEveryReceivedFd()
     {
         RequireLinux();
