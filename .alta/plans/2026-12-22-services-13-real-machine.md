@@ -139,7 +139,7 @@ sequenceDiagram
 | :--- | :--- |
 | A PC, 64 bits, with UEFI | Secure Boot off. 4 GB of memory or more. |
 | A network cable | To the same network as the development PC |
-| A USB stick | 4 GB or more. Everything on it is lost. |
+| A USB stick | 8 GB or more, because the image has 4.6 GB. Everything on it is lost. |
 | A screen and a USB keyboard | For the first start, and when something fails |
 | A disk without important data | Only for `melody setup`. All other points work from the stick. |
 
