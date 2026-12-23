@@ -12,7 +12,7 @@ summary: "An editor on the PC stops at a breakpoint in a service on the machine,
 After this plan, VS Code and Visual Studio attach to a service with `melody debug <service>`. The service keeps its sandbox.
 
 > [!IMPORTANT]
-> **The work that exists is on the branch `parked/debugger`**, which starts at `1323762` of plan 12. It builds. Its last commit says what works and what is missing. Take it as a source to copy from: `main` goes on without it.
+> **The work that exists is on the branch `parked/debugger`**, a local branch on the PC of the maintainer, not on GitHub. It starts at `1323762` of plan 12. It builds. Its last commit says what works and what is missing. Take it as a source to copy from: `main` goes on without it.
 
 ## The open decision
 
