@@ -15,5 +15,10 @@
     <ProjectReference Include="../XenoAtom.Melody.Contracts/XenoAtom.Melody.Contracts.csproj" />
   </ItemGroup>
 
+  <!-- For the pictures of the screen. The rest of this library is for the PC. -->
+  <ItemGroup>
+    <Compile Include="../XenoAtom.Qmp/PngWriter.cs" Link="PngWriter.cs" />
+  </ItemGroup>
+
   <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.targets" />
 </Project>

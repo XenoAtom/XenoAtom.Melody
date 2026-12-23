@@ -334,6 +334,11 @@ public sealed class MelodyDeviceTests
             ("PUT /files/..%2f..%2fetc%2fpasswd", "400", "64 hexadecimal digits"),
             ($"PUT /files/{hash.ToUpperInvariant()}", "400", "64 hexadecimal digits"),
             ($"PUT /files/{hash}", "411", "Content-Length"),
+            ("POST /screen.png", "405", "with GET"),
+            ("GET /screen.png?surface=-1", "400", "a number of a surface"),
+            ("GET /screen.png?quiet=10001", "400", "10000 at most"),
+            ("GET /screen.png?quiet=1&quiet=2", "400", "10000 at most"),
+            ("GET /screen.png", "404", "melody.display"),
         })
         {
             await using SslStream stream = await machine.ConnectAsync(machine.Key.Certificate);

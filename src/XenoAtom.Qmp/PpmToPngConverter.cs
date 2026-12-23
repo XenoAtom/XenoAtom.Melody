@@ -4,7 +4,6 @@
 
 using System.Buffers;
 using System.Buffers.Binary;
-using System.IO.Compression;
 
 namespace XenoAtom.Qmp;
 
@@ -23,10 +22,6 @@ public static class PpmToPngConverter
     /// Maximum supported total pixel count (64 megapixels).
     /// </summary>
     public const long MaxPixelCount = 64L * 1024 * 1024;
-
-    private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
-
-    private static readonly uint[] CrcTable = CreateCrcTable();
 
     /// <summary>
     /// Converts a binary PPM (P6) image buffer into a valid 24-bit RGB PNG image.
@@ -104,7 +99,7 @@ public static class PpmToPngConverter
             return false;
         }
 
-        if (!pngData[..8].SequenceEqual(PngSignature))
+        if (!pngData[..8].SequenceEqual(PngWriter.Signature))
         {
             return false;
         }
@@ -120,7 +115,7 @@ public static class PpmToPngConverter
             return false;
         }
 
-        uint expectedCrc = ComputeCrc32(pngData.Slice(12, 17));
+        uint expectedCrc = PngWriter.ComputeCrc32(pngData.Slice(12, 17));
         uint actualCrc = BinaryPrimitives.ReadUInt32BigEndian(pngData.Slice(29, 4));
         if (expectedCrc != actualCrc)
         {
@@ -159,7 +154,7 @@ public static class PpmToPngConverter
             foreach (byte value in type)
                 if (value is not (>= (byte)'A' and <= (byte)'Z') and not (>= (byte)'a' and <= (byte)'z')) return false;
             if ((type[2] & 32) != 0) return false;
-            if (ComputeCrc32(pngData.Slice(offset + 4, count + 4)) !=
+            if (PngWriter.ComputeCrc32(pngData.Slice(offset + 4, count + 4)) !=
                 BinaryPrimitives.ReadUInt32BigEndian(pngData.Slice(offset + 8 + count, 4))) return false;
             offset += count + 12;
 
@@ -296,129 +291,36 @@ public static class PpmToPngConverter
 
     private static byte[] EncodeRgbPng(int width, int height, int maxVal, ReadOnlySpan<byte> pixels)
     {
-        byte[] compressedIdat = CompressScanlines(width, height, maxVal, pixels);
-
-        // Signature (8) + IHDR (25) + IDAT (12 + len) + IEND (12)
-        int totalSize = 8 + (12 + 13) + (12 + compressedIdat.Length) + 12;
-        byte[] result = new byte[totalSize];
-        Span<byte> output = result;
-        int offset = 0;
-
-        PngSignature.CopyTo(output.Slice(offset, 8));
-        offset += 8;
-
-        Span<byte> ihdr = stackalloc byte[13];
-        BinaryPrimitives.WriteInt32BigEndian(ihdr.Slice(0, 4), width);
-        BinaryPrimitives.WriteInt32BigEndian(ihdr.Slice(4, 4), height);
-        ihdr[8] = 8; // Bit depth: 8 bits per channel
-        ihdr[9] = 2; // Color type: Truecolor RGB
-        ihdr[10] = 0; // Compression: deflate/inflate
-        ihdr[11] = 0; // Filter: adaptive
-        ihdr[12] = 0; // Interlace: none
-        offset += WriteChunk(output[offset..], "IHDR"u8, ihdr);
-
-        offset += WriteChunk(output[offset..], "IDAT"u8, compressedIdat);
-        offset += WriteChunk(output[offset..], "IEND"u8, ReadOnlySpan<byte>.Empty);
-
-        return result;
-    }
-
-    private static byte[] CompressScanlines(int width, int height, int maxVal, ReadOnlySpan<byte> pixels)
-    {
-        int rowRgbBytes = width * 3;
-        int scanlineLength = rowRgbBytes + 1;
-        byte[] rowBuffer = ArrayPool<byte>.Shared.Rent(scanlineLength);
-        try
+        using var writer = new PngWriter(width, height);
+        int samples = width * 3;
+        for (int y = 0; y < height; y++)
         {
-            using var compressedStream = new MemoryStream(Math.Max(256, Math.Min(height * scanlineLength / 2, 1024 * 1024)));
-            using (var zlib = new ZLibStream(compressedStream, CompressionLevel.Fastest, leaveOpen: true))
+            Span<byte> row = writer.Row;
+            if (maxVal == 255)
             {
-                rowBuffer[0] = 0; // Filter type 0 (None)
-                if (maxVal == 255)
+                pixels.Slice(y * samples, samples).CopyTo(row);
+            }
+            else if (maxVal < 256)
+            {
+                ReadOnlySpan<byte> source = pixels.Slice(y * samples, samples);
+                for (int i = 0; i < samples; i++)
                 {
-                    for (int y = 0; y < height; y++)
-                    {
-                        pixels.Slice(y * rowRgbBytes, rowRgbBytes).CopyTo(rowBuffer.AsSpan(1, rowRgbBytes));
-                        zlib.Write(rowBuffer, 0, scanlineLength);
-                    }
-                }
-                else if (maxVal < 256)
-                {
-                    for (int y = 0; y < height; y++)
-                    {
-                        ReadOnlySpan<byte> srcRow = pixels.Slice(y * rowRgbBytes, rowRgbBytes);
-                        for (int i = 0; i < rowRgbBytes; i++)
-                        {
-                            if (srcRow[i] > maxVal)
-                                throw new InvalidDataException("PPM sample exceeds maxval.");
-                            rowBuffer[1 + i] = (byte)((srcRow[i] * 255 + (maxVal / 2)) / maxVal);
-                        }
-
-                        zlib.Write(rowBuffer, 0, scanlineLength);
-                    }
-                }
-                else
-                {
-                    int srcRowBytes = rowRgbBytes * 2;
-                    for (int y = 0; y < height; y++)
-                    {
-                        ReadOnlySpan<byte> srcRow = pixels.Slice(y * srcRowBytes, srcRowBytes);
-                        for (int i = 0; i < rowRgbBytes; i++)
-                        {
-                            ushort sample = BinaryPrimitives.ReadUInt16BigEndian(srcRow.Slice(i * 2, 2));
-                            if (sample > maxVal)
-                                throw new InvalidDataException("PPM sample exceeds maxval.");
-                            rowBuffer[1 + i] = (byte)((sample * 255L + (maxVal / 2)) / maxVal);
-                        }
-
-                        zlib.Write(rowBuffer, 0, scanlineLength);
-                    }
+                    if (source[i] > maxVal) throw new InvalidDataException("PPM sample exceeds maxval.");
+                    row[i] = (byte)((source[i] * 255 + (maxVal / 2)) / maxVal);
                 }
             }
-
-            return compressedStream.ToArray();
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rowBuffer);
-        }
-    }
-
-    private static int WriteChunk(Span<byte> destination, ReadOnlySpan<byte> chunkType, ReadOnlySpan<byte> payload)
-    {
-        BinaryPrimitives.WriteInt32BigEndian(destination.Slice(0, 4), payload.Length);
-        chunkType.CopyTo(destination.Slice(4, 4));
-        payload.CopyTo(destination.Slice(8, payload.Length));
-        uint crc = ComputeCrc32(destination.Slice(4, 4 + payload.Length));
-        BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(8 + payload.Length, 4), crc);
-        return 12 + payload.Length;
-    }
-
-    private static uint ComputeCrc32(ReadOnlySpan<byte> data)
-    {
-        uint crc = 0xFFFFFFFFu;
-        for (int i = 0; i < data.Length; i++)
-        {
-            crc = CrcTable[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
-        }
-
-        return crc ^ 0xFFFFFFFFu;
-    }
-
-    private static uint[] CreateCrcTable()
-    {
-        var table = new uint[256];
-        for (uint n = 0; n < 256; n++)
-        {
-            uint c = n;
-            for (int k = 0; k < 8; k++)
+            else
             {
-                c = (c & 1) != 0 ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+                ReadOnlySpan<byte> source = pixels.Slice(y * samples * 2, samples * 2);
+                for (int i = 0; i < samples; i++)
+                {
+                    ushort sample = BinaryPrimitives.ReadUInt16BigEndian(source.Slice(i * 2, 2));
+                    if (sample > maxVal) throw new InvalidDataException("PPM sample exceeds maxval.");
+                    row[i] = (byte)((sample * 255L + (maxVal / 2)) / maxVal);
+                }
             }
-
-            table[n] = c;
+            writer.WriteRow();
         }
-
-        return table;
+        return writer.Complete();
     }
 }

@@ -170,7 +170,7 @@ A development image lets one PC in over the network, with the service `melody.de
 | Pairing | `pairing.json` has the key of the machine and the hash of the one PC. A VM gets it from QEMU over `fw_cfg`, a real machine has it as `/melody/pairing.json`. Only root can read it: System passes it to `melody.devlink` as an open file. Without it, the service runs and says so, but listens nowhere |
 | Strangers | At most 64 connections without a proven key, 16 of them from one address, for 5 s and with 128 KiB each. A new one takes the place of one from the address with the most, but not of one from an address that has shown the key |
 | Sandbox | `melody.devlink` is a service like the others: it has a user, a memory limit and a view of the files of its own, and it opens each contract through System |
-| Messages | It passes the messages on and does not read them. The service that gets a message checks it. A file descriptor never leaves the machine |
+| Messages | It passes the messages on and does not read them. The service that gets a message checks it. A file descriptor never leaves the machine: for a picture of the screen, `melody.devlink` calls the display itself, reads the shared memory and sends a PNG file |
 | Files | A file that the PC sends is stored under its SHA-256, after it was checked. System copies it before it uses it, and checks the copy again |
 
 The key of the PC and the machines that it knows are in `%LOCALAPPDATA%\XenoAtom.Melody` (`~/.local/share/XenoAtom.Melody` on Linux), or in the folder that `MELODY_HOME` names. Only the user can read them, but each program of this user can. Whoever has the key has the machine.
