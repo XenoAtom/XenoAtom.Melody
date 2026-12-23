@@ -4,6 +4,7 @@
 
 using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Contracts;
 
 namespace XenoAtom.Melody.SystemHost;
@@ -39,6 +40,9 @@ internal sealed partial class ServiceManager
     /// <summary>The time for the kernel to remove a process after <see cref="IServiceProcess.Kill"/>.</summary>
     private static readonly TimeSpan s_killTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>How much of a text of a service goes to the log and to everybody who asks for the service.</summary>
+    private const int MaxReasonLength = 1000;
+
     /// <summary>A process, and what has happened to it.</summary>
     private sealed class Instance(Service service, IServiceProcess process)
     {
@@ -62,6 +66,7 @@ internal sealed partial class ServiceManager
         /// <summary>Whether <see cref="Down"/> was raised for the end of this process.</summary>
         internal bool IsDownRaised;
 
+        internal bool IsHanging;
         internal bool IsKilled;
         internal long PingSent;
 
@@ -127,7 +132,7 @@ internal sealed partial class ServiceManager
         }
         else if (failure is not null)
         {
-            OnFailed(instance, failure.Message);
+            OnFailed(instance, Clean(failure.Message));
         }
         else if (instance.Service.State == ServiceState.Starting)
         {
@@ -189,7 +194,8 @@ internal sealed partial class ServiceManager
         string? reason;
         try
         {
-            reason = await (instance.Disconnected = instance.Process.Disconnected);
+            await (instance.Disconnected = instance.Process.Disconnected);
+            reason = GetDisconnectReason(instance);
         }
         catch (Exception exception)
         {
@@ -262,6 +268,7 @@ internal sealed partial class ServiceManager
     private void OnHang(Instance instance, string reason)
     {
         SetFailure(instance, reason);
+        instance.IsHanging = true;
         SetState(instance.Service, ServiceState.Stopping);
         instance.Service.Timer = new LoopTimer(this, s_abortTimeout, () => Kill(instance));
         RaiseDown(instance, reason);
@@ -303,7 +310,7 @@ internal sealed partial class ServiceManager
         catch (Exception exception)
         {
             // Only the end of the process counts, and its time is limited.
-            if (!IsUnavailable(exception)) Log.Warn($"{instance.Service.Id} failed while it stopped: {exception.Message}");
+            if (!IsUnavailable(exception)) Log.Warn($"{instance.Service.Id} failed while it stopped: {Clean(exception.Message)}");
         }
     }
 
@@ -364,7 +371,7 @@ internal sealed partial class ServiceManager
         if (!instance.IsStopWanted && instance.Failure is null)
         {
             // The connection can have told more a moment before, and nobody has read it yet.
-            string reason = GetStartFailure(instance) ?? (instance.Disconnected is { IsCompletedSuccessfully: true } disconnected ? disconnected.Result : null)
+            string reason = GetStartFailure(instance) ?? GetDisconnectReason(instance)
                 ?? $"The process {exit}{(exit is { ExitCode: 0 } ? ", and nobody has asked it to" : string.Empty)}.";
             SetFailure(instance, reason);
         }
@@ -445,7 +452,21 @@ internal sealed partial class ServiceManager
 
     /// <summary>Gets what the service itself has said about its failed start, also when nobody has read the answer yet.</summary>
     private static string? GetStartFailure(Instance instance) =>
-        instance.Started is { IsFaulted: true } started && started.Exception.InnerException is { } exception && !IsUnavailable(exception) && !IsDeadline(exception) ? exception.Message : null;
+        instance.Started is { IsFaulted: true } started && started.Exception.InnerException is { } exception && !IsUnavailable(exception) && !IsDeadline(exception) ? Clean(exception.Message) : null;
+
+    /// <summary>Gets why the connection has ended, when this is known.</summary>
+    private static string? GetDisconnectReason(Instance instance) => instance.Disconnected is { IsCompletedSuccessfully: true, Result: { } reason } ? Clean(reason) : null;
+
+    /// <summary>The text is from the service: it can be long, and control a terminal.</summary>
+    private static string Clean(string text)
+    {
+        ReadOnlySpan<char> bounded = text.AsSpan(0, Math.Min(text.Length, MaxReasonLength));
+        string cleaned = string.Create(bounded.Length, bounded, static (span, value) =>
+        {
+            for (int i = 0; i < span.Length; i++) span[i] = SystemLog.CleanChar(value[i]);
+        });
+        return text.Length > MaxReasonLength ? $"{cleaned}…" : cleaned;
+    }
 
     /// <summary>The connection has ended, which <see cref="IServiceProcess.Disconnected"/> or <see cref="IServiceProcess.Ended"/> explains better.</summary>
     private static bool IsUnavailable(Exception? exception) => exception is JsonRpcException { Code: JsonRpcErrorCodes.Unavailable };

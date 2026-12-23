@@ -219,6 +219,11 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         return found.State == ServiceState.Ready ? found.Instance!.Process : null;
     }
 
+    /// <summary>Gets whether the process of a service has not answered in time. It will be killed, and nobody should wait for anything that it still has to do. On the loop.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <exception cref="JsonRpcException">The image has no such service (<see cref="JsonRpcErrorCodes.NotFound"/>).</exception>
+    internal bool IsHanging(string service) => Find(service).Instance is { IsHanging: true };
+
     /// <summary>Gets the state of all services, sorted by their id. On the loop.</summary>
     /// <returns>A new array.</returns>
     internal ServiceStatus[] List()

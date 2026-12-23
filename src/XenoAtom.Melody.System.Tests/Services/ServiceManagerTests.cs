@@ -192,6 +192,24 @@ public sealed class ServiceManagerTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Reason_OfAService_IsShortAndDoesNotControlATerminal(bool isReady)
+    {
+        string reason = "No disk.\n\u001b[2J" + new string('x', 50_000);
+        await using var harness = new ManagerHarness(Service("a"));
+        if (!isReady) harness.Launcher.Prepare = process => process.OnStart = () => FakeProcess.Fail(reason);
+        await harness.ConnectAsync("a");
+        if (isReady) await harness.ProcessAsync("a", process => process.Disconnect(reason));
+        string failure = (await harness.ExplainAsync("a")).LastFailure!;
+        Assert.StartsWith("No disk.  [2Jxxx", failure);
+        Assert.IsLessThan(1100, failure.Length);
+        await harness.ProcessAsync("a", static process => process.End(exitCode: 1));
+        Assert.AreEqual(failure, (await harness.ExplainAsync("a")).LastFailure);
+        Assert.IsTrue(harness.Events.All(static text => text.Length < 1200 && !text.Any(char.IsControl)));
+    }
+
+    [TestMethod]
     public async Task ExitCode0_IsAFailure_WhenNobodyHasAskedForIt()
     {
         await using var harness = new ManagerHarness(Service("a"));
