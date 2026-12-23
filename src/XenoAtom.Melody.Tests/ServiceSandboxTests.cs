@@ -795,6 +795,7 @@ public sealed partial class ServiceSandboxTests
     [TestMethod]
     public void KeyboardThatIsConnectedAgain_AppearsInARunningService()
     {
+        if (!Directory.Exists("/sys/bus/serio/devices/serio0")) Assert.Inconclusive("Needs a PS/2 keyboard, which an Arm machine does not have.");
         const string Connect = "echo -n atkbd > /sys/bus/serio/devices/serio0/drvctl", Remove = "echo -n none > /sys/bus/serio/devices/serio0/drvctl";
         Shell("rm -rf /dev/input && modprobe evdev");
         try

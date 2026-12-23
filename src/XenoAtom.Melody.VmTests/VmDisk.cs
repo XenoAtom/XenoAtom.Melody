@@ -245,7 +245,7 @@ public sealed class VmDisk : IDisposable
     private static async Task<string> RunQemuImgAsync(IEnumerable<string> arguments, CancellationToken cancellationToken)
     {
         var name = OperatingSystem.IsWindows() ? "qemu-img.exe" : "qemu-img";
-        var besideQemu = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(QemuProfileBuilder.FindQemuExecutable(TargetArchitecture.X64))!, name);
+        var besideQemu = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(QemuProfileBuilder.FindQemuExecutable(VmRun.Architecture))!, name);
         var start = new ProcessStartInfo(File.Exists(besideQemu) ? besideQemu : name, arguments)
         {
             CreateNoWindow = true,

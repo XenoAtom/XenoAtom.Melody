@@ -18,7 +18,7 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 | `dotnet run --project src/XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- lock --update` / `verify-lock` / `fetch` | Refresh or validate `substrate.lock.json` (root-seeded transitive closure) and populate `.melody-cache/` |
 
-Place global `--offline`, `--arch x86_64|aarch64`, `--lock` and `--cache` options before the command. `dev` also accepts `--arch` after the command name.
+Place global `--offline`, `--arch x86_64|aarch64`, `--lock` and `--cache` options before the command. `dev`, `usb` and `generation` also accept `--arch` after the command name. Its default is the architecture of this computer, which a VM needs for KVM, WHPX or HVF. For `usb` it is `x86_64`, because the drive is for another computer.
 
 `dev` and `generation` build the services of `XenoAtom.Melody.Image.Development`, which this PC can reach. `usb` and `build --with-managed-os` build those of `XenoAtom.Melody.Image`, which has no such door. `--image-project <project>` builds those of [another image](../02-services/02-service-manager.md#the-services-of-an-image). It cannot be used with `--no-build`, which starts what is there.
 
@@ -56,7 +56,7 @@ flowchart LR
 
 - **Freestanding shim (`NativeShimBuilder`):** Compiles `src/native/xenoatom_linux/` with `zig cc -target <arch>-linux-musl -nostdlib -ffreestanding -fPIC -shared` and verifies zero `DT_NEEDED`, non-executable stack, RELRO+NOW, and `XENOLINUX_1.0` exports via `ElfInspector.AuditFreestandingShim`.
 - **Freestanding UEFI loader (`NativeUefiBootBuilder`):** Compiles `src/native/melody_boot/melody_boot.c` with `zig cc -target x86_64-uefi|aarch64-uefi -ffreestanding -nostdlib` into ~24 KiB `BOOTX64.EFI` / `BOOTAA64.EFI` and verifies PE32+, machine, `Subsystem.EfiApplication`, a file-backed executable entry point, a `DIR64` relocation and zero DLL imports via `LibObjectFile.PE`. The dev build checks the kernel's EFI subsystem, architecture and entry point separately.
-- **NativeAOT `/init` (`NativeAotCrossBuilder`):** Extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` directly from the cached Alpine `musl` and `libgcc` `.apk` packages, compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`), and invokes `dotnet publish -r linux-musl-<arch> -p:PublishAot=true -p:DisableUnsupportedError=true -p:LinkerFlavor=lld` with `-nodefaultlibs -Wl,-dynamic-linker,/lib/ld-musl-<arch>.so.1`. `ValidateNativeProgramElf` verifies that each resulting ELF64 PIE carries the exact `PT_INTERP` and `DT_NEEDED: libc.musl-<arch>.so.1` required for `dlopen(libxenoatom_linux.so)` at runtime (verified on both Windows and Linux hosts, booting live in QEMU).[^aot]
+- **NativeAOT `/init` (`NativeAotCrossBuilder`):** Extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` directly from the cached Alpine `musl` and `libgcc` `.apk` packages, compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`; on macOS with an explicit `-target`, so that Zig links with its own `libSystem` and not with that of the installed Xcode, which it may not be able to read), and invokes `dotnet publish -r linux-musl-<arch> -p:PublishAot=true -p:DisableUnsupportedError=true -p:LinkerFlavor=lld` with `-nodefaultlibs -Wl,-dynamic-linker,/lib/ld-musl-<arch>.so.1`. `ValidateNativeProgramElf` verifies that each resulting ELF64 PIE carries the exact `PT_INTERP` and `DT_NEEDED: libc.musl-<arch>.so.1` required for `dlopen(libxenoatom_linux.so)` at runtime (verified on Windows, Linux and macOS hosts, booting live in QEMU).[^aot]
 - **Release seeds:** For CI reproducibility and immutable release builds, Linux CI can still publish and pin verified `/init` seeds alongside `substrate.lock.json`.
 
 ## Storage and UEFI
@@ -128,6 +128,7 @@ The builder generates a typed argument vector, not one “universal” command:
 | Profile Item | Required Selection |
 | :--- | :--- |
 | Machine/CPU | x64 `q35` versus arm64 `virt`; accelerator-compatible CPU with the features of x86-64-v3, for which the libraries of .NET 11 are compiled; TCG fallback |
+| Firmware | A direct boot of an arm64 guest also goes through AAVMF, with new variables at each start: the `virt` machine describes its clock and its power button with ACPI, which only the firmware gives to the kernel. Without AAVMF, `dev` shows a warning and the guest has neither |
 | Boot | Correct kernel format, initramfs compression, `rdinit=/init`, [`panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1`](02-boot-and-self-hosting.md#failures-of-pid-1); `ttyS0` on the x64 profile versus the actual arm64 UART (commonly `ttyAMA0`) |
 | Devices | virtio block, one selected GPU, keyboard/tablet, virtio-rng; verify guest modules before launch |
 | State | Read-only substrate where applicable; private writable data/firmware state per VM; no shared writable image between runs |
@@ -168,7 +169,7 @@ Upstream QEMU has no uniform official portable bundle across all hosts.[^qemu-do
 
 ## Boot Tests
 
-`XenoAtom.Melody.VmTests` builds an image of the current sources, starts it in QEMU exactly like `dev`, and checks a boot from a blank disk, a power cut, a crash of Stage 2, a System that never starts, an update of the system that works, breaks or loses the power, a hang, a kernel panic, and that the log has each message once after all of this. It checks the screen too: the picture of the dashboard, who gets the keys, and a crash of the display. It also runs the tests that need Linux and root on the x86_64 kernel of Melody. All of it is part of `dotnet test`:
+`XenoAtom.Melody.VmTests` builds an image of the current sources, starts it in QEMU exactly like `dev`, and checks a boot from a blank disk, a power cut, a crash of Stage 2, a System that never starts, an update of the system that works, breaks or loses the power, a hang, a kernel panic, and that the log has each message once after all of this. It checks the screen too: the picture of the dashboard, who gets the keys, and a crash of the display. It also runs the tests that need Linux and root on the kernel of Melody. The VMs have the architecture of this computer, so a Mac with Apple Silicon tests the arm64 image. All of it is part of `dotnet test`:
 
 ```sh
 cd src

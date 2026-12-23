@@ -203,6 +203,13 @@ public sealed class MelodyVm : IAsyncDisposable
     public async Task<DateTimeOffset> GetHardwareClockAsync()
     {
         using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        if (VmRun.Architecture == TargetArchitecture.Arm64)
+        {
+            // QEMU has no property for this clock. The first register of the PL031 of "virt" has the seconds since 1970: "0000000009010000: 0x694aa1b2".
+            var register = await _qmp.ExecuteAsync("human-monitor-command", JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["command-line"] = "xp /1wx 0x09010000" }), timeout.Token);
+            return DateTimeOffset.FromUnixTimeSeconds(Convert.ToUInt32(register.GetString()!.Split(':')[1].Trim(), 16));
+        }
+
         var time = await _qmp.ExecuteAsync("qom-get", JsonSerializer.SerializeToElement(new { path = "/machine", property = "rtc-time" }), timeout.Token);
         return new DateTimeOffset(1900 + Get("tm_year"), 1 + Get("tm_mon"), Get("tm_mday"), Get("tm_hour"), Get("tm_min"), Get("tm_sec"), TimeSpan.Zero);
 
@@ -425,7 +432,7 @@ public sealed class MelodyVm : IAsyncDisposable
         {
             var isUefi = options.Firmware == VmFirmware.Uefi;
             var directFirmware = options.Firmware == VmFirmware.DirectWithVariables
-                ? QemuFirmwareLocator.FindFirmware(TargetArchitecture.X64, QemuProfileOptions.DetectCurrentHostPlatform(), QemuProfileBuilder.FindQemuExecutable(TargetArchitecture.X64))
+                ? QemuFirmwareLocator.FindFirmware(VmRun.Architecture, QemuProfileOptions.DetectCurrentHostPlatform(), QemuProfileBuilder.FindQemuExecutable(VmRun.Architecture))
                     ?? throw new InvalidOperationException("QEMU has no UEFI firmware here.")
                 : null;
             var folder = testFolder.NewVmFolder();
@@ -469,7 +476,7 @@ public sealed class MelodyVm : IAsyncDisposable
             {
                 Arguments = [.. launch.Plan.Arguments, "-chardev", $"socket,id=tools,host=127.0.0.1,port={toolControlPort},server=on,wait=off", "-mon", "chardev=tools,mode=control"],
             };
-            var runner = new QemuRunner(plan) { FirmwareTemplate = directFirmware };
+            var runner = new QemuRunner(plan) { FirmwareTemplate = isUefi ? null : directFirmware ?? launch.Firmware };
             try
             {
                 runner.Start(onStandardError: line => { lock (errors) errors.AppendLine(line); });

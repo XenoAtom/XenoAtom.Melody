@@ -319,6 +319,7 @@ flowchart LR
 | `iTCO_wdt`, with `lpc_ich` or `i2c-i801`, which create its device | Intel, and QEMU with `q35` | After the second period: 40 seconds by default |
 | `sp5100_tco` | AMD | After one period |
 | `wdat_wdt` | Any that describes its watchdog in ACPI | After one period |
+| `i6300esb` | QEMU with the Arm machine `virt`, to which the builder adds this card | After one period |
 
 They are the feature `watchdog` of the initramfs. Without a watchdog, PID 1 logs one warning, and somebody has to switch a machine that hangs off and on.
 
@@ -333,7 +334,7 @@ A report has up to two parts, which become one file, whichever comes first:
 | .NET | The JSON file that .NET writes when it crashes | The type of the exception, the C# stacks of all threads |
 | Dump | The kernel, over [the coredump socket](03-linux-uapi.md#core-dumps) or from a file | Component, process, signal and address, registers of the crashed thread, mapped files |
 
-- **Native crashes have only the dump.** After a wrong memory access in native code (`SIGSEGV`), the crash reporter of .NET 11.0.1 crashes itself on musl. It leaves an empty `*.crashreport.json.tmp`, and the address in the dump is then the one in `libcoreclr.so`, not the first one. Exceptions, `Environment.FailFast` and `SIGABRT` give both parts.
+- **Native crashes have only the dump on x64.** After a wrong memory access in native code (`SIGSEGV`), the crash reporter of .NET 11.0.1 crashes itself there on musl. On arm64, it works. It leaves an empty `*.crashreport.json.tmp`, and the address in the dump is then the one in `libcoreclr.so`, not the first one. Exceptions, `Environment.FailFast` and `SIGABRT` give both parts.
 - **C# stacks are those of the threads at the end.** After an `await`, and on a thread that `Thread.Start` has started, .NET catches an exception and throws it again. The report then shows the second place, and the log the first one.
 - **Joining:** Both parts have the same boot and process id, a time less than 5 minutes apart, and the same component. So a process id that is used again gives a new report, and of two crashes that match, the part joins the one closest in time. A file from before this boot is never joined. A part that comes again, because System got no answer, is stored once.
 - **Waiting:** The crashed process stays until its report is on the disk, but at most 8 seconds. Stage 2 stays up to 20 seconds, because the kernel kills the service when Stage 2 ends. The kernel has 3 seconds to send the notes. The service never reads the memory of the process.

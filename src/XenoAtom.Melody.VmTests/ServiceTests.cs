@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Devices;
@@ -119,13 +120,15 @@ public sealed class ServiceTests : VmTest
         Assert.StartsWith(".NET crash report\n", text);
         foreach (string part in (string[])["ThrowOnThread", "\nMelody crash report\n", "\nregisters (", "\nmapped files\n", "/libcoreclr.so"]) Assert.Contains(part, text);
 
-        // In native code the reporter of .NET crashes itself, so there is only the dump.
+        // In native code the reporter of .NET crashes itself on x64, so there is only the dump. On Arm it works.
+        bool hasReport = VmRun.Architecture == TargetArchitecture.Arm64;
         processId = (await probe.GetProcessAsync()).ProcessId;
         await probe.FailAsync("crash-native");
-        crash = (await WaitForCrashesAsync(crashes, static all => all.Length == 2))[0];
+        crash = (await WaitForCrashesAsync(crashes, all => all.Length == 2 && (!hasReport || all[0].Method is not null)))[0];
         Assert.AreEqual(("test.probe", processId, "SIGSEGV", null), (crash.Component, crash.ProcessId, crash.Signal, crash.Exception));
         text = await ReadReportAsync(crashes, crash);
-        Assert.StartsWith("Melody crash report\n", text);
+        Assert.StartsWith(hasReport ? ".NET crash report\n" : "Melody crash report\n", text);
+        Assert.Contains("Melody crash report\n", text);
         foreach (string part in (string[])["\nregisters (", "\nmapped files\n", "/libcoreclr.so"]) Assert.Contains(part, text);
 
         // A service that starts a thread as usual has only the second place of the exception in its report. The log has the first one.

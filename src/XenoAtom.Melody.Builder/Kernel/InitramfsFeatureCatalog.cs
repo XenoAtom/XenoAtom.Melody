@@ -88,11 +88,12 @@ public static class InitramfsFeatureCatalog
                 ]),
             new(
                 "watchdog",
-                "Hardware watchdogs (Intel iTCO, AMD SP5100, ACPI WDAT), and the drivers that create the device of the first one",
+                "Hardware watchdogs (Intel iTCO, AMD SP5100, ACPI WDAT, and the one of an Arm VM), and the drivers that create the device of the first one",
                 [
                     "kernel/drivers/watchdog/iTCO_wdt*",
                     "kernel/drivers/watchdog/sp5100_tco*",
                     "kernel/drivers/watchdog/wdat_wdt*",
+                    "kernel/drivers/watchdog/i6300esb*",
                     "kernel/drivers/mfd/lpc_ich*",
                     "kernel/drivers/i2c/busses/i2c-i801*",
                 ]),

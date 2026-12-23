@@ -612,6 +612,21 @@ public static class MelodyDevOrchestrator
             qemuOptions.QuietKernel = !options.VerboseKernel;
             if (options.MachineName is { } name && name != DevMachine.DefaultName) extraCmdline += $" melody.name={name}"; // The last one counts.
             qemuOptions.ExtraKernelCommandLine = AppendExtraKernelArguments(extraCmdline, options);
+
+            // An Arm machine describes its clock and its power button with ACPI, which only the firmware gives to the kernel.
+            if (options.TargetArchitecture == TargetArchitecture.Arm64)
+            {
+                firmware = QemuFirmwareLocator.FindFirmware(options.TargetArchitecture, hostPlatform, qemuPath);
+                if (firmware is null)
+                {
+                    logger.Warn("No UEFI firmware (AAVMF) was found for this Arm VM: it starts without a clock and without a power button. Install the AAVMF firmware of your system.");
+                }
+                else
+                {
+                    qemuOptions.FirmwareCodePath = firmware.CodePath;
+                    qemuOptions.FirmwareVarsPath = QemuFirmwareLocator.GetVmVarsPath(vmDir);
+                }
+            }
         }
 
         configure?.Invoke(qemuOptions);

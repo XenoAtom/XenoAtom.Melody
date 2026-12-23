@@ -17,6 +17,7 @@ public sealed partial class LinuxTests : VmTest
     private static readonly string[] AcceptedReasons =
     [
         "This kernel has CLONE_PIDFD_AUTOKILL.",
+        "Needs a PS/2 keyboard, which an Arm machine does not have.",
     ];
 
     [TestMethod]

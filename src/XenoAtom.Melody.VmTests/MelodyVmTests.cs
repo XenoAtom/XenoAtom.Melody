@@ -105,7 +105,7 @@ public sealed class MelodyVmTests : VmTest
 
         var failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => vm.Open<IServices>().ListAsync());
         Assert.Contains("QEMU has ended", failure.Message);
-        Assert.Contains(vm.SerialLogPath, failure.Message);
+        Assert.Contains("serial.log ---", failure.Message); // Its folder is another one when the path of a socket would be too long.
     }
 
     [TestMethod]
