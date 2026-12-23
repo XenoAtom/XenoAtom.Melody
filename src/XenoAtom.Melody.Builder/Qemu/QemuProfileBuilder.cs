@@ -486,7 +486,7 @@ public static class QemuProfileBuilder
                 args.Add(Path.GetFullPath(options.InitramfsPath));
             }
 
-            var cmdline = $"console={consoleDevice} rdinit=/init {KernelCommandLine.Diagnostics}";
+            var cmdline = $"console={consoleDevice} rdinit=/init {KernelCommandLine.Shared}";
             if (options.QuietKernel)
             {
                 cmdline += " loglevel=3";

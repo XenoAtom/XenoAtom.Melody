@@ -48,6 +48,7 @@ internal static class LinuxTestImage
         modprobe efivarfs; mount -t efivarfs efivarfs /sys/firmware/efi/efivars
         modprobe lpc_ich; modprobe iTCO_wdt
         echo "melody-tests: stop_on_reboot=$(cat /sys/module/watchdog/parameters/stop_on_reboot)"
+        echo "melody-tests: sig_enforce=$(cat /sys/module/module/parameters/sig_enforce)"
         dmesg -n 1 # Only a panic. Other messages would split the lines of the results.
         echo "+cpu +memory +pids +io" > /sys/fs/cgroup/cgroup.subtree_control
         ip link set lo up

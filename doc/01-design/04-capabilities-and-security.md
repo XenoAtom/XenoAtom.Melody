@@ -92,7 +92,7 @@ A service has no capability and no directory of the kernel, unless the policy of
 | `LoadModules` | `CAP_SYS_MODULE` | `init_module`, `finit_module`, `delete_module` | |
 | `ManageDevices` | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE` | | Descriptor `uevents`, `/sys` to read, `/dev` to change owners, modes, folders and links |
 
-- **`LoadModules` is safe only with a check of the signature:** who may load any module controls the kernel. With `module.sig_enforce=1`, it takes only modules that its own package has signed.
+- **`LoadModules` is safe only with a check of the signature:** who may load any module controls the kernel. So every start of Melody has [`module.sig_enforce=1`](02-boot-and-self-hosting.md#failures-of-pid-1), and the kernel takes only modules that its own package has signed. Nobody can switch it off while the machine runs.
 - **`ManageDevices` opens no device:** its `/dev` is mounted `nodev`, and its `/sys` is read-only, whatever the capabilities allow. A service cannot have it together with a class of devices in `/dev` itself.
 - **The class of devices `disks`** is `/dev` with the group `disk`. The other devices there belong to other groups, so the service cannot open them.
 - **A program of the image** (`[UseProgram]`) appears as `/sbin/<name>`. It runs in the sandbox of the service, and inherits none of its connections.
