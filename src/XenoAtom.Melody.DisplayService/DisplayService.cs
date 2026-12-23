@@ -322,8 +322,15 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     {
         await foreach (string order in _order.WatchAsync(stopping))
         {
-            using OwnedFd file = _machine.CreateFile(order);
-            await _context.KeepAsync(OrderName, file, stopping);
+            try
+            {
+                using OwnedFd file = _machine.CreateFile(order);
+                await _context.KeepAsync(OrderName, file, stopping);
+            }
+            catch (LinuxException exception)
+            {
+                Log.Warn($"The order of the apps is not kept for the next start: {exception.Message}");
+            }
         }
     }
 

@@ -27,7 +27,7 @@ The display loads the driver of a GPU when an app first creates a surface, and o
 ### An App Is Not Trusted
 
 - The display asks the kernel for the size and the kind of each buffer, and compares it with what the app says. It never maps shared memory of an app: a page that does not exist would be created and counted for the display.
-- Each app has limits for its surfaces, its images and their memory. A surface with 1,000 events that its app does not read ends with `Exhausted`.
+- Each app has limits for its surfaces, its images and their memory. The display can have 4,096 descriptors open, far more than one app can bring. A surface with 1,000 events that its app does not read ends with `Exhausted`.
 - An app gets keys only while the screen shows it, and has no other way to them. When the card cannot show the surface that comes to the front, the keys stay with the one that everybody sees. Pictures of other apps need the right `melody.display/capture`.
 - Every commit brings a fence that is signaled already. The kernel then ignores fences that an app puts on its buffer afterwards. A card that cannot make such a fence never shows the image of an app itself.
 - The GPU of the display cannot ignore them. When it has not finished an image after 2 seconds, only this surface ends, and the next image starts the GPU again: a new start does not wait for what the old one still waits for.

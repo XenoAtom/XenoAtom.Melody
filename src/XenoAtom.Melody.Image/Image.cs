@@ -23,7 +23,10 @@ using XenoAtom.Melody.Services;
 [assembly: Grant("melody.network", Uid = 905, KernelRights = [KernelRight.ManageNetwork], ListenPorts = [68])]
 [assembly: Grant("melody.time", Uid = 906, Contracts = ["melody.network"], KernelRights = [KernelRight.SetTime], Network = true)]
 
-[assembly: Grant("melody.display", Uid = 909, Contracts = ["melody.devices", "melody.input/read"], Devices = ["display:write"], MemoryMiB = 512)]
+
+// One app can hold 240 descriptors of the display with its connections, surfaces, images and fences, and each message brings up to 253 for a moment. The other apps must not notice it.
+[assembly: Grant("melody.display", Uid = 909, Contracts = ["melody.devices", "melody.input/read"], Devices = ["display:write"], MemoryMiB = 512, OpenFiles = 4096)]
+
 [assembly: Grant("melody.input", Uid = 910, Contracts = ["melody.devices", "melody.services/power"], Devices = ["input:write"], MemoryMiB = 64)]
 [assembly: Grant("melody.dashboard", Uid = 911, Contracts = ["melody.display", "melody.services/control", "melody.log/read", "melody.network", "melody.time"], MemoryMiB = 128)]
 

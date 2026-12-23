@@ -585,6 +585,18 @@ public sealed class DisplayServiceTests
     }
 
     [TestMethod]
+    public async Task ServiceWithoutDescriptors_GoesOn()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        display.HasNoDescriptors = true;
+        await using TestSurface one = await display.ShowSurfaceAsync(1);
+        await TestDisplay.WaitUntilAsync(() => display.Log.Any(static line => line.Contains("The order of the apps")));
+        display.HasNoDescriptors = false;
+        await using TestSurface two = await display.ShowSurfaceAsync(2);
+        await TestDisplay.WaitUntilAsync(() => display.LastFile?.Text == "app.2\napp.1");
+    }
+
+    [TestMethod]
     public async Task Pictures_NeedThePermission()
     {
         await using TestDisplay display = await TestDisplay.StartAsync();
