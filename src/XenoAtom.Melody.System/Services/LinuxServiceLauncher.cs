@@ -122,7 +122,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             _log = log;
             _crashes = crashes;
             StartInfo = startInfo;
-            if (process.SandboxAccess is { } access) _development = new LinuxDevelopmentAccess(loop, access, process.Pid);
+            if (process.SandboxAccess is { } access) _development = new LinuxDevelopmentAccess(loop, access, process.Pid, ServiceManager.StartTimeout);
             Ended = WaitForEndAsync();
         }
 

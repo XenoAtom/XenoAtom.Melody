@@ -98,7 +98,7 @@ internal sealed class ServiceDevelopment
         }
     }
 
-    /// <summary>Waits for the next connection of the agent of Hot Reload in a service. The service does not have to exist yet.</summary>
+    /// <summary>Waits for the connection of the agent of Hot Reload in a service: of the process that runs, when nobody has got it yet, or of a later one. The service does not have to exist yet.</summary>
     /// <param name="service">The id of the service.</param>
     /// <param name="cancellationToken">Stops to wait.</param>
     /// <returns>The connection. The caller disposes it.</returns>

@@ -15,8 +15,8 @@ namespace XenoAtom.Melody.Runtime;
 /// </summary>
 internal sealed class SandboxAccess : IDisposable
 {
-    /// <summary>How many connections one call can refuse. The service itself can open as many as it likes.</summary>
-    private const int MaxRefused = 16;
+    /// <summary>How many connections one call takes. Whoever reaches the port can open as many as it likes.</summary>
+    private const int MaxConnections = 16;
 
     /// <summary>How many names one call reads. The service writes them too.</summary>
     private const int MaxNames = 1000;
@@ -44,31 +44,46 @@ internal sealed class SandboxAccess : IDisposable
     /// <summary>Gets the port on <c>127.0.0.1</c> to which the agent connects, or 0 without Hot Reload.</summary>
     internal ushort HotReloadPort { get; }
 
-    /// <summary>Takes the next connection of the agent, and never waits. Connections of others and those that have ended already are closed.</summary>
-    /// <returns>The connection, or <see cref="LinuxError.TryAgain"/> when none waits.</returns>
+    /// <summary>Takes the connection of the agent, and never waits. All others are closed: those of somebody else, those that have ended already, and what comes after the one of the agent.</summary>
+    /// <returns>The connection, or <see cref="LinuxError.TryAgain"/> when it does not wait.</returns>
     /// <exception cref="InvalidOperationException">The service runs without Hot Reload.</exception>
-    /// <exception cref="ObjectDisposedException">This object was disposed.</exception>
+    /// <exception cref="ObjectDisposedException">This object was disposed, or <see cref="EndHotReload"/> was called.</exception>
     internal LinuxResult<OwnedFd> AcceptHotReload()
     {
         using FdLease lease = (HotReload ?? throw new InvalidOperationException("The service runs without Hot Reload.")).Borrow();
-        for (int i = 0; i < MaxRefused; i++)
+        var connections = new List<OwnedFd>();
+        OwnedFd? agent = null;
+        try
         {
-            LinuxResult<OwnedFd> accepted = UnixSocket.Accept4(lease.Fd, SocketType.CloExec | SocketType.NonBlocking);
-            if (accepted.IsError)
+            for (int i = 0; i < MaxConnections; i++)
             {
-                // The other side has gone before this call.
-                if (accepted.Error == LinuxError.ConnectionAborted || accepted.Error == LinuxError.Interrupted) continue;
-                return accepted;
+                LinuxResult<OwnedFd> accepted = UnixSocket.Accept4(lease.Fd, SocketType.CloExec | SocketType.NonBlocking);
+                if (accepted.IsSuccess) connections.Add(accepted.Value);
+                else if (accepted.Error == LinuxError.TryAgain) break;
+                else if (accepted.Error != LinuxError.ConnectionAborted && accepted.Error != LinuxError.Interrupted) return accepted; // Otherwise, the other side has gone before this call.
             }
+            if (connections.Count == 0) return LinuxError.TryAgain;
 
-            using (FdLease connection = accepted.Value.Borrow())
+            // Once for all of them, because the list can be long: each socket of the machine is in it.
+            HashSet<ushort>? ports = _expectedUser is { } user ? ListPorts(user) : null;
+            agent = connections.Find(connection =>
             {
-                if (!UnixSocket.HasPeerClosed(connection.Fd) && (_expectedUser is not { } user || IsOf(user, connection.Fd))) return accepted;
-            }
-            accepted.Value.Dispose();
+                using FdLease connectionLease = connection.Borrow();
+                return !UnixSocket.HasPeerClosed(connectionLease.Fd) && (ports is null || (LoopbackSocket.GetPeerPort(connectionLease.Fd) is { IsSuccess: true } port && ports.Contains(port.Value)));
+            });
+            return agent is null ? LinuxError.TryAgain : LinuxResult<OwnedFd>.Success(agent);
         }
-        return LinuxError.TryAgain;
+        finally
+        {
+            foreach (OwnedFd connection in connections)
+            {
+                if (connection != agent) connection.Dispose();
+            }
+        }
     }
+
+    /// <summary>Closes the port for Hot Reload, with all connections that wait. The one that was taken stays.</summary>
+    internal void EndHotReload() => HotReload?.Dispose();
 
     /// <summary>Connects to the socket on which .NET listens for profilers.</summary>
     /// <param name="processId">The process, because one that the service has started can have such a socket too.</param>
@@ -111,23 +126,25 @@ internal sealed class SandboxAccess : IDisposable
 
     private static string GetPath(int descriptor) => string.Create(CultureInfo.InvariantCulture, $"/proc/self/fd/{descriptor}");
 
-    /// <summary>Gets whether the other end of a connection on the loopback device of the machine is a socket of a user. TCP itself does not tell it, only the list of all sockets.</summary>
-    private bool IsOf(uint user, BorrowedFd connection)
+    /// <summary>Lists the ports of <c>127.0.0.1</c> from which a user is connected with the port for Hot Reload on the network of the machine. TCP itself does not tell who the other side is, only the list of all sockets.</summary>
+    private HashSet<ushort> ListPorts(uint user)
     {
-        LinuxResult<ushort> port = LoopbackSocket.GetPeerPort(connection);
-        if (port.IsError) return false;
-        string addresses = string.Create(CultureInfo.InvariantCulture, $"0100007F:{port.Value:X4} 0100007F:{HotReloadPort:X4}");
+        var ports = new HashSet<ushort>();
 
         // sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid …. The agent can use an IPv6 socket for an IPv4 address.
-        foreach ((string path, string text) in new[] { ("/proc/net/tcp", addresses), ("/proc/net/tcp6", addresses.Replace("0100007F", "0000000000000000FFFF00000100007F")) })
+        foreach ((string path, string address) in new[] { ("/proc/net/tcp", "0100007F:"), ("/proc/net/tcp6", "0000000000000000FFFF00000100007F:") })
         {
+            string remote = string.Create(CultureInfo.InvariantCulture, $" {address}{HotReloadPort:X4} ");
             foreach (string line in File.ReadLines(path))
             {
-                if (!line.Contains(text, StringComparison.Ordinal)) continue;
+                if (!line.Contains(remote, StringComparison.Ordinal)) continue;
                 string[] fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                return fields.Length > 7 && uint.TryParse(fields[7], NumberStyles.None, CultureInfo.InvariantCulture, out uint owner) && owner == user;
+                if (fields.Length > 7 && fields[1].StartsWith(address, StringComparison.Ordinal) && uint.TryParse(fields[7], NumberStyles.None, CultureInfo.InvariantCulture, out uint owner) && owner == user)
+                {
+                    ports.Add(ushort.Parse(fields[1].AsSpan(address.Length), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture));
+                }
             }
         }
-        return false;
+        return ports;
     }
 }

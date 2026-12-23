@@ -85,6 +85,15 @@ public sealed class NetworkNamespaceTests
         Assert.AreEqual(LinuxError.AddressInUse, LoopbackSocket.Listen(port).Error);
         Assert.AreEqual(LinuxError.NotConnected, LoopbackSocket.GetPeerPort(lease.Fd).Error);
 
+        // Another address of the same device can have the port of somebody else, so the port alone does not tell who connects.
+        using var client = new Socket(AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, ProtocolType.Tcp);
+        client.Bind(new IPEndPoint(IPAddress.Parse("127.0.0.2"), 0));
+        client.Connect(IPAddress.Loopback, port);
+        using OwnedFd accepted = UnixSocket.Accept4(lease.Fd).ThrowIfError();
+        using FdLease acceptedLease = accepted.Borrow();
+        Assert.AreEqual(LinuxError.AddressNotAvailable, LoopbackSocket.GetPeerPort(acceptedLease.Fd).Error);
+        Assert.AreEqual(port, LoopbackSocket.GetPort(acceptedLease.Fd).ThrowIfError());
+
         using OwnedFd unix = UnixSocket.Socket().ThrowIfError();
         using FdLease unixLease = unix.Borrow();
         Assert.AreEqual(LinuxError.InvalidArgument, LoopbackSocket.GetPort(unixLease.Fd).Error);

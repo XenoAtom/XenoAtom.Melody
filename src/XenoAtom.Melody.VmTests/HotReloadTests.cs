@@ -62,8 +62,9 @@ public sealed partial class HotReloadTests : VmTest
                     await ChangeAsync(service, "the body again", "\"three\"", "\"four\"", "says four", process),
                 ];
 
-                // The other tests of this PC can hold up each of them.
+                // One second is the goal for each of them. The other tests of this PC can hold up a change, but not for as long as a new process takes.
                 Assert.IsLessThan(TimeSpan.FromSeconds(1) * VmRun.Current.TimeoutFactor, times.Min());
+                Assert.IsLessThan(TimeSpan.FromSeconds(3) * VmRun.Current.TimeoutFactor, times.Max());
 
                 // .NET cannot do this to a running program.
                 (string line, TimeSpan time) = await service.ChangeAsync("(ServiceContext context) : IServiceStart", "(ServiceContext context) : IServiceStart, INothing", "says four", TestContext.CancellationToken);
@@ -87,31 +88,54 @@ public sealed partial class HotReloadTests : VmTest
     [TestMethod]
     public async Task A_lost_connection_does_no_harm()
     {
+        // Only the service sees its network: the end of the agent, which is a socket of IPv6, and the one of System. The states are 1 for a connection and A for a socket that listens.
+        const string TellSockets = """
+            async Task TellSocketsAsync()
+            {
+                for (int last = -1; !context.Stopping.IsCancellationRequested; await Task.Delay(20, context.Stopping))
+                {
+                    int count = new[] { "tcp", "tcp6" }.Sum(static name => File.ReadLines($"/proc/self/net/{name}").Skip(1).Count(static line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries)[3] is "01" or "0A"));
+                    if (count != last) context.Log.Info($"It sees {last = count} open sockets.");
+                }
+            }
+            _ = TellSocketsAsync();
+            """;
         string folder = Directory.CreateTempSubdirectory("melody-watch-").FullName;
         try
         {
             Task<MelodyPackages> packing = PackAsync(folder);
             await using var vm = await MelodyVm.StartAsync(new() { Network = VmNetwork.Full });
             int process;
-            WatchedProject service = await WatchedProject.StartServiceAsync(await packing, "", TestContext.CancellationToken);
+            WatchedProject service = await WatchedProject.StartServiceAsync(await packing, TellSockets, TestContext.CancellationToken);
             await using (service)
             {
                 process = GetProcess(await service.WaitForAsync("says one", TestContext.CancellationToken));
                 await ChangeAsync(service, "the body of a method", "return \"one\";", "return \"two\";", "says two", process);
+                Assert.EndsWith("It sees 2 open sockets.", service.GetLines("open sockets")[^1], "Both ends of the connection, and no port.");
             }
 
-            // It was killed with 'melody run', so nobody has told the machine. The service still answers, and it would write its text again if it had lost the change.
+            // It was killed with 'melody run', so nobody has told the machine. Neither System nor melody.devlink keeps a socket of this service.
+            await RetryAsync("the end of the connection", async cancellationToken =>
+            {
+                string last = (await ReadAsync(cancellationToken)).Last(static text => text.EndsWith("open sockets.", StringComparison.Ordinal));
+                return (last == "It sees 0 open sockets.", last);
+            });
+
+            // The service still answers, and it would write its text again if it had lost the change.
             var services = vm.Device.Open<IServices>();
             ServiceStatus status = (await services.ListAsync(TestContext.CancellationToken)).Single(static status => status.Id == WatchedProject.ServiceId);
             Assert.AreEqual(ServiceState.Ready, status.State);
             Assert.AreEqual(process, status.ProcessId);
-            Assert.EndsWith("says two", (await vm.Device.ReadLogAsync(new LogQuery(Component: WatchedProject.ServiceId), TestContext.CancellationToken))[^1].Text);
+            Assert.EndsWith("says two", (await ReadAsync(TestContext.CancellationToken)).Last(static text => text.Contains(" says ", StringComparison.Ordinal)));
 
             await using WatchedProject again = service.StartAgain();
             int next = GetProcess(await again.WaitForAsync("says two", TestContext.CancellationToken));
             Assert.AreNotEqual(process, next);
             await ChangeAsync(again, "the next version", "return \"two\";", "return \"three\";", "says three", next);
             Assert.IsNull((await services.ExplainAsync(WatchedProject.ServiceId, TestContext.CancellationToken)).LastFailure);
+
+            async Task<string[]> ReadAsync(CancellationToken cancellationToken) =>
+                [.. (await vm.Device.ReadLogAsync(new LogQuery(Component: WatchedProject.ServiceId), cancellationToken)).Select(static entry => entry.Text)];
         }
         finally
         {

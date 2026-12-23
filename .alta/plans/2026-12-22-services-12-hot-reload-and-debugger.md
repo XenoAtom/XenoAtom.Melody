@@ -62,7 +62,7 @@ public enum TunnelKind { HotReload, Diagnostics }
 
 | Kind | The descriptor is |
 | :--- | :--- |
-| `HotReload` | The next connection that the service opens to its port. The call waits for it. |
+| `HotReload` | The connection that the agent in the service opens to its port. The call waits for it. |
 | `Diagnostics` | A new connection to the diagnostic socket of the service |
 
 `melody.devlink` offers this as `/tunnel`, a WebSocket. The first message of the PC is the `TunnelRequest` as JSON. The answer is `{}` or an error. After that, both sides send binary messages, which `melody.devlink` copies without reading them. When one side closes, the other one is closed too.
@@ -149,6 +149,7 @@ public static LinuxResult<OwnedFd> Listen(ushort port = 0, int backlog = 8);
 
 - System calls `LinuxSpawn.Spawn` inside `Run`, without `CloneFlags.NewNet`. The child gets the namespace of the thread. The native library does not change.
 - One more Landlock rule allows this port: `Landlock.AddNetPortRule(ruleset, port, LandlockAccessNet.ConnectTcp)`.
+- The agent connects once, before the first code of the service. So System closes the port when a tunnel has got the connection, and otherwise after the 30 s that a service has for its start.
 - A service with `[UseNetwork]` runs in the network of the machine. System listens on the loopback device there. The watcher refuses a connection without the right key.
 
 **In `melody run`:**
@@ -206,7 +207,7 @@ For agents, `melody mcp` gets `service_trace(service, seconds, restart)`: it run
 | Test | What it must see |
 | :--- | :--- |
 | `dotnet_watch_changes_a_running_service` | A real `dotnet watch` with a project outside of the repository: a changed body, a new `await`, then an edit that needs a new process. The process id stays the same for the first two. The times are printed. In each process, the service cannot reach the PC, another port or another service that it did not ask for. |
-| `A_lost_connection_does_no_harm` | `dotnet watch` is killed with all its processes: the service goes on with its last code. The next `dotnet watch` replaces it. |
+| `A_lost_connection_does_no_harm` | `dotnet watch` is killed with all its processes: the service goes on with its last code, and its network has no open socket any more. The next `dotnet watch` replaces it. |
 | `dotnet_watch_changes_an_app` | The demo app, copied out of the repository: another color on the screen, in the same process. When somebody closes the app, the next change starts it again. |
 | `A_trace_is_taken_from_the_PC` | `dotnet-trace` through `melody diagnostics`, for a service from the PC, and for a service and an app of the image |
 | `The_image_opens_nothing` | With every service and app of the image started, neither System nor a service with the network has the socket of .NET for its diagnostics, and System opens no tunnel into any of them. The test sees the socket of a service that was started again for diagnostics, and it is gone after the next normal start. |

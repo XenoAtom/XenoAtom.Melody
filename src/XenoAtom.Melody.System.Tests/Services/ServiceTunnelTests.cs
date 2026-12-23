@@ -35,14 +35,17 @@ public sealed class ServiceTunnelTests
         await ConnectAsync(machine, Clock, 7);
         Assert.AreEqual(7, await GetNumberAsync(clock));
 
-        // Each connection of the agent goes to one tunnel. One that comes later finds it too.
+        // The agent of a process connects once. Another tunnel is for the next deployment.
+        clock = await OpenAsync(machine, Clock);
+        await DeployAsync(machine, Clock, s_hotReload);
+        Assert.IsFalse(clock.IsCompleted);
         await ConnectAsync(machine, Clock, 8);
-        Assert.AreEqual(8, await GetNumberAsync(await OpenAsync(machine, Clock)));
+        Assert.AreEqual(8, await GetNumberAsync(clock));
         Assert.IsFalse(hello.IsCompleted);
         await DeployAsync(machine, Hello, s_hotReload);
         await ConnectAsync(machine, Hello, 9);
         Assert.AreEqual(9, await GetNumberAsync(hello));
-        ServiceDevelopmentTests.AssertLaunches(machine, Clock, null, null, s_hotReload);
+        ServiceDevelopmentTests.AssertLaunches(machine, Clock, null, null, s_hotReload, s_hotReload);
     }
 
     [TestMethod]

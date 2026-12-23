@@ -60,9 +60,9 @@ internal interface IDevelopmentAccess
     /// <summary>Gets whether the process was started with Hot Reload.</summary>
     bool HasHotReload { get; }
 
-    /// <summary>Waits for the next connection of the agent of Hot Reload. Only one caller waits at a time.</summary>
+    /// <summary>Waits for the connection of the agent of Hot Reload. A process has one, which opens before the first code of the service runs. Only one caller waits at a time.</summary>
     /// <param name="cancellationToken">Stops to wait.</param>
-    /// <returns>The connection, or <see langword="null"/> when the process has ended.</returns>
+    /// <returns>The connection, or <see langword="null"/> when none comes any more: somebody has got it, the time for the start is over, or the process has ended.</returns>
     Task<OwnedFd?> AcceptHotReloadAsync(CancellationToken cancellationToken);
 
     /// <summary>Connects to the socket on which .NET listens for profilers.</summary>

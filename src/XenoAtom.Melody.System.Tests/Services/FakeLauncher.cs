@@ -207,8 +207,7 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
 internal sealed class FakeDevelopmentAccess(bool hasHotReload) : IDevelopmentAccess
 {
     private readonly TaskCompletionSource _ended = new();
-    private readonly Queue<int> _agents = [];
-    private TaskCompletionSource _connected = new();
+    private readonly TaskCompletionSource<int> _agent = new();
 
     public bool HasHotReload => hasHotReload;
 
@@ -218,24 +217,16 @@ internal sealed class FakeDevelopmentAccess(bool hasHotReload) : IDevelopmentAcc
     internal static OwnedFd CreateDescriptor(int number) => OwnedFd.CreateForTesting(number, static _ => 0);
 
     /// <summary>The agent of Hot Reload connects. On the loop.</summary>
-    internal void Connect(int number)
-    {
-        _agents.Enqueue(number);
-        TaskCompletionSource connected = _connected;
-        _connected = new TaskCompletionSource();
-        connected.SetResult();
-    }
+    internal void Connect(int number) => _agent.SetResult(number);
 
     internal void End() => _ended.TrySetResult();
 
     public async Task<OwnedFd?> AcceptHotReloadAsync(CancellationToken cancellationToken)
     {
-        while (!_ended.Task.IsCompleted)
-        {
-            if (_agents.TryDequeue(out int number)) return CreateDescriptor(number);
-            await Task.WhenAny(_connected.Task, _ended.Task).WaitAsync(cancellationToken);
-        }
-        return null;
+        await Task.WhenAny(_agent.Task, _ended.Task).WaitAsync(cancellationToken);
+        if (_ended.Task.IsCompleted) return null;
+        End(); // A process has one agent.
+        return CreateDescriptor(await _agent.Task);
     }
 
     public OwnedFd ConnectDiagnostics() => OnConnectDiagnostics();

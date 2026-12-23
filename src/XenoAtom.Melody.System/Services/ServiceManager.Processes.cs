@@ -25,9 +25,11 @@ internal sealed partial class ServiceManager
     private static readonly TimeSpan s_failureWindow = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan s_minDelay = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan s_maxDelay = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan s_startTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan s_pingInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan s_pingTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>How long a process has until it is ready.</summary>
+    internal static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>The time for a crash report after <see cref="IServiceProcess.Abort"/>.</summary>
     private static readonly TimeSpan s_abortTimeout = TimeSpan.FromSeconds(10);
@@ -103,7 +105,7 @@ internal sealed partial class ServiceManager
         service.Instance = instance;
         service.Trace = service.Trace! with { Started = service.Trace.Started ?? started };
         SetState(service, ServiceState.Starting);
-        service.Timer = new LoopTimer(this, s_startTimeout, () => OnHang(instance, $"It was not ready after {s_startTimeout.TotalSeconds:0} seconds."));
+        service.Timer = new LoopTimer(this, StartTimeout, () => OnHang(instance, $"It was not ready after {StartTimeout.TotalSeconds:0} seconds."));
 
         _notices.Enqueue(new Notice(service, instance.Process, null));
 

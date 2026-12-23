@@ -125,7 +125,7 @@ A service that a developer works on has the sandbox that it will have when it is
 | `listen` | Only with a granted port | Allowed, because the diagnostics listen on a Unix socket |
 | TCP | Only with the network | With Hot Reload, one port on `127.0.0.1`. Without the right to the network, the service still has a network of its own: System creates it before the process, listens in it, and Landlock allows only this port |
 
-- **System has the other end** of each opening as a descriptor (`SandboxAccess`), because a service could put a link at each path that it can write. It closes them with the process.
+- **System has the other end** of each opening as a descriptor (`SandboxAccess`), because a service could put a link at each path that it can write. It closes them with the process, and the port for Hot Reload already when the agent has its connection. When no tool wants one, the port closes 30 s after the start.
 - **A service with the network** shares the loopback device with others. System gives only connections of the user of the service to the developer. During development, such a service can also listen on a random port (see *Ports* above).
 
 ### Kernel Rights

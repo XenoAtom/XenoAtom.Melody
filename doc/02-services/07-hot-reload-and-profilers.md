@@ -63,7 +63,7 @@ flowchart LR
 
 | `TunnelKind` | What is at its end |
 | :--- | :--- |
-| `HotReload` | The next connection that the agent of Hot Reload opens in the service. The call waits for it, also when the service does not run yet. A service has one waiting tunnel, and a new one ends the one before |
+| `HotReload` | The connection of the agent of Hot Reload, which each process opens once, before its first code. The call waits for it, also when the service does not run yet. A service has one waiting tunnel, and a new one ends the one before |
 | `Diagnostics` | A new connection to the diagnostics of .NET in the service |
 
 - **An error comes before the first byte**, as a `JsonRpcException` with one of the codes of `IDeploy.OpenTunnelAsync`.
