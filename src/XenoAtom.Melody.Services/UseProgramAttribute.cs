@@ -5,7 +5,7 @@
 namespace XenoAtom.Melody.Services;
 
 /// <summary>
-/// Asks for a program of the image that the service starts, for example <c>mke2fs</c>. It is the file <c>/sbin/mke2fs</c> for the service, wherever the image has it. Start it with
+/// Asks for a program of the image that the service starts, for example <c>mke2fs</c>. The image must have it in <c>/sbin</c>, and the service finds it there too. Start it with
 /// <see cref="System.Diagnostics.Process"/>: it runs in the sandbox of the service, with the same rights and as a part of its limits.
 /// </summary>
 /// <param name="name">The name of the program, without a path.</param>
