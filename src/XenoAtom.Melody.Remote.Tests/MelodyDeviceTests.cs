@@ -91,6 +91,8 @@ public sealed class MelodyDeviceTests
     [TestMethod]
     public async Task OnlyThePairedPC_GetsIn()
     {
+        // TLS 1.2 tells a client about its certificate at another time, and so in another way.
+        if (PairedMachine.Protocol != SslProtocols.Tls13) Assert.Inconclusive("Needs a server for TLS 1.3, which .NET does not have on macOS. DevlinkTests checks the same with a VM.");
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: new Echo());
         using PcKey stranger = PcKey.LoadOrCreate(Path.Combine(machine.Folder, "stranger"));
         await using (var device = new MelodyDevice(machine.Known, stranger))
@@ -229,13 +231,42 @@ public sealed class MelodyDeviceTests
     }
 
     [TestMethod]
+    public async Task AConnectionThatQemuCloses_IsOpenedAgain()
+    {
+        if (!OperatingSystem.IsMacOS()) Assert.Inconclusive("QEMU does this only on macOS.");
+        await using PairedMachine machine = await PairedMachine.StartAsync();
+        using var qemu = new TcpListener(IPAddress.Loopback, 0);
+        qemu.Start();
+        int count = 0;
+        Task forwarding = Task.Run(async () =>
+        {
+            while (++count <= 2)
+            {
+                using Socket closed = await qemu.AcceptSocketAsync();
+                await closed.ReceiveAsync(new byte[1].AsMemory()); // The rest stays unread, so the end is a reset.
+                closed.LingerState = new LingerOption(true, 0);
+            }
+            using TcpClient pc = await qemu.AcceptTcpClientAsync(), forwarded = new();
+            await forwarded.ConnectAsync(IPAddress.Loopback, machine.Known.Port);
+            await Task.WhenAny(pc.GetStream().CopyToAsync(forwarded.GetStream()), forwarded.GetStream().CopyToAsync(pc.GetStream()));
+        });
+
+        using (var link = new DeviceLink(machine.Known with { Port = ((IPEndPoint)qemu.LocalEndpoint).Port }, machine.Key, static () => null))
+        {
+            await link.SendFileAsync(new RemoteFile("content"u8.ToArray()), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        await forwarding.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.AreEqual(3, count);
+    }
+
+    [TestMethod]
     public async Task APCThatHasGone_KeepsNoConnection_AlsoWhenTheServiceDoesNotRead()
     {
         string folder = Directory.CreateTempSubdirectory("melody-server-").FullName;
         using PcKey key = PcKey.LoadOrCreate(folder);
         PairingFile pairing = PairingFile.Create("test-vm", key.Hash);
         var service = new DeafService();
-        var server = new DevlinkServer(new DevlinkSettings(pairing, new IPEndPoint(IPAddress.Loopback, 0), folder), new FileStore(folder, TimeProvider.System),
+        var server = new DevlinkServer(new DevlinkSettings(pairing, new IPEndPoint(IPAddress.Loopback, 0), folder) { Protocol = PairedMachine.Protocol }, new FileStore(folder, TimeProvider.System),
             (_, _, _) => Task.FromResult<IJsonRpcTransport>(service), new TunnelServer(static (_, _) => throw new NotSupportedException()), LogManager.GetLogger("test"));
         await server.StartAsync(CancellationToken.None);
         try

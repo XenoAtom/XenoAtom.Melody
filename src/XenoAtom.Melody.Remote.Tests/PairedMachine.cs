@@ -31,12 +31,18 @@ internal sealed class PairedMachine : IAsyncDisposable
     private static readonly ConcurrentDictionary<int, Socket> s_sockets = [];
     private static int s_lastDescriptor = 1_000;
 
+    /// <summary>
+    /// The version of TLS on both sides. .NET has no server for TLS 1.3 on macOS, so the tests there use the older one. The tests with a VM have the real server, and TLS 1.3 on each computer.
+    /// </summary>
+    internal static readonly SslProtocols Protocol = OperatingSystem.IsMacOS() ? SslProtocols.Tls12 : SslProtocols.Tls13;
+
     private readonly PairingFile _pairing;
     private IPEndPoint _endPoint = new(IPAddress.Loopback, 0);
 
     // The server logs on threads that a TestMachine does not know, so this class collects the messages of all threads.
     static PairedMachine()
     {
+        DeviceLink.Protocol = Protocol;
         var config = new LogManagerConfig();
         config.RootLogger.MinimumLevel = LogLevel.Debug;
         config.RootLogger.Writers.Add(s_log);
@@ -111,7 +117,7 @@ internal sealed class PairedMachine : IAsyncDisposable
 
     private static DevlinkSettings CreateSettings(PairedMachine machine, bool isPaired)
     {
-        var settings = new DevlinkSettings(isPaired ? machine._pairing : null, machine._endPoint, machine.FrameworkFolder);
+        var settings = new DevlinkSettings(isPaired ? machine._pairing : null, machine._endPoint, machine.FrameworkFolder) { Protocol = Protocol };
         return LinuxRuntimeInfo.IsSupportedLinuxTarget ? settings : settings with { OpenSocket = static descriptor => s_sockets.TryRemove(descriptor.DangerousGetRawFd(), out Socket? socket) ? socket : throw new InvalidOperationException("The test has no such socket.") };
     }
 
@@ -155,7 +161,7 @@ internal sealed class PairedMachine : IAsyncDisposable
     }
 
     /// <summary>Connects as somebody who has written his own client.</summary>
-    internal async Task<SslStream> ConnectAsync(X509Certificate2? certificate, SslProtocols protocols = SslProtocols.Tls13)
+    internal async Task<SslStream> ConnectAsync(X509Certificate2? certificate, SslProtocols? protocol = null)
     {
         var client = new TcpClient();
         await client.ConnectAsync(IPAddress.Loopback, _endPoint.Port);
@@ -163,7 +169,7 @@ internal sealed class PairedMachine : IAsyncDisposable
         await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
         {
             TargetHost = "somebody",
-            EnabledSslProtocols = protocols,
+            EnabledSslProtocols = protocol ?? Protocol,
             ClientCertificateContext = certificate is null ? null : SslStreamCertificateContext.Create(certificate, null, offline: true),
             RemoteCertificateValidationCallback = static (_, _, _, _) => true,
         });

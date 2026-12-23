@@ -24,6 +24,7 @@ public sealed class DotnetRunTests
     [Timeout(120_000, CooperativeCancellation = true)]
     public async Task DotnetRun_DeploysTheService_AndShowsItsMessages()
     {
+        if (OperatingSystem.IsMacOS()) Assert.Inconclusive("The command runs in a process of its own and needs a server for TLS 1.3, which .NET does not have on macOS.");
         await using ToolHome home = await ToolHome.StartAsync();
         // One that is off. With two that run, `dotnet run` would ask which one to use.
         new DeviceStore().Save(home.Machine.Known with { Name = "off", Vm = new VirtualMachine { ProcessId = int.MaxValue, Started = default, Folder = home.Machine.Folder } });

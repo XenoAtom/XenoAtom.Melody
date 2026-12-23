@@ -39,6 +39,15 @@ internal sealed class DeviceLink : IDisposable
     /// </summary>
     private const int MaxClosed = 4;
 
+    /// <summary>How often a connection is opened that ends before TLS has worked.</summary>
+    private const int MaxResets = 6;
+
+    // On macOS, SslStream has TLS 1.3 only through the framework Network, which .NET uses when it is asked for it. It reads this at the first use of TLS.
+    static DeviceLink()
+    {
+        if (OperatingSystem.IsMacOS()) AppContext.SetSwitch("System.Net.Security.UseNetworkFramework", true);
+    }
+
     private readonly KnownDevice _device;
     private readonly PcKey _key;
     private readonly Func<string?> _getEnd;
@@ -63,6 +72,9 @@ internal sealed class DeviceLink : IDisposable
         /// <summary>Whether TLS has worked, so it is the right machine.</summary>
         internal volatile bool IsConnected;
     }
+
+    /// <summary>Gets the only version of TLS. A test on macOS changes it, because .NET has no server for TLS 1.3 there.</summary>
+    internal static SslProtocols Protocol { get; set; } = SslProtocols.Tls13;
 
     /// <summary>Gets why there is no connection yet, or <see langword="null"/> when the last attempt has worked.</summary>
     internal string? LastFailure => _lastFailure;
@@ -201,6 +213,22 @@ internal sealed class DeviceLink : IDisposable
 
     private async Task<Stream> ConnectAsync(Attempt attempt, CancellationToken cancellationToken)
     {
+        for (int i = 1; ; i++)
+        {
+            try
+            {
+                return await ConnectOnceAsync(attempt, cancellationToken).ConfigureAwait(false);
+            }
+            // On macOS, QEMU closes some of the connections that are opened at the same time, and the machine never sees them. Nothing was sent yet, so another one does no harm.
+            catch (IOException exception) when (OperatingSystem.IsMacOS() && i < MaxResets && exception.GetBaseException() is SocketException { SocketErrorCode: SocketError.ConnectionReset })
+            {
+                await Task.Delay(Random.Shared.Next(10, 50) * i, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<Stream> ConnectOnceAsync(Attempt attempt, CancellationToken cancellationToken)
+    {
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         SslStream? stream = null;
         bool isOther = false;
@@ -211,7 +239,7 @@ internal sealed class DeviceLink : IDisposable
             await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
             {
                 TargetHost = _device.Name,
-                EnabledSslProtocols = SslProtocols.Tls13,
+                EnabledSslProtocols = Protocol,
                 ClientCertificateContext = SslStreamCertificateContext.Create(_key.Certificate, additionalCertificates: null, offline: true),
                 AllowTlsResume = false,
                 AllowRenegotiation = false,
@@ -227,11 +255,11 @@ internal sealed class DeviceLink : IDisposable
                 RemoteCertificateValidationCallback = (_, certificate, _, _) => !(isOther = !PublicKeyHash.Matches(certificate, _device.MachineKey)),
             }, cancellationToken).ConfigureAwait(false);
             attempt.IsConnected = true;
-            return stream;
+            return OperatingSystem.IsMacOS() ? new MacOSTlsStream(stream, socket) : stream;
         }
         catch (Exception exception)
         {
-            if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false);
+            if (stream is not null && !OperatingSystem.IsMacOS()) await stream.DisposeAsync().ConfigureAwait(false); // See MacOSTlsStream.
             socket.Dispose();
             if (isOther) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"The computer at {_device.Address}:{_device.Port} is not {_device.Name}: it has another key. Nothing was sent to it.", exception);
             throw;
