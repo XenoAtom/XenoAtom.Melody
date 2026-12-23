@@ -1,0 +1,133 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.JsonRpc;
+using XenoAtom.Linux;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Control;
+
+namespace XenoAtom.Melody.SystemHost;
+
+/// <summary>
+/// The side of System of the connection to one process of a service: what the process can ask for, and what happens when it does not follow the rules.
+/// </summary>
+/// <remarks>
+/// <para>Everything runs on the loop of the manager. The process is a stranger: nothing that it sends may stop System or reach another service that it has no right to.</para>
+/// <para>When it breaks a rule that a service of the SDK never breaks, the connection ends. The manager then ends the process and starts it again.</para>
+/// </remarks>
+internal sealed class ServiceControl : IMelodySystem, IDisposable
+{
+    private static readonly Logger Log = LogManager.GetLogger("services");
+
+    private readonly BrokerClient _client;
+    private readonly string[] _reservedNames;
+    private readonly ServiceManager _manager;
+    private readonly ConnectionBroker _broker;
+    private readonly KeptDescriptors _kept;
+    private readonly JsonRpcConnection _connection;
+    private string? _violation;
+    private bool _hasFailed;
+    private bool _isDisposed;
+
+    /// <summary>Starts to listen to a process.</summary>
+    /// <param name="client">The service.</param>
+    /// <param name="reservedNames">The names of the descriptors that System opens for each process of the service.</param>
+    /// <param name="transport">The connection to descriptor 3 of the process. This object owns it.</param>
+    /// <param name="manager">Gets the conditions that the service sets.</param>
+    /// <param name="broker">Gets the connections that the service opens.</param>
+    /// <param name="kept">Gets the descriptors that the service keeps.</param>
+    internal ServiceControl(BrokerClient client, string[] reservedNames, IJsonRpcTransport transport, ServiceManager manager, ConnectionBroker broker, KeptDescriptors kept)
+    {
+        _client = client;
+        _reservedNames = reservedNames;
+        _manager = manager;
+        _broker = broker;
+        _kept = kept;
+        _connection = new JsonRpcConnection(transport, new JsonRpcOptions
+        {
+            Context = manager.Loop,
+            IsTracingEnabled = false,
+            MaxCalls = 32,
+            OnFailure = OnFailure,
+        });
+        _connection.Serve<IMelodySystem>(this);
+        Process = _connection.GetClient<IMelodyProcess>();
+        Disconnected = WaitForEndAsync();
+        _connection.Start();
+    }
+
+    /// <summary>Gets what the process offers.</summary>
+    internal IMelodyProcess Process { get; }
+
+    /// <summary>
+    /// Gets a task that ends with the connection. It never fails. The result is why the service has ended it or which rule it has broken, or <see langword="null"/> when nobody has said
+    /// anything. The text can be from the service.
+    /// </summary>
+    internal Task<string?> Disconnected { get; }
+
+    /// <summary>Ends the connection. What the process has sent before and nobody has read has no effect anymore, because the next process of the service has the same id.</summary>
+    public void Dispose()
+    {
+        _isDisposed = true;
+        _ = _connection.CloseAsync();
+    }
+
+    Task IMelodySystem.OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken)
+    {
+        // An error goes to OnFailure, because the message has no answer.
+        if (_isDisposed) connection.Dispose();
+        else _broker.Open(_client, contract, version, connection);
+        return Task.CompletedTask;
+    }
+
+    Task IMelodySystem.SetConditionAsync(string name, bool value, CancellationToken cancellationToken)
+    {
+        if (!_isDisposed) _manager.SetCondition(name, value, _client.Id);
+        return Task.CompletedTask;
+    }
+
+    Task IMelodySystem.KeepAsync(string name, OwnedFd descriptor, CancellationToken cancellationToken)
+    {
+        if (_isDisposed) descriptor.Dispose();
+        else _kept.Keep(_client.Id, _reservedNames, name, descriptor);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>A call has failed, and the process does not get the reason.</summary>
+    private void OnFailure(JsonRpcFailure failure)
+    {
+        // Only the first one: the process can repeat it as fast as it likes.
+        if (_hasFailed) return;
+        _hasFailed = true;
+        if (failure.Exception is JsonRpcException exception && failure.Method is not { IsOneWay: false })
+        {
+            // A message without an answer that System cannot read. The process would wait for ever for its connection to another service. One of the SDK never sends such a message.
+            _violation = exception.Message;
+            _ = _connection.CloseAsync(exception);
+        }
+        else
+        {
+            Log.Error(failure.Exception, $"System has failed in a call of {_client.Id}, reference {failure.Reference}.");
+        }
+    }
+
+    private async Task<string?> WaitForEndAsync()
+    {
+        string? violation;
+        try
+        {
+            await _connection.Completion;
+            violation = _violation;
+        }
+        catch (JsonRpcException exception)
+        {
+            // The first one: the socket was closed, as at the end of each process. Its exit status tells more.
+            if (exception.Code == JsonRpcErrorCodes.Unavailable) return null;
+            if (exception.Code is ServiceErrorCodes.Failed or ServiceErrorCodes.StartFailed) return exception.Message;
+            violation = exception.Message;
+        }
+        return violation is null ? null : $"It has broken the rules of its connection to System: {violation}";
+    }
+}

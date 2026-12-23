@@ -1,0 +1,337 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Runtime.CompilerServices;
+using System.Text;
+using XenoAtom.JsonRpc;
+using XenoAtom.Linux;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Control;
+using XenoAtom.Melody.SystemHost;
+
+namespace XenoAtom.Melody.System.Tests;
+
+/// <summary>What a process can do with its descriptor 3, with a connection in memory and on Linux with a socket. The process is played by the test, and it does not follow the rules.</summary>
+[TestClass]
+[DoNotParallelize]
+public sealed class ServiceControlTests
+{
+    private const string Violation = "It has broken the rules of its connection to System: ";
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Calls_ReachTheOthersInTheNameOfTheService(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        IMelodySystem system = machine.StartProcess();
+
+        // The service c waits for the condition.
+        Assert.IsNull(await machine.Harness.ConnectAsync("c"));
+        Assert.AreEqual(ServiceState.Waiting, await machine.Harness.GetStateAsync("c"));
+        await system.SetConditionAsync("network", true, default);
+        await machine.UntilAsync(() => machine.Harness.Launcher.Count("c") == 1);
+
+        ServiceCaller? caller = null;
+        machine.Harness.Launcher.Prepare = process => process.OnAccept = (_, _, from, _) =>
+        {
+            caller = from;
+            return Task.CompletedTask;
+        };
+        using (OwnedFd end = machine.CreateEnd()) await system.OpenAsync("b", 1, end, default);
+        await machine.UntilAsync(() => caller is not null);
+        Assert.AreEqual(("a", 950u), (caller!.Component, caller.User));
+
+        using (OwnedFd file = machine.Ends.CreateOther()) await system.KeepAsync("data", file, default);
+        NamedDescriptor kept = (await machine.RunAsync(() => machine.Kept.Get("a"))).Single();
+        Assert.AreEqual("data", kept.Name);
+        Assert.IsFalse(kept.Descriptor.IsClosed);
+        Assert.IsFalse(machine.Control.Disconnected.IsCompleted);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task WrongArguments_AreRefused_AndTheConnectionGoesOn(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        IMelodySystem system = machine.StartProcess();
+        foreach (string name in new[] { "synced", "NETWORK", "", "\0" })
+        {
+            // It is a condition of another service, or of none.
+            await AssertFailsAsync(() => system.SetConditionAsync(name, true, default));
+        }
+        foreach (string name in new[] { "Data", "", "kernel-log", "a\0b" })
+        {
+            await AssertFailsAsync(async () =>
+            {
+                using OwnedFd file = machine.Ends.CreateOther();
+                await system.KeepAsync(name, file, default);
+            });
+        }
+        for (int i = 1; i < KeptDescriptors.MaxOfService; i++)
+        {
+            using OwnedFd file = machine.Ends.CreateOther();
+            await system.KeepAsync($"file{i}", file, default);
+        }
+        await AssertFailsAsync(async () =>
+        {
+            using OwnedFd file = machine.Ends.CreateOther();
+            await system.KeepAsync("other", file, default);
+        });
+
+        await system.SetConditionAsync("network", true, default);
+        Assert.IsFalse(machine.Control.Disconnected.IsCompleted);
+        Assert.AreEqual(KeptDescriptors.MaxOfService - 1, (await machine.RunAsync(() => machine.Kept.Get("a"))).Length);
+        if (machine.Ends.OpenCount is not null) await machine.UntilAsync(() => machine.Ends.OpenCount == KeptDescriptors.MaxOfService - 1);
+
+        static async Task AssertFailsAsync(Func<Task> call)
+        {
+            JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(call);
+            Assert.IsTrue(exception.Code is JsonRpcErrorCodes.InvalidParams or JsonRpcErrorCodes.Denied or JsonRpcErrorCodes.Exhausted, $"{exception.Code}: {exception.Message}");
+        }
+    }
+
+    [TestMethod]
+    [DataRow("", 0, "not JSON")]
+    [DataRow("\0\0\0\0", 0, "not JSON")]
+    [DataRow("{", 0, "not JSON")]
+    [DataRow("SSH-2.0-OpenSSH", 0, "not JSON")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open"}""", 0, "'contract'")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{}}""", 0, "'contract'")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{"contract":"b","version":1}}""", 1, "'connection'")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{"contract":"b","version":1,"connection":{"$fd":0}}}""", 0, "'connection'")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{"contract":"b","version":1,"connection":{"$fd":1}}}""", 1, "'connection'")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{"contract":"b","version":1,"connection":{"$fd":-1}}}""", 1, "'connection'")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{"contract":"b","version":1,"connection":7}}""", 1, "'connection'")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{"contract":"b","version":1e99,"connection":{"$fd":0}}}""", 1, "'version'")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{"contract":null,"version":1,"connection":{"$fd":0}}}""", 1, "'contract'")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{"contract":"b","version":1,"connection":{"$fd":0}}}""", 1, "SOCK_SEQPACKET")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/power-off","params":{}}""", 16, "not served")]
+    public async Task Nonsense_EndsTheConnection_AndNothingElse(string text, int descriptors, string expected)
+    {
+        foreach (bool isReal in LinuxRuntimeInfo.IsSupportedLinuxTarget ? new[] { false, true } : [false])
+        {
+            // A packet without bytes is the end of a connection for the kernel.
+            if (isReal && text.Length == 0) continue;
+            await using var machine = new Machine(isReal);
+            OwnedFd[] sent = [.. Enumerable.Range(0, descriptors).Select(_ => machine.Ends.CreateOther())];
+            await machine.Process.SendAsync(new JsonRpcMessage(Encoding.UTF8.GetBytes(text), sent), default);
+            while (await machine.Process.ReceiveAsync(100_000, default) is not null)
+            {
+                // System tells the process why.
+            }
+            string? reason = await machine.GetEndAsync();
+            Assert.IsNotNull(reason);
+            Assert.StartsWith(Violation, reason);
+            Assert.Contains(expected, reason);
+            foreach (OwnedFd descriptor in sent) descriptor.Dispose();
+            await machine.VerifyNothingHasHappenedAsync();
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task MessageThatIsTooLarge_EndsTheConnection(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        _ = machine.Process.SendAsync(new JsonRpcMessage(Encoding.UTF8.GetBytes(new string(' ', 70_000) + "{}")), default).AsTask();
+        Assert.StartsWith(Violation, (await machine.GetEndAsync())!);
+        await machine.VerifyNothingHasHappenedAsync();
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ManyConnectionsAtOnce_AreNoViolation(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        machine.Harness.Launcher.Prepare = static process => process.OnAccept = static (_, _, _, _) => Task.CompletedTask;
+        IMelodySystem system = machine.StartProcess();
+
+        // The broker has limits of its own, and they end single connections.
+        for (int i = 0; i < 200; i++)
+        {
+            using OwnedFd end = machine.CreateEnd();
+            await system.OpenAsync("b", 1, end, default);
+        }
+        await system.SetConditionAsync("network", true, default);
+        Assert.IsFalse(machine.Control.Disconnected.IsCompleted);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task EndOfTheConnection_TellsWhatTheServiceHasSaid(bool isReal)
+    {
+        foreach ((JsonRpcException? reason, string? expected) in new (JsonRpcException?, string?)[]
+        {
+            (null, null),
+            (new JsonRpcException(ServiceErrorCodes.Failed, "The disk is full."), "The disk is full."),
+            (new JsonRpcException(ServiceErrorCodes.StartFailed, "No network."), "No network."),
+            (new JsonRpcException(JsonRpcErrorCodes.ParseError, "What?"), $"{Violation}What?"),
+        })
+        {
+            await using var machine = new Machine(isReal);
+            machine.StartProcess();
+            await machine.CloseProcessAsync(reason);
+            Assert.AreEqual(expected, await machine.GetEndAsync());
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ProcessThatEnds_LeavesNoReason(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        await machine.Process.DisposeAsync();
+        Assert.IsNull(await machine.GetEndAsync());
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CallsOfAnOldProcess_HaveNoEffect(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        IMelodySystem system = machine.StartProcess();
+        Assert.IsNull(await machine.Harness.ConnectAsync("c"));
+        using OwnedFd end = machine.CreateEnd();
+        using OwnedFd file = machine.Ends.CreateOther();
+
+        // The messages are already on their way when System closes its side. The next process has the same id, so they would count for it.
+        await machine.Harness.Manager.Loop.InvokeAsync(() =>
+        {
+            Task.Run(() =>
+            {
+                _ = system.OpenAsync("b", 1, end, default);
+                _ = IgnoreAsync(system.SetConditionAsync("network", true, default));
+                _ = IgnoreAsync(system.KeepAsync("data", file, default));
+            }).Wait();
+            machine.Control.Dispose();
+            return Task.CompletedTask;
+        });
+        Assert.IsNull(await machine.GetEndAsync());
+        await machine.Harness.SettleAsync();
+        Assert.AreEqual(ServiceState.Waiting, await machine.Harness.GetStateAsync("c"));
+        end.Dispose();
+        file.Dispose();
+        await machine.VerifyNothingHasHappenedAsync();
+        await machine.Harness.RunAsync(static manager => { _ = IgnoreAsync(manager.StopAsync("c")); });
+
+        static async Task IgnoreAsync(Task call)
+        {
+            try
+            {
+                await call;
+            }
+            catch (JsonRpcException)
+            {
+            }
+        }
+    }
+
+    /// <summary>System with the service <c>a</c>, whose process is the test. It may call <c>b</c>, and <c>c</c> waits for its condition.</summary>
+    private sealed class Machine : IAsyncDisposable, IMelodyProcess
+    {
+        private readonly ServiceLoop _processLoop;
+        private readonly ConnectionBroker _broker;
+        private readonly List<IJsonRpcTransport> _clients = [];
+        private JsonRpcConnection? _process;
+
+        internal Machine(bool isReal)
+        {
+            Ends = TestEnds.Create(isReal);
+            _processLoop = ServiceLoop.Start("process");
+            ServiceEntry[] services = [ManagerHarness.Service("a", uses: ["b"], sets: ["network"]), ManagerHarness.Service("b", sets: ["synced"]), ManagerHarness.Service("c", waitFor: ["network"])];
+            Harness = new ManagerHarness(services);
+            _broker = new ConnectionBroker(new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = ["a", "b", "c"] } }, Services = services }, Harness.Manager, Ends, Harness.Time);
+            Harness.ConnectAsync("a").GetAwaiter().GetResult();
+            (IJsonRpcTransport system, Process) = Ends.CreateControlPair(Harness.Manager.Loop, _processLoop, ServicePlatform.GetMaxAttachments(JsonRpcContract<IMelodySystem>.Info));
+            Control = RunAsync(() => new ServiceControl(new BrokerClient("a", 950, [new ContractRight("b", 1, [])]), ["kernel-log"], system, Harness.Manager, _broker, Kept)).GetAwaiter().GetResult();
+        }
+
+        internal TestEnds Ends { get; }
+
+        internal ManagerHarness Harness { get; }
+
+        internal KeptDescriptors Kept { get; } = new();
+
+        internal ServiceControl Control { get; }
+
+        /// <summary>Gets the side of the process, for a test that sends its own messages.</summary>
+        internal IJsonRpcTransport Process { get; }
+
+        /// <summary>Starts a process that uses the types of the SDK.</summary>
+        internal IMelodySystem StartProcess()
+        {
+            _process = new JsonRpcConnection(Process, new JsonRpcOptions { Context = _processLoop });
+            _process.Serve<IMelodyProcess>(this);
+            _process.Start();
+            return _process.GetClient<IMelodySystem>();
+        }
+
+        internal async Task CloseProcessAsync(JsonRpcException? reason) => await _process!.CloseAsync(reason);
+
+        internal OwnedFd CreateEnd()
+        {
+            (IJsonRpcTransport own, OwnedFd end) = Ends.CreatePair(_processLoop);
+            _clients.Add(own);
+            return end;
+        }
+
+        internal Task<string?> GetEndAsync() => Control.Disconnected.WaitAsync(ManagerHarness.Timeout);
+
+        internal Task<T> RunAsync<T>(Func<T> action) => Harness.RunAsync(_ => action());
+
+        internal async Task UntilAsync(Func<bool> condition, [CallerArgumentExpression(nameof(condition))] string text = "")
+        {
+            for (long end = Environment.TickCount64 + (long)ManagerHarness.Timeout.TotalMilliseconds; !await RunAsync(condition);)
+            {
+                Assert.IsLessThan(end, Environment.TickCount64, text);
+                await Task.Delay(1);
+            }
+        }
+
+        /// <summary>Checks that the messages have started nothing, that nothing is kept, and that no descriptor is left.</summary>
+        internal async Task VerifyNothingHasHappenedAsync()
+        {
+            Assert.AreEqual(0, Harness.Launcher.Count("b"));
+            Assert.IsEmpty(await RunAsync(() => Kept.Get("a")));
+            if (Ends.OpenCount is not null) await UntilAsync(() => Ends.OpenCount == 0);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await RunAsync(() =>
+            {
+                Control.Dispose();
+                Kept.Dispose();
+                _broker.Dispose();
+                return 0;
+            });
+            await GetEndAsync();
+            if (_process is not null) await _process.CloseAsync();
+            await Process.DisposeAsync();
+            foreach (IJsonRpcTransport client in _clients) await client.DisposeAsync();
+            if (Ends.OpenCount is not null) await UntilAsync(() => Ends.OpenCount == 0);
+            await Harness.DisposeAsync();
+            _processLoop.Stop();
+            await _processLoop.Ended;
+        }
+
+        public Task StartAsync(StartInfo info, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task SetLogLevelAsync(string logger, string level, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+}
