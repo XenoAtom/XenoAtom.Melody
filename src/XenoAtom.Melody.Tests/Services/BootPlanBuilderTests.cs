@@ -114,6 +114,20 @@ public sealed class BootPlanBuilderTests
     }
 
     [TestMethod]
+    public void DevicesOfOneDirectory_NeedTheSameAccess()
+    {
+        ServiceRule grant = Grant("a.client", 900) with { Devices = ["display:write", "gpu:write", "input"] };
+        AssertErrors([grant], [Client(isDisplayWritten: false)], "PLAN007: a.client asks for gpu to write and display to read. They are all in /dev/dri, so it needs the same access to them.");
+        Assert.IsEmpty(Build([grant], [Client(isDisplayWritten: true)]).Errors);
+
+        static ServiceEntry Client(bool isDisplayWritten) => new()
+        {
+            Path = "client",
+            Manifest = Manifest("a.client") with { Use = new() { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display", ReadWrite = isDisplayWritten }, new() { Class = "input" }] } },
+        };
+    }
+
+    [TestMethod]
     [DataRow("1.3", "PLAN005: a.client needs a.clock 1.3, and a.clock offers 1.1.")]
     [DataRow("2.0", "PLAN005: a.client needs a.clock 2.0, and a.clock offers 1.1.")]
     public void ProviderThatIsTooOld_IsRefused(string version, string message) =>
