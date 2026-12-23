@@ -46,9 +46,9 @@ internal sealed class ServiceCrashes : IDisposable
     private CancellationTokenSource _processChanged = new();
     private Crash? _passing;
     private bool _hasSearched;
-    private readonly TaskCompletionSource _confirmationTaken = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _isBootConfirmed;
     private bool _isWorking;
+    private bool _isPassing;
     private bool _isSocketUsed;
     private bool _isDisposed;
 
@@ -68,6 +68,7 @@ internal sealed class ServiceCrashes : IDisposable
         manager.Ready += OnReady;
         manager.Down += OnDown;
         manager.Changed += OnChanged;
+        manager.IsReceiving = service => service == CrashService && _isPassing;
     }
 
     /// <summary>Gets how many crashes System keeps, because the service does not have them yet.</summary>
@@ -97,28 +98,12 @@ internal sealed class ServiceCrashes : IDisposable
         _ = PassAllAsync();
     }
 
-    /// <summary>PID 1 knows that this boot works, so the crash service can erase the kernel panics of the boots before.</summary>
+    /// <summary>This boot works, so the crash service can erase the kernel panics of the boots before. When all services stop, the crash service stops only after that.</summary>
     internal void ConfirmBoot()
     {
         if (!_hasCrashService || _isDisposed) return;
         _isBootConfirmed = true;
         _ = PassAllAsync();
-    }
-
-    /// <summary>As <see cref="ConfirmBoot"/>, and waits until the crash service knows it, because this process ends.</summary>
-    /// <param name="limit">How long it waits at most.</param>
-    internal async Task ConfirmBootAsync(TimeSpan limit)
-    {
-        if (!_hasCrashService || _isDisposed) return;
-        ConfirmBoot();
-        try
-        {
-            await _confirmationTaken.Task.WaitAsync(limit, _time);
-        }
-        catch (TimeoutException)
-        {
-            Log.Warn("The kernel panics of the boots before still count, because the crash service does not answer.");
-        }
     }
 
     /// <summary>Lets go of everything. What an earlier System has left stays on the disk.</summary>
@@ -213,13 +198,23 @@ internal sealed class ServiceCrashes : IDisposable
         while (_process is { } process && (!_hasSearched || _waiting.Count > 0 || _isBootConfirmed))
         {
             CancellationToken processChanged = _processChanged.Token;
+            _isPassing = true;
             string? problem = await TryPassAllAsync(process);
             if (problem is null || _process != process) continue;
             if (problem != lastProblem) Log.Warn($"The crash service does not store everything yet: {problem}");
             lastProblem = problem;
+            EndPassing();
             await Task.Delay(RetryDelay, _time, processChanged).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
         }
         _isWorking = false;
+        EndPassing();
+    }
+
+    // When all services stop, the crash service can go now. It does not wait for another attempt: a disk that is full is still full then.
+    private void EndPassing()
+    {
+        _isPassing = false;
+        _manager.ReviewStop();
     }
 
     /// <returns>Why something is left that the service can take later, or <see langword="null"/>.</returns>
@@ -259,7 +254,6 @@ internal sealed class ServiceCrashes : IDisposable
             {
                 await service.BootConfirmedAsync();
                 _isBootConfirmed = false;
-                _confirmationTaken.TrySetResult();
             }
             return null;
         }

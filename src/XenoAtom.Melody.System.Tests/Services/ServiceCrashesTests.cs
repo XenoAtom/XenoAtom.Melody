@@ -251,23 +251,31 @@ public class ServiceCrashesTests
     }
 
     // The end of the rescue mode ends the machine too, and what the kernel keeps would count again at the next start.
+    // The last service crashes while all of them stop, and PID 1 has just learnt that the boot works.
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task Confirmation_BeforeTheEnd_HasALimit(bool answers)
+    [DataRow("answers")]
+    [DataRow("hangs")]
+    [DataRow("refuses")]
+    public async Task EndOfAllServices_WaitsUntilTheCrashServiceHasEverything(string how)
     {
         await using var machine = new Machine();
         await machine.StartServiceAsync();
         var answer = new TaskCompletionSource();
         machine.BeforeAnswer = answer.Task;
-        TimeSpan limit = TimeSpan.FromSeconds(3);
-        Task confirmation = await machine.RunAsync(() => machine.Crashes.ConfirmBootAsync(limit));
+        await machine.EndAsync(7, SigAbrt, hasReport: true);
+        await machine.ConfirmBootAsync();
+        Task stopped = await machine.Harness.RunAsync(static manager => manager.StopAllAsync([], keepsLog: false, CancellationToken.None));
         await machine.UntilAsync(() => machine.Calls.Count == 1);
-        Assert.AreEqual("confirmed", machine.Calls[0]);
-        Assert.IsFalse(confirmation.IsCompleted);
-        if (answers) answer.SetResult();
-        else await machine.Harness.AdvanceAsync(limit);
-        await confirmation.WaitAsync(ManagerHarness.Timeout);
+        Assert.AreEqual(ServiceState.Ready, await machine.Harness.GetStateAsync(ServiceCrashes.CrashService));
+        CollectionAssert.AreEqual(new[] { "launch melody.crash" }, machine.Harness.Launcher.Journal);
+
+        // A disk that is full does not get better, so nobody waits for the next attempt.
+        if (how == "refuses") machine.Refusal = new(JsonRpcErrorCodes.Unavailable, "The disk is full.");
+        if (how == "hangs") await machine.Harness.AdvanceAsync(8);
+        else answer.SetResult();
+        await stopped.WaitAsync(ManagerHarness.Timeout);
+        CollectionAssert.AreEqual(how == "answers" ? new[] { "RuntimeReport test.app 7", "exit test.app 7 6", "confirmed" } : ["RuntimeReport test.app 7"], machine.Calls);
+        CollectionAssert.AreEqual(new[] { "launch melody.crash", how == "hangs" ? "kill melody.crash" : "stop melody.crash" }, machine.Harness.Launcher.Journal);
     }
 
     /// <summary>The real manager, broker and crashes. The crash service, the kernel and the disk are played.</summary>
