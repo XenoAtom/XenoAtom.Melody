@@ -49,7 +49,7 @@ A router, a name server or a time server that makes no sense is left out, and th
 
 ### Names
 
-The name servers are in `/run/melody/network/resolv.conf`. The C library reads this file again for each name, so a change needs no restart of a program. Each new version replaces the file at once, and nobody sees a part of it.
+The name servers are in `/run/melody/network/resolv.conf`, and `/etc/resolv.conf` of the image is a link to it. Every service with a network sees the directory, and only `melody.network` can write there. The C library reads the file again for each name, so a change needs no restart of a program. Each new version replaces the file at once, and nobody sees a part of it.
 
 With the setting `dns`, only its servers are used. Without it, those of DHCP are.
 

@@ -173,6 +173,16 @@ public sealed partial class ComponentSupervisor
             mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), readWrite));
         }
 
+        if (rights.Network is not null)
+        {
+            // Every service with a network sees who answers names, and only the one that manages the network writes it.
+            bool isManager = rights.Kernel.Contains(KernelRight.ManageNetwork);
+            using OwnedFd directory = ServiceNetwork.OpenDirectory(isManager ? rights.UserId : null);
+            using FdLease lease = directory.Borrow();
+            mounts.Add(new ViewMount(ServiceNetwork.DirectoryPath, ComponentFileView.CloneTree(lease.Fd, ServiceNetwork.DirectoryPath, recursive: false),
+                isManager ? readWrite : LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir));
+        }
+
         foreach (KernelRight right in rights.Kernel.Distinct())
         {
             if (KernelRights.Get(right).Directory is { } path) AddDirectory(path, path, LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir, isOptional: true);
@@ -208,6 +218,41 @@ public sealed partial class ComponentSupervisor
 /// <summary>The network settings that the sandbox of a service relies on.</summary>
 internal static class ServiceNetwork
 {
+    /// <summary>The directory that every service with a network sees. The one that manages the network writes <c>resolv.conf</c> into it, and <c>/etc/resolv.conf</c> of the image is a link to that file.</summary>
+    internal const string DirectoryPath = "/run/melody/network";
+
+    /// <summary>Opens <see cref="DirectoryPath"/>, and creates it when it does not exist: a service can start before the one that writes the files.</summary>
+    /// <param name="owner">The user of the service that manages the network, which gets the directory, or <see langword="null"/> to leave the owner as it is.</param>
+    /// <exception cref="LinuxException">The directory cannot be created, or a link is in its place.</exception>
+    /// <exception cref="UnauthorizedAccessException">The directory belongs to another user.</exception>
+    internal static OwnedFd OpenDirectory(uint? owner)
+    {
+        using OwnedFd parent = PrivateDirectory.OpenOrCreate(Path.GetDirectoryName(DirectoryPath)!);
+        using FdLease parentLease = parent.Borrow();
+        ReadOnlySpan<byte> name = "network"u8;
+        LinuxResult created = LinuxFs.MkdirAt(parentLease.Fd, name, 0x1ED); // 0755
+        if (created.IsError && created.Error != LinuxError.FileExists) created.ThrowIfError($"create {DirectoryPath}");
+
+        var how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec, resolve: ResolveFlags.Beneath | ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+        OwnedFd directory = LinuxFs.OpenAt2(parentLease.Fd, name, in how).ThrowIfError($"open {DirectoryPath}");
+        try
+        {
+            if (owner is { } user)
+            {
+                using FdLease lease = directory.Borrow();
+                LinuxFs.Statx(lease.Fd, [], StatxAtFlags.EmptyPath, StatxMask.BasicStats, out var stat).ThrowIfError($"stat {DirectoryPath}");
+                if (stat.Uid != 0 && stat.Uid != user) throw new UnauthorizedAccessException($"{DirectoryPath} belongs to the user {stat.Uid}.");
+                LinuxFs.Fchown(lease.Fd, user, user).ThrowIfError($"set the owner of {DirectoryPath}");
+            }
+            return directory;
+        }
+        catch
+        {
+            directory.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>
     /// Lets a process without capabilities open a port below 1024. System calls it once, before it starts the first service: from then on
     /// only the ports that the image grants decide, and not their number.

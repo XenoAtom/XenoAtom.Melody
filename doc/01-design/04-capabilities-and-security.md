@@ -101,7 +101,7 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 | :--- | :--- | :--- |
 | User | A user and a group of its own, never root | |
 | Capabilities | None | Those of a kernel right, such as `CAP_SYS_TIME` |
-| Files | Its folder and .NET (both read-only), a private `/tmp` that can take half of its memory limit, and `/melody/state/<id>` if it asks for it | The directory of a device class |
+| Files | Its folder and .NET (both read-only), a private `/tmp` that can take half of its memory limit, and `/melody/state/<id>` if it asks for it | The directory of a device class. With the network, `/run/melody/network`, read-only |
 | Devices | `/dev/null`, `/dev/zero`, `/dev/urandom` | The group of the device class, which decides what it can open |
 | Network | A network namespace without interfaces | The network of the machine, and the ports to listen on (Landlock) |
 | Sockets | Unix only, without `listen` | TCP, UDP, and netlink for reading the routes |
@@ -112,7 +112,7 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 | :--- | :--- |
 | `ReadKernelLog` | A descriptor of `/dev/kmsg` for reading, and `/melody/early-log`, read-only |
 | `SetTime` | `CAP_SYS_TIME`, and the system calls `clock_settime` and `settimeofday` |
-| `ManageNetwork` | `CAP_NET_ADMIN` |
+| `ManageNetwork` | `CAP_NET_ADMIN`, and `/run/melody/network` to write, if the service also has the network |
 
 | Device class | Directory | Groups |
 | :--- | :--- | :--- |
