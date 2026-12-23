@@ -290,4 +290,4 @@ Each error says what to do next. These are the usual ones:
 | `No service of this machine offers this contract in this version.` | `melody contracts` lists what it offers. `melody services why <service>` tells why the service does not run |
 | `melody-vm is used by …, who has claimed it for 7 more minutes.` | Wait, or ask them for `melody release`. Add `--force` when nobody works with it any more |
 | `… has failed`, and it starts again and again | `melody services why <service>`, then `melody crashes` |
-| The installed version is back, although the deployment was done | The machine has started again. `melody logs --boot -1` has the messages of the time before |
+| The installed version is back, although the deployment was done | The machine may have started again; `melody logs --boot -1` has its previous messages. A deployed `melody.network` or `melody.devlink` that later fails permanently also brings the installed version back, after any deployment already running has ended, without ending System |
