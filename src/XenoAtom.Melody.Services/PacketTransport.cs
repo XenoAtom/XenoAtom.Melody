@@ -274,33 +274,27 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
         using (socket)
         {
             if (_buffer is null || _buffer.Length < maxBytes) _buffer = _loop.RentBuffer(maxBytes);
-            while (true)
+            LinuxResult<UnixRecvResult> result = UnixSocket.ReceivePacket(socket.Fd, _buffer.AsSpan(0, maxBytes), MaxAttachments);
+            if (result.IsSuccess)
             {
-                LinuxResult<UnixRecvResult> result = UnixSocket.RecvMsg(socket.Fd, _buffer.AsSpan(0, maxBytes), MaxAttachments, MsgFlags.DontWait);
-                if (result.IsSuccess)
+                UnixRecvResult received = result.Value;
+                if (received.BytesReceived == 0)
                 {
-                    UnixRecvResult received = result.Value;
-                    if (received.BytesReceived == 0)
-                    {
-                        received.Dispose();
-                        return true;
-                    }
-
-                    message = new JsonRpcMessage(_buffer.AsMemory(0, received.BytesReceived), received.ReceivedFds);
+                    received.Dispose();
                     return true;
                 }
 
-                if (result.Error == LinuxError.TryAgain) return false;
-
-                // The other side has closed before it has read everything. The kernel says this once, and then gives what the other side has sent before: its reason, for example.
-                if (result.Error == LinuxError.ConnectionReset || result.Error == LinuxError.Interrupted) continue;
-                if (result.Error == LinuxError.MessageTooLong)
-                {
-                    // The kernel reports all of these in the same way.
-                    throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"A message is larger than {maxBytes} bytes, has more than {MaxAttachments} descriptors, or this process has too many open files.");
-                }
-                throw new LinuxException(result.Error, "recvmsg");
+                message = new JsonRpcMessage(_buffer.AsMemory(0, received.BytesReceived), received.ReceivedFds);
+                return true;
             }
+
+            if (result.Error == LinuxError.TryAgain) return false;
+            if (result.Error == LinuxError.MessageTooLong)
+            {
+                // The kernel reports all of these in the same way.
+                throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"A message is larger than {maxBytes} bytes, has more than {MaxAttachments} descriptors, or this process has too many open files.");
+            }
+            throw new LinuxException(result.Error, "recvmsg");
         }
     }
 

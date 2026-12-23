@@ -219,19 +219,10 @@ internal sealed class RpcPort : IDisposable
     private int Receive(Connection connection)
     {
         using FdLease socket = connection.Socket.Borrow();
-        while (true)
-        {
-            LinuxResult<UnixRecvResult> result = UnixSocket.RecvMsg(socket.Fd, _buffer, maxFds: 0, MsgFlags.DontWait);
-            if (result.IsSuccess)
-            {
-                using UnixRecvResult message = result.Value;
-                return message.BytesReceived;
-            }
-            if (result.Error == LinuxError.TryAgain) return -1;
-
-            // The kernel tells once that the service has not read everything, and then gives what the service has sent before.
-            if (result.Error != LinuxError.ConnectionReset && result.Error != LinuxError.Interrupted) return 0;
-        }
+        LinuxResult<UnixRecvResult> result = UnixSocket.ReceivePacket(socket.Fd, _buffer);
+        if (result.IsError) return result.Error == LinuxError.TryAgain ? -1 : 0;
+        using UnixRecvResult message = result.Value;
+        return message.BytesReceived;
     }
 
     private void Close(Connection connection)
