@@ -124,7 +124,7 @@ public sealed class UapiLayoutTests
         // Must match _Static_asserts in src/native/xenoatom_linux/xenoatom_linux.c
         Assert.AreEqual(16, Unsafe.SizeOf<XenolinuxFdMap>());
         Assert.AreEqual(24, Unsafe.SizeOf<XenolinuxRLimitEntry>());
-        Assert.AreEqual(168, Unsafe.SizeOf<XenolinuxSpawnSpec>());
+        Assert.AreEqual(184, Unsafe.SizeOf<XenolinuxSpawnSpec>());
         Assert.AreEqual(16, Unsafe.SizeOf<XenolinuxSpawnResult>());
 
         Assert.AreEqual(8, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.Flags)));
