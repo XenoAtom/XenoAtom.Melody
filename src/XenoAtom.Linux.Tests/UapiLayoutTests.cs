@@ -188,6 +188,9 @@ public sealed class UapiLayoutTests
         Assert.AreEqual(20, Unsafe.SizeOf<NlMsgError>());
         Assert.AreEqual(16, Unsafe.SizeOf<IfInfoMsg>());
         Assert.AreEqual(4, Unsafe.SizeOf<RtAttr>());
+        Assert.AreEqual(8, Unsafe.SizeOf<IfAddrMsg>());
+        Assert.AreEqual(16, Unsafe.SizeOf<IfaCacheInfo>());
+        Assert.AreEqual(12, Unsafe.SizeOf<RtMsg>());
     }
 
     [TestMethod]

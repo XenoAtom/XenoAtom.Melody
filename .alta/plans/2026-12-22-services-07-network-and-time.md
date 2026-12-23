@@ -198,7 +198,7 @@ There is no firewall. A port is open only when the image has granted it to a ser
 
 - [ ] 1. **Settings and name.** `UseSettingAttribute`, `SettingAttribute`, `PLAN008`, `StartInfo.Settings`, `ServiceContext.GetSetting`, both methods of `IServices`, `melody.set` (a list in `BootConfig`), `melody.name`. `TestMachine.StartAsync` accepts settings.
 - [ ] 2. **QEMU and harness.** `VmNetwork`, forwarded ports, `vm.GetPort`, `vm.SetCableAsync`, `dev --network`. `test.probe` gets `ConnectAsync`, `ResolveAsync`, `ListenAsync(port)` and a small DNS server for one name.
-- [ ] 3. **`XenoAtom.Linux`.** In `Net/RtNetlink.cs`: a connection that sends requests and reads answers of several packets (`NLM_F_DUMP`), lists of cards, addresses and routes, `ReplaceAddress`, `RemoveAddress`, `ReplaceDefaultRoute`, `RemoveRoute`, and the events (`RTMGRP_LINK`, IPv4 and IPv6 addresses). New: `Time/SystemClock.cs`.
+- [ ] 3. **`XenoAtom.Linux`.** `RtNetlinkConnection` sends requests and reads answers of several packets (`NLM_F_DUMP`): lists of cards, addresses and routes, `SetUp`, `ReplaceAddress`, `RemoveAddress`, `ReplaceRoute`, `RemoveRoute`. `RtNetlinkEvents` tells that cards, addresses or routes have changed. Both are apart from `RtNetlink`, which is part of PID 1. New: `Time/SystemClock.cs`.
 - [ ] 4. **Image.** `resolv.conf` and `hosts` in `/etc`, the kernel right `ManageNetwork`, the directory in `/run`, the view of services with `[UseNetwork]`.
 - [ ] 5. **`XenoAtom.Melody.NetworkService`** with `DhcpMessage`, `DhcpClient`, `NetworkService`, and the contract in `XenoAtom.Melody.Contracts/Network`.
 - [ ] 6. **`XenoAtom.Melody.TimeService`** with `SntpMessage`, `ClockFilter`, `TimeService`, and the contract in `XenoAtom.Melody.Contracts/Time`.
@@ -242,7 +242,7 @@ After step 1:
 
 | Part | Steps | Files |
 | :--- | :---: | :--- |
-| Network | 3 (netlink), 5 | `XenoAtom.Linux/Net/RtNetlink*.cs`, `XenoAtom.Melody.NetworkService`, `XenoAtom.Melody.Contracts/Network`, tests |
+| Network | 3 (netlink), 5 | `XenoAtom.Linux/Net/Rt*.cs`, `XenoAtom.Melody.NetworkService`, `XenoAtom.Melody.Contracts/Network`, tests |
 | Time | 3 (clock), 6 | `XenoAtom.Linux/Time`, `XenoAtom.Melody.TimeService`, `XenoAtom.Melody.Contracts/Time`, tests |
 | QEMU | 2 | `XenoAtom.Melody.Builder/Qemu`, `XenoAtom.Melody.Builder/Dev`, `XenoAtom.Melody.VmTests`, `XenoAtom.Melody.ProbeService` |
 

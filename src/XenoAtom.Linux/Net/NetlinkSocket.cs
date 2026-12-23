@@ -27,12 +27,18 @@ public enum NetlinkMessageFlags : ushort
     Multi = 0x0002,
     /// <summary>Request acknowledgement (<c>NLM_F_ACK</c>).</summary>
     Ack = 0x0004,
+    /// <summary>In an answer: something changed while the kernel made the list (<c>NLM_F_DUMP_INTR</c>).</summary>
+    DumpInterrupted = 0x0010,
     /// <summary>Return root of table (<c>NLM_F_ROOT</c>).</summary>
     Root = 0x0100,
     /// <summary>Return all matching entries (<c>NLM_F_MATCH</c>).</summary>
     Match = 0x0200,
     /// <summary>Dump complete table (<c>NLM_F_DUMP</c> = <see cref="Root"/> | <see cref="Match"/>).</summary>
     Dump = Root | Match,
+    /// <summary>In a request for a new object: replace an existing one (<c>NLM_F_REPLACE</c>). It has the value of <see cref="Root"/>.</summary>
+    Replace = 0x0100,
+    /// <summary>In a request for a new object: create it when it does not exist (<c>NLM_F_CREATE</c>).</summary>
+    Create = 0x0400,
 }
 
 /// <summary>

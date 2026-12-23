@@ -683,6 +683,27 @@
       "aarch64": { "size": 16, "alignment": 4 }
     },
     {
+      "name": "struct ifaddrmsg",
+      "csharpType": "XenoAtom.Linux.Net.IfAddrMsg",
+      "header": "uapi/linux/if_addr.h",
+      "x86_64": { "size": 8, "alignment": 4 },
+      "aarch64": { "size": 8, "alignment": 4 }
+    },
+    {
+      "name": "struct ifa_cacheinfo",
+      "csharpType": "XenoAtom.Linux.Net.IfaCacheInfo",
+      "header": "uapi/linux/if_addr.h",
+      "x86_64": { "size": 16, "alignment": 4 },
+      "aarch64": { "size": 16, "alignment": 4 }
+    },
+    {
+      "name": "struct rtmsg",
+      "csharpType": "XenoAtom.Linux.Net.RtMsg",
+      "header": "uapi/linux/rtnetlink.h",
+      "x86_64": { "size": 12, "alignment": 4 },
+      "aarch64": { "size": 12, "alignment": 4 }
+    },
+    {
       "name": "struct rtattr",
       "csharpType": "XenoAtom.Linux.Net.RtAttr",
       "header": "uapi/linux/rtnetlink.h",

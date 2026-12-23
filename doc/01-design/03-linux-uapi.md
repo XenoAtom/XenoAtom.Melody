@@ -4,7 +4,7 @@
 
 ## ABI, Code Generation, and Ownership Rules
 
-- `XenoAtom.Linux.CodeGen` pins upstream Linux `v7.3` kernel syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (152 managed syscalls, three of them `x86_64` only, 33 native shim syscalls, per-arch `O_*` flags, 15 `_IOC` ioctl encodings, and 55 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Checked-in generated sources carry explicit `.g.*` filenames and top-of-file provenance headers (`src/XenoAtom.Linux/SyscallNumbers.g.cs`, `src/native/xenoatom_linux/arch_x86_64.g.h`, `src/native/xenoatom_linux/arch_aarch64.g.h`). Regenerate in place via `dotnet run --project src/XenoAtom.Linux.CodeGen -- generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .` and verify zero drift via `verify` / `XenoAtom.Linux.CodeGen.Tests`.
+- `XenoAtom.Linux.CodeGen` pins upstream Linux `v7.3` kernel syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (152 managed syscalls, three of them `x86_64` only, 33 native shim syscalls, per-arch `O_*` flags, 15 `_IOC` ioctl encodings, and 58 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Checked-in generated sources carry explicit `.g.*` filenames and top-of-file provenance headers (`src/XenoAtom.Linux/SyscallNumbers.g.cs`, `src/native/xenoatom_linux/arch_x86_64.g.h`, `src/native/xenoatom_linux/arch_aarch64.g.h`). Regenerate in place via `dotnet run --project src/XenoAtom.Linux.CodeGen -- generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .` and verify zero drift via `verify` / `XenoAtom.Linux.CodeGen.Tests`.
 - Zero-initialize extensible structs; pass supported sizes and inspect returned masks. Query page size rather than assuming 4 KiB, especially on arm64.
 - Raw calls return a value or negative errno; recognize the kernel error range, not every pointer with its high bit set. `LinuxResult<T>` is a value type; throwing is opt-in.
 - Use a reference-owned FD (`OwnedFd`, `SafeHandle`-style lifetime), not a copyable owning struct. Borrowed FDs carry a scoped `FdLease`; prevent disposal/FD-number reuse while calls or async operations are active. Steady-state I/O and streaming paths pool buffers via `ArrayPool<byte>.Shared` to avoid large-object-heap allocations.
@@ -91,7 +91,7 @@ PID 1 writes `@@/run/melody-crash/coredump.sock` to `/proc/sys/kernel/core_patte
 | `.IO`         | Ordinary I/O, `ppoll`, `epoll_pwait2`, `eventfd`, timers, `memfd`, seals, mappings, `io_uring` |
 | `.Process`    | Native spawn, pidfd signaling/polling, `PIDFD_GET_INFO`, `waitid`, coredump socket protocol, limits, child setup, shutdown |
 | `.Security`   | Landlock, seccomp, Linux credential/capability setup; distinct from Melody capabilities |
-| `.Net`        | Unix sockets/ancillary FDs, peer credentials and pidfd, rtnetlink, uevents; bounded multipart parsing and resynchronization |
+| `.Net`        | Unix sockets/ancillary FDs, peer credentials and pidfd, rtnetlink (cards, addresses, routes and their events), uevents; bounded multipart parsing and resynchronization |
 | `.Devices`    | Typed/versioned DRM, evdev, dma-buf/fence and module-loading ioctls; no generic unchecked struct casts |
 
 Use `openat2` resolution flags in the caller's policy; the Linux layer must not invent authority. Exclude legacy convenience APIs where a better interface exists, not necessary kernel functionality.

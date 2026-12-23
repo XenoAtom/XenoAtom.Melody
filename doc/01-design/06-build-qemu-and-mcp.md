@@ -147,7 +147,7 @@ string status = await again.Console.RunAsync("status");
 - **Faults:** The [kernel parameters for tests](02-boot-and-self-hosting.md#failures-of-pid-1) crash Stage 2 or open the recovery console. `VmImage.BuildAsync("label")` builds the same sources as another generation.
 - **Isolation:** Each VM has its own ports, disk and folder. A checkout runs the boot tests once at a time: a second run waits. The image is built in `out/vm-tests/artifacts` and not in `obj/` of the projects, which `dotnet test` uses at the same time.
 - **Interrupted runs:** `QemuRunner` writes the process id and start time of QEMU to `qemu.pid`. The next run ends the QEMU processes that are still there, and no others.
-- **Linux tests:** `LinuxTestImage` packs the kernel of the image, BusyBox, a reduced .NET SDK and the output of the test projects into one initramfs, which runs them as PID 1. BusyBox is in the `linux-tests` package group of `substrate.lock.json`, which no image of Melody contains. The projects are the `LinuxTestProject` items of `XenoAtom.Melody.VmTests.csproj`. A test that is inconclusive there for an unexpected reason is a failure.
+- **Linux tests:** `LinuxTestImage` packs the kernel of the image, BusyBox, a reduced .NET SDK and the output of the test projects into one initramfs, which runs them as PID 1. It also loads the module `veth`, so that a test can create a pair of network cards in a network namespace of its own. BusyBox is in the `linux-tests` package group of `substrate.lock.json`, which no image of Melody contains. The projects are the `LinuxTestProject` items of `XenoAtom.Melody.VmTests.csproj`. A test that is inconclusive there for an unexpected reason is a failure.
 
 ## QMP and MCP
 

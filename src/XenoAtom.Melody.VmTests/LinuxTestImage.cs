@@ -11,6 +11,7 @@ using XenoAtom.Melody.Builder.Cache;
 using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Initramfs;
+using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Substrate;
 using XenoAtom.UnixTools;
@@ -31,6 +32,9 @@ internal static class LinuxTestImage
 
     private const string MetadataPrefix = "LinuxTestProject:";
     private const string DotNetFolder = "/usr/dotnet";
+    // A pair of network cards: what one sends, the other receives. The kernel has it only as a module.
+    private const string NetworkModule = "kernel/drivers/net/veth.ko";
+
     private const UnixFileMode Mode0644 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
 
     // Runs as PID 1. "verbosity=detailed" also shows why a test is inconclusive.
@@ -43,6 +47,7 @@ internal static class LinuxTestImage
         mount -t cgroup2 cgroup2 /sys/fs/cgroup; mount -t tracefs tracefs /sys/kernel/tracing
         echo "+cpu +memory +pids +io" > /sys/fs/cgroup/cgroup.subtree_control
         ip link set lo up
+        for module in /tests/*.ko; do insmod "$module"; done
         export DOTNET_ROOT=/usr/dotnet HOME=/root DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
         export XENOATOM_LINUX_SHIM_PATH=/tests/libxenoatom_linux.so MELODY_TEST_CGROUP_ROOT=/sys/fs/cgroup
         for test in /tests/*/; do
@@ -110,6 +115,9 @@ internal static class LinuxTestImage
 
         foreach (var project in Projects) AddProject(builder, project);
         builder.AddOrReplaceFile("/tests/libxenoatom_linux.so", await File.ReadAllBytesAsync(Path.Combine(melodyFolder, "libxenoatom_linux.so"), cancellationToken), InitramfsBuilder.Mode0755);
+
+        var kernel = architecture.KernelFlavors[options.KernelFlavor ?? manifest.Alpine.DefaultKernelFlavor];
+        AddModule(builder, await cache.EnsureArtifactAsync(kernel.Url, kernel.Sha256, null, cancellationToken), NetworkModule);
         builder.AddOrReplaceFile("/init", Encoding.UTF8.GetBytes(InitScript.ReplaceLineEndings("\n")), InitramfsBuilder.Mode0755);
 
         File.Copy(melody.KernelPath, Path.Combine(folder, "vmlinuz"), overwrite: true);
@@ -145,6 +153,19 @@ internal static class LinuxTestImage
             ["sdk", ..] => true,
             _ => false,
         };
+    }
+
+    private static void AddModule(InitramfsBuilder builder, string kernelPackagePath, string module)
+    {
+        var files = new UnixInMemoryFileSystem();
+        using (var stream = File.OpenRead(kernelPackagePath)) ApkExtractor.ExtractToFileSystem(stream, files, new ApkExtractionOptions { AllowAbsoluteSymlinks = true });
+
+        // /lib/modules/<release>/<module>, with the extension of its compression.
+        var release = ((UnixDirectory)files.GetEntry("/lib/modules")).Entries.OfType<UnixDirectory>().Single();
+        var folder = Path.GetDirectoryName(module)!.Replace('\\', '/');
+        var file = ((UnixDirectory)files.GetEntry($"/lib/modules/{release.Name}/{folder}")).Entries.Single(entry => entry.Name.StartsWith(Path.GetFileName(module), StringComparison.Ordinal)).Name;
+        var content = KernelModulePlanner.DecompressModule($"{folder}/{file}", ReadFile(files, $"/lib/modules/{release.Name}/{folder}/{file}"));
+        builder.AddOrReplaceFile($"/tests/{Path.GetFileName(module)}", content.Data, Mode0644);
     }
 
     private static void AddProject(InitramfsBuilder builder, string project)
