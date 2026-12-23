@@ -393,6 +393,7 @@ The builder makes the first three larger when the image needs it. The disk of a 
 EFI/BOOT/BOOTX64.EFI          the boot loader. An update never touches it.
 melody/default                512 bytes. The first letter is A or B.
 melody/machine.cfg            optional, one line: cmdline=…   What belongs to this machine, not to an image.
+melody/pairing.json           optional. The pairing that /melody gets at the first start of a disk.
 melody/a/boot.cfg             kernel=, initrd=, cmdline=      Without this file the copy does not exist.
 melody/a/image.json           version, generation, architecture, kernel command line, length and SHA-256 of the image, the kernel and the initramfs
 melody/a/vmlinuz
@@ -472,7 +473,27 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
   - `SystemFileSource` is three open files that another process has sent. That process can still change them, so neither their length nor their position counts. A file that is too short, or that is not what `image.json` describes, ends the update in step 3 or 4, and what is behind the length in `image.json` is not read.
 - **The order for the trial comes last.** When the firmware refuses it, the update ends with an error and the default stays.
 
-`melody update <folder>` does all of this over the network: `melody.update` checks the image and passes its three files to `IPackages.WriteOtherCopyAsync` of System, which checks the signature again, and `IPackages.TryOtherCopyAsync` restarts the machine with a trial that waits for the PC ([packages and updates](../02-services/05-packages-and-updates.md)). The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it too. `SystemDiskSource` is for the installation from another disk.
+`melody update <folder>` does all of this over the network: `melody.update` checks the image and passes its three files to `IPackages.WriteOtherCopyAsync` of System, which checks the signature again, and `IPackages.TryOtherCopyAsync` restarts the machine with a trial that waits for the PC ([packages and updates](../02-services/05-packages-and-updates.md)). The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it too.
+
+### Installing on Another Disk
+
+`SystemInstaller` writes the copy that runs, for example from a USB stick, as copy A of another disk. It neither partitions nor formats: [`melody.storage` has prepared the disk](#preparing-a-disk) before, and only a person at a terminal can order that.
+
+| | Step | The new disk |
+| :---: | :--- | :--- |
+| 1 | Check the disk, the files of the running copy and the sizes | Does not start |
+| 2 | Delete what an interrupted installation has left | Does not start |
+| 3 | Write the image, the kernel, the initramfs, `image.json`, the boot loader, `melody/default`, `melody/pairing.json` and `melody/machine.cfg` | Does not start |
+| 4 | Read all of it from the disk, and compare the SHA-256 | Does not start |
+| 5 | Write `boot.cfg` of copy A | Starts |
+| 6 | Add the entry `Melody` to the boot menu of the firmware, as its first one | Starts first |
+
+- **Refused disks:** the one that Melody runs from, also under another name; one that shares a partition GUID with another disk; one without the four partitions of a system; one that has a `boot.cfg`, or a file on its first partition that is not from Melody.
+- **After an interruption** before step 5, the disk does not start, and the next installation begins again on it without erasing it a second time.
+- **The running copy has to be the default one.** A copy on trial has not proved yet that it works.
+- **The entry of the firmware** (`EfiBootEntry`) names the partition by its GUID. It replaces the entry of an earlier installation on the same partition, and leaves all others as they are. A firmware that refuses it causes only a warning, because the boot loader is also where every firmware looks for one.
+- **The pairing** is on the first partition, because the new `/melody` is empty.
+- **Two disks with Melody:** the boot loader passes the GUID of the partition that it was loaded from, and PID 1 uses this disk only. So it does not matter whether the stick is still there.
 
 ### A Copy on Trial
 

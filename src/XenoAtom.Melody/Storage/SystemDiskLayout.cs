@@ -24,6 +24,9 @@ public static class SystemDiskLayout
     /// <summary>The optional file on the ESP with the kernel parameters that belong to this machine, not to an image.</summary>
     public const string MachineConfigFile = "melody/machine.cfg";
 
+    /// <summary>The optional file on the ESP with the pairing for <c>/melody</c>, which a disk without data gets at its first start.</summary>
+    public const string PairingFile = "melody/pairing.json";
+
     /// <summary>The settings of a copy for the boot loader. A copy without this file does not exist.</summary>
     public const string BootConfigFileName = "boot.cfg";
 
