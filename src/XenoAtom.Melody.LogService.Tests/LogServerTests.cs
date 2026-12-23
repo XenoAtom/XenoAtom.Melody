@@ -226,7 +226,8 @@ public sealed class LogServerTests
         LogTurn turn = server.Run(commit: false, completeKernel: false);
         Assert.IsGreaterThan(0, source.WaitingBytes);
         Assert.IsTrue(turn.HasOpenSources);
-        Thread.Sleep((int)Math.Max(turn.WakeAt - Environment.TickCount64, 0));
+        // On Linux, this clock moves in steps of some milliseconds, and Thread.Sleep uses an exact one.
+        while (Environment.TickCount64 < turn.WakeAt) Thread.Sleep(1);
         Assert.IsFalse(server.Run(commit: false, completeKernel: false).HasOpenSources);
         Assert.AreEqual(0, source.WaitingBytes);
 
