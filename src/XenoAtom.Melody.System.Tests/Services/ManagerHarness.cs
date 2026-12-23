@@ -74,6 +74,13 @@ internal sealed class ManagerHarness : IAsyncDisposable
         },
     };
 
+    /// <summary>Describes an app. It starts with its target.</summary>
+    internal static ServiceEntry App(string id, string[]? uses = null, string[]? waitFor = null)
+    {
+        ServiceEntry service = Service(id, uses, waitFor, start: ServiceStart.Boot);
+        return service with { Manifest = service.Manifest with { Kind = ServiceKind.App, Provides = [] } };
+    }
+
     /// <summary>Uses the manager on its loop, then waits until it has nothing to do before the next timer.</summary>
     internal async Task<T> RunAsync<T>(Func<ServiceManager, T> action)
     {

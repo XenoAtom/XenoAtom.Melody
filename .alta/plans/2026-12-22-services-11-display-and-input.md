@@ -39,6 +39,10 @@ public interface IDisplay
     [Idempotent] Task<ImageFormats> GetFormatsAsync(CancellationToken cancellationToken = default);
     Task<ISurface> CreateSurfaceAsync(SurfaceOptions options, CancellationToken cancellationToken = default);
 
+    /// <summary>The surfaces of all apps, the one in front first. Their numbers are for <see cref="CaptureAsync"/>.</summary>
+    [RequiresPermission("capture", PermissionLevel.Sensitive), Idempotent]
+    Task<SurfaceInfo[]> ListSurfacesAsync(CancellationToken cancellationToken = default);
+
     /// <summary>One surface, or everything that is on the screen.</summary>
     [RequiresPermission("capture", PermissionLevel.Sensitive), Idempotent]
     Task<CapturedImage> CaptureAsync(int? surface, CancellationToken cancellationToken = default);
@@ -53,7 +57,8 @@ public interface IDisplay
 public interface ISurface : IAsyncDisposable
 {
     /// <summary>Once, and again after <see cref="SurfaceEvent.Resized"/>.</summary>
-    Task AttachImagesAsync(SurfaceImage[] images, CancellationToken cancellationToken = default);
+    /// <returns>The number of the first image. No image gets the number of an earlier one, so a late event is not taken for a new image.</returns>
+    Task<int> AttachImagesAsync(SurfaceImage[] images, CancellationToken cancellationToken = default);
 
     /// <summary>Each frame. The fence says when the GPU has finished the image. Null: it is finished.</summary>
     [OneWay] Task PresentAsync(int image, OwnedFd? rendered, CancellationToken cancellationToken = default);
@@ -63,6 +68,7 @@ public interface ISurface : IAsyncDisposable
 
 public sealed record ScreenInfo(string Name, int Width, int Height, double RefreshRate);
 public sealed record SurfaceOptions(string Title);
+public sealed record SurfaceInfo(int Id, string App, string Title, int Width, int Height);
 public sealed record ImageFormats(string? RenderNode, FormatModifiers[] DmaBuf, uint[] SharedMemory);   // RenderNode: "226:128"
 public sealed record FormatModifiers(uint Format, ulong[] Direct, ulong[] Composed);
 public sealed record SurfaceImage(ImageMemory Memory, int Width, int Height, uint Format, ulong Modifier, ImagePlane[] Planes);
@@ -79,7 +85,7 @@ public sealed record SurfaceEvent(SurfaceSize? Resized = null, ShownImage? Shown
 public sealed record SurfaceSize(int Width, int Height);
 public sealed record ShownImage(int Image, TimeSpan Time, TimeSpan RefreshTime);
 
-// These four are in InputEvent too, beside the number of the device
+// These four are in InputEvent too, beside the number of the device. It also has PointerMovement? Moved: only the display knows where a mouse has moved the pointer to.
 public sealed record KeyEvent(string Key, int Code, bool IsDown, bool IsRepeat, KeyModifiers Modifiers, string? Text);
 public sealed record PointerEvent(double X, double Y);
 public sealed record ButtonEvent(PointerButton Button, bool IsDown);
@@ -215,7 +221,7 @@ while (!melody.Stopping.IsCancellationRequested)
 
 | | Service | App |
 | :--- | :--- | :--- |
-| Declared by | `[MelodyService]` on a class | `[assembly: MelodyApp("id")]`, and the other attributes on the assembly |
+| Declared by | `[MelodyService]` on a class | `[assembly: MelodyApp("id")]`, and the other attributes on the assembly, except `SetsCondition` |
 | Contracts that it uses | Its constructor | Each `Open<T>()` in its code. The task of the SDK reads them from the assembly (`MethodSpec`). |
 | Project | `<OutputType>MelodyService</OutputType>` | `<OutputType>MelodyApp</OutputType>` |
 | `service.json` | `"provides": […]` | `"kind": "app"`, provides nothing |
@@ -223,7 +229,7 @@ while (!melody.Stopping.IsCancellationRequested)
 | Ends by itself | A failure | Normal with exit code 0: `Stopped` |
 | Crashes | Starts again | Starts again only if it is part of the target. Otherwise `Stopped`, with the reason. |
 
-`ConnectAsync()` takes descriptor 3, answers System from a thread of its own, and cancels `melody.Stopping` when System wants the app to end. In a test, `TestMachine.ConnectApp()` returns the same client.
+`ConnectAsync()` takes descriptor 3, answers System from a thread of its own, and cancels `melody.Stopping` when System wants the app to end. The exception of this token may leave `Main`. In a test, `TestMachine.ConnectAppAsync()` returns the same client, also on a machine without a service: `TestMachine.StartAsync(provide: …)`.
 
 **`XenoAtom.Melody.Surfaces`** is the library that apps use:
 
@@ -299,7 +305,7 @@ while (!melody.Stopping.IsCancellationRequested)
 ## Steps
 
 - [x] 1. **Objects.** `XenoAtom.JsonRpc` 1.1.0. Here: `MelodyObjectAttribute`, both functions in `ServicePlatform` and in `TestMachine`, the analyzers, the permissions in the SDK.
-- [ ] 2. **Contracts and apps.** `Display/IDisplay.cs` and `Input/IInput.cs` in `XenoAtom.Melody.Contracts`. `MelodyAppAttribute`, the other attributes also on an assembly, `MelodyClient.ConnectAsync`, `TestMachine.ConnectApp`. In the SDK and the builder: `MelodyApp`, `"kind": "app"`, contracts from `MethodSpec`. In `ServiceManager`: how an app ends.
+- [x] 2. **Contracts and apps.** `Display/IDisplay.cs` and `Input/IInput.cs` in `XenoAtom.Melody.Contracts`. `MelodyAppAttribute`, the other attributes also on an assembly, `MelodyClient.ConnectAsync`, `TestMachine.ConnectAppAsync`. In the SDK and the builder: `MelodyApp`, `"kind": "app"`, contracts from `MethodSpec`. In `ServiceManager`: how an app ends.
 - [ ] 3. **Order and choice:** `SurfaceStack`, `SurfaceTable`, `FramePlanner`, without Linux calls.
 - [ ] 4. **The three ways:** `ScreenCard`, `DirectImages`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. Delete the old Vulkan code.
 - [ ] 5. **`melody.display`** with `KeepAsync`, `CaptureAsync` and `WaitUntilQuietAsync`.

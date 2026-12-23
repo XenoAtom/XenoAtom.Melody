@@ -6,6 +6,7 @@ using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.SystemHost;
 
@@ -16,6 +17,7 @@ internal sealed partial class ServiceManager
     internal const string HangsInKernelReason = "Hangs in the kernel";
 
     private const string StoppedReason = "It was stopped.";
+    private const string EndedReason = "It has ended by itself.";
 
     private const int MaxFailures = 5;
     private const int CallbacksOfAnAnswer = 8;
@@ -92,7 +94,8 @@ internal sealed partial class ServiceManager
         catch (Exception exception)
         {
             AddFailure(service, exception.Message);
-            Retry(service);
+            if (ComesBack(service)) Retry(service);
+            else SetState(service, ServiceState.Stopped);
             RaiseDown(service, service.Refusal ?? exception.Message);
             return;
         }
@@ -368,24 +371,28 @@ internal sealed partial class ServiceManager
             return;
         }
 
+        bool isDone = false;
         if (!instance.IsStopWanted && instance.Failure is null)
         {
             // The connection can have told more a moment before, and nobody has read it yet.
-            string reason = GetStartFailure(instance) ?? GetDisconnectReason(instance)
-                ?? $"The process {exit}{(exit is { ExitCode: 0 } ? ", and nobody has asked it to" : string.Empty)}.";
-            SetFailure(instance, reason);
+            string? told = GetStartFailure(instance) ?? GetDisconnectReason(instance);
+
+            // An app may end when it has nothing more to do. A service that ends leaves its clients alone.
+            isDone = told is null && exit is { ExitCode: 0 } && service.Entry.Manifest.Kind == ServiceKind.App;
+            if (!isDone) SetFailure(instance, told ?? $"The process {exit}{(exit is { ExitCode: 0 } ? ", and nobody has asked it to" : string.Empty)}.");
         }
 
+        string? reason = isDone ? EndedReason : instance.Failure;
         if (_stopping is not null)
         {
             SetState(service, ServiceState.Stopped);
-            if (!instance.IsDownRaised && instance.Failure is { } lastFailure) RaiseDown(instance, lastFailure);
+            if (!instance.IsDownRaised && reason is not null) RaiseDown(instance, reason);
             ContinueStopAll();
         }
         else if (service.Pending is { } pending)
         {
             // Those who waited for this process get its failure, and not the success of the next one.
-            if (!instance.IsDownRaised && instance.Failure is { } failure) RaiseDown(instance, failure);
+            if (!instance.IsDownRaised && reason is not null) RaiseDown(instance, reason);
             service.Pending = null;
             BeginStart(service, pending.Reason, pending.By);
             GoOnWaiting(service);
@@ -394,12 +401,21 @@ internal sealed partial class ServiceManager
         {
             SetState(service, ServiceState.Stopped);
         }
+        else if (isDone || !ComesBack(service))
+        {
+            // Again: somebody can have asked for it since its connection has ended.
+            SetState(service, ServiceState.Stopped);
+            RaiseDown(instance, reason!);
+        }
         else
         {
             Retry(service);
-            if (service.State == ServiceState.Failed || !instance.IsDownRaised) RaiseDown(instance, service.Refusal ?? instance.Failure!);
+            if (service.State == ServiceState.Failed || !instance.IsDownRaised) RaiseDown(instance, service.Refusal ?? reason!);
         }
     }
+
+    /// <summary>Gets whether a program starts again after a failure. An app that a person has started does so only when the person wants it.</summary>
+    private bool ComesBack(Service service) => service.Entry.Manifest.Kind == ServiceKind.Service || (_target is not null && _plan.Targets[_target].Services.Contains(service.Id));
 
     /// <summary>After a failure: starts the service again after a delay, or gives up.</summary>
     private void Retry(Service service)

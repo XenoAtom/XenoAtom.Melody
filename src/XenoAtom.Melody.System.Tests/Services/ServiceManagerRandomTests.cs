@@ -14,7 +14,7 @@ namespace XenoAtom.Melody.System.Tests;
 [TestClass]
 public sealed class ServiceManagerRandomTests
 {
-    private static readonly string[] s_ids = ["a", "b", "c", "d", "e", "melody.log"];
+    private static readonly string[] s_ids = ["app", "app.of-a-person", "a", "b", "c", "d", "e", "melody.log"];
 
     [TestMethod]
     public async Task NobodyWaitsForEver()
@@ -38,11 +38,13 @@ public sealed class ServiceManagerRandomTests
         var random = new Random(seed);
 
         // A service only waits for conditions of the next ones, so there is no circle in the conditions.
-        ServiceEntry[] services = [.. s_ids.Select((id, index) => Service(id,
-            uses: [.. s_ids.Where(other => other != id && random.Next(4) == 0)],
-            waitFor: [.. s_ids.Skip(index + 1).Where(_ => random.Next(3) == 0).Select(static other => $"{other}-ok")],
-            sets: [$"{id}-ok"]))];
-        var plan = new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = s_ids, Required = ["a"] } }, Services = services };
+        ServiceEntry[] services = [.. s_ids.Select((id, index) =>
+        {
+            string[] uses = [.. s_ids.Where(other => other != id && !IsApp(other) && random.Next(4) == 0)];
+            string[] waitFor = [.. s_ids.Skip(index + 1).Where(other => !IsApp(other) && random.Next(3) == 0).Select(static other => $"{other}-ok")];
+            return IsApp(id) ? App(id, uses, waitFor) : Service(id, uses, waitFor, sets: [$"{id}-ok"]);
+        })];
+        var plan = new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = [.. s_ids.Where(static id => id != "app.of-a-person")], Required = ["a"] } }, Services = services };
         await using var harness = new ManagerHarness(plan, new Random(seed));
         harness.Launcher.Prepare = process =>
         {
@@ -77,11 +79,12 @@ public sealed class ServiceManagerRandomTests
                 case 5:
                     starts.Add(await harness.RunAsync(manager => manager.RestartAsync(id, "developer")));
                     break;
-                case 6:
+                case 6 when !IsApp(id):
                     await harness.RunAsync(manager => manager.SetCondition($"{id}-ok", random.Next(4) != 0, id));
                     break;
                 case 7:
-                    process?.End(signal: 11);
+                    if (random.Next(2) == 0) process?.End(signal: 11);
+                    else process?.End(exitCode: 0);
                     break;
                 case 8:
                     process?.Disconnect(random.Next(2) == 0 ? null : "bad packet");
@@ -106,7 +109,10 @@ public sealed class ServiceManagerRandomTests
         harness.Launcher.Prepare = null;
         for (int i = 0; i < 12; i++)
         {
-            await harness.RunAsync(static manager => Array.ForEach(s_ids, id => manager.SetCondition($"{id}-ok", true, id)));
+            await harness.RunAsync(static manager => Array.ForEach(s_ids, id =>
+            {
+                if (!IsApp(id)) manager.SetCondition($"{id}-ok", true, id);
+            }));
             await harness.AdvanceAsync(10);
         }
         foreach (string id in s_ids) Assert.AreEqual(0, harness.GetWaiting(id), id);
@@ -119,6 +125,8 @@ public sealed class ServiceManagerRandomTests
         await harness.AdvanceAsync(10);
         await stopped.WaitAsync(ManagerHarness.Timeout);
         await EndAsync(starts);
+
+        static bool IsApp(string id) => id.StartsWith("app", StringComparison.Ordinal);
 
         static async Task EndAsync(List<Task> calls)
         {
