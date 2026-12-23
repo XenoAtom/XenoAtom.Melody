@@ -74,14 +74,58 @@ public sealed class FileStoreTests
     public async Task FilesThatArriveAtTheSameTime_CountTogether()
     {
         FileStore store = Create();
-        var first = new SlowStream(GetContent(0));
-        Task storing = store.StoreAsync(GetHash(0), first, 400, CancellationToken.None); // Announced more than it has.
-        await Assert.ThrowsExactlyAsync<IOException>(() => store.StoreAsync(GetHash(1), new MemoryStream(GetContent(1)), 200, CancellationToken.None));
+        byte[] large = new byte[400];
+        var first = new SlowStream(large, length: 300);
+        Task storing = store.StoreAsync(GetHash(large), first, large.Length, CancellationToken.None);
+        await first.IsWaiting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.ThrowsExactlyAsync<IOException>(() => store.StoreAsync(GetHash(1), new MemoryStream(GetContent(1)), 101, CancellationToken.None));
+
+        // What has arrived already is not counted twice: 400 and 100 bytes are half of the disk.
         await StoreAsync(store, 2);
         first.Continue.SetResult();
         await storing;
-        await StoreAsync(store, 3);
-        Assert.AreEqual(3, GetFiles().Length);
+        await Assert.ThrowsExactlyAsync<IOException>(() => StoreAsync(store, 3));
+        Assert.AreEqual(2, GetFiles().Length);
+    }
+
+    [TestMethod]
+    public async Task AFileThatIsThere_CanBeSentAgain_AlsoWhenTheStoreIsFull()
+    {
+        FileStore store = Create();
+        for (int i = 0; i < 5; i++) await StoreAsync(store, i);
+        await StoreAsync(store, 0);
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => store.StoreAsync(GetHash(1), new MemoryStream(GetContent(2)), 100, CancellationToken.None));
+        AssertStored(0, 1, 2, 3, 4);
+
+        // Each of them was a use.
+        _time.Advance(FileStore.KeepTime);
+        await StoreAsync(store, 5);
+        AssertStored(0, 1, 3, 4, 5);
+    }
+
+    [TestMethod]
+    public async Task AContentThatEndsTooEarly_IsNoFile()
+    {
+        FileStore store = Create();
+        IOException exception = await Assert.ThrowsExactlyAsync<IOException>(() => store.StoreAsync(GetHash(0), new MemoryStream(GetContent(0)), 400, CancellationToken.None));
+        Assert.Contains("after 100 of 400 bytes", exception.Message);
+        Assert.IsEmpty(GetFiles());
+        for (int i = 0; i < 5; i++) await StoreAsync(store, i); // It takes no space anymore.
+    }
+
+    [TestMethod]
+    [DataRow(-60, true)]
+    [DataRow(60, true)]
+    [DataRow(-3600, false)]
+    [DataRow(3600, false)]
+    public async Task ANewProcess_KeepsTheFilesOfTheLastMinutes_AlsoWhenTheClockWasCorrected(int seconds, bool isKept)
+    {
+        FileStore store = Create();
+        for (int i = 0; i < 5; i++) await StoreAsync(store, i);
+        var corrected = new FakeTimeProvider(_time.GetUtcNow().AddSeconds(seconds));
+        store = new FileStore(_folder, corrected, getFreeSpace: GetFreeSpace);
+        if (isKept) await Assert.ThrowsExactlyAsync<IOException>(() => StoreAsync(store, 5));
+        else await StoreAsync(store, 5);
     }
 
     [TestMethod]
@@ -110,16 +154,23 @@ public sealed class FileStoreTests
 
     private void AssertStored(params int[] numbers) => Assert.AreSequenceEqual(numbers.Select(static number => $"files/{GetHash(number)}").Order(), GetFiles().Order());
 
-    private FileStore Create() => new(_folder, _time, getFreeSpace: () => _diskLength - Directory.EnumerateFiles(_folder, "*", SearchOption.AllDirectories).Sum(static path => new FileInfo(path).Length));
+    private FileStore Create() => new(_folder, _time, getFreeSpace: GetFreeSpace);
+
+    private long GetFreeSpace() => _diskLength - Directory.EnumerateFiles(_folder, "*", SearchOption.AllDirectories).Sum(static path => new FileInfo(path).Length);
 
     private string[] GetFiles() => [.. Directory.EnumerateFiles(_folder, "*", SearchOption.AllDirectories).Select(path => Path.GetRelativePath(_folder, path).Replace('\\', '/'))];
 
-    private sealed class SlowStream(byte[] content) : MemoryStream(content)
+    /// <summary>Gives the first bytes, and the others later.</summary>
+    private sealed class SlowStream(byte[] content, int length) : MemoryStream(content)
     {
+        internal TaskCompletionSource IsWaiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         internal TaskCompletionSource Continue { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            if (Position < length) return await base.ReadAsync(buffer[..Math.Min(buffer.Length, length - (int)Position)], cancellationToken);
+            IsWaiting.TrySetResult();
             await Continue.Task;
             return await base.ReadAsync(buffer, cancellationToken);
         }

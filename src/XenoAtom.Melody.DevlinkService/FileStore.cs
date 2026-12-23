@@ -36,7 +36,10 @@ internal sealed class FileStore
     // The file that was used last is at the end.
     private readonly LinkedList<StoredFile> _order = [];
     private readonly Dictionary<string, LinkedListNode<StoredFile>> _byHash = [];
-    private long _totalLength, _reservedLength;
+    private long _totalLength;
+
+    // Of the files that arrive now: all their bytes, and those that are on the disk already.
+    private long _reservedLength, _arrivedLength;
 
     private sealed record StoredFile(string Hash, long Length)
     {
@@ -60,8 +63,9 @@ internal sealed class FileStore
         Directory.CreateDirectory(_incoming);
         foreach (FileInfo file in Directory.CreateDirectory(_files).EnumerateFiles().OrderBy(static file => file.LastWriteTimeUtc))
         {
-            TimeSpan age = time.GetUtcNow().UtcDateTime - file.LastWriteTimeUtc;
-            _byHash.Add(file.Name, _order.AddLast(new StoredFile(file.Name, file.Length) { Used = age >= TimeSpan.Zero && age < KeepTime ? time.GetTimestamp() : null }));
+            // A file can be a little younger than now, because the clock was corrected.
+            TimeSpan age = (time.GetUtcNow().UtcDateTime - file.LastWriteTimeUtc).Duration();
+            _byHash.Add(file.Name, _order.AddLast(new StoredFile(file.Name, file.Length) { Used = age < KeepTime ? time.GetTimestamp() : null }));
             _totalLength += file.Length;
         }
     }
@@ -90,7 +94,7 @@ internal sealed class FileStore
         throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The machine does not have the file {hash} ({error}). Send it again with PUT /files/{hash}.");
     }
 
-    /// <summary>Stores a file, if its content is right.</summary>
+    /// <summary>Stores a file, if its content is right. A file that is there already, because the PC got no answer the first time, is only checked and needs no space.</summary>
     /// <param name="hash">The SHA-256 that the content has to have.</param>
     /// <param name="content">The content.</param>
     /// <param name="length">Its length.</param>
@@ -99,25 +103,25 @@ internal sealed class FileStore
     /// <exception cref="IOException">There is no space, or the content has ended too early.</exception>
     internal async Task StoreAsync(string hash, Stream content, long length, CancellationToken cancellationToken)
     {
+        if (TryUse(hash))
+        {
+            await CopyAsync(hash, content, length, static (_, _) => { }, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         Reserve(length);
         string path = Path.Combine(_incoming, Guid.NewGuid().ToString("N"));
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        long arrived = 0;
         try
         {
-            using (var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
-            using (var file = new FileStream(path, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, BufferSize = 0, PreallocationSize = length }))
+            using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0))
             {
-                long received = 0;
-                while (await content.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) is > 0 and int read)
+                await CopyAsync(hash, content, length, (buffer, count) =>
                 {
-                    received += read;
-                    if (received > length) throw new InvalidDataException($"The file has more than the {length} bytes that the request has announced.");
-                    sha256.AppendData(buffer, 0, read);
-                    file.Write(buffer, 0, read);
-                }
-
-                string actual = Convert.ToHexStringLower(sha256.GetHashAndReset());
-                if (actual != hash) throw new InvalidDataException($"The content has the SHA-256 {actual}, and not {hash}. It was changed while it was read or sent. Send the file again.");
+                    lock (_gate) _arrivedLength += count;
+                    arrived += count;
+                    file.Write(buffer, 0, count);
+                }, cancellationToken).ConfigureAwait(false);
                 file.Flush(flushToDisk: true); // Otherwise a power failure could leave the name without the content.
             }
 
@@ -131,10 +135,38 @@ internal sealed class FileStore
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
             File.Delete(path);
-            lock (_gate) _reservedLength -= length;
+            lock (_gate)
+            {
+                _reservedLength -= length;
+                _arrivedLength -= arrived;
+            }
         }
+    }
+
+    /// <summary>Reads a content to its end, and checks its length and its SHA-256.</summary>
+    private static async Task CopyAsync(string hash, Stream content, long length, Action<byte[], int> write, CancellationToken cancellationToken)
+    {
+        using var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        try
+        {
+            long received = 0;
+            while (await content.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) is > 0 and int read)
+            {
+                received += read;
+                if (received > length) throw new InvalidDataException($"The file has more than the {length} bytes that the request has announced.");
+                sha256.AppendData(buffer, 0, read);
+                write(buffer, read);
+            }
+            if (received < length) throw new IOException($"The content has ended after {received} of {length} bytes. Send the file again.");
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+        string actual = Convert.ToHexStringLower(sha256.GetHashAndReset());
+        if (actual != hash) throw new InvalidDataException($"The content has the SHA-256 {actual}, and not {hash}. It was changed while it was read or sent. Send the file again.");
     }
 
     private static void Verify(string hash)
@@ -170,8 +202,8 @@ internal sealed class FileStore
             long free = _getFreeSpace();
             while (true)
             {
-                // The free space already lacks what is stored, but not all of what arrives now.
-                long limit = Math.Min(_maxTotalLength, (_totalLength + free) / 2);
+                // The free space already lacks what is stored and what has arrived.
+                long limit = Math.Min(_maxTotalLength, (_totalLength + _arrivedLength + free) / 2);
                 if (_totalLength + _reservedLength + length <= limit) break;
                 LinkedListNode<StoredFile>? oldest = _order.First;
                 if (oldest is null || (oldest.Value.Used is { } used && _time.GetElapsedTime(used) < KeepTime))
