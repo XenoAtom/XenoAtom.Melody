@@ -105,7 +105,7 @@ public sealed record VirtualMachine
             while (!await WaitForEndAsync(TimeSpan.FromSeconds(1), time.Token).ConfigureAwait(false));
             return true;
         }
-        catch (Exception exception) when (exception is QmpException or SocketException or IOException or TimeoutException or InvalidDataException || (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        catch (Exception exception) when (exception is QmpException or IOException or TimeoutException || (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             // The time is over, or QEMU closes the port at its end, just before the end of its process.
             return await WaitForEndAsync(timeout - TimeProvider.System.GetElapsedTime(start), cancellationToken).ConfigureAwait(false);

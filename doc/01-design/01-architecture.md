@@ -56,7 +56,7 @@ Keep one primary feed and an alternate-libc compatibility job. APIs/IL stay port
 
 ## Implemented Projects
 
-All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatible>true</IsAotCompatible>` on libraries and zero warnings (`-warnaserror`). `XenoAtom.Melody.Linux` and `XenoAtom.Qmp` remain independent of Melody.
+All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatible>true</IsAotCompatible>` on libraries and zero warnings (`-warnaserror`). `XenoAtom.Melody.Linux` does not depend on the rest of Melody.
 
 | Project / Area | Responsibility |
 | :--- | :--- |
@@ -90,10 +90,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.InputService` / `.Tests` | The service `melody.input`, which [reads all keyboards and pointers](../02-services/06-display-and-input.md#the-input) for the display, and handles the power button |
 | `XenoAtom.Melody.Graphics` / `.Tests` | What `melody.display` [builds on](05-graphics-and-runtime.md#from-an-app-to-the-screen): the cards and their modes, the checks of the images, their order, and the ways to the screen |
 | `XenoAtom.Melody.System` / `.Tests` | Stage 2, the [service manager](../02-services/02-service-manager.md): starts, connects and watches all services and apps. It also compiles itself on a machine that has an SDK |
-| `XenoAtom.Qmp` / `.Tests` | Pure C# AOT-compatible QMP framing, negotiation, correlated commands, events, and pure-C# PPM→PNG fallback; no Melody guest protocol |
 | `XenoAtom.Melody.Builder` / `.Tests` | Pure C# CLI (`dev`, `usb`, `build`, `run`, `fetch`, `lock`, `verify-lock`, `build-shim`, `pack`), SHA-256 cache, Alpine `.apk` extractor, `mkinitfs`-style module planner, ELF64 auditor, Zig cross-builder (`NativeAotCrossBuilder` + `NativeShimBuilder`), CPIO/GPT/FAT32 packers, and cross-host QEMU runner/provisioner |
-
-Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only `XenoAtom.Qmp` library.
 
 ### Namespace Map
 

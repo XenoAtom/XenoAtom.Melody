@@ -30,7 +30,6 @@ The dashboard and the cube of `melody.demo` are two apps, each in a sandbox. The
 - **`XenoAtom.Melody.Surfaces`** — Library for [apps on the screen](doc/02-services/01-writing-a-service.md#apps-on-the-screen), which draw with the CPU or with `XenoAtom.Graphics`. `XenoAtom.Melody.Dashboard`, which the image starts, and `XenoAtom.Melody.DemoApp`, a cube, use it.
 - **`XenoAtom.Melody.Graphics`** — What the display [builds on](doc/01-design/05-graphics-and-runtime.md): it finds the cards, checks the images of the apps, and shows them with atomic DRM/KMS: without a copy, with Vulkan or with the CPU.
 - **`XenoAtom.Melody.System`** — Stage 2, the [service manager](doc/02-services/02-service-manager.md): starts, connects and watches all services and apps, each in a [sandbox](doc/01-design/04-capabilities-and-security.md#sandbox-of-a-service) that shows it only what it was granted.
-- **`XenoAtom.Qmp`** — Pure C# AOT-compatible QEMU Machine Protocol client (with pure-C# PPM→PNG fallback).
 - **`XenoAtom.Melody.Builder`** — Pure C# image builder, SHA-256 verified substrate fetcher (`substrate.lock.json`), Alpine `.apk` extractor, ELF64 auditor (`LibObjectFile`), `modules.dep` planner, Zstd CPIO initramfs & deterministic EROFS OS image packer (`XenoAtom.UnixTools` 2.0.0 + `.NET 11` `ZstandardStream`), GPT/FAT32 UEFI disk builder (`LTRData.DiscUtils`), Zig shim cross-builder, and cross-host QEMU runner.
 
 ## 🚀 Quick Start (Run Melody OS in QEMU)

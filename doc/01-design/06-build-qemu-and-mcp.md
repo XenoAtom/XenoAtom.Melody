@@ -229,7 +229,7 @@ string status = await again.Console.RunAsync("status");
 
 ## QMP and MCP
 
-`XenoAtom.Qmp`: source-generated JSON, negotiation, command IDs, interleaved events, bounded framing, cancellation/timeouts, disconnect and schema discovery. Stream reads may split/combine messages.
+[`XenoAtom.Qmp`](https://github.com/XenoAtom/XenoAtom.Qmp), a package with its own repository, speaks the machine protocol of QEMU: commands, events, pictures of the screen, keys and the pointer.
 
 `melody mcp` is the MCP server for agents, over its standard input and output. It is a part of the command `melody`, so an agent does with the same code what a person does with a command. It uses the official package `ModelContextProtocol.Core`.[^mcp]
 
@@ -255,7 +255,7 @@ string status = await again.Console.RunAsync("status");
 
 | Phase | Status | Exit Evidence |
 | :--- | :--- | :--- |
-| **M1 — Foundations** | **Implemented & verified** | 19-project `-warnaserror` build on Windows & Linux CI (`ubuntu-latest`); `XenoAtom.Melody.Linux.CodeGen` zero-drift syscall/struct checks; `XenoAtom.Melody.Linux.Tests` (52/52 on Linux without `LD_LIBRARY_PATH`); `XenoAtom.Qmp.Tests` (35/35); `NativeAotCrossBuilder` + `QemuProvisioner` |
+| **M1 — Foundations** | **Implemented & verified** | 19-project `-warnaserror` build on Windows & Linux CI (`ubuntu-latest`); `XenoAtom.Melody.Linux.CodeGen` zero-drift syscall/struct checks; `XenoAtom.Melody.Linux.Tests` (52/52 on Linux without `LD_LIBRARY_PATH`); `NativeAotCrossBuilder` + `QemuProvisioner` |
 | **M2 — Boot & PnP** | **Implemented & verified** | Alpine `v3.25` (`Linux 7.3.10-0-lts`, Landlock ABI v11) boots NativeAOT PID 1; ~260 compressed `.ko.gz` modules packed; `DeviceManager` coldplug + live QMP `device_add` hotplug (`virtio-net-pci`, `usb-kbd`); least-privilege `/dev` rules; rescue console, orphan reaping, entropy, and shutdown |
 | **M3 — Runtime & Shared Framework** | **Implemented & verified (x64)** | Production split rootfs (~8 MiB `initramfs.cpio.zst` + pure-C# read-only `melody-os.erofs` demand-paged `/usr`) boots NativeAOT PID 1 in `< 1 s` and prebuilt Stage 2 with its services; layered `/usr/dotnet/shared/XenoAtom.Melody.App/0.1.0-g<hash8>` over `Microsoft.NETCore.App` verified live with `.NET 11` `hostfxr` + `generation-manifest.json`; opt-in `melody.mode=selfhost` cold/warm offline build also verified on ext4 |
 | **M4 — Graphics/input** | **Implemented & verified (x64)** | Apps draw with Vulkan (`Mesa 26.3.2`, `llvmpipe LLVM 23.1.6`) or the CPU, and [`melody.display`](../02-services/06-display-and-input.md) shows them with atomic KMS at `1280×720`, also after a crash of its own; keyboards and pointers through `melody.input`, with hotplug; `--gpu sw\|venus\|auto` and `--hardware`. **Remaining:** a real graphics card and Venus have not been tried |

@@ -187,7 +187,7 @@ public sealed partial class MelodyDevice
                     pressed += ((QmpKeyEvent)events[offset + i]).Down ? 1 : -1;
                     if (pressed == 0) count = i + 1;
                 }
-                await qmp.SendInputEventsAsync(events.AsMemory(offset, count), cancellationToken: token).ConfigureAwait(false);
+                await qmp.SendInputEventsAsync(events.AsSpan(offset, count), cancellationToken: token).ConfigureAwait(false);
                 offset += count;
             }
         }, cancellationToken);

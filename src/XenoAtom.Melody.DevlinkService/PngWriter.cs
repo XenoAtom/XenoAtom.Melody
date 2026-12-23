@@ -6,11 +6,10 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
 
-namespace XenoAtom.Qmp;
+namespace XenoAtom.Melody.DevlinkService;
 
 /// <summary>
-/// Writes a PNG file with 8 bits for red, green and blue, row by row and in parts, so that a large picture does not have to wait in memory. The service <c>melody.devlink</c> compiles this
-/// file too.
+/// Writes a PNG file with 8 bits for red, green and blue, row by row and in parts, so that a large picture does not have to wait in memory.
 /// </summary>
 internal sealed class PngWriter : IDisposable
 {
@@ -35,7 +34,7 @@ internal sealed class PngWriter : IDisposable
         _row = new byte[1 + width * 3];
         _compressor = new ZLibStream(_part, CompressionLevel.Fastest, leaveOpen: true);
 
-        output.Write(Signature);
+        output.Write<byte>([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]); // The signature of each PNG file
         Span<byte> header = stackalloc byte[13]; // The last three are 0: the usual compression and filter, and no interlace.
         BinaryPrimitives.WriteInt32BigEndian(header, width);
         BinaryPrimitives.WriteInt32BigEndian(header[4..], height);
@@ -43,9 +42,6 @@ internal sealed class PngWriter : IDisposable
         header[9] = 2; // Red, green and blue
         WriteChunk("IHDR"u8, header);
     }
-
-    /// <summary>Gets the first bytes of each PNG file.</summary>
-    internal static ReadOnlySpan<byte> Signature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
     /// <summary>Gets the pixels of the next row, which the caller fills: red, green and blue. They still have the values of the row before.</summary>
     internal Span<byte> Row => _row.AsSpan(1);
@@ -73,8 +69,6 @@ internal sealed class PngWriter : IDisposable
         _compressor.Dispose();
         _part.Dispose();
     }
-
-    internal static uint ComputeCrc32(ReadOnlySpan<byte> data) => AddToCrc32(0xFFFFFFFFu, data) ^ 0xFFFFFFFFu;
 
     private static uint AddToCrc32(uint crc, ReadOnlySpan<byte> data)
     {

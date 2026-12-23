@@ -5,6 +5,7 @@
     <TargetFramework>net11.0</TargetFramework>
     <UsesContracts>true</UsesContracts>
     <UsesMdns>true</UsesMdns>
+    <UsesQmp>true</UsesQmp>
     <IsPackable>true</IsPackable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
@@ -19,7 +20,6 @@
     <InternalsVisibleTo Include="XenoAtom.Melody.Tool.Tests" />
     <ProjectReference Include="..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
-    <ProjectReference Include="..\XenoAtom.Qmp\XenoAtom.Qmp.csproj" />
   </ItemGroup>
 
   <ItemGroup>

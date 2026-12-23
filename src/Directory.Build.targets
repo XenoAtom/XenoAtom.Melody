@@ -47,4 +47,16 @@
   <ItemGroup Condition="'$(UsesMdns)' == 'true' and '$(XenoAtomMdnsPath)' != ''">
     <ProjectReference Include="$(XenoAtomMdnsPath)XenoAtom.Mdns\XenoAtom.Mdns.csproj" />
   </ItemGroup>
+
+  <!-- And one with <UsesQmp>true</UsesQmp> gets XenoAtom.Qmp, from NuGet or from the folder XenoAtomQmpPath. -->
+  <PropertyGroup Condition="'$(UsesQmp)' == 'true' and '$(XenoAtomQmpPath)' != ''">
+    <XenoAtomQmpPath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '$(XenoAtomQmpPath)'))</XenoAtomQmpPath>
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UsesQmp)' == 'true' and '$(XenoAtomQmpPath)' == ''">
+    <PackageReference Include="XenoAtom.Qmp" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UsesQmp)' == 'true' and '$(XenoAtomQmpPath)' != ''">
+    <ProjectReference Include="$(XenoAtomQmpPath)XenoAtom.Qmp\XenoAtom.Qmp.csproj" />
+  </ItemGroup>
 </Project>

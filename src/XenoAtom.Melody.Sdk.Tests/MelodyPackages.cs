@@ -37,7 +37,7 @@ internal sealed class MelodyPackages
               <packageSources><clear /><add key="melody" value="feed" /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources>
               <packageSourceMapping>
                 <clear />
-                <packageSource key="melody"><package pattern="XenoAtom.Melody" /><package pattern="XenoAtom.Melody.*" /><package pattern="XenoAtom.Qmp" /></packageSource>
+                <packageSource key="melody"><package pattern="XenoAtom.Melody" /><package pattern="XenoAtom.Melody.*" /></packageSource>
                 <packageSource key="nuget.org"><package pattern="*" /></packageSource>
               </packageSourceMapping>
             </configuration>

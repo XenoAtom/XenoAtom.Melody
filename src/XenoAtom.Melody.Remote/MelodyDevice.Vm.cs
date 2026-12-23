@@ -4,7 +4,6 @@
 
 using System.Diagnostics;
 using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 using XenoAtom.JsonRpc;
@@ -233,7 +232,7 @@ public sealed partial class MelodyDevice
             await using QmpClient qmp = await vm.ConnectQmpAsync(cancellationToken).ConfigureAwait(false);
             return await action(qmp, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is QmpException or SocketException or IOException or TimeoutException or InvalidDataException)
+        catch (Exception exception) when (exception is QmpException or IOException or TimeoutException or InvalidDataException)
         {
             throw new MelodyDeviceException($"QEMU does not do it for {Name}: {exception.Message}", $"Another program can use its control port {vm.Qmp}, which has one user at a time. 'melody vm console --device {Name}' shows what the machine writes.", exception);
         }

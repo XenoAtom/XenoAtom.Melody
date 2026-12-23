@@ -8,7 +8,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 
-namespace XenoAtom.Qmp.Tests;
+namespace XenoAtom.Melody.Remote.Tests;
 
 internal sealed class MockQmpServer : IAsyncDisposable
 {

@@ -7,4 +7,3 @@ XenoAtom.Melody.Services
 XenoAtom.Melody.Services.Testing
 XenoAtom.Melody.Surfaces
 XenoAtom.Melody.Tool
-XenoAtom.Qmp

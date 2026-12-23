@@ -553,7 +553,7 @@ public sealed class MelodyVm : IAsyncDisposable
                     return connected;
                 }
             }
-            catch (Exception exception) when (exception is SocketException or IOException or QmpException ||
+            catch (Exception exception) when (exception is QmpException ||
                                               (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
             {
                 if (clock.Elapsed > StartTimeout) throw new TimeoutException($"QEMU did not answer within {StartTimeout.TotalSeconds:0} s.", exception);
@@ -633,7 +633,7 @@ public sealed class MelodyVm : IAsyncDisposable
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await _qmp.ScreendumpAsync(LastScreenPath, cancellationToken: timeout.Token);
         }
-        catch (Exception exception) when (exception is OperationCanceledException or IOException or QmpException or ObjectDisposedException)
+        catch (Exception exception) when (exception is OperationCanceledException or QmpException or ObjectDisposedException)
         {
             // The console is still there to explain a failure.
         }

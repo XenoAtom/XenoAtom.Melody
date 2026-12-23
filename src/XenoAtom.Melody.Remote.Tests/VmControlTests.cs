@@ -9,7 +9,6 @@ using System.Text;
 using System.Text.Json;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Services.Tests;
-using XenoAtom.Qmp.Tests;
 
 namespace XenoAtom.Melody.Remote.Tests;
 
@@ -39,11 +38,12 @@ public sealed class VmControlTests
         Assert.AreSequenceEqual(new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G' }, capture.Png[..4]);
         _commands.Clear();
 
+        // The pointer goes to the middle of a pixel.
         await device.SendPointerAsync(new PointerInput(PointerAction.Drag, 0, 0) { ToX = 3, ToY = 1, Button = PointerButton.Right });
-        Assert.AreSequenceEqual(["abs x 0, abs y 0", "btn right True", "abs x 32767, abs y 32767", "btn right False"], _commands);
+        Assert.AreSequenceEqual(["abs x 4095, abs y 8191", "btn right True", "abs x 28671, abs y 24575", "btn right False"], _commands);
         _commands.Clear();
         await device.SendPointerAsync(new PointerInput(PointerAction.Scroll, 0, 0) { Steps = -2 });
-        Assert.AreSequenceEqual(["abs x 0, abs y 0", "btn wheel-up True", "btn wheel-up False", "btn wheel-up True", "btn wheel-up False"], _commands);
+        Assert.AreSequenceEqual(["abs x 4095, abs y 8191", "btn wheel-up True", "btn wheel-up False", "btn wheel-up True", "btn wheel-up False"], _commands);
         _commands.Clear();
         MelodyDeviceException error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.SendPointerAsync(new PointerInput(PointerAction.Click, 4, 0)));
         Assert.Contains("4 x 2 pixels", error.Message);
@@ -57,7 +57,7 @@ public sealed class VmControlTests
         await using MockQmpServer qemu = CreateQemu(null);
         await using MelodyDevice device = CreateVm(machine, qemu, Process.GetCurrentProcess());
         await device.SendPointerAsync(new PointerInput(PointerAction.DoubleClick, 3, 1));
-        Assert.AreSequenceEqual(["screendump png", "abs x 32767, abs y 32767", "btn left True", "btn left False", "btn left True", "btn left False"], _commands);
+        Assert.AreSequenceEqual(["screendump png", "abs x 28671, abs y 24575", "btn left True", "btn left False", "btn left True", "btn left False"], _commands);
     }
 
     [TestMethod]
@@ -246,7 +246,7 @@ public sealed class VmControlTests
         Assert.AreEqual("QEMU has pressed it.", await device.SendKeysAsync(["shift"], KeyAction.Up));
         Assert.AreEqual("QEMU has pressed it.", await device.SendPointerAsync(new PointerInput(PointerAction.Up, 3, 1)));
         AssertCalls("type a");
-        AssertCommands("key shift True", "abs x 0, abs y 0", "btn left True", "key shift False", "abs x 32767, abs y 32767", "btn left False");
+        AssertCommands("key shift True", "abs x 4095, abs y 8191", "btn left True", "key shift False", "abs x 28671, abs y 24575", "btn left False");
 
         // It is released now. Melody releases what another program can have pressed.
         Assert.IsNull(await device.SendKeysAsync(["shift"], KeyAction.Up));

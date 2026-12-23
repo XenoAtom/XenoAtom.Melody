@@ -23,7 +23,6 @@
     <ProjectReference Include="..\XenoAtom.Melody.Probe\XenoAtom.Melody.Probe.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Remote\XenoAtom.Melody.Remote.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Tool\XenoAtom.Melody.Tool.csproj" />
-    <ProjectReference Include="..\XenoAtom.Qmp\XenoAtom.Qmp.csproj" />
   </ItemGroup>
 
   <!-- A test starts the command melody, and takes the packages of a release for a service outside of the repository. The tests of the SDK build all that is in them. -->

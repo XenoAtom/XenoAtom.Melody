@@ -6,7 +6,6 @@ using System.IO.Pipelines;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Linux.IO;
-using XenoAtom.Qmp;
 
 namespace XenoAtom.Melody.DevlinkService;
 
