@@ -98,6 +98,10 @@ internal sealed class TimeSchedule(TimeProvider time)
         return null;
     }
 
+    /// <summary>Gets whether a server has not been asked since a moment, because it did not want to be asked before.</summary>
+    /// <param name="moment">The moment, a time stamp of the clock.</param>
+    internal bool IsAnyLeftAloneSince(long moment) => _servers.Any(server => _refusals.TryGetValue(server, out long start) && start <= moment && GetRefusal(server) > TimeSpan.Zero);
+
     /// <summary>The server has answered. It is asked again after a time that grows with each answer.</summary>
     /// <param name="hasJumped">Whether the clock was so wrong that it had to jump. Then it is checked again soon.</param>
     internal void OnAnswer(bool hasJumped)

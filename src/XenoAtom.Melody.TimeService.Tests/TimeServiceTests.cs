@@ -293,6 +293,23 @@ public sealed class TimeServiceTests
     }
 
     [TestMethod]
+    [DataRow(50, false)]
+    [DataRow(70, true)]
+    public async Task ServerThatLies_IsNotBelievedWhileTheOtherOneIsLeftAlone(int minutes, bool isBelieved)
+    {
+        FakeServer server = _platform.AddServer(A, s_start.AddYears(1));
+        FakeServer other = _platform.AddServer(B, s_start.AddYears(1).AddHours(8));
+        await StartAsync();
+        await SynchronizeAsync(A, B);
+
+        // It does not want to be asked, so its silence says nothing. After an hour it is asked again.
+        server.Reply = static answer => [(answer with { Stratum = 0, Reference = "RATE" }).ToPacket()];
+        await AdvanceUntilAsync(() => !other.Questions.IsEmpty, TimeSpan.FromMinutes(2));
+        await AdvanceAsync(TimeSpan.FromMinutes(minutes), TimeSpan.FromSeconds(1));
+        AssertClock(isBelieved ? other : server);
+    }
+
+    [TestMethod]
     public async Task ServersThatDoNotAgree_ChangeNothingAndAreOneWarning()
     {
         FakeServer[] servers = [_platform.AddServer(A, s_start.AddYears(1)), _platform.AddServer(B, s_start.AddYears(1))];

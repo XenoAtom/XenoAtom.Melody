@@ -137,7 +137,7 @@ It is refused, and the server counts as failed, when
 
 The log has one warning for each server and reason.
 
-**A synchronized clock jumps only when two answers agree**: the times that they give for the same moment differ by at most 1 s. The second answer comes from the next server at once. With only one server, it comes from the same one after a second. With several, the same server counts twice only when all others have been silent for 5 minutes.
+**A synchronized clock jumps only when two answers agree**: the times that they give for the same moment differ by at most 1 s. The second answer comes from the next server at once. With only one server, it comes from the same one after a second. With several, the same server counts twice only when all others have been silent for 5 minutes. One that does not want to be asked is not silent, so this waits until it was asked again.
 
 So one wrong server among several cannot make the clock jump: it can only move it by less than 128 ms with each answer. When two servers want different times, the clock stays as it is, and the log has a warning. The first answer after the start of the machine counts alone, and so does the first one after somebody has set the time.
 

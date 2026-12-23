@@ -261,7 +261,7 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
         DateTimeOffset now = answer.GetNow(time);
         TimeSpan offset = now - before;
         hasJumped = offset.Duration() > MaxSlowOffset;
-        if (hasJumped && _state.Value.IsSynchronized && !_jump.IsAllowed(server, answer, _schedule.ServerCount == 1, out string? problem))
+        if (hasJumped && _state.Value.IsSynchronized && !_jump.IsAllowed(server, answer, _schedule, out string? problem))
         {
             _schedule.OnFailure();
             if (problem is not null) context.Log.Warn(problem);
