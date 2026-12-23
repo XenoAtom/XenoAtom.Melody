@@ -44,7 +44,7 @@ public sealed class ServiceControlTests
         await machine.UntilAsync(() => caller is not null);
         Assert.AreEqual(("a", 950u), (caller!.Component, caller.User));
 
-        using (OwnedFd file = machine.Ends.CreateOther()) await system.KeepAsync("data", file, default);
+        using (OwnedFd file = machine.Sockets.CreateOther()) await system.KeepAsync("data", file, default);
         NamedDescriptor kept = (await machine.RunAsync(() => machine.Kept.Get("a"))).Single();
         Assert.AreEqual("data", kept.Name);
         Assert.IsFalse(kept.Descriptor.IsClosed);
@@ -67,25 +67,25 @@ public sealed class ServiceControlTests
         {
             await AssertFailsAsync(async () =>
             {
-                using OwnedFd file = machine.Ends.CreateOther();
+                using OwnedFd file = machine.Sockets.CreateOther();
                 await system.KeepAsync(name, file, default);
             });
         }
         for (int i = 1; i < KeptDescriptors.MaxOfService; i++)
         {
-            using OwnedFd file = machine.Ends.CreateOther();
+            using OwnedFd file = machine.Sockets.CreateOther();
             await system.KeepAsync($"file{i}", file, default);
         }
         await AssertFailsAsync(async () =>
         {
-            using OwnedFd file = machine.Ends.CreateOther();
+            using OwnedFd file = machine.Sockets.CreateOther();
             await system.KeepAsync("other", file, default);
         });
 
         await system.SetConditionAsync("network", true, default);
         Assert.IsFalse(machine.Control.Disconnected.IsCompleted);
         Assert.AreEqual(KeptDescriptors.MaxOfService - 1, (await machine.RunAsync(() => machine.Kept.Get("a"))).Length);
-        if (machine.Ends.OpenCount is not null) await machine.UntilAsync(() => machine.Ends.OpenCount == KeptDescriptors.MaxOfService - 1);
+        if (machine.Sockets.OpenCount is not null) await machine.UntilAsync(() => machine.Sockets.OpenCount == KeptDescriptors.MaxOfService - 1);
 
         static async Task AssertFailsAsync(Func<Task> call)
         {
@@ -117,7 +117,7 @@ public sealed class ServiceControlTests
             // A packet without bytes is the end of a connection for the kernel.
             if (isReal && text.Length == 0) continue;
             await using var machine = new Machine(isReal);
-            OwnedFd[] sent = [.. Enumerable.Range(0, descriptors).Select(_ => machine.Ends.CreateOther())];
+            OwnedFd[] sent = [.. Enumerable.Range(0, descriptors).Select(_ => machine.Sockets.CreateOther())];
             await machine.Process.SendAsync(new JsonRpcMessage(Encoding.UTF8.GetBytes(text), sent), default);
             while (await machine.Process.ReceiveAsync(100_000, default) is not null)
             {
@@ -201,7 +201,7 @@ public sealed class ServiceControlTests
         IMelodySystem system = machine.StartProcess();
         Assert.IsNull(await machine.Harness.ConnectAsync("c"));
         using OwnedFd end = machine.CreateEnd();
-        using OwnedFd file = machine.Ends.CreateOther();
+        using OwnedFd file = machine.Sockets.CreateOther();
 
         // The messages are already on their way when System closes its side. The next process has the same id, so they would count for it.
         await machine.Harness.Manager.Loop.InvokeAsync(() =>
@@ -245,17 +245,17 @@ public sealed class ServiceControlTests
 
         internal Machine(bool isReal)
         {
-            Ends = TestEnds.Create(isReal);
+            Sockets = TestSockets.Create(isReal);
             _processLoop = ServiceLoop.Start("process");
             ServiceEntry[] services = [ManagerHarness.Service("a", uses: ["b"], sets: ["network"]), ManagerHarness.Service("b", sets: ["synced"]), ManagerHarness.Service("c", waitFor: ["network"])];
             Harness = new ManagerHarness(services);
-            _broker = new ConnectionBroker(new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = ["a", "b", "c"] } }, Services = services }, Harness.Manager, Ends, Harness.Time);
+            _broker = new ConnectionBroker(new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = ["a", "b", "c"] } }, Services = services }, Harness.Manager, Sockets, Harness.Time);
             Harness.ConnectAsync("a").GetAwaiter().GetResult();
-            (IJsonRpcTransport system, Process) = Ends.CreateControlPair(Harness.Manager.Loop, _processLoop, ServicePlatform.GetMaxAttachments(JsonRpcContract<IMelodySystem>.Info));
+            (IJsonRpcTransport system, Process) = Sockets.CreateControlPair(Harness.Manager.Loop, _processLoop, ServicePlatform.GetMaxAttachments(JsonRpcContract<IMelodySystem>.Info));
             Control = RunAsync(() => new ServiceControl(new BrokerClient("a", 950, [new ContractRight("b", 1, [])]), ["kernel-log"], system, Harness.Manager, _broker, Kept)).GetAwaiter().GetResult();
         }
 
-        internal TestEnds Ends { get; }
+        internal TestSockets Sockets { get; }
 
         internal ManagerHarness Harness { get; }
 
@@ -279,7 +279,7 @@ public sealed class ServiceControlTests
 
         internal OwnedFd CreateEnd()
         {
-            (IJsonRpcTransport own, OwnedFd end) = Ends.CreatePair(_processLoop);
+            (IJsonRpcTransport own, OwnedFd end) = Sockets.CreatePair(_processLoop);
             _clients.Add(own);
             return end;
         }
@@ -302,7 +302,7 @@ public sealed class ServiceControlTests
         {
             Assert.AreEqual(0, Harness.Launcher.Count("b"));
             Assert.IsEmpty(await RunAsync(() => Kept.Get("a")));
-            if (Ends.OpenCount is not null) await UntilAsync(() => Ends.OpenCount == 0);
+            if (Sockets.OpenCount is not null) await UntilAsync(() => Sockets.OpenCount == 0);
         }
 
         public async ValueTask DisposeAsync()
@@ -318,7 +318,7 @@ public sealed class ServiceControlTests
             if (_process is not null) await _process.CloseAsync();
             await Process.DisposeAsync();
             foreach (IJsonRpcTransport client in _clients) await client.DisposeAsync();
-            if (Ends.OpenCount is not null) await UntilAsync(() => Ends.OpenCount == 0);
+            if (Sockets.OpenCount is not null) await UntilAsync(() => Sockets.OpenCount == 0);
             await Harness.DisposeAsync();
             _processLoop.Stop();
             await _processLoop.Ended;

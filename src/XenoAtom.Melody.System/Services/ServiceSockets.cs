@@ -10,12 +10,12 @@ using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.SystemHost;
 
-/// <summary>What <see cref="ConnectionBroker"/> does with the end of a connection that a client has created. The real one calls Linux, and the one of the tests does not.</summary>
+/// <summary>What System does with the sockets of its services: the connections between them, and the sockets for their log messages. The real one calls Linux, and the one of the tests does not.</summary>
 /// <remarks>Everything runs on the loop.</remarks>
-internal abstract class ConnectionEnds
+internal abstract class ServiceSockets
 {
     /// <summary>Checks what a client has sent, because it can be any descriptor.</summary>
-    /// <returns><see langword="true"/> for a <c>SOCK_SEQPACKET</c> socket of this machine. The other methods are only for such a descriptor.</returns>
+    /// <returns><see langword="true"/> for a <c>SOCK_SEQPACKET</c> socket of this machine. The other methods for a connection are only for such a descriptor.</returns>
     internal abstract bool IsConnection(OwnedFd end);
 
     /// <summary>Waits until one of both sides has ended the connection.</summary>
@@ -33,11 +33,27 @@ internal abstract class ConnectionEnds
     /// <param name="end">The end, which belongs to the transport. When this method fails, the connection has ended.</param>
     /// <param name="maxAttachments">How many descriptors one message can carry.</param>
     internal abstract IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd end, int maxAttachments);
+
+    /// <summary>Creates a connection of System to a service.</summary>
+    /// <param name="loop">The loop that reads the side of System.</param>
+    /// <param name="maxAttachments">How many descriptors one message can carry.</param>
+    /// <returns>The side of System, and the end for the service.</returns>
+    internal abstract (IJsonRpcTransport Own, OwnedFd Other) CreatePair(ServiceLoop loop, int maxAttachments);
+
+    /// <summary>Creates the socket for the log messages of a process.</summary>
+    /// <returns>The end for the process, and the one that the log service reads.</returns>
+    internal abstract (OwnedFd Write, OwnedFd Read) CreateLogPair();
+
+    /// <summary>Gets whether no message waits in a socket for log messages. It reads nothing, because another process does.</summary>
+    internal abstract bool IsEmpty(OwnedFd read);
 }
 
-/// <summary>The ends are sockets.</summary>
-internal sealed class SocketEnds : ConnectionEnds
+/// <summary>The sockets of the kernel.</summary>
+internal sealed class LinuxSockets : ServiceSockets
 {
+    /// <summary>Some thousand messages wait while the log service starts again.</summary>
+    private const int LogBytes = 1024 * 1024;
+
     internal override bool IsConnection(OwnedFd end)
     {
         // The type alone is not enough: another family can also have it.
@@ -65,6 +81,37 @@ internal sealed class SocketEnds : ConnectionEnds
             end.Dispose();
             throw;
         }
+    }
+
+    internal override (IJsonRpcTransport Own, OwnedFd Other) CreatePair(ServiceLoop loop, int maxAttachments)
+    {
+        (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("create a connection");
+        try
+        {
+            return (CreateTransport(loop, own, maxAttachments), other);
+        }
+        catch
+        {
+            other.Dispose();
+            throw;
+        }
+    }
+
+    internal override (OwnedFd Write, OwnedFd Read) CreateLogPair()
+    {
+        (OwnedFd write, OwnedFd read) = UnixSocket.SocketPair().ThrowIfError("create a socket for log messages");
+        using FdLease lease = write.Borrow();
+
+        // A smaller socket also works. Messages that do not fit are counted by the process.
+        _ = UnixSocket.SetSendBufferSize(lease.Fd, LogBytes);
+        return (write, read);
+    }
+
+    internal override bool IsEmpty(OwnedFd read)
+    {
+        // The log service peeks, and removes a message only when it is stored. Peeking here would move its place.
+        using FdLease lease = read.Borrow();
+        return UnixSocket.GetWaitingBytes(lease.Fd) is { IsSuccess: true, Value: 0 };
     }
 
     private sealed class EndWatch : IDisposable

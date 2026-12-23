@@ -227,7 +227,7 @@ public sealed class ConnectionBrokerTests
         await machine.UntilAsync(() => client.ConnectionCount == 2);
 
         // Only the first one, so the second one still learns the reason.
-        machine.Ends.FailingTransports = 1;
+        machine.Sockets.FailingTransports = 1;
         isReady.SetException(new JsonRpcException(ServiceErrorCodes.StartFailed, "The disk is full."));
         await first.Completion.WaitAsync(ManagerHarness.Timeout);
         JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => second.Completion.WaitAsync(ManagerHarness.Timeout));
@@ -235,7 +235,7 @@ public sealed class ConnectionBrokerTests
         await machine.UntilAsync(() => client.ConnectionCount == 0);
 
         // Many of them do not use up the places of the client.
-        machine.Ends.FailingTransports = ConnectionBroker.MaxConnectionsOfClient * 2;
+        machine.Sockets.FailingTransports = ConnectionBroker.MaxConnectionsOfClient * 2;
         for (int i = 0; i < ConnectionBroker.MaxConnectionsOfClient; i++)
         {
             await machine.Connect(client, "melody.nothing", 1).Completion.WaitAsync(ManagerHarness.Timeout);
@@ -347,7 +347,7 @@ public sealed class ConnectionBrokerTests
     public async Task DescriptorThatIsNoConnection_IsClosed(bool isReal)
     {
         await using var machine = new Machine(isReal);
-        OwnedFd other = machine.Ends.CreateOther();
+        OwnedFd other = machine.Sockets.CreateOther();
         BrokerClient client = CreateClient(new ContractRight(Log, 1, []));
         await machine.RunAsync(broker =>
         {
@@ -438,12 +438,12 @@ public sealed class ConnectionBrokerTests
         internal Machine(bool isReal)
         {
             // First, because it ends the test where there are no sockets, and a loop that nobody stops would keep the process alive.
-            Ends = TestEnds.Create(isReal);
+            Sockets = TestSockets.Create(isReal);
             _clients = ServiceLoop.Start("clients");
             ServiceEntry log = ManagerHarness.Service(Log);
             log = log with { Manifest = log.Manifest with { Provides = [log.Manifest.Provides[0] with { Permissions = new() { ["read"] = PermissionLevel.Sensitive, ["add-source"] = PermissionLevel.Restricted } }] } };
             Harness = new ManagerHarness(log);
-            _broker = new ConnectionBroker(new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = [Log] } }, Services = [log] }, Harness.Manager, Ends, Harness.Time);
+            _broker = new ConnectionBroker(new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = [Log] } }, Services = [log] }, Harness.Manager, Sockets, Harness.Time);
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {
@@ -456,7 +456,7 @@ public sealed class ConnectionBrokerTests
             }).GetAwaiter().GetResult();
         }
 
-        internal TestEnds Ends { get; }
+        internal TestSockets Sockets { get; }
 
         internal ManagerHarness Harness { get; }
 
@@ -472,7 +472,7 @@ public sealed class ConnectionBrokerTests
 
         internal JsonRpcConnection Connect(BrokerClient client, string contract, int version)
         {
-            (IJsonRpcTransport own, OwnedFd end) = Ends.CreatePair(_clients);
+            (IJsonRpcTransport own, OwnedFd end) = Sockets.CreatePair(_clients);
             var connection = new JsonRpcConnection(own);
             lock (_connections) _connections.Add(connection);
             connection.Start();
@@ -519,7 +519,7 @@ public sealed class ConnectionBrokerTests
         private Task Accept(string contract, int version, ServiceCaller caller, OwnedFd end)
         {
             Caller = caller;
-            var connection = new JsonRpcConnection(Ends.Accept(_clients, end), new JsonRpcOptions { State = caller, Authorize = authorization => caller.HasPermission(authorization.Permission) });
+            var connection = new JsonRpcConnection(Sockets.Accept(_clients, end), new JsonRpcOptions { State = caller, Authorize = authorization => caller.HasPermission(authorization.Permission) });
             lock (_connections) _connections.Add(connection);
             connection.Serve<ILog>(this);
             connection.Start();

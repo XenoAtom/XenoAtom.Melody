@@ -31,13 +31,8 @@ internal sealed class ManualTime : TimeProvider
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
-        Assert.AreEqual(Timeout.InfiniteTimeSpan, period);
         var timer = new Timer(this, () => callback(state));
-        lock (_gate)
-        {
-            timer.Due = _now + dueTime.Ticks;
-            _timers.Add(timer);
-        }
+        timer.Change(dueTime, period);
         return timer;
     }
 
@@ -61,7 +56,18 @@ internal sealed class ManualTime : TimeProvider
         internal readonly Action Callback = callback;
         internal long Due;
 
-        public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            Assert.AreEqual(Timeout.InfiniteTimeSpan, period);
+            lock (time._gate)
+            {
+                time._timers.Remove(this);
+                if (dueTime == Timeout.InfiniteTimeSpan) return true;
+                Due = time._now + dueTime.Ticks;
+                time._timers.Add(this);
+            }
+            return true;
+        }
 
         public void Dispose()
         {

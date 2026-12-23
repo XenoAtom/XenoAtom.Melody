@@ -43,7 +43,7 @@ internal sealed class ConnectionBroker : IDisposable
     private readonly BootPlan _plan;
     private readonly ServiceManager _manager;
     private readonly ServiceLoop _loop;
-    private readonly ConnectionEnds _ends;
+    private readonly ServiceSockets _sockets;
     private readonly TimeProvider _time;
     private readonly Dictionary<(string Contract, int Major), Action<JsonRpcConnection>> _own = [];
 
@@ -55,14 +55,14 @@ internal sealed class ConnectionBroker : IDisposable
     /// <summary>Creates the broker.</summary>
     /// <param name="plan">Who offers what.</param>
     /// <param name="manager">Starts the providers, and tells when they come and go.</param>
-    /// <param name="ends">What can be done with a connection.</param>
+    /// <param name="sockets">What can be done with a connection.</param>
     /// <param name="time">The clock. Its timers can fire on any thread.</param>
-    internal ConnectionBroker(BootPlan plan, ServiceManager manager, ConnectionEnds ends, TimeProvider time)
+    internal ConnectionBroker(BootPlan plan, ServiceManager manager, ServiceSockets sockets, TimeProvider time)
     {
         _plan = plan;
         _manager = manager;
         _loop = manager.Loop;
-        _ends = ends;
+        _sockets = sockets;
         _time = time;
         manager.Ready += OnReady;
         manager.Down += OnDown;
@@ -104,7 +104,7 @@ internal sealed class ConnectionBroker : IDisposable
     /// <exception cref="JsonRpcException">The descriptor is not a connection, so nobody can be told over it.</exception>
     internal void Open(BrokerClient client, string contract, int major, OwnedFd end)
     {
-        if (!_ends.IsConnection(end))
+        if (!_sockets.IsConnection(end))
         {
             end.Dispose();
             throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The descriptor for a new connection is not a SOCK_SEQPACKET socket.");
@@ -113,7 +113,7 @@ internal sealed class ConnectionBroker : IDisposable
         if (_isDisposed || client.ConnectionCount >= MaxConnectionsOfClient)
         {
             // Without a word, because that needs the open file a little longer.
-            _ends.Shutdown(end);
+            _sockets.Shutdown(end);
             end.Dispose();
             return;
         }
@@ -168,7 +168,7 @@ internal sealed class ConnectionBroker : IDisposable
         try
         {
             // A client that ends while it waits also takes back its one-way calls. Nobody promises that they run.
-            connection.Watch = _ends.Watch(_loop, connection.End, () => Forget(connections, connection));
+            connection.Watch = _sockets.Watch(_loop, connection.End, () => Forget(connections, connection));
         }
         catch
         {
@@ -214,7 +214,7 @@ internal sealed class ConnectionBroker : IDisposable
     {
         foreach (Connection connection in connections.Where(filter).ToArray())
         {
-            _ends.Shutdown(connection.End);
+            _sockets.Shutdown(connection.End);
             Forget(connections, connection);
         }
     }
@@ -281,7 +281,7 @@ internal sealed class ConnectionBroker : IDisposable
             return;
         }
 
-        var connection = new JsonRpcConnection(_ends.CreateTransport(_loop, end, maxAttachments: 0), new JsonRpcOptions
+        var connection = new JsonRpcConnection(_sockets.CreateTransport(_loop, end, maxAttachments: 0), new JsonRpcOptions
         {
             Context = _loop,
             State = caller,
@@ -303,7 +303,7 @@ internal sealed class ConnectionBroker : IDisposable
         IJsonRpcTransport transport;
         try
         {
-            transport = _ends.CreateTransport(_loop, end, maxAttachments: 0);
+            transport = _sockets.CreateTransport(_loop, end, maxAttachments: 0);
         }
         catch (Exception exception)
         {

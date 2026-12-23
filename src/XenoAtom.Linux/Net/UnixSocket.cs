@@ -204,6 +204,7 @@ public static unsafe class UnixSocket
 
     /// <summary><c>SO_COOKIE</c> socket option (57 on x86_64 and aarch64).</summary>
     public const int SoCookie = 57;
+    private const int SioCInQ = 0x541B;
 
     /// <summary><c>SO_PEERPIDFD</c> socket option (77 on x86_64 and aarch64).</summary>
     public const int SoPeerPidFd = 77;
@@ -333,6 +334,16 @@ public static unsafe class UnixSocket
     /// <param name="socketFd">The <c>SOCK_SEQPACKET</c> socket.</param>
     /// <returns>The length of the packet, or 0 at the end of the connection. The error is <see cref="LinuxError.TryAgain"/> when no packet waits.</returns>
     public static LinuxResult<int> RemovePacket(BorrowedFd socketFd) => ReceivePacket(socketFd, default, MsgFlags.None);
+
+    /// <summary>Gets the length of all packets that wait, also of those that <see cref="PeekPacket"/> has already copied, with <c>SIOCINQ</c>. It changes nothing for other readers.</summary>
+    /// <param name="socketFd">The <c>SOCK_SEQPACKET</c> socket.</param>
+    /// <returns>The number of bytes, or the kernel error.</returns>
+    public static LinuxResult<int> GetWaitingBytes(BorrowedFd socketFd)
+    {
+        int count = 0;
+        nint raw = LinuxSyscall.Syscall3(LinuxSyscallId.Ioctl, socketFd.RawFd, SioCInQ, (nint)(&count));
+        return LinuxError.TryGetError(raw, out var err) ? err : LinuxResult<int>.Success(count);
+    }
 
     private static LinuxResult<int> ReceivePacket(BorrowedFd socketFd, Span<byte> buffer, MsgFlags flags)
     {
