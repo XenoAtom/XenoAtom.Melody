@@ -288,6 +288,20 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
         {
             if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
             CreateFolder(folder);
+        });
+        await AddAsync(folder, files, open);
+    }
+
+    /// <summary>Copies files into a folder. One that is already there is replaced.</summary>
+    /// <param name="folder">The folder. It has no links.</param>
+    /// <param name="files">The files, whose paths are checked.</param>
+    /// <param name="open">Opens the files.</param>
+    /// <exception cref="InvalidDataException">A copy is not what the caller says.</exception>
+    /// <exception cref="IOException">A file cannot be written.</exception>
+    internal static async Task AddAsync(string folder, DeployedFile[] files, OpenDeployedFile open)
+    {
+        await Task.Run(() =>
+        {
             foreach (string parent in files.Select(static file => Path.GetDirectoryName(file.Path)!).Where(static parent => parent.Length > 0).Distinct()) CreateFolder(folder, parent);
         });
         foreach (DeployedFile file in files)
@@ -312,7 +326,7 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
     private static void Copy(Stream source, string path, DeployedFile file)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        using (var target = new FileStream(path, System.IO.FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0))
+        using (var target = new FileStream(path, System.IO.FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 0))
         {
             var buffer = new byte[Math.Clamp(file.Length + 1, 1, BufferSize)];
             long length = 0;

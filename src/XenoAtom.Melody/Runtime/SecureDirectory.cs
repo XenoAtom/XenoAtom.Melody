@@ -158,17 +158,6 @@ internal sealed partial class SecureDirectory : IDisposable
         LinuxFs.Fsync(lease.Fd).ThrowIfError("fsync directory");
     }
 
-    internal void FlushTree()
-    {
-        foreach (var (name, isDirectory) in Entries())
-        {
-            if (!isDirectory) continue;
-            using var child = OpenDirectory(name);
-            child.FlushTree();
-        }
-        Flush();
-    }
-
     internal static FileStream OpenReadPath(string path)
     {
         string full = Path.GetFullPath(path);

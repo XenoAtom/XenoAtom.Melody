@@ -4,100 +4,124 @@
 
 namespace XenoAtom.Melody.Runtime;
 
-internal static class SourceTreeTransaction
+/// <summary>Changes the sources on the machine, all or nothing: a copy of the folder is changed and then takes its place. Only one can exist for a folder at a time.</summary>
+internal sealed class SourceTreeTransaction : IDisposable
 {
-    // A whole-tree replacement avoids publishing only the first files of a batch.
-    // Linux exchanges directory entries atomically. Windows has no equivalent:
-    // retain the old tree and roll it back if publishing the new tree fails.
-    internal static void Commit(string root, IReadOnlyList<(string NormalizedRelPath, string Sha256, byte[] Content)> entries,
-        CancellationToken cancellationToken)
+    // Linux exchanges two folders at once. Windows cannot, so the old one needs a name of its own meanwhile.
+    private const string NewSuffix = ".new", OldSuffix = ".old";
+
+    private readonly SecureDirectory _parent;
+    private readonly string _name;
+    private bool _retainsOld;
+
+    /// <summary>Copies the folder. One that does not exist is empty.</summary>
+    /// <param name="root">The folder of the sources.</param>
+    /// <exception cref="UnauthorizedAccessException">The folder contains a link.</exception>
+    /// <exception cref="IOException">The folder cannot be copied.</exception>
+    internal SourceTreeTransaction(string root)
     {
-        string parentPath = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(root))
-            ?? throw new UnauthorizedAccessException("Cannot replace a filesystem root.");
-        using var parent = new SecureDirectory(parentPath);
-        string stageName = ".melody-sync-stage-" + Guid.NewGuid().ToString("N");
-        string stagePath = Path.Combine(parent.AccessPath, stageName);
-        string rootName = Path.GetFileName(Path.TrimEndingDirectorySeparator(root));
-        string oldPath = Path.Combine(parent.AccessPath, stageName + ".old");
-        bool retainBackup = false;
+        root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        _parent = new SecureDirectory(Path.GetDirectoryName(root) ?? throw new ArgumentException("The root of a file system cannot be replaced.", nameof(root)));
+        _name = Path.GetFileName(root);
         try
         {
-            if (OperatingSystem.IsLinux())
-                Directory.CreateDirectory(stagePath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            else Directory.CreateDirectory(stagePath);
-
-            using (var source = parent.OpenDirectory(rootName))
+            // The power was cut during an earlier one.
+            if (Directory.Exists(Folder)) Directory.Delete(Folder, recursive: true);
+            Directory.CreateDirectory(Folder);
+            if (Directory.Exists(root))
             {
-                CopyTree(source, stagePath, cancellationToken);
-                foreach (var entry in entries)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    string destination = Path.Combine(stagePath, entry.NormalizedRelPath.Replace('/', Path.DirectorySeparatorChar));
-                    if (Directory.Exists(destination)) throw new InvalidDataException("A sync file conflicts with an existing directory.");
-                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                    using var file = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None);
-                    file.Write(entry.Content);
-                    file.Flush(flushToDisk: true);
-                }
-                if (OperatingSystem.IsLinux())
-                    File.SetUnixFileMode(stagePath, File.GetUnixFileMode(source.AccessPath));
+                using SecureDirectory source = _parent.OpenDirectory(_name);
+                CopyTree(source, Folder);
             }
-            cancellationToken.ThrowIfCancellationRequested();
-            using (var staged = parent.OpenDirectory(stageName)) staged.FlushTree();
-
-            if (OperatingSystem.IsLinux())
+            else if (OperatingSystem.IsLinux())
             {
-                parent.Exchange(stageName, rootName);
-            }
-            else
-            {
-                string destination = Path.Combine(parent.AccessPath, rootName);
-                Directory.Move(destination, oldPath);
-                try { Directory.Move(stagePath, destination); }
-                catch
-                {
-                    // Never remove the only copy of the old source on failed rollback.
-                    retainBackup = true;
-                    Directory.Move(oldPath, destination);
-                    retainBackup = false;
-                    throw;
-                }
+                // The worker that compiles is another user, and has to read it whatever mask this process has.
+                File.SetUnixFileMode(Folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
             }
         }
-        finally
+        catch
         {
-            TryDelete(stagePath);
-            if (!retainBackup) TryDelete(oldPath);
+            Dispose();
+            throw;
         }
     }
 
-    private static void CopyTree(SecureDirectory source, string destination, CancellationToken token)
+    /// <summary>Gets the copy, which has no links. Whoever has created this object changes it.</summary>
+    internal string Folder => Path.Combine(_parent.AccessPath, _name + NewSuffix);
+
+    /// <summary>Gives the copy the place of the folder. After a power cut, the machine has the old or the new one.</summary>
+    /// <exception cref="UnauthorizedAccessException">The copy contains a link.</exception>
+    /// <exception cref="IOException">The folder cannot be replaced, so it is as before.</exception>
+    internal void Commit()
+    {
+        GenerationStore.FlushDirectoryTree(Path.Combine(_parent.PathName, _name + NewSuffix));
+        string root = Path.Combine(_parent.AccessPath, _name);
+        if (!Directory.Exists(root))
+        {
+            Directory.Move(Folder, root);
+            _parent.Flush();
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            _parent.Exchange(_name + NewSuffix, _name);
+        }
+        else
+        {
+            string old = root + OldSuffix;
+            Directory.Move(root, old);
+            _retainsOld = true;
+            try
+            {
+                Directory.Move(Folder, root);
+            }
+            catch
+            {
+                Directory.Move(old, root);
+                throw;
+            }
+            _retainsOld = false;
+        }
+    }
+
+    /// <summary>Deletes what is left: the changed copy, or the old folder.</summary>
+    public void Dispose()
+    {
+        TryDelete(Folder);
+        if (!OperatingSystem.IsLinux() && !_retainsOld) TryDelete(Path.Combine(_parent.AccessPath, _name + OldSuffix));
+        _parent.Dispose();
+    }
+
+    private static void CopyTree(SecureDirectory source, string destination)
     {
         foreach (var (name, isDirectory) in source.Entries())
         {
-            token.ThrowIfCancellationRequested();
             string path = Path.Combine(destination, name);
             if (isDirectory)
             {
-                using var child = source.OpenDirectory(name);
+                using SecureDirectory child = source.OpenDirectory(name);
                 Directory.CreateDirectory(path);
-                CopyTree(child, path, token);
+                CopyTree(child, path);
             }
             else
             {
-                using var input = source.OpenRead(name);
+                using FileStream input = source.OpenRead(name);
                 using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 input.CopyTo(output);
-                output.Flush(flushToDisk: true);
-                if (OperatingSystem.IsLinux()) File.SetUnixFileMode(path, File.GetUnixFileMode(input.SafeFileHandle));
+                if (OperatingSystem.IsLinux()) File.SetUnixFileMode(output.SafeFileHandle, File.GetUnixFileMode(input.SafeFileHandle));
             }
         }
+        if (OperatingSystem.IsLinux()) File.SetUnixFileMode(destination, File.GetUnixFileMode(source.AccessPath));
     }
 
     private static void TryDelete(string path)
     {
-        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        try
+        {
+            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // The next one deletes it.
+        }
     }
 }

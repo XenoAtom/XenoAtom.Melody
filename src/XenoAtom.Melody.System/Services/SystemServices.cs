@@ -40,6 +40,7 @@ internal sealed class SystemServices
     private readonly SystemReporter _reporter;
     // Only in a development image: the paired PC can change what runs.
     private readonly DeploymentManager? _deployments;
+    private readonly SelfHostService? _selfHost;
     private readonly SystemLink? _link;
     private readonly ServiceSettings _settings;
     private readonly Action<SystemEnd> _end;
@@ -48,7 +49,7 @@ internal sealed class SystemServices
     private volatile string? _nextGeneration;
 
     /// <summary>Reads the settings of the services too. The plan belongs to the manager from then on.</summary>
-    private SystemServices(BootPlan plan, ServicePolicy policy, LaunchSettings settings, GenerationStore generations, BootConfig config, BootTarget target, SystemLink? link, Action<SystemEnd> end)
+    private SystemServices(BootPlan plan, ServicePolicy policy, LaunchSettings settings, GenerationStore generations, BootConfig config, BootTarget target, SystemCompiler? compiler, SystemLink? link, Action<SystemEnd> end)
     {
         _link = link;
         _generations = generations;
@@ -73,6 +74,7 @@ internal sealed class SystemServices
             var machine = new LinuxDeploymentMachine(_system, (disk, extraArguments, cancellationToken) => SystemUpdate.RunAsync(config, settings.GenerationId, disk, extraArguments, cancellationToken),
                 message => End(message, SystemContracts.Provider));
             _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time) { Refusal = DescribeRefusal(target) };
+            if (compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
         }
         _reporter = new SystemReporter(_manager, Send, settings.GenerationId, config.ConfirmPeriod, _deployments?.CanBeReady ?? Task.CompletedTask, _end, time);
     }
@@ -96,12 +98,13 @@ internal sealed class SystemServices
     /// <param name="config">The parameters of the kernel.</param>
     /// <param name="generationId">The generation.</param>
     /// <param name="target">What PID 1 asks for.</param>
+    /// <param name="compiler">Compiles System on the machine, or <see langword="null"/>.</param>
     /// <param name="link">The link to PID 1, or <see langword="null"/> without PID 1.</param>
     /// <param name="end">Ends System, when PID 1, a service or a caller asks for it, or when the target cannot work. It is called from any thread, also more than once.</param>
     /// <returns>The services. They start in the background.</returns>
     /// <exception cref="IOException">A file of the generation cannot be read.</exception>
     /// <exception cref="InvalidDataException">A file of the generation is not valid.</exception>
-    internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId, BootTarget target, SystemLink? link, Action<SystemEnd> end)
+    internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId, BootTarget target, SystemCompiler? compiler, SystemLink? link, Action<SystemEnd> end)
     {
         string folder = AppContext.BaseDirectory;
         var plan = new BootPlan { DefaultTarget = "none", Targets = new(StringComparer.Ordinal) { ["none"] = new() }, Services = [] };
@@ -123,7 +126,7 @@ internal sealed class SystemServices
         if (plan.IsDevelopment) LinuxDeploymentMachine.MountServicesFolder();
         foreach (string parameter in config.IgnoredParameters) Log.Warn($"The kernel parameter '{parameter}' has no effect, because it is not valid.");
 
-        var services = new SystemServices(plan, policy, new LaunchSettings(folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, config, target, link, end);
+        var services = new SystemServices(plan, policy, new LaunchSettings(folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, config, target, compiler, link, end);
         await services._manager.Loop.InvokeAsync(() =>
         {
             services.Start(GetTarget(config, plan, target));
@@ -250,6 +253,7 @@ internal sealed class SystemServices
             _broker.Provide<IDeploy>(_deployments);
             Log.Info("This is a development image: the paired PC can replace System and each service.");
         }
+        if (_selfHost is not null) _broker.Provide<ISelfHost>(_selfHost);
         _manager.Changed += () => _kept.CloseUnused(_manager.List());
         if (target is not null) _manager.StartTarget(target);
         _deployments?.Start();

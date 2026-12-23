@@ -196,13 +196,6 @@ public sealed class GenerationStore
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentException.ThrowIfNullOrWhiteSpace(inputs.SourceRoot);
 
-        string sourceRoot = Path.GetFullPath(inputs.SourceRoot);
-        using var sourceDirectory = new SecureDirectory(sourceRoot);
-        if (!Directory.Exists(sourceRoot))
-        {
-            throw new DirectoryNotFoundException($"Source directory does not exist: '{sourceRoot}'.");
-        }
-
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 
         AppendTaggedString(hash, "sdk", inputs.SdkVersion ?? string.Empty);
@@ -216,11 +209,7 @@ public sealed class GenerationStore
             }
         }
 
-        var files = new List<(string RelativePath, string FullPath)>();
-        CollectSourceFiles(sourceRoot, sourceDirectory, files);
-        files.Sort(static (a, b) => string.CompareOrdinal(a.RelativePath, b.RelativePath));
-
-        foreach ((string relPath, string fullPath) in files)
+        foreach ((string relPath, string fullPath) in ListSourceFiles(inputs.SourceRoot))
         {
             AppendTaggedString(hash, "file", relPath);
             AppendFileContents(hash, fullPath);
@@ -894,6 +883,21 @@ public sealed class GenerationStore
             }
         }
         if (flush) directory.Flush();
+    }
+
+    /// <summary>Lists the files that <see cref="ComputeSourceIdentity"/> reads: all, except what a build writes and what belongs to other tools.</summary>
+    /// <param name="sourceRoot">The folder of the sources.</param>
+    /// <returns>The files, sorted by their relative path, which has <c>/</c> between the names.</returns>
+    /// <exception cref="IOException">The folder does not exist or cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">The sources contain a link.</exception>
+    internal static List<(string RelativePath, string FullPath)> ListSourceFiles(string sourceRoot)
+    {
+        sourceRoot = Path.GetFullPath(sourceRoot);
+        if (!Directory.Exists(sourceRoot)) throw new DirectoryNotFoundException($"Source directory does not exist: '{sourceRoot}'.");
+        var files = new List<(string RelativePath, string FullPath)>();
+        using (var directory = new SecureDirectory(sourceRoot)) CollectSourceFiles(sourceRoot, directory, files);
+        files.Sort(static (a, b) => string.CompareOrdinal(a.RelativePath, b.RelativePath));
+        return files;
     }
 
     private static void CollectSourceFiles(string rootDir, SecureDirectory currentDir, List<(string RelativePath, string FullPath)> files)

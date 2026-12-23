@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Graphics;
 using XenoAtom.Melody.Graphics.Vulkan;
@@ -391,12 +392,12 @@ public sealed class MelodySystemHostTests
             SwapchainOverride = swapchain,
             EnableLinuxInputDevices = false,
             ExitOnRebuildRequest = true,
-            RebuildExecutor = async (_, cancellationToken) =>
+            RebuildExecutor = async cancellationToken =>
             {
                 // The dashboard goes on meanwhile.
                 int frames = swapchain.PresentedFrames;
                 while (swapchain.PresentedFrames < frames + 3) await Task.Delay(1, cancellationToken);
-                return new GuestRebuildResult(succeeds, succeeds ? "gen-next" : "gen-rebuild-btn", 1, "output");
+                return new RebuildResult(succeeds, succeeds ? "gen-next" : null, TimeSpan.FromSeconds(1), "output");
             },
             FrameInterval = TimeSpan.FromMilliseconds(5),
         });

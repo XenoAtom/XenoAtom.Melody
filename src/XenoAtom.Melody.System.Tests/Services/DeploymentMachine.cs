@@ -75,13 +75,15 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     /// <param name="prepare">Changes the processes before the first one starts.</param>
     /// <param name="uptime">The time since the start of the kernel, in seconds.</param>
     /// <param name="refusal">Why nothing can be deployed, or <see langword="null"/>.</param>
-    internal static async Task<DeploymentMachine> StartAsync(DeploymentFolders folders, string generation = "image", Action<FakeProcess>? prepare = null, double uptime = 3, string? refusal = null)
+    /// <param name="compiler">Compiles System on the machine, or <see langword="null"/>.</param>
+    internal static async Task<DeploymentMachine> StartAsync(DeploymentFolders folders, string generation = "image", Action<FakeProcess>? prepare = null, double uptime = 3, string? refusal = null, SystemCompiler? compiler = null)
     {
         var machine = new DeploymentMachine(folders, generation, TimeSpan.FromSeconds(uptime), refusal);
         machine.Harness.Launcher.Prepare = prepare;
         await machine.Harness.RunAsync(manager =>
         {
             machine._broker.Provide<IDeploy>(machine.Deployments);
+            if (compiler is not null) machine._broker.Provide<ISelfHost>(new SelfHostService(compiler, ((IDeploymentMachine)machine).OpenFileAsync, (id, by) => machine.Started.Add($"{id} for {by}")));
             manager.StartTarget("test");
             machine.Deployments.Start();
         });
@@ -92,12 +94,19 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     /// <summary>Opens another connection, as after the loss of the one before.</summary>
     internal JsonRpcConnection Connect()
     {
+        JsonRpcConnection connection = Open("melody.deploy");
+        Developer = connection.GetClient<IDeploy>();
+        return connection;
+    }
+
+    /// <summary>Opens a contract of System for the developer.</summary>
+    internal JsonRpcConnection Open(string contract)
+    {
         (IJsonRpcTransport own, OwnedFd end) = _sockets.CreatePair(_clients);
         var connection = new JsonRpcConnection(own);
         _connections.Add(connection);
         connection.Start();
-        Harness.Manager.Loop.Post(_ => _broker.Open(s_developer, "melody.deploy", 1, end), null);
-        Developer = connection.GetClient<IDeploy>();
+        Harness.Manager.Loop.Post(_ => _broker.Open(s_developer, contract, 1, end), null);
         return connection;
     }
 

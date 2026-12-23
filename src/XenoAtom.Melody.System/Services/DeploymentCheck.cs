@@ -18,6 +18,9 @@ internal static class DeploymentCheck
     /// <summary>The most that a generation can have. A real one has about 100 MiB with its framework.</summary>
     internal const long MaxGenerationSize = 1024 * MiB;
 
+    /// <summary>The most that one change of the sources on the machine can have.</summary>
+    internal const long MaxSourcesSize = 16 * MiB;
+
     /// <summary>The longest <c>service.json</c>.</summary>
     internal const int MaxManifestLength = 32 * 1024;
 
@@ -47,8 +50,23 @@ internal static class DeploymentCheck
         }
 
         if (request.Files is not { Length: > 0 } files) return "The request has no files. It needs all files of the new version, also those that the machine has already.";
-        bool isService = request.Kind == DeploymentKind.Service;
-        long limit = isService ? ServicesSize - used : MaxGenerationSize;
+        if (request.Kind == DeploymentKind.Service)
+        {
+            return FindFileProblem(files, ServicesSize - used, $"Deployed services can have {ServicesSize / MiB} MiB of memory together, and {(used + MiB - 1) / MiB} MiB of it are used. Remove deployed services that you do not need, or deploy fewer files.")
+                ?? FindServiceProblem(files) ?? FindFolderProblem(files);
+        }
+        return FindFileProblem(files, MaxGenerationSize, $"A generation can have {MaxGenerationSize / MiB} MiB with its framework.") ?? FindGenerationProblem(request.Id, files) ?? FindFolderProblem(files);
+    }
+
+    /// <summary>Finds the first mistake in files for the sources on the machine.</summary>
+    /// <param name="files">The files. Everything in them can have any value, also <see langword="null"/>.</param>
+    /// <returns>What is wrong and what helps, or <see langword="null"/>.</returns>
+    internal static string? FindSourceProblem(DeployedFile[]? files) => files is not { Length: > 0 }
+        ? "There are no files to write."
+        : FindFileProblem(files, MaxSourcesSize, $"One call can write {MaxSourcesSize / MiB} MiB. Write the rest with another one.") ?? FindFolderProblem(files);
+
+    private static string? FindFileProblem(DeployedFile[] files, long limit, string tooLarge)
+    {
         long sum = 0;
         var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (DeployedFile file in files)
@@ -62,12 +80,9 @@ internal static class DeploymentCheck
 
             // Each part before it goes into the sum, so that the sum cannot overflow.
             sum += file.Length > limit ? limit + 1 : (file.Length + PageSize - 1) / PageSize * PageSize;
-            if (sum <= limit) continue;
-            return isService
-                ? $"The files are too large. Deployed services can have {ServicesSize / MiB} MiB of memory together, and {(used + MiB - 1) / MiB} MiB of it are used. Remove deployed services that you do not need, or deploy fewer files."
-                : $"The files are too large. A generation can have {MaxGenerationSize / MiB} MiB with its framework.";
+            if (sum > limit) return "The files are too large. " + tooLarge;
         }
-        return (isService ? FindServiceProblem(files) : FindGenerationProblem(request.Id, files)) ?? FindFolderProblem(paths);
+        return null;
     }
 
     /// <summary>Checks the <c>service.json</c> after it was copied.</summary>
@@ -118,8 +133,9 @@ internal static class DeploymentCheck
         return Array.Exists(files, file => file.Path == manifest) ? null : $"There is no '{manifest}'. The command 'generation' of the builder writes it.";
     }
 
-    private static string? FindFolderProblem(Dictionary<string, string> paths)
+    private static string? FindFolderProblem(DeployedFile[] files)
     {
+        Dictionary<string, string> paths = files.ToDictionary(static file => file.Path, static file => file.Path, StringComparer.OrdinalIgnoreCase);
         foreach (string path in paths.Values)
         {
             for (int end = path.LastIndexOf('/'); end > 0; end = path.LastIndexOf('/', end - 1))

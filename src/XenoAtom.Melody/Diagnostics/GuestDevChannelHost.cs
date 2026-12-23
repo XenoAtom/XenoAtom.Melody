@@ -500,7 +500,16 @@ public sealed class GuestDevChannelHost
         {
             acks.Add(new GuestSyncFileAck(entry.NormalizedRelPath, entry.Sha256, entry.Content.LongLength));
         }
-        SourceTreeTransaction.Commit(sourceRoot, verifiedEntries, cancellationToken);
+        using (var transaction = new SourceTreeTransaction(sourceRoot))
+        {
+            foreach (var entry in verifiedEntries)
+            {
+                string destination = Path.Combine(transaction.Folder, entry.NormalizedRelPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                File.WriteAllBytes(destination, entry.Content);
+            }
+            transaction.Commit();
+        }
 
         var result = new GuestSyncResult(
             Committed: true,

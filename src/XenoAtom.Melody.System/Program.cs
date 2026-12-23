@@ -75,7 +75,7 @@ public static class Program
         using PosixSignalRegistration? sigInt = TryRegisterSignal(PosixSignal.SIGINT, () => host.RequestShutdown());
 
         // First, so that the log has what happens to the display and the devices.
-        services = await SystemServices.StartAsync(bootConfig, generationId, target, link, host.RequestShutdown).ConfigureAwait(false);
+        services = await SystemServices.StartAsync(bootConfig, generationId, target, compiler, link, host.RequestShutdown).ConfigureAwait(false);
         SystemEnd end = SystemEnd.Failure;
         try
         {

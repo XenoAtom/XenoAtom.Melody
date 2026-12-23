@@ -8,6 +8,7 @@ using System.Text.Json;
 using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Capabilities;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Graphics;
@@ -84,10 +85,9 @@ public sealed class MelodySystemHostOptions
     public Func<int, bool, int, CancellationToken, Task<string>>? LogQuery { get; set; }
 
     /// <summary>
-    /// Gets or sets how the REBUILD button and <c>guest_rebuild</c> compile System: the project, or <see langword="null"/> for the default
-    /// one. After a success, the host ends with <see cref="SystemEnd.Restart"/>, and <see cref="MelodySystemHost.NextGeneration"/> is the result.
+    /// Gets or sets how the REBUILD button compiles System. After a success, the host ends with <see cref="SystemEnd.Restart"/>, and <see cref="MelodySystemHost.NextGeneration"/> is the result.
     /// </summary>
-    public Func<string?, CancellationToken, Task<GuestRebuildResult>>? RebuildExecutor { get; set; }
+    public Func<CancellationToken, Task<RebuildResult>>? RebuildExecutor { get; set; }
 
 }
 
@@ -889,7 +889,7 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
                 $"This machine does not compile System (mode='{_bootConfig.Mode}', prebuilt={_bootConfig.Prebuilt}). Boot an image with the .NET SDK and the sources with melody.mode=selfhost.");
         }
 
-        GuestRebuildResult result = await rebuild(target, cancellationToken).ConfigureAwait(false);
+        RebuildResult result = await rebuild(cancellationToken).ConfigureAwait(false);
         if (result is { Succeeded: true, Generation: { } generation } && restartAfterBuild && _options.ExitOnRebuildRequest)
         {
             // Schedule shutdown AFTER GuestDevChannelHost flushes this response frame so the client
@@ -897,7 +897,7 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
             _activeDevChannelStream?.AfterSuccessfulResponseFlush(() => RequestRestart(generation));
         }
 
-        return result;
+        return new GuestRebuildResult(result.Succeeded, result.Generation, (long)result.Duration.TotalMilliseconds, result.Output);
     }
 
     private async Task RebuildAsync()
@@ -905,7 +905,7 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
         string status = "REBUILD FAILED, SEE THE LOG";
         try
         {
-            GuestRebuildResult result = await _options.RebuildExecutor!(null, ShutdownToken).ConfigureAwait(false);
+            RebuildResult result = await _options.RebuildExecutor!(ShutdownToken).ConfigureAwait(false);
             if (result is { Succeeded: true, Generation: { } generation })
             {
                 status = $"REBUILT: {generation}";

@@ -18,41 +18,6 @@ namespace XenoAtom.Melody.Tests;
 public sealed class GuestDevChannelHostTests
 {
     [TestMethod]
-    public void SyncTransaction_FailureDoesNotPublishPartialFiles()
-    {
-        string root = Directory.CreateTempSubdirectory("melody-transaction-").FullName;
-        try
-        {
-            File.WriteAllText(Path.Combine(root, "first"), "original");
-            Directory.CreateDirectory(Path.Combine(root, "occupied"));
-            Assert.ThrowsExactly<InvalidDataException>(() => SourceTreeTransaction.Commit(root,
-                [("first", "", "replacement"u8.ToArray()), ("occupied", "", "invalid"u8.ToArray())], default));
-            Assert.AreEqual("original", File.ReadAllText(Path.Combine(root, "first")));
-            Assert.IsTrue(Directory.Exists(Path.Combine(root, "occupied")));
-        }
-        finally { Directory.Delete(root, true); }
-    }
-
-    [TestMethod]
-    public void SyncTransaction_PreservesUnchangedFilesAndHonorsCancellation()
-    {
-        string root = Directory.CreateTempSubdirectory("melody-transaction-").FullName;
-        try
-        {
-            File.WriteAllText(Path.Combine(root, "untouched"), "keep");
-            using var canceled = new CancellationTokenSource();
-            canceled.Cancel();
-            Assert.ThrowsExactly<OperationCanceledException>(() => SourceTreeTransaction.Commit(root,
-                [("new", "", "new"u8.ToArray())], canceled.Token));
-            Assert.IsFalse(File.Exists(Path.Combine(root, "new")));
-            SourceTreeTransaction.Commit(root, [("new", "", "new"u8.ToArray())], default);
-            Assert.AreEqual("keep", File.ReadAllText(Path.Combine(root, "untouched")));
-            Assert.AreEqual("new", File.ReadAllText(Path.Combine(root, "new")));
-        }
-        finally { Directory.Delete(root, true); }
-    }
-
-    [TestMethod]
     public async Task InvalidPayloadDoesNotInvokeRebuild_AndWindowsRejectsCaseAliases()
     {
         string root = Directory.CreateTempSubdirectory("melody-wire-validation-").FullName;

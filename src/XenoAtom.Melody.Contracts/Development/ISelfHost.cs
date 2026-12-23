@@ -16,7 +16,7 @@ public interface ISelfHost
     [RequiresPermission("change", PermissionLevel.Development)]
     IAsyncEnumerable<DeployedFile> ListFilesAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Writes files of the source, all or none. They have to be on the machine already, which <see cref="IDevlink.GetMissingFilesAsync"/> tells.</summary>
+    /// <summary>Writes files of the source, all or none. They have to be on the machine already, which <see cref="IDevlink.GetMissingFilesAsync"/> tells. A machine without the source gets its folder.</summary>
     /// <param name="files">The files. Their paths are below the folder of the source.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>A task that ends when all files are written.</returns>
