@@ -64,7 +64,11 @@ internal readonly record struct DeviceNumber(uint Major, uint Minor);
 /// <param name="StartSector">Where it begins on its disk, in sectors of 512 bytes: 0 for a whole disk, or -1 when the driver does not tell.</param>
 /// <param name="SectorSize">The smallest number of bytes that it reads or writes.</param>
 /// <param name="IsReadOnly">Whether nothing can be written to it.</param>
-internal sealed record DeviceFacts(DeviceNumber Number, long Bytes, long StartSector, int SectorSize, bool IsReadOnly);
+internal sealed record DeviceFacts(DeviceNumber Number, long Bytes, long StartSector, int SectorSize, bool IsReadOnly)
+{
+    /// <summary>Gets what the kernel has counted the disk as. The next disk with the same number and the same name has another one.</summary>
+    internal ulong Sequence { get; init; }
+}
 
 /// <summary>From where Melody runs.</summary>
 /// <param name="IsKnown">Whether it could be found out. If not, it could be any disk.</param>

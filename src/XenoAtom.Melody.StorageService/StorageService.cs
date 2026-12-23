@@ -53,6 +53,8 @@ internal sealed class StorageService(ServiceContext context, TimeProvider time, 
 
     public async IAsyncEnumerable<PrepareProgress> PrepareDiskAsync(string disk, PrepareOptions options, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(options);
+        if (options is { WithSystem: true, Id: null }) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "A disk for a system needs the id that ListDisksAsync has for it, so that no other one is erased.");
         if (_isPreparing) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "Another disk is being prepared.");
         _isPreparing = true;
         using var ended = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, context.Stopping);
@@ -63,7 +65,7 @@ internal sealed class StorageService(ServiceContext context, TimeProvider time, 
             await ReadDisksAsync(); // The rules need the disks of now.
             Disk found = _disks.Find(disk) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"There is no disk {disk}.");
             Channel<PrepareProgress> progress = Channel.CreateUnbounded<PrepareProgress>();
-            preparation = PrepareAsync(found, options.EraseExisting, progress.Writer, ended.Token);
+            preparation = PrepareAsync(found, options, progress.Writer, ended.Token);
             await foreach (PrepareProgress item in progress.Reader.ReadAllAsync(cancellationToken)) yield return item;
         }
         finally
@@ -76,14 +78,14 @@ internal sealed class StorageService(ServiceContext context, TimeProvider time, 
     }
 
     /// <summary>Prepares a disk, and ends the stream of its progress, with the reason if it failed. It never throws.</summary>
-    private async Task PrepareAsync(Disk disk, bool eraseExisting, ChannelWriter<PrepareProgress> progress, CancellationToken cancellationToken)
+    private async Task PrepareAsync(Disk disk, PrepareOptions options, ChannelWriter<PrepareProgress> progress, CancellationToken cancellationToken)
     {
-        context.Log.Info($"Preparing {disk.Path} ({disk.Model}, {disk.Facts.Bytes} bytes){(eraseExisting ? ", and erasing what is on it" : "")}");
+        context.Log.Info($"Preparing {disk.Path} ({disk.Model}, {disk.Facts.Bytes} bytes){(options.WithSystem ? " for a system" : "")}{(options.EraseExisting ? ", and erasing what is on it" : "")}");
         Exception? failure = null;
         try
         {
             DiskList disks = _disks;
-            await Task.Run(() => new DiskPreparer(Machine).PrepareAsync(disks, disk, eraseExisting, item => progress.TryWrite(item), cancellationToken), CancellationToken.None);
+            await Task.Run(() => new DiskPreparer(Machine).PrepareAsync(disks, disk, options, item => progress.TryWrite(item), cancellationToken), CancellationToken.None);
             _withHiddenData.Remove(disk.Path);
             await ReadDisksAsync();
             context.Log.Info($"{disk.Path} is ready");

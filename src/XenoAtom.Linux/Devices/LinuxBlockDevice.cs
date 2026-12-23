@@ -6,7 +6,7 @@ namespace XenoAtom.Linux.Devices;
 
 /// <summary>
 /// Typed Linux block-device <c>ioctl(2)</c> helpers (<c>linux/fs.h</c>: <c>BLKGETSIZE64</c>,
-/// <c>BLKSSZGET</c>, <c>BLKROGET</c>, <c>BLKFLSBUF</c>, <c>BLKRRPART</c>, and <c>HDIO_GETGEO</c>) for disk sizing, cache flushing,
+/// <c>BLKSSZGET</c>, <c>BLKROGET</c>, <c>BLKFLSBUF</c>, <c>BLKRRPART</c>, <c>BLKGETDISKSEQ</c>, and <c>HDIO_GETGEO</c>) for disk sizing, cache flushing,
 /// and kernel partition-table re-reading on <c>x86_64</c> and <c>aarch64</c>.
 /// </summary>
 public static unsafe class LinuxBlockDevice
@@ -31,6 +31,9 @@ public static unsafe class LinuxBlockDevice
     /// <summary><c>BLKGETSIZE64</c> (<c>_IOR(0x12, 114, size_t)</c>): query block device size in bytes (<c>uint64_t*</c>).</summary>
     public static readonly uint BlkGetSize64 = LinuxIoctl.IoR<ulong>(BlkIoctlType, 114);
 
+    /// <summary><c>BLKGETDISKSEQ</c> (<c>_IOR(0x12, 128, __u64)</c>): query the number of the disk since the start of the machine (<c>uint64_t*</c>).</summary>
+    public static readonly uint BlkGetDiskSeq = LinuxIoctl.IoR<ulong>(BlkIoctlType, 128);
+
     /// <summary>
     /// Queries the total size of the block device referenced by <paramref name="fd"/> in bytes via <c>BLKGETSIZE64</c>.
     /// </summary>
@@ -40,6 +43,17 @@ public static unsafe class LinuxBlockDevice
     {
         var result = LinuxIoctl.InvokeRead(fd, BlkGetSize64, out ulong sizeBytes);
         return result.IsSuccess ? LinuxResult<ulong>.Success(sizeBytes) : result.Error;
+    }
+
+    /// <summary>
+    /// Queries the number that the kernel has given to the disk behind <paramref name="fd"/> via <c>BLKGETDISKSEQ</c>.
+    /// </summary>
+    /// <param name="fd">Open block device file descriptor, of the disk or of one of its partitions.</param>
+    /// <returns>A number that no other disk gets until the machine starts again, also one that takes over the name and the device number, or a <see cref="LinuxError"/>.</returns>
+    public static LinuxResult<ulong> GetDiskSequence(BorrowedFd fd)
+    {
+        LinuxResult result = LinuxIoctl.InvokeRead(fd, BlkGetDiskSeq, out ulong sequence);
+        return result.IsSuccess ? LinuxResult<ulong>.Success(sequence) : result.Error;
     }
 
     /// <summary>
