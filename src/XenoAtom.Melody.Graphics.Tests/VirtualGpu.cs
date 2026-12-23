@@ -3,8 +3,10 @@
 // See license.txt file in the project root for full license information.
 
 using System.Runtime.InteropServices;
+using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.Devices;
+using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Graphics.Drm;
@@ -20,7 +22,7 @@ internal sealed class VirtualGpu : IDisposable
     {
         VirtualScreen.LoadDriver("vgem");
         DrmNodeInfo node = DrmNodeDiscovery.DiscoverNodes().Single(static node => node is { DriverName: "faux_driver", Kind: DrmNodeKind.Primary, SupportsKms: false });
-        _card = new OwnedFd((int)File.OpenHandle(node.DevicePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite).DangerousGetHandle());
+        _card = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(node.DevicePath), OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec)).ThrowIfError("open the virtual GPU");
     }
 
     /// <summary>Creates a buffer with a picture.</summary>

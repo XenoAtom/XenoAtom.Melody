@@ -84,7 +84,7 @@ public interface ISurface : IAsyncDisposable
     Task PresentAsync(int image, OwnedFd? rendered, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Gives what happens to the surface, in the right order. The first events tell its size and whether it has the focus. There is one reader. The display ends the surface with
+    /// Gives what happens to the surface, in the right order. The first events tell its size, or later when the machine gets a screen, and whether it has the focus. There is one reader. The display ends the surface with
     /// <see cref="JsonRpcErrorCodes.Exhausted"/> when 1,000 events wait for it.
     /// </summary>
     /// <param name="cancellationToken">Ends the stream.</param>

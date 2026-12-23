@@ -77,6 +77,9 @@ public sealed unsafe class CardScreen : IDisposable
     /// <summary>Gets whether the card draws the pointer over the picture.</summary>
     public bool HasPointer { get; }
 
+    /// <summary>Gets whether a card has a monitor that it can drive.</summary>
+    internal static bool HasMonitor(DrmResources resources) => SelectOutput(resources) is not null;
+
     /// <summary>Finds the monitor of a card.</summary>
     /// <param name="card">The card.</param>
     /// <param name="resources">What the card has, from <see cref="ScreenCard.ReadResources"/>.</param>
@@ -84,13 +87,18 @@ public sealed unsafe class CardScreen : IDisposable
     /// <returns>The screen, which is <paramref name="current"/> when it is still the same, or <see langword="null"/> without a monitor.</returns>
     internal static CardScreen? Find(ScreenCard card, DrmResources resources, CardScreen? current = null)
     {
-        KmsSelectionResult? output = DrmModeSelector.SelectOutput(resources.Connectors, resources.Encoders, resources.Crtcs, resources.Planes, atomicCapEnabled: true);
-        if (output is not { CanUseAtomic: true, PrimaryPlane: not null }) return null;
+        if (SelectOutput(resources) is not { } output) return null;
         libdrm.drmModeModeInfo mode = resources.Modes[output.Connector.ConnectorId][output.Mode.ModeIndex];
         if (current is not null && current._card == card && current._output.Connector.ConnectorId == output.Connector.ConnectorId && current._output.Mode == output.Mode with { ModeIndex = current._output.Mode.ModeIndex })
             return current;
         return new CardScreen(card, output, mode);
     }
+
+    private static KmsSelectionResult? SelectOutput(DrmResources resources) =>
+        DrmModeSelector.SelectOutput(resources.Connectors, resources.Encoders, resources.Crtcs, resources.Planes, atomicCapEnabled: true) is { CanUseAtomic: true, PrimaryPlane: not null } output ? output : null;
+
+    /// <summary>Gets whether another screen of the same card has the same connector and the same CRTC, so that its next picture replaces the one of this screen.</summary>
+    internal bool HasSameOutput(CardScreen other) => (_crtc, _output.Connector.ConnectorId) == (other._crtc, other._output.Connector.ConnectorId);
 
     /// <summary>Asks the card whether the screen could show a picture, without showing it.</summary>
     /// <param name="framebuffer">The picture, which has the size of the screen.</param>

@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using XenoAtom.Melody.Contracts;
+
 namespace XenoAtom.Melody.Graphics.Surfaces;
 
 /// <summary>
@@ -36,6 +38,9 @@ public sealed class SurfaceImages : IDisposable
 
     /// <summary>Gets the newest image that is finished, for a picture of a surface that is behind another one.</summary>
     public AppImage? Newest => _waiting.TakeWhile(static waiting => waiting.IsReady).LastOrDefault()?.Image ?? Current;
+
+    /// <summary>Gets whether one of the images is in memory of a GPU, which only one card knows.</summary>
+    public bool HasGpuMemory => Current?.Memory == ImageMemory.DmaBuf || _images.Any(static image => image.Memory == ImageMemory.DmaBuf);
 
     /// <summary>Gets or sets what is told when the app can draw into an image again.</summary>
     public Action<AppImage>? OnFree { get; set; }

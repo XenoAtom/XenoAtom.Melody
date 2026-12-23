@@ -4,7 +4,9 @@
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Graphics.Screens;
@@ -87,7 +89,7 @@ public sealed class CpuComposerTests
         Assert.IsFalse(BufferInspector.IsFence(noFence));
 
         // The reason depends on the file system: a file of a tmpfs has seals, but nobody can add the ones that it needs.
-        OwnedFd Open() => new((int)File.OpenHandle(path).DangerousGetHandle());
+        OwnedFd Open() => LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec)).ThrowIfError("open a file");
 
         static void Check(string reason, ImageMemory memory, Func<OwnedFd> create)
         {

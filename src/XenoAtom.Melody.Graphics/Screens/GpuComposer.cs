@@ -419,6 +419,9 @@ public sealed class GpuImage : IDisposable
 
     internal Texture Texture { get; }
 
+    /// <summary>Gets whether a composer can draw the image. Another one, for example after the GPU was lost, has to import it again.</summary>
+    internal bool IsFrom(GpuComposer? composer) => _composer == composer;
+
     /// <summary>Gives the memory of the image back, as soon as the GPU does not need it anymore.</summary>
     public void Dispose() => _composer.Post(() => _composer.Release(Texture));
 }
@@ -456,6 +459,9 @@ public sealed class GpuPicture : IDisposable
     internal Texture Texture { get; }
 
     internal Framebuffer Framebuffer { get; }
+
+    /// <summary>Gets whether a composer can draw into the picture.</summary>
+    internal bool IsFrom(GpuComposer composer) => _composer == composer;
 
     /// <summary>Gives the memory back, as soon as the GPU does not need it anymore.</summary>
     public void Dispose()

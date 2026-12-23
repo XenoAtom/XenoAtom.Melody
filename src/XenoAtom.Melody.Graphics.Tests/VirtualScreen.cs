@@ -27,7 +27,7 @@ internal sealed unsafe class VirtualScreen : IDisposable
     internal VirtualScreen(OwnedFd? descriptor = null)
     {
         LoadDriver("vkms");
-        Node = DrmNodeDiscovery.DiscoverNodes().Single(static node => node is { DriverName: "faux_driver", Kind: DrmNodeKind.Primary, SupportsKms: true });
+        Node = DrmNodeDiscovery.DiscoverNodes().Single(IsScreen);
         Card = descriptor is null ? ScreenCard.Open(Node) : ScreenCard.Take(descriptor, [Node])!;
         Screen = CardScreen.Find(Card, Card.ReadResources())!;
     }
@@ -41,6 +41,9 @@ internal sealed unsafe class VirtualScreen : IDisposable
     internal int Width => Screen.Info.Width;
 
     internal int Height => Screen.Info.Height;
+
+    /// <summary>Tells the screen from <see cref="VirtualGpu"/>, whose driver has the same name.</summary>
+    internal static bool IsScreen(DrmNodeInfo node) => node is { DriverName: "faux_driver", Kind: DrmNodeKind.Primary, SupportsKms: true };
 
     /// <summary>Loads a driver that makes a virtual device.</summary>
     internal static void LoadDriver(string name)
@@ -82,10 +85,13 @@ internal sealed unsafe class VirtualScreen : IDisposable
 
     /// <summary>Reads what is on the screen, with the pointer.</summary>
     /// <returns>The pixels, without what is in their unused byte.</returns>
-    internal uint[] Read()
+    internal uint[] Read() => Read(Card, Width, Height);
+
+    /// <summary>Reads what is on the screen of a card, which can belong to somebody else.</summary>
+    internal static uint[] Read(ScreenCard screen, int width, int height)
     {
-        using CardBuffer buffer = Card.CreateBuffer(Width, Height);
-        using FdLease lease = Card.Descriptor.Borrow();
+        using CardBuffer buffer = screen.CreateBuffer(width, height);
+        using FdLease lease = screen.Descriptor.Borrow();
         int card = lease.RawFd;
         Assert.AreEqual(0, libdrm.drmSetClientCap(card, WritebackCapability, 1));
         libdrm.drmModeRes* resources = libdrm.drmModeGetResources(card);
@@ -104,8 +110,8 @@ internal sealed unsafe class VirtualScreen : IDisposable
         int fence = -1;
         Commit(crtc, buffer.Framebuffer.Id, (ulong)(nuint)(&fence));
         using (var copied = new OwnedFd(fence)) Assert.IsTrue(WaitUntilReadable(copied, s_timeout), "The screen was not copied.");
-        var pixels = new uint[Width * Height];
-        for (int y = 0; y < Height; y++) MemoryMarshal.Cast<byte, uint>(buffer.Pixels.Slice(y * buffer.Stride, Width * 4)).CopyTo(pixels.AsSpan(y * Width));
+        var pixels = new uint[width * height];
+        for (int y = 0; y < height; y++) MemoryMarshal.Cast<byte, uint>(buffer.Pixels.Slice(y * buffer.Stride, width * 4)).CopyTo(pixels.AsSpan(y * width));
         for (int i = 0; i < pixels.Length; i++) pixels[i] &= 0xFFFFFF;
         Commit(0, 0, 0);
         return pixels;
