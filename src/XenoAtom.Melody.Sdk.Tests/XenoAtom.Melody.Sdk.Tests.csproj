@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <UsesContracts>true</UsesContracts>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <PackageReference Include="MSTest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.Melody.Sdk\XenoAtom.Melody.Sdk.csproj" />
+    <!-- Only for the code that the tests compile. The task contains some of the same types, so the names here have an alias. -->
+    <ProjectReference Include="..\XenoAtom.Melody.Services\XenoAtom.Melody.Services.csproj" Aliases="Services" />
+    <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" Aliases="Services" />
+    <!-- Its service.json is compared with clock.service.json. -->
+    <ProjectReference Include="..\..\samples\Clock\Clock.Service\Clock.Service.csproj" ReferenceOutputAssembly="false" />
+    <AssemblyMetadata Include="ClockManifest" Value="$(MSBuildThisFileDirectory)..\..\samples\Clock\Clock.Service\bin\$(Configuration)\net11.0\service.json" />
+    <None Update="clock.service.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

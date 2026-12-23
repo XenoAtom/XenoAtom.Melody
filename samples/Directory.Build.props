@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <DirectoryPackagesPropsPath>$(MSBuildThisFileDirectory)../src/Directory.Packages.props</DirectoryPackagesPropsPath>
+  </PropertyGroup>
+  <Import Project="../src/Directory.Build.props" />
+</Project>

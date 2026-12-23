@@ -1,0 +1,319 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Reflection;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Build;
+
+namespace XenoAtom.Melody.Sdk.Tests;
+
+/// <summary>Compiles services and reads them as the build does.</summary>
+[TestClass]
+public sealed class ManifestReaderTests
+{
+    private const string Usings = """
+        global using System;
+        global using System.Threading;
+        global using System.Threading.Tasks;
+        global using XenoAtom.JsonRpc;
+        global using XenoAtom.JsonRpc.Generated;
+        global using XenoAtom.Melody.Services;
+
+        """;
+
+    /// <summary>What the generator of XenoAtom.JsonRpc would add is written by hand here.</summary>
+    private const string Contracts = """
+        [assembly: JsonRpcGeneratedFile("sample.clock.openrpc.json", "{}", Hash = "sha256:c1")]
+        [assembly: JsonRpcGeneratedFile("sample.clock.v2.openrpc.json", "{}", Hash = "sha256:c2")]
+        [assembly: JsonRpcGeneratedFile("sample.network.openrpc.json", "{}", Hash = "sha256:n1")]
+        [assembly: JsonRpcGeneratedFile("sample.names.openrpc.json", "{}", Hash = "sha256:m1")]
+        [assembly: JsonRpcGeneratedFile("sample.levels.openrpc.json", "{}", Hash = "sha256:l1")]
+
+        namespace Contracts;
+
+        [MelodyContract("sample.clock", 1, Minor = 3)]
+        public interface IClock
+        {
+            Task GetAsync();
+            [RequiresPermission("set", PermissionLevel.Restricted)] Task SetAsync();
+            [RequiresPermission("set", PermissionLevel.Restricted)] Task SetZoneAsync();
+            [RequiresPermission("read", PermissionLevel.Sensitive)] Task ReadAsync();
+        }
+
+        [MelodyContract("sample.clock", 2)] public interface IClock2 { Task GetAsync(); }
+
+        [MelodyContract("sample.network", 1)]
+        public interface INetwork
+        {
+            Task GetAsync();
+            [RequiresPermission("connect", PermissionLevel.Normal)] Task ConnectAsync();
+            [RequiresPermission("reset", PermissionLevel.Restricted)] Task ResetAsync();
+        }
+
+        [MelodyContract("sample.names", 1)] public interface INames { Task GetAsync(); }
+
+        [MelodyContract("sample.silent", 1)] public interface ISilent { Task GetAsync(); }
+
+        [MelodyContract("sample.levels", 1)]
+        public interface ILevels
+        {
+            [RequiresPermission("set", PermissionLevel.Restricted)] Task SetAsync();
+            [RequiresPermission("set", PermissionLevel.Normal)] Task ResetAsync();
+        }
+
+        public interface IOther { Task ResetAsync(); }
+
+        public abstract class Outer { [MelodyContract("sample.inner", 1)] public interface IInner { Task GetAsync(); } }
+        """;
+
+    private static readonly MetadataReference[] s_references =
+    [
+        .. ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+            .Where(static path => Path.GetFileName(path) is var name && (name.StartsWith("System.", StringComparison.Ordinal) || name is "XenoAtom.JsonRpc.dll" or "XenoAtom.Melody.dll" or "XenoAtom.Melody.Services.dll"))
+            .Select(static path => MetadataReference.CreateFromFile(path)),
+    ];
+
+    private string _folder = "";
+    private string _contracts = "";
+
+    [TestInitialize]
+    public void Initialize()
+    {
+        _folder = Directory.CreateTempSubdirectory("melody-sdk-").FullName;
+        _contracts = Compile("Contracts", Contracts);
+    }
+
+    [TestCleanup]
+    public void Cleanup() => Directory.Delete(_folder, recursive: true);
+
+    [TestMethod]
+    public void Service_WithEverything()
+    {
+        ServiceManifest manifest = Read("""
+            [MelodyService("sample.all", Start = ServiceStart.Boot)]
+            [UseDevice("input", ReadWrite = true)]
+            [UseDevice("gpu")]
+            [UseKernelRight(KernelRight.SetTime)]
+            [UseKernelRight(KernelRight.ReadKernelLog)]
+            [UseNetwork(Listen = new[] { 80, 443 })]
+            [UseStateDirectory]
+            [WaitFor("network.online")]
+            [SetsCondition("time.synchronized")]
+            [SetsCondition("time.zone-known")]
+            [ServiceLimits(MemoryMiB = 64, CpuPercent = 150)]
+            internal sealed class AllService(ServiceContext context, TimeProvider time, MelodyClient melody, INetwork network, INames? names) : IClock, IClock2, IAsyncDisposable
+            {
+                public object[] All => [context, time, melody, names!];
+                Task IClock.GetAsync() => network.ConnectAsync();
+                Task IClock2.GetAsync() => network.GetAsync();
+                public Task SetAsync() => Task.CompletedTask;
+                public Task SetZoneAsync() => Task.CompletedTask;
+                public Task ReadAsync() => Task.CompletedTask;
+                public ValueTask DisposeAsync() => default;
+            }
+            """);
+
+        Assert.AreEqual("""
+            {
+              "format": 1,
+              "id": "sample.all",
+              "version": "1.2.3",
+              "entry": "Service.dll",
+              "start": "boot",
+              "provides": [
+                {
+                  "contract": "sample.clock",
+                  "version": "1.3",
+                  "hash": "sha256:c1",
+                  "permissions": {
+                    "read": "sensitive",
+                    "set": "restricted"
+                  }
+                },
+                {
+                  "contract": "sample.clock",
+                  "version": "2.0",
+                  "hash": "sha256:c2"
+                }
+              ],
+              "use": {
+                "contracts": [
+                  {
+                    "contract": "sample.names",
+                    "version": "1.0",
+                    "optional": true
+                  },
+                  {
+                    "contract": "sample.network",
+                    "version": "1.0",
+                    "permissions": [
+                      "connect"
+                    ]
+                  }
+                ],
+                "devices": [
+                  {
+                    "class": "input",
+                    "readWrite": true
+                  },
+                  {
+                    "class": "gpu"
+                  }
+                ],
+                "kernel": [
+                  "set-time",
+                  "read-kernel-log"
+                ],
+                "network": {
+                  "listen": [
+                    80,
+                    443
+                  ]
+                },
+                "state": true
+              },
+              "waitFor": [
+                "network.online"
+              ],
+              "sets": [
+                "time.synchronized",
+                "time.zone-known"
+              ],
+              "limits": {
+                "memoryMiB": 64,
+                "cpuPercent": 150
+              }
+            }
+
+            """.ReplaceLineEndings("\n"), manifest.ToJson());
+    }
+
+    [TestMethod]
+    public void SmallestService() => Assert.AreEqual("""
+        {
+          "format": 1,
+          "id": "sample.small",
+          "version": "1.2.3",
+          "entry": "Service.dll",
+          "start": "demand"
+        }
+
+        """.ReplaceLineEndings("\n"), Read("""[MelodyService("sample.small")] class Small;""").ToJson());
+
+    [TestMethod]
+    [DataRow("INames? names", true, DisplayName = "Alone")]
+    [DataRow("INames names", false)]
+    [DataRow("INames? names, INetwork? network", true)]
+    [DataRow("INames? names, INetwork network", true)]
+    [DataRow("INames names, INetwork? network", false)]
+    [DataRow("ServiceContext context, TimeProvider time, INames? names", true)]
+    [DataRow("INames? names, INames other", false, DisplayName = "Twice, and needed once")]
+    [DataRow("\n#nullable disable\nINames names\n#nullable restore\n", false, DisplayName = "Without annotations")]
+    public void OptionalContract_HasAQuestionMark(string parameters, bool isOptional)
+    {
+        foreach (string code in new[]
+                 {
+                     $$"""[MelodyService("a.b")] class S { public S({{parameters}}) { } }""",
+                     $$"""[MelodyService("a.b")] class S({{parameters}}) { string? _a, _b, _c; public string? M(string? a, string? b) => _a + _b + _c + a + b; }""",
+                     $$"""[MelodyService("a.b")] class S({{parameters}}) { string _a = "", _b = ""; public string M(string a, string b) => _a + _b + a + b; }""",
+                     $$"""class Outer { string? _a, _b; public string? M(string? a) => _a + _b + a; [MelodyService("a.b")] internal class S { internal S({{parameters}}) { } } }""",
+                 })
+        {
+            Assert.AreEqual(isOptional, Read(code).Use.Contracts.Single(static contract => contract.Contract == "sample.names").IsOptional, code);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("network.GetAsync()", "")]
+    [DataRow("network.ConnectAsync()", "connect")]
+    [DataRow("Task.WhenAll(network.ResetAsync(), network.ConnectAsync())", "connect reset")]
+    [DataRow("Task.Run(async () => { await Task.Yield(); await network.ResetAsync(); })", "reset", DisplayName = "In a lambda")]
+    [DataRow("((Func<Task>)network.ResetAsync)()", "reset", DisplayName = "As a delegate")]
+    [DataRow("((IOther)new object()).ResetAsync()", "", DisplayName = "A method of another interface with the same name")]
+    public void Permissions_AreThoseOfTheCalls(string call, string permissions)
+    {
+        ServiceManifest manifest = Read($$"""[MelodyService("a.b")] class S(INetwork network) { public object M() => network; public Task RunAsync() => {{call}}; }""");
+        Assert.AreEqual(permissions, string.Join(" ", manifest.Use.Contracts[0].Permissions));
+    }
+
+    [TestMethod]
+    public void Permissions_OfALibraryThatTheServiceBringsAlong()
+    {
+        string library = Compile("Library", """public static class Network { public static Task ResetAsync(INetwork network, IClock clock) => Task.WhenAll(network.ResetAsync(), clock.SetAsync()); }""", _contracts);
+        string native = Path.Combine(_folder, "native.dll");
+        File.WriteAllText(native, "This is not an assembly.");
+        ServiceManifest manifest = Read("""[MelodyService("a.b")] class S(INetwork network) { public Task M() => Network.ResetAsync(network, null!); }""", library, native);
+
+        // The service cannot get a clock, so it needs nothing of it.
+        Assert.AreEqual("reset", string.Join(" ", Assert.ContainsSingle(manifest.Use.Contracts).Permissions));
+    }
+
+    [TestMethod]
+    [DataRow("class Base : INames { public Task GetAsync() => null!; } [MelodyService(\"a.b\")] class S : Base;", DisplayName = "Of a base class")]
+    [DataRow("interface IMore : INames; [MelodyService(\"a.b\")] class S : IMore { public Task GetAsync() => null!; }", DisplayName = "Of another interface")]
+    [DataRow("abstract class Base<T> : INames { public Task GetAsync() => null!; } class Middle : INames { public Task GetAsync() => null!; } [MelodyService(\"a.b\")] class S : Middle, INames;", DisplayName = "Twice")]
+    public void ProvidedContract_IsFound(string code) => Assert.AreEqual("sample.names", Assert.ContainsSingle(Read(code).Provides).Contract);
+
+    [TestMethod]
+    public void ProvidedContract_OfABaseClassInALibrary()
+    {
+        string library = Compile("Library", "public class Base : INames { public Task GetAsync() => null!; }", _contracts);
+        Assert.AreEqual("sample.names", Assert.ContainsSingle(Read("""[MelodyService("a.b")] class S : Base;""", library).Provides).Contract);
+    }
+
+    [TestMethod]
+    [DataRow("MEL101", "class S;", "The project has the output type MelodyService, and no class with a [MelodyService].")]
+    [DataRow("MEL001", "[MelodyService(\"a.b\")] class S; [MelodyService(\"a.c\")] class T;", "The project has more than one class with a [MelodyService].")]
+    [DataRow("MEL103", "[MelodyService(\"a.b\")] class S(ISilent silent) { public object M() => silent; }", "The contract sample.silent in Contracts has no description.")]
+    [DataRow("MEL103", "[MelodyService(\"a.b\")] class S : Outer.IInner { public Task GetAsync() => null!; }", "The contract sample.inner in Contracts has no description.")]
+    [DataRow("MEL104", "[MelodyService(\"a.b\")] class S : ILevels { public Task SetAsync() => null!; public Task ResetAsync() => null!; }", "The contract sample.levels has the permission 'set' with the levels Restricted and Normal.")]
+    [DataRow("MEL105", "[assembly: JsonRpcGeneratedFile(\"sample.mine.openrpc.json\", \"{}\", Hash = \"sha256:x\")] [MelodyContract(\"sample.mine\", 1)] interface IMine { Task GetAsync(); } [MelodyService(\"a.b\")] class S(IMine mine) { public object M() => mine; }",
+        "The service uses the contract sample.mine, which is a part of its own project.")]
+    public void Mistake_IsAnError(string code, string source, string message)
+    {
+        ManifestException exception = Assert.ThrowsExactly<ManifestException>(() => Read(source));
+        Assert.AreEqual(code, exception.Code);
+        StringAssert.StartsWith(exception.Message, message);
+    }
+
+    [TestMethod]
+    [DataRow("[UseNetwork(Listen = new[] { 0 })]", "0 is not a port.")]
+    [DataRow("[ServiceLimits(MemoryMiB = 0)]", "The limit for memory is 0.")]
+    [DataRow("[UseDevice(\"Input\")]", "'Input' is not the name of a permission or of a class of devices.")]
+    public void ValueThatIsNotPossible_IsAnError(string attribute, string message) =>
+        StringAssert.StartsWith(Assert.ThrowsExactly<InvalidDataException>(() => Read($"""{attribute} [MelodyService("a.b")] class S;""").ToJson()).Message, message);
+
+    [TestMethod]
+    public void Clock_HasTheCommittedManifest()
+    {
+        string path = typeof(ManifestReaderTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(static attribute => attribute.Key == "ClockManifest").Value!;
+        string expected = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "clock.service.json")).ReplaceLineEndings("\n");
+        Assert.AreEqual(expected, File.ReadAllText(path));
+        Assert.AreEqual(expected, ServiceManifest.Parse(File.ReadAllBytes(path)).ToJson());
+    }
+
+    private ServiceManifest Read(string code, params string[] libraries)
+    {
+        using var reader = new ManifestReader(Compile("Service", "global using Contracts;\n" + code, [_contracts, .. libraries]), [_contracts, .. libraries], libraries);
+        return reader.Read("1.2.3", "Service.dll");
+    }
+
+    private string Compile(string name, string code, params string[] references)
+    {
+        var options = new CSharpParseOptions(LanguageVersion.Preview);
+        if (name != "Contracts" && !code.StartsWith("global using", StringComparison.Ordinal)) code = "global using Contracts;\n" + code;
+
+        // Attributes of the assembly come before all types.
+        CSharpCompilation compilation = CSharpCompilation.Create(name, [CSharpSyntaxTree.ParseText(Usings, options), CSharpSyntaxTree.ParseText(code, options)],
+            [.. s_references, .. references.Where(static path => Path.GetFileName(path) != "native.dll").Select(static path => MetadataReference.CreateFromFile(path))],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        string path = Path.Combine(_folder, $"{name}.dll");
+        using FileStream file = File.Create(path);
+        var result = compilation.Emit(file);
+        Assert.AreEqual("", string.Join("\n", result.Diagnostics.Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)));
+        return path;
+    }
+}

@@ -16,7 +16,7 @@ namespace XenoAtom.Melody.Services;
 /// <summary>
 /// What a service offers and what it asks for: the content of <c>service.json</c>. The build of a service writes it from the attributes, the constructor and the calls of the service.
 /// </summary>
-/// <remarks>It only asks. What the service really gets is decided by the image.</remarks>
+/// <remarks>It only asks. What the service really gets is decided by the image. A list that is not in the file is empty.</remarks>
 public sealed record ServiceManifest
 {
     /// <summary>The name of the file, beside the program of the service.</summary>
@@ -45,19 +45,19 @@ public sealed record ServiceManifest
     public required ServiceStart Start { get; init; }
 
     /// <summary>Gets the contracts that the service offers.</summary>
-    public ProvidedContract[] Provides { get; init; } = [];
+    public ProvidedContract[] Provides { get; init => field = value ?? []; } = [];
 
     /// <summary>Gets what the service asks for.</summary>
-    public ServiceRequests Use { get; init; } = new();
+    public ServiceRequests Use { get; init => field = value ?? new(); } = new();
 
     /// <summary>Gets the conditions that must be true before the service starts.</summary>
-    public string[] WaitFor { get; init; } = [];
+    public string[] WaitFor { get; init => field = value ?? []; } = [];
 
     /// <summary>Gets the conditions that the service can set.</summary>
-    public string[] Sets { get; init; } = [];
+    public string[] Sets { get; init => field = value ?? []; } = [];
 
     /// <summary>Gets the most that the service needs of the machine.</summary>
-    public ResourceLimits Limits { get; init; } = new();
+    public ResourceLimits Limits { get; init => field = value ?? new(); } = new();
 
     /// <summary>Reads a <c>service.json</c>.</summary>
     /// <param name="json">The content of the file.</param>
@@ -95,10 +95,8 @@ public sealed record ServiceManifest
     /// <summary>Finds the first value that is not possible.</summary>
     private string? FindProblem()
     {
-        // A null in the file reaches properties that cannot be null.
-        if (Provides is null || Use is not { Contracts: not null, Devices: not null, Kernel: not null } || WaitFor is null || Sets is null || Limits is null || (Use.Network is { Listen: null })) return "A list is null.";
-        if (Array.Exists(Provides, static contract => contract is not { Hash: not null, Permissions: not null }) || Array.Exists(Use.Contracts, static contract => contract is not { Permissions: not null })
-            || Array.Exists(Use.Devices, static device => device is not { Class: not null })) return "A value is null.";
+        // A null in the file reaches what cannot be null.
+        if (Array.Exists(Provides, static contract => contract?.Hash is null) || Array.Exists(Use.Contracts, static contract => contract is null) || Array.Exists(Use.Devices, static device => device?.Class is null)) return "A value is null.";
 
         // The id and the version are also names of folders.
         foreach (string? name in new[] { Id }.Concat(Provides.Select(static contract => contract.Contract)).Concat(Use.Contracts.Select(static contract => contract.Contract)).Concat(WaitFor).Concat(Sets))
@@ -155,20 +153,20 @@ public sealed record ProvidedContract
     public required string Hash { get; init; }
 
     /// <summary>Gets the permissions of its methods, and how much harm each one can do. Only the provider says this: a client could state a lower level.</summary>
-    public SortedDictionary<string, PermissionLevel> Permissions { get; init; } = new(StringComparer.Ordinal);
+    public SortedDictionary<string, PermissionLevel> Permissions { get; init => field = value ?? new(StringComparer.Ordinal); } = new(StringComparer.Ordinal);
 }
 
 /// <summary>What a service asks for.</summary>
 public sealed record ServiceRequests
 {
     /// <summary>Gets the contracts of other services.</summary>
-    public ContractRequest[] Contracts { get; init; } = [];
+    public ContractRequest[] Contracts { get; init => field = value ?? []; } = [];
 
     /// <summary>Gets the devices.</summary>
-    public DeviceRequest[] Devices { get; init; } = [];
+    public DeviceRequest[] Devices { get; init => field = value ?? []; } = [];
 
     /// <summary>Gets the privileges of the kernel.</summary>
-    public KernelRight[] Kernel { get; init; } = [];
+    public KernelRight[] Kernel { get; init => field = value ?? []; } = [];
 
     /// <summary>Gets the access to the network of the machine, or <see langword="null"/>.</summary>
     public NetworkRequest? Network { get; init; }
@@ -193,7 +191,7 @@ public sealed record ContractRequest
     public bool IsOptional { get; init; }
 
     /// <summary>Gets the permissions for the methods that the service calls.</summary>
-    public string[] Permissions { get; init; } = [];
+    public string[] Permissions { get; init => field = value ?? []; } = [];
 }
 
 /// <summary>Devices that a service uses.</summary>
@@ -210,7 +208,7 @@ public sealed record DeviceRequest
 public sealed record NetworkRequest
 {
     /// <summary>Gets the ports on which the service listens.</summary>
-    public int[] Listen { get; init; } = [];
+    public int[] Listen { get; init => field = value ?? []; } = [];
 }
 
 /// <summary>What a service gets of the machine at most. What is <see langword="null"/> has the default of the machine.</summary>

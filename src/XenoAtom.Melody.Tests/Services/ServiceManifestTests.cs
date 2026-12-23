@@ -138,9 +138,9 @@ public sealed class ServiceManifestTests
     [DataRow("443", "70000", "70000 is not a port.")]
     [DataRow("\"memoryMiB\": 64", "\"memoryMiB\": -1", "The limit for memory is -1. It has to be greater than 0.")]
     [DataRow("\"openFiles\": 100", "\"openFiles\": 0", "The limit for open files is 0.")]
-    [DataRow("[\n    \"network.online\"\n  ]", "null", "null")]
     [DataRow("[\n    \"network.online\"\n  ]", "[null]", "'' is not a valid name.")]
     [DataRow("\"sha256:6b1f\"", "null", "A value is null.")]
+    [DataRow("\"class\": \"input\"", "\"class\": null", "A value is null.")]
     public void WrongFile_IsRefusedWithTheReason(string text, string replacement, string message)
     {
         string json = Large.ReplaceLineEndings("\n");

@@ -1,0 +1,67 @@
+<Project>
+  <!-- Before the targets of .NET, which do not know this output type. A service can change each setting. -->
+  <PropertyGroup Condition="'$(OutputType)' == 'MelodyService'">
+    <IsMelodyService>true</IsMelodyService>
+    <OutputType>Exe</OutputType>
+    <!-- Many services share one machine, and each one has little to do: less memory and a faster start count more than the highest throughput. -->
+    <ConcurrentGarbageCollection Condition="'$(ConcurrentGarbageCollection)' == ''">false</ConcurrentGarbageCollection>
+    <TieredPGO Condition="'$(TieredPGO)' == ''">false</TieredPGO>
+    <EventSourceSupport Condition="'$(EventSourceSupport)' == ''">false</EventSourceSupport>
+    <InvariantGlobalization Condition="'$(InvariantGlobalization)' == ''">true</InvariantGlobalization>
+    <SatelliteResourceLanguages Condition="'$(SatelliteResourceLanguages)' == ''">en</SatelliteResourceLanguages>
+    <!-- System starts the assembly with the .NET of the machine, which can be newer than the one of the service. -->
+    <UseAppHost Condition="'$(UseAppHost)' == ''">false</UseAppHost>
+    <RollForward Condition="'$(RollForward)' == ''">Major</RollForward>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <MelodySdkAssembly Condition="'$(MelodySdkAssembly)' == ''">$(MelodySourcePath)XenoAtom.Melody.Sdk\bin\$(Configuration)\netstandard2.0\XenoAtom.Melody.Sdk.dll</MelodySdkAssembly>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(MelodySourcePath)XenoAtom.Melody.Services\XenoAtom.Melody.Services.csproj" />
+    <ProjectReference Include="$(MelodySourcePath)XenoAtom.Melody.Services.Generators\XenoAtom.Melody.Services.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="$(MelodySourcePath)XenoAtom.Melody.Sdk\XenoAtom.Melody.Sdk.csproj" ReferenceOutputAssembly="false" Condition="'$(IsMelodyService)' == 'true'" />
+    <Using Include="XenoAtom.JsonRpc;XenoAtom.Logging;XenoAtom.Melody.Services" />
+    <!-- The analyzers need it: two services are a mistake in a service, and not in its tests. -->
+    <CompilerVisibleProperty Include="IsMelodyService" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+  <ItemGroup Condition="'$(IsMelodyService)' == 'true'">
+    <!-- The class of a service is internal. Its tests are in Clock.Service.Tests or Clock.Tests for Clock.Service. -->
+    <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+    <InternalsVisibleTo Include="$(AssemblyName.Substring(0, $([MSBuild]::Subtract($(AssemblyName.Length), 8)))).Tests" Condition="$(AssemblyName.EndsWith('.Service'))" />
+  </ItemGroup>
+
+  <!-- The factory lets go of the assembly after the task, which a build of Melody writes itself. -->
+  <UsingTask TaskName="XenoAtom.Melody.Services.Build.WriteServiceManifest" AssemblyFile="$(MelodySdkAssembly)" TaskFactory="TaskHostFactory" />
+
+  <!-- Writes what the service offers and asks for, from its attributes, its constructor and its calls. -->
+  <Target Name="WriteServiceManifest"
+          AfterTargets="CoreCompile"
+          Condition="'$(IsMelodyService)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'"
+          Inputs="@(IntermediateAssembly);@(ReferencePath);@(ReferenceCopyLocalPaths);$(MelodySdkAssembly)"
+          Outputs="$(IntermediateOutputPath)service.json">
+    <WriteServiceManifest Assembly="@(IntermediateAssembly->'%(FullPath)')" References="@(ReferencePath)" Libraries="@(ReferenceCopyLocalPaths)" Version="$(Version)" Project="$(MSBuildProjectFullPath)" OutputFile="$(IntermediateOutputPath)service.json" />
+  </Target>
+
+  <!-- Also when the target above had nothing to do. `dotnet clean` deletes what is in FileWrites. -->
+  <Target Name="CollectServiceManifest" AfterTargets="WriteServiceManifest" Condition="'$(IsMelodyService)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <FileWrites Include="$(IntermediateOutputPath)service.json;$(OutDir)service.json" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Not an item to copy, because the projects that reference the service would get it too, such as its tests. -->
+  <Target Name="CopyServiceManifest" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(IsMelodyService)' == 'true'">
+    <Copy SourceFiles="$(IntermediateOutputPath)service.json" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="PublishServiceManifest" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(IsMelodyService)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="$(IntermediateOutputPath)service.json" RelativePath="service.json" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>
