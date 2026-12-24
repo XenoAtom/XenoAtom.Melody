@@ -115,7 +115,7 @@ public sealed class ToolTests : VmTest
     [TestMethod]
     public async Task The_command_line_and_the_MCP_server_answer()
     {
-        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices });
+        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, KernelArguments = ["melody.set=melody.time:Servers=7c1e0b52"] });
         await vm.Device.WaitForStartAsync(cancellationToken: TestContext.CancellationToken);
 
         // The commands are read by a person, and with --json by a program.
@@ -128,8 +128,13 @@ public sealed class ToolTests : VmTest
         // The PC can change a setting. The log tells it without the value.
         Assert.StartsWith("servers is '10.0.2.2:1123', from: machine.", await RunAsync("services", "set", "melody.time", "servers", "10.0.2.2:1123"));
         Assert.Contains("10.0.2.2:1123", await RunAsync("services", "settings", "melody.time"));
-        List<LogEntry> changes = await ReadAsync(vm.Open<ILog>(), new LogQuery(Component: "melody.system"));
-        Assert.ContainsSingle(static entry => entry.Text == "melody.devlink sets 'servers' of melody.time.", changes);
+        List<LogEntry> messages = await ReadAsync(vm.Open<ILog>(), new LogQuery(Component: "melody.system", Count: 1000));
+        Assert.ContainsSingle(static entry => entry.Text == "melody.devlink sets 'servers' of melody.time.", messages);
+
+        // The capital S makes the kernel parameter invalid. The warning of System names it without its value.
+        Assert.DoesNotContain(static entry => entry.Text.Contains("7c1e0b52", StringComparison.Ordinal), messages);
+        Assert.Contains(static entry => entry.Text == "The kernel parameter 'melody.set=melody.time:Servers' has no effect, because it is not valid.", messages);
+
         await RunAsync("release"); // The change has claimed the machine for this person, and the agent is somebody else.
 
         // An agent sees only the MCP server. A broken version does not start: the answer has the reason, and the version from before runs.
