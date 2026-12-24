@@ -434,7 +434,34 @@ From then on, the build compares the record with this file:
 | Change | Result |
 | :--- | :--- |
 | A new setting, a new value of an enum, a wider limit, another default | `JRPC102`, until you publish again. Look at a new default with care: it changes each machine where nobody has set the value. |
-| A setting is removed or renamed, or has another type, a tighter limit or another format | `JRPC101`. A value on a machine would be lost, so keep the old setting, or give the new one another name. |
+| A setting gets or loses `[ReplacedBy]`, or a published setting with this mark is removed | `JRPC102`, until you publish again. Without the old setting, each machine that still uses it [loses the value](09-settings.md#replaced-settings). |
+| Another setting is removed or renamed, or a setting has another type, a tighter limit or another format | `JRPC101`. A value on a machine would be lost, so keep the setting, and let a newer one replace it. |
+
+A setting that needs another name or another type stays as it is. Declare a newer one beside it, and convert the old value:
+
+```csharp
+internal sealed record ClockSettings : IReplaceSettings<ClockSettings>
+{
+    /// <summary>The time servers. The sources replace them.</summary>
+    [ReplacedBy(nameof(Sources)), MaxCount(8)]
+    public string[] Servers { get; init; } = [];
+
+    /// <summary>The time sources, by their address.</summary>
+    [MaxCount(8)]
+    public Dictionary<string, ClockSource> Sources { get; init; } = [];
+
+    public static ClockSettings Replace(ClockSettings old) =>
+        new() { Sources = old.Servers.Distinct().ToDictionary(static server => server, static _ => new ClockSource()) };
+}
+```
+
+- **The service uses only the newer setting.** The old one always has its default there. System [finds the old values of a machine](09-settings.md#replaced-settings), lets the process convert them, and never writes the result.
+- `Replace` gets the old settings that somebody has set. The others have their default. It sets the newer setting, and System ignores the rest of the result. The method follows the rules of `Check`, which runs after it.
+- An exception means that this value cannot be converted. Then the service starts without it.
+- Several old settings can name the same newer one. One old setting cannot become several, because nobody could say what a reset of one of them does.
+- When something replaces `Sources` later, `Servers` names this newest setting too.
+- Keep an old setting for at least a year and for one release. Never use its name for something else.
+- To test the conversion, give the old settings to the [test machine](#testing).
 
 ## Files That Stay
 

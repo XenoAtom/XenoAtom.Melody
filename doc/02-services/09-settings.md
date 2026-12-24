@@ -61,6 +61,40 @@ The last one of these sources that has a value wins:
 - A service has five seconds to finish its checks. If it does not answer, the start fails. If the groups do not fit into the start message, System uses the defaults for the largest group and checks the size again.
 - A version [deployed from the PC](04-from-the-pc.md#what-a-deployment-does) reads the settings of the installed service. Without an installed version it uses only its defaults. While such a version runs, its settings cannot be changed.
 
+## Replaced Settings
+
+A published setting keeps its name and its type. A service that needs another one [declares a newer setting beside the old one](01-writing-a-service.md#changes-of-a-setting), and converts the old value. So nobody has to type a value again, neither after an update nor after going back to the version from before.
+
+In this section, `sources` replaces `servers`. **Each source counts with one of the two, never with both:**
+
+| What a source has | What counts |
+| :--- | :--- |
+| Neither | The source below. |
+| `sources` | Its value. `servers` in the same source has no effect, and `melody settings get` says so. |
+| Only `servers` | The converted value, also when it is empty. It hides `sources` of the sources below as a whole. |
+| Only `servers`, and the service cannot convert it | The source below. The value stays in the file, and `melody settings get` shows the problem. |
+
+A setting that is empty, `null` or equal to the default is there too. When several sources have `servers`, System merges them as usual before the conversion.
+
+**Only `sources` can change:**
+
+| Change on the machine | What System does |
+| :--- | :--- |
+| Set, remove or reset something in `servers` | It refuses the change, and names `sources`. |
+| Set `sources` | It writes the new value beside the old one. |
+| Set or remove one entry of `sources` | It first writes all converted entries, and a `null` for each entry that they hide. So nothing changes but this entry. |
+| Reset `sources`, or its last entry | It removes the old value too. Otherwise this one would count again at once. |
+| Undo | It brings back what was stored, whichever of the two names it has. |
+
+- **An update changes no file.** The process converts the old value while it starts, in the five seconds that it has for its checks. System keeps the result in memory until another version of the service comes or the machine starts again. After going back, the earlier version finds its own value, and the newer one stays in the file for the next update. Then `sources` counts again, even if somebody has changed `servers` in between.
+- **Before the first start of the service**, System does not know the converted value. `melody settings get` says that it is missing. An entry of `sources` can only change after that start.
+- **A failed conversion costs only its own source.** When the process hangs or ends during a conversion, System starts the next one without this value. After three such processes, it asks for no conversion any more until another version of the service comes or the machine starts again.
+- An old name in the image or on the kernel command line works too. The build of the image and the log have a warning with the newer name.
+- `melody settings get` shows the converted value with the source of the old one, and names the old setting below the table.
+
+> [!WARNING]
+> An old setting stays for at least a year and for one release. **When a version without it comes, each machine that still uses the old value loses it**, because no update has written the newer one. The value stays in the file, and `melody settings get` shows it as a problem. To keep a value, set the newer setting once before such an update. No later setting can have the old name.
+
 ## What a Change Does
 
 ```mermaid
