@@ -27,6 +27,9 @@ internal sealed class SettingsSchema
 
     private const string Draft = "http://json-schema.org/draft-07/schema#";
 
+    // XenoAtom.JsonRpc marks its own schemas with this keyword.
+    private const string Marker = "x-jsonrpc-schema";
+
     private SettingsSchema(string name, SettingRisk risk, SettingNode root)
     {
         Name = name;
@@ -54,8 +57,8 @@ internal sealed class SettingsSchema
         try
         {
             if (GetSize(schema) is var size and > MaxBytes) throw new InvalidDataException($"it has {size} bytes, and at most {MaxBytes} are possible");
-            Keywords keywords = Keywords.Read(schema, "the group", "$schema", "title", "description", "type", "properties", "additionalProperties", "x-risk", "x-live");
-            if (keywords.GetText("$schema") != Draft) throw keywords.Fail("is not a JSON Schema draft 7");
+            Keywords keywords = Keywords.Read(schema, "the group", "$schema", "title", Marker, "description", "type", "properties", "additionalProperties", "x-risk", "x-live");
+            if (keywords.GetText("$schema") != Draft || keywords.Get(Marker).ValueKind != JsonValueKind.True) throw keywords.Fail("does not have the schema of a record");
             string name = keywords.GetText("title");
             if (!ServiceName.IsValid(name)) throw keywords.Fail($"has the name '{name}'. It needs {ServiceName.Rule}");
 
@@ -168,13 +171,12 @@ internal sealed class SettingsSchema
 
     private static SettingNode ReadNumber(Keywords keywords, SettingShape shape, string description, bool canBeNull)
     {
-        string? format = keywords.Find("format") is null ? null : keywords.GetText("format");
-        bool isKnown = shape == SettingShape.Integer ? format is null or SettingNode.Int64 or SettingNode.UInt64 : format is SettingNode.Single or SettingNode.Double or SettingNode.Decimal;
+        string format = keywords.GetText("format");
+        bool isKnown = shape == SettingShape.Integer
+            ? format is SettingNode.SByte or SettingNode.Byte or SettingNode.Int16 or SettingNode.UInt16 or SettingNode.Int32 or SettingNode.UInt32 or SettingNode.Int64 or SettingNode.UInt64
+            : format is SettingNode.Single or SettingNode.Double or SettingNode.Decimal;
         if (!isKnown) throw keywords.Fail($"has the format '{format}', which this version of Melody does not know");
         (JsonElement? minimum, JsonElement? maximum) = (keywords.Find("minimum")?.Clone(), keywords.Find("maximum")?.Clone());
-
-        // Without them, a number could be too large for the type in C#
-        if (shape == SettingShape.Integer && ((format is null && (minimum is null || maximum is null)) || (format == SettingNode.UInt64 && minimum is null))) throw keywords.Fail("is an integer without the limits of its type");
         var limits = new SettingNode(shape, description) { CanBeNull = canBeNull, NumberFormat = format, Minimum = minimum, Maximum = maximum };
         foreach (JsonElement? limit in new[] { minimum, maximum })
         {

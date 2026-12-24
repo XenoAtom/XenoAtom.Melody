@@ -35,8 +35,11 @@ internal enum SettingShape
 /// <param name="description">What it is, for a person. Empty for the values of a list.</param>
 internal sealed class SettingNode(SettingShape shape, string description)
 {
-    /// <summary>The formats of numbers. An integer without one has both limits.</summary>
-    internal const string Int64 = "int64", UInt64 = "uint64", Single = "float", Double = "double", Decimal = "decimal";
+    /// <summary>The formats of whole numbers.</summary>
+    internal const string SByte = "int8", Byte = "uint8", Int16 = "int16", UInt16 = "uint16", Int32 = "int32", UInt32 = "uint32", Int64 = "int64", UInt64 = "uint64";
+
+    /// <summary>The formats of numbers that can have a fraction.</summary>
+    internal const string Single = "float", Double = "double", Decimal = "decimal";
 
     public SettingShape Shape { get; } = shape;
 
@@ -44,7 +47,7 @@ internal sealed class SettingNode(SettingShape shape, string description)
 
     public bool CanBeNull { get; init; }
 
-    /// <summary>Gets the type in C# of a number, such as <see cref="Int64"/>, or <see langword="null"/> for a smaller integer.</summary>
+    /// <summary>Gets the type in C# of a number, such as <see cref="Int32"/>. Other values have none.</summary>
     public string? NumberFormat { get; init; }
 
     /// <summary>Gets the limits of a number, as in the schema.</summary>

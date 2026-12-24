@@ -11,7 +11,7 @@ namespace XenoAtom.Melody.Tests.Services;
 /// <summary>Schemas as the generator of XenoAtom.JsonRpc writes them.</summary>
 internal static class TestSchemas
 {
-    internal const string Start = "\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"title\":\"melody.network\",\"description\":\"The network.\",\"type\":\"object\"";
+    internal const string Start = "\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"title\":\"melody.network\",\"x-jsonrpc-schema\":true,\"description\":\"The network.\",\"type\":\"object\"";
 
     internal const string End = "\"additionalProperties\":false,\"x-risk\":\"LosesConnection\"";
 
@@ -33,7 +33,7 @@ internal static class TestSchemas
                 "additionalProperties": {
                   "description": "A route.",
                   "type": "object",
-                  "properties": { "metric": { "description": "The metric.", "type": "integer", "minimum": 0, "maximum": 255, "default": 1 } },
+                  "properties": { "metric": { "description": "The metric.", "type": "integer", "format": "uint8", "minimum": 0, "maximum": 255, "default": 1 } },
                   "additionalProperties": false
                 },
                 "default": {}
@@ -46,7 +46,7 @@ internal static class TestSchemas
           "x-key-format": "HardwareAddress"
         },
         "level": { "description": "How it logs.", "type": "string", "enum": ["Low", "High"], "x-enum-descriptions": { "Low": "Little.", "High": "Much." }, "default": "Low" },
-        "retries": { "description": "How often it tries.", "type": ["integer", "null"], "minimum": 1, "maximum": 10, "default": null },
+        "retries": { "description": "How often it tries.", "type": ["integer", "null"], "format": "int32", "minimum": 1, "maximum": 10, "default": null },
         "delay": { "description": "The seconds between.", "type": "number", "format": "double", "minimum": 0.5, "default": 1.5 },
         "isQuiet": { "description": "Whether it is quiet.", "type": "boolean", "default": false },
         "label": { "description": "A name.", "type": "string", "minLength": 1, "maxLength": 4, "default": "card" }
@@ -105,13 +105,15 @@ public sealed class SettingsSchemaTests
     [DataRow("\"type\":\"null\"", "null", "'x' has the type 'null', which is not possible there")]
     [DataRow("\"type\":\"string\",\"x-format\":\"IPAddress\"", "\"\"", "the default value of 'x' is not possible. This must be an address such as 192.168.1.1 or fd00::1.")]
     [DataRow("\"type\":\"string\"", "null", "the default value of 'x' is not possible. This must be a text.")]
-    [DataRow("\"type\":\"integer\"", "1", "'x' is an integer without the limits of its type")]
-    [DataRow("\"type\":\"integer\",\"format\":\"uint64\"", "1", "'x' is an integer without the limits of its type")]
+    [DataRow("\"type\":\"integer\"", "1", "'x' has no 'format'")]
+    [DataRow("\"type\":\"integer\",\"format\":\"double\"", "1", "'x' has the format 'double', which this version of Melody does not know")]
     [DataRow("\"type\":\"integer\",\"format\":\"int128\"", "1", "'x' has the format 'int128', which this version of Melody does not know")]
-    [DataRow("\"type\":\"number\"", "1", "'x' has the format '', which this version of Melody does not know")]
-    [DataRow("\"type\":\"integer\",\"minimum\":5,\"maximum\":4", "4", "'x' has a minimum above the maximum")]
-    [DataRow("\"type\":\"integer\",\"minimum\":0.5,\"maximum\":4", "4", "'x' has a limit that its type cannot have")]
-    [DataRow("\"type\":\"integer\",\"minimum\":0,\"maximum\":4", "5", "the default value of 'x' is not possible. This must be a number from 0 to 4.")]
+    [DataRow("\"type\":\"number\"", "1", "'x' has no 'format'")]
+    [DataRow("\"type\":\"number\",\"format\":\"int32\"", "1", "'x' has the format 'int32', which this version of Melody does not know")]
+    [DataRow("\"type\":\"integer\",\"format\":\"int32\",\"minimum\":5,\"maximum\":4", "4", "'x' has a minimum above the maximum")]
+    [DataRow("\"type\":\"integer\",\"format\":\"int32\",\"minimum\":0.5,\"maximum\":4", "4", "'x' has a limit that its type cannot have")]
+    [DataRow("\"type\":\"integer\",\"format\":\"uint8\",\"minimum\":0,\"maximum\":256", "4", "'x' has a limit that its type cannot have")]
+    [DataRow("\"type\":\"integer\",\"format\":\"int32\",\"minimum\":0,\"maximum\":4", "5", "the default value of 'x' is not possible. This must be a whole number from 0 to 4.")]
     [DataRow("\"type\":\"string\",\"enum\":[],\"x-enum-descriptions\":{}", "\"\"", "'x' has no values, or one of them twice")]
     [DataRow("\"type\":\"string\",\"enum\":[\"A\",\"A\"],\"x-enum-descriptions\":{\"A\":\"A.\"}", "\"A\"", "'x' has no values, or one of them twice")]
     [DataRow("\"type\":\"string\",\"enum\":[\"A\",null],\"x-enum-descriptions\":{\"A\":\"A.\"}", "\"A\"", "'x' has a type and values that do not agree about null")]
@@ -131,7 +133,9 @@ public sealed class SettingsSchemaTests
     [DataRow("\"x-risk\":\"LosesConnection\"", "\"x-live\":true", "the group is live, which this version of Melody does not support yet")]
     [DataRow("\"x-risk\":\"LosesConnection\"", "\"x-risk\":\"All\"", "the group has 'All' for 'x-risk', which this version of Melody does not know")]
     [DataRow("\"x-risk\":\"LosesConnection\"", "\"required\":[]", "the group has 'required', which this version of Melody does not know there")]
-    [DataRow("draft-07", "draft-08", "the group is not a JSON Schema draft 7")]
+    [DataRow("draft-07", "draft-08", "the group does not have the schema of a record")]
+    [DataRow("\"x-jsonrpc-schema\":true", "\"x-jsonrpc-schema\":false", "the group does not have the schema of a record")]
+    [DataRow("\"x-jsonrpc-schema\":true,", "", "the group has no 'x-jsonrpc-schema'")]
     [DataRow("\"The network.\"", "\" \"", "the group has no description")]
     [DataRow("\"additionalProperties\":false", "\"additionalProperties\":true", "the group must refuse what it does not know")]
     [DataRow("\"X.\"", "\"\"", "'x' has no description")]

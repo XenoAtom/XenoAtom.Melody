@@ -171,7 +171,7 @@ public sealed class SettingsLayersTests
 
     /// <summary>One wrong edit, and none of them counts.</summary>
     [TestMethod]
-    public void AllOrNothing() => Assert.AreEqual("retries: This must be a number from 1 to 10.|other: There is no such setting.", Apply("{}", Set("level", "\"High\""), Set("retries", "11"), Set("other", "1")));
+    public void AllOrNothing() => Assert.AreEqual("retries: This must be a whole number from 1 to 10.|other: There is no such setting.", Apply("{}", Set("level", "\"High\""), Set("retries", "11"), Set("other", "1")));
 
     /// <summary>The other copy of the system can know more settings and more values.</summary>
     [TestMethod]

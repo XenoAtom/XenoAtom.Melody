@@ -74,8 +74,8 @@ internal static class SettingsChecker
                 break;
 
             case SettingShape.Integer or SettingShape.Number:
-                if (!FitsType(type, value)) Add(type.Shape == SettingShape.Integer ? $"This must be a whole number{DescribeLimits(type)}." : $"This must be a number{DescribeLimits(type)}.");
-                else if ((type.Minimum is { } minimum && Compare(type, value, minimum) < 0) || (type.Maximum is { } maximum && Compare(type, value, maximum) > 0)) Add($"This must be a number{DescribeLimits(type)}.");
+                if (!FitsType(type, value) || (type.Minimum is { } minimum && Compare(type, value, minimum) < 0) || (type.Maximum is { } maximum && Compare(type, value, maximum) > 0))
+                    Add($"This must be a {(type.Shape == SettingShape.Integer ? "whole number" : "number")}{DescribeLimits(type)}.");
                 else result = JsonValue.Create(value.Clone());
                 break;
 
@@ -108,7 +108,13 @@ internal static class SettingsChecker
         if (value.ValueKind != JsonValueKind.Number) return false;
         return type.NumberFormat switch
         {
-            null or SettingNode.Int64 => value.TryGetInt64(out _),
+            SettingNode.SByte => value.TryGetSByte(out _),
+            SettingNode.Byte => value.TryGetByte(out _),
+            SettingNode.Int16 => value.TryGetInt16(out _),
+            SettingNode.UInt16 => value.TryGetUInt16(out _),
+            SettingNode.Int32 => value.TryGetInt32(out _),
+            SettingNode.UInt32 => value.TryGetUInt32(out _),
+            SettingNode.Int64 => value.TryGetInt64(out _),
             SettingNode.UInt64 => value.TryGetUInt64(out _),
             SettingNode.Decimal => value.TryGetDecimal(out _),
             SettingNode.Single => value.TryGetDouble(out double number) && !float.IsInfinity((float)number),
