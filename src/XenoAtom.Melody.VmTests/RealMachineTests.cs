@@ -7,10 +7,12 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ModelContextProtocol.Client;
+using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
 using XenoAtom.Melody.Sdk.Tests;
+using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Storage;
 using XenoAtom.Melody.Tool;
 using XenoAtom.Melody.Tool.Tests;
@@ -25,10 +27,12 @@ public sealed class RealMachineTests : VmTest
 {
     private const string Dashboard = "melody.dashboard";
     private const string NoDriver = "no driver in this image";
+    private const string NewDisk = "/dev/nvme0n1";
 
     [TestMethod]
     public async Task Starts_from_a_stick_on_a_PC()
     {
+        RequirePartsOfPc();
         using VmDisk stick = await VmDisk.CreateStickAsync(), disk = CreateDiskWithData();
         string before = await HashAsync(disk);
         await using (MelodyVm vm = await StartPcAsync(new() { Disk = stick, SecondDisk = disk }))
@@ -60,39 +64,66 @@ public sealed class RealMachineTests : VmTest
         using VmDisk stick = await VmDisk.CreateStickAsync(), disk = await VmDisk.CreateForSetupAsync();
         await using (MelodyVm vm = await StartPcAsync(new() { Disk = stick, SecondDisk = disk, FirmwareChoosesDisk = true, IsLongTest = true }))
         {
-            await WaitForFrontAsync(vm, Dashboard); // Before, the first start of the stick prepares its own data partition.
-            DiskInfo[] disks = await vm.Open<IStorage>().ListDisksAsync(TestContext.CancellationToken);
-            foreach (DiskInfo info in disks) TestContext.WriteLine($"{info}");
-            Assert.IsTrue(disks.Single(static info => info.IsBootDisk).Path.StartsWith("/dev/sd", StringComparison.Ordinal), "The machine runs from the stick.");
-            int number = Array.FindIndex(disks, static info => info.Path == "/dev/nvme0n1") + 1;
+            string answers = await ChooseNewDiskAsync(vm); // Before, the first start of the stick prepares its own data partition.
+            await ChangeTwoGroupsAsync(vm, "stick.example");
 
             // The machine starts again while the stick is still in: the first entry of the firmware is the disk, and PID 1 takes the same one.
-            string text = await SetupAsync(vm, $"{number}\n{disks[number - 1].Model}\ny\n");
+            string text = await SetupAsync(vm, answers);
             Assert.Contains("contains other data", text);
             Assert.DoesNotContain("Warning", text);
-            await AssertRunsFromDiskAsync(vm);
+            await AssertRunsFromDiskAsync(vm, "stick.example");
         }
 
         Assert.AreSequenceEqual(await stick.ReadEspFileAsync(SystemDiskLayout.MachineConfigFile), await disk.ReadEspFileAsync(SystemDiskLayout.MachineConfigFile));
-        // The PC has reached the machine again with the same keys, which came with the installation. Everybody can read the first partition, so they are not there any more.
-        Assert.IsNull(await disk.ReadEspFileAsync(SystemDiskLayout.PairingFile));
-        Assert.IsFalse(await disk.EspContainsAsync(Convert.ToBase64String(VmTestFolder.Current.Pair().MachineKey)), "The key is still in the free space of the partition.");
+        await AssertHasNoPrivateFilesAsync(disk, "stick.example");
 
         // The stick is pulled out.
         disk.TakePlaceOf(stick);
         await using (MelodyVm vm = await StartPcAsync(new() { Disk = disk, FirmwareChoosesDisk = true, IsLongTest = true }))
         {
             await WaitForFrontAsync(vm, Dashboard);
-            await AssertRunsFromDiskAsync(vm);
+            await AssertRunsFromDiskAsync(vm, "stick.example");
         }
+    }
 
-        async Task AssertRunsFromDiskAsync(MelodyVm vm)
+    /// <summary>The power goes when the new disk has everything but the file with which it starts. The machine still starts from the stick, and the next installation takes what the stick has then.</summary>
+    [TestMethod]
+    public async Task Goes_on_with_an_interrupted_installation()
+    {
+        using VmDisk stick = await VmDisk.CreateStickAsync(), disk = await VmDisk.CreateForSetupAsync();
+        disk.Speed = new QemuDiskSpeed(ReadBytesPerSecond: 50_000_000, ReadsPerSecond: 5000); // The installer reads all of it again, so the power goes while it does.
+        await using (MelodyVm vm = await StartPcAsync(new() { Disk = stick, SecondDisk = disk, FirmwareChoosesDisk = true, IsLongTest = true }))
         {
-            DiskInfo[] disks = await vm.Open<IStorage>().ListDisksAsync(TestContext.CancellationToken);
-            Assert.AreEqual("/dev/nvme0n1", disks.Single(static info => info.IsBootDisk).Path);
-            SystemVersions system = await vm.Open<IUpdate>().GetSystemAsync(TestContext.CancellationToken);
-            Assert.AreEqual(("A", "A", true, false), (system.Running, system.Default, system.Copies[0].CanStart, system.Copies[1].CanStart));
+            string answers = await ChooseNewDiskAsync(vm);
+            await ChangeTwoGroupsAsync(vm, "first.example");
+            var verifying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var lines = new LineWriter(line =>
+            {
+                TestContext.WriteLine(line);
+                if (line.Contains(UpdateSteps.Verifying, StringComparison.Ordinal)) verifying.TrySetResult();
+            });
+            using var end = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+            await using var run = new ToolRun(lines, lines, new StringReader(answers), new ToolOptions(), end.Token);
+            Task<int> setup = SetupCommand.RunAsync(run, () => Task.FromResult(vm.Device));
+            await Task.WhenAny(setup, verifying.Task);
+            Assert.IsFalse(setup.IsCompleted, "The installation has ended before the power went.");
+            await vm.DisposeAsync();
+            await end.CancelAsync();
+            await ((Task)setup).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
+        Assert.IsNull(await disk.ReadEspFileAsync($"{SystemDiskLayout.GetCopyFolder('A')}/{SystemDiskLayout.BootConfigFileName}"));
+        Assert.IsNotNull(await disk.ReadEspFileAsync(SystemDiskLayout.SettingsFile));
+        Assert.IsTrue(await disk.EspContainsAsync("first.example"));
+
+        disk.Speed = null;
+        await using (MelodyVm vm = await StartPcAsync(new() { Disk = stick, SecondDisk = disk, FirmwareChoosesDisk = true, IsLongTest = true }))
+        {
+            string answers = await ChooseNewDiskAsync(vm);
+            await ChangeTwoGroupsAsync(vm, "second.example");
+            Assert.Contains("is already prepared for Melody", await SetupAsync(vm, answers));
+            await AssertRunsFromDiskAsync(vm, "second.example");
+        }
+        await AssertHasNoPrivateFilesAsync(disk, "first.example", "second.example");
     }
 
     [TestMethod]
@@ -138,6 +169,7 @@ public sealed class RealMachineTests : VmTest
     [TestMethod]
     public async Task Each_network_card_gets_an_address()
     {
+        RequirePartsOfPc();
         using VmDisk stick = await VmDisk.CreateStickAsync();
         await using MelodyVm vm = await StartPcAsync(new() { Disk = stick, Cards = ["igb", "e1000e", "rtl8139", "usb-net", "vmxnet3"], VgaCard = "vmware-svga" });
         await WaitForFrontAsync(vm, Dashboard); // Before, the cards already get addresses while the first start of the stick prepares it, and then the machine restarts.
@@ -159,6 +191,8 @@ public sealed class RealMachineTests : VmTest
     [TestMethod]
     public async Task A_machine_without_a_driver_says_so()
     {
+        RequirePartsOfPc();
+
         // This PC cannot reach the machine, and the machine has nothing but its stick to tell why.
         using VmDisk stick = await VmDisk.CreateStickAsync();
         await using MelodyVm vm = await StartPcAsync(new() { Disk = stick, Cards = ["vmxnet3"], KernelArguments = ["melody.report_sec=5"] });
@@ -178,6 +212,7 @@ public sealed class RealMachineTests : VmTest
     [TestMethod]
     public async Task The_rescue_console_works_on_the_screen()
     {
+        RequirePartsOfPc();
         using VmDisk stick = await VmDisk.CreateStickAsync();
         await using MelodyVm vm = await StartPcAsync(new() { Disk = stick, KernelArguments = ["melody.recovery=console"] });
 
@@ -197,6 +232,7 @@ public sealed class RealMachineTests : VmTest
     [TestMethod]
     public async Task Starts_from_a_slow_stick()
     {
+        RequirePartsOfPc();
         using VmDisk stick = await VmDisk.CreateStickAsync();
         await using (MelodyVm vm = await StartPcAsync(new() { Disk = stick, IsLongTest = true })) await WaitForFrontAsync(vm, Dashboard);
 
@@ -224,6 +260,56 @@ public sealed class RealMachineTests : VmTest
         foreach (ServiceTrace service in (ServiceTrace[])[.. rescue.Services, .. trace.Services]) TestContext.WriteLine($"{service.Service}: started at {service.Started / 1000} ms, ready at {service.Ready / 1000} ms");
     }
 
+    /// <summary>Waits until the machine runs from its stick, and gets the answers of a person who installs the system on the other disk.</summary>
+    private async Task<string> ChooseNewDiskAsync(MelodyVm vm)
+    {
+        await WaitForFrontAsync(vm, Dashboard);
+        DiskInfo[] disks = await vm.Open<IStorage>().ListDisksAsync(TestContext.CancellationToken);
+        foreach (DiskInfo info in disks) TestContext.WriteLine($"{info}");
+        Assert.IsTrue(disks.Single(static info => info.IsBootDisk).Path.StartsWith("/dev/sd", StringComparison.Ordinal), "The machine runs from the stick.");
+        int index = Array.FindIndex(disks, static info => info.Path == NewDisk);
+        return $"{index + 1}\n{disks[index].Model}\ny\n";
+    }
+
+    /// <summary>Changes the group of System and the one of a service.</summary>
+    /// <param name="vm">The machine.</param>
+    /// <param name="timeServer">A name that nothing else on a disk has. The name of the machine begins with its first part.</param>
+    private static async Task ChangeTwoGroupsAsync(MelodyVm vm, string timeServer)
+    {
+        await ChangeSettingsAsync(vm, "melody.machine", new("name", SettingEditKind.Set, $"\"{GetMachineName(timeServer)}\""), new("timeZone", SettingEditKind.Set, "\"Europe/Paris\""));
+        await ChangeSettingsAsync(vm, "melody.time", new SettingEdit("servers", SettingEditKind.Set, $"[\"{timeServer}\"]"));
+    }
+
+    private static string GetMachineName(string timeServer) => $"{timeServer.Split('.')[0]}-machine";
+
+    /// <summary>Checks that the machine runs from the new disk, with the settings that the stick had from <see cref="ChangeTwoGroupsAsync"/>.</summary>
+    private async Task AssertRunsFromDiskAsync(MelodyVm vm, string timeServer)
+    {
+        DiskInfo[] disks = await vm.Open<IStorage>().ListDisksAsync(TestContext.CancellationToken);
+        Assert.AreEqual(NewDisk, disks.Single(static info => info.IsBootDisk).Path);
+        SystemVersions system = await vm.Open<IUpdate>().GetSystemAsync(TestContext.CancellationToken);
+        Assert.AreEqual(("A", "A", true, false), (system.Running, system.Default, system.Copies[0].CanStart, system.Copies[1].CanStart));
+
+        Assert.AreEqual(GetMachineName(timeServer), (await vm.Open<IDevlink>().GetDeviceAsync(TestContext.CancellationToken)).Name);
+        await AssertGroupAsync("melody.machine", $$"""{"name":"{{GetMachineName(timeServer)}}","timeZone":"Europe/Paris"}""");
+        await AssertGroupAsync("melody.time", $$"""{"servers":["{{timeServer}}"]}""");
+
+        async Task AssertGroupAsync(string group, string overrides)
+        {
+            SettingsState state = await vm.Device.GetSettingsAsync(group);
+            Assert.AreEqual((1, overrides), (state.Revision, state.Overrides), group);
+            SettingsRevision last = await vm.Open<ISettings>().GetHistoryAsync(group, TestContext.CancellationToken).FirstAsync(TestContext.CancellationToken);
+            Assert.AreEqual("Taken along by melody setup", last.Reason, group);
+        }
+    }
+
+    /// <summary>Checks that the first partition, which everybody can read, does not have the keys and the settings any more. The machine has both, because this PC has reached it.</summary>
+    private static async Task AssertHasNoPrivateFilesAsync(VmDisk disk, params string[] texts)
+    {
+        foreach (string name in (string[])[SystemDiskLayout.PairingFile, SystemDiskLayout.SettingsFile]) Assert.IsNull(await disk.ReadEspFileAsync(name), name);
+        foreach (string text in (string[])[Convert.ToBase64String(VmTestFolder.Current.Pair().MachineKey), .. texts]) Assert.IsFalse(await disk.EspContainsAsync(text), $"'{text}' is still in the free space of the partition.");
+    }
+
     /// <summary>Runs <c>melody setup</c>, with a person who answers its questions.</summary>
     private async Task<string> SetupAsync(MelodyVm vm, string answers)
     {
@@ -240,14 +326,20 @@ public sealed class RealMachineTests : VmTest
         return $"{text}";
     }
 
-    /// <summary>Starts a machine that has nothing but the parts of a PC.</summary>
+    /// <summary>Ends a test that needs the cards of a PC, or the image with their drivers.</summary>
+    private static void RequirePartsOfPc()
+    {
+        if (VmRun.Architecture != TargetArchitecture.X64) Assert.Inconclusive("Needs a PC with an x64 processor, which QEMU only emulates here, too slowly for the tests.");
+    }
+
+    /// <summary>Starts a machine that has nothing but the parts of a PC. On an Arm computer, its graphics and network cards are those of a virtual machine.</summary>
     private static Task<MelodyVm> StartPcAsync(VmOptions options) => MelodyVm.StartAsync(options with
     {
         Firmware = VmFirmware.Uefi,
-        VgaCard = options.VgaCard ?? "VGA",
+        VgaCard = options.VgaCard ?? (VmRun.Architecture == TargetArchitecture.X64 ? "VGA" : null),
         HasUsbInput = true,
         HasSerialPort = false,
-        Cards = options.Cards is ["virtio-net-pci"] ? ["igb"] : options.Cards,
+        Cards = options.Cards is ["virtio-net-pci"] && VmRun.Architecture == TargetArchitecture.X64 ? ["igb"] : options.Cards,
     });
 
     /// <summary>Creates a disk with the files of a person.</summary>

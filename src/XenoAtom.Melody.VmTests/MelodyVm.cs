@@ -499,7 +499,7 @@ public sealed class MelodyVm : IAsyncDisposable
                 profile.ForwardedPorts = forwardedPorts;
                 profile.StartTime = options.StartTime;
                 if (options.Disk is { } disk) (profile.DiskImageFormat, profile.DiskBus, profile.DiskSpeed) = (disk.Format, disk.Bus, disk.Speed);
-                if (options.SecondDisk is { } secondDisk) (profile.SecondDiskImagePath, profile.SecondDiskImageFormat, profile.SecondDiskBus) = (secondDisk.Path, secondDisk.Format, secondDisk.Bus);
+                if (options.SecondDisk is { } secondDisk) (profile.SecondDiskImagePath, profile.SecondDiskImageFormat, profile.SecondDiskBus, profile.SecondDiskSpeed) = (secondDisk.Path, secondDisk.Format, secondDisk.Bus, secondDisk.Speed);
                 if (isUefi) profile.FirmwareVarsPath = options.Disk!.FirmwareVarsPath;
                 if (directFirmware is not null) (profile.FirmwareCodePath, profile.FirmwareVarsPath) = (directFirmware.CodePath, QemuFirmwareLocator.GetVmVarsPath(profile.VmStateDirectory!));
             }) ?? throw new InvalidOperationException(reason.ToString());

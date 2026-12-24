@@ -4,7 +4,6 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Text;
 using System.Text.RegularExpressions;
 using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Qemu;
@@ -195,14 +194,6 @@ public sealed partial class BootTests : VmTest
 
         await using var again = await MelodyVm.StartAsync(new() { Disk = disk });
         CollectionAssert.AreEqual(new[] { crash }, await again.Open<ICrash>().ListAsync());
-    }
-
-    // Gives each line that a command shows.
-    private sealed class LineWriter(Action<string> onLine) : TextWriter
-    {
-        public override Encoding Encoding => Encoding.UTF8;
-
-        public override void WriteLine(string? line) => onLine(line ?? "");
     }
 
     // The kernel shows the text that PID 1 and System read from /proc/cmdline.

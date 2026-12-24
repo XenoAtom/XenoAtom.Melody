@@ -23,7 +23,7 @@ namespace XenoAtom.Melody.VmTests;
 [TestClass]
 public sealed class SettingsTests : VmTest
 {
-    private const string Network = "melody.network", Time = "melody.time";
+    private const string Network = "melody.network", Time = "melody.time", Machine = "melody.machine";
 
     // What the DHCP server of QEMU gives, and what a change sets in its place.
     private const string Address = "10.0.2.15", Router = "10.0.2.2", NameServer = "10.0.2.3", NewAddress = "10.0.2.50", NewNameServer = "10.0.2.4";
@@ -338,6 +338,58 @@ public sealed class SettingsTests : VmTest
         static string? GetSource(JsonElement result) => result.GetProperty("state").GetProperty("values").EnumerateArray().Single().GetProperty("source").GetString();
     }
 
+    /// <summary>System uses both at once, and each process gets them at its start.</summary>
+    [TestMethod]
+    public async Task A_new_name_and_time_zone_count_at_once()
+    {
+        const string Old = "allowed: test-vm, UTC, 12:00 +00:00", New = "allowed: lab-7, Europe/Paris, 14:00 +02:00";
+        using var disk = await VmDisk.CreatePreparedAsync();
+        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, Disk = disk });
+        IProbe probe = vm.Open<IProbe>();
+        Assert.AreEqual(Old, await probe.TryAsync("machine"));
+
+        // The image has the files of the zones, and System looks for this one there.
+        SettingsState before = await vm.Device.GetSettingsAsync(Machine);
+        SettingsOutcome unknown = await vm.Device.ChangeSettingsAsync(Machine, before.View, [new("name", SettingEditKind.Set, "\"lab-7\""), new("timeZone", SettingEditKind.Set, "\"Europe/Nowhere\"")]);
+        Assert.AreEqual("timeZone", unknown.Problems.Single().Path, unknown.Problems.Single().Text);
+        Assert.AreEqual((0, before.View), (await vm.Device.GetSettingsAsync(Machine)) is { } state ? (state.Revision, state.View) : default);
+
+        await ChangeSettingsAsync(vm, Machine, new("name", SettingEditKind.Set, "\"lab-7\""), new("timeZone", SettingEditKind.Set, "\"Europe/Paris\""));
+        await AssertMachineAsync(vm, "lab-7", "Europe/Paris");
+        Assert.AreEqual(Old, await probe.TryAsync("machine"), "A process keeps what it got at its start.");
+        await vm.Open<IServices>().RestartAsync("test.probe", TestContext.CancellationToken);
+        Assert.AreEqual(New, await probe.TryAsync("machine"));
+
+        await vm.ResetAsync();
+        await vm.Console.WaitForAsync("The data of Melody is on ");
+        await vm.Console.WaitForAsync("Confirmed active generation");
+        await AssertMachineAsync(vm, "lab-7", "Europe/Paris");
+        Assert.AreEqual(New, await RetryAsync("the probe", async cancellationToken => (true, await probe.TryAsync("machine", cancellationToken: cancellationToken))));
+    }
+
+    [TestMethod]
+    public async Task A_name_on_the_kernel_command_line_wins()
+    {
+        using var disk = await VmDisk.CreatePreparedAsync();
+        await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk }))
+        {
+            await ChangeSettingsAsync(vm, Machine, new SettingEdit("name", SettingEditKind.Set, "\"lab-7\""));
+            await AssertMachineAsync(vm, "lab-7", "UTC");
+        }
+
+        await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.name=kernel-name"] }))
+        {
+            await AssertMachineAsync(vm, "kernel-name", "UTC");
+            SettingsState state = await vm.Device.GetSettingsAsync(Machine);
+            Assert.AreEqual((1, """{"name":"lab-7"}"""), (state.Revision, state.Overrides));
+            SettingValue name = state.Values.Single(static value => value.Path == "name");
+            Assert.AreEqual(("\"kernel-name\"", "command-line"), (name.Value, name.Source));
+        }
+
+        await using var last = await MelodyVm.StartAsync(new() { Disk = disk });
+        await AssertMachineAsync(last, "lab-7", "UTC");
+    }
+
     /// <summary>The image has no probe, so its settings belong to the source of the package.</summary>
     [TestMethod]
     public async Task A_package_returns()
@@ -454,6 +506,18 @@ public sealed class SettingsTests : VmTest
             Assert.AreEqual((revision, stored), (state.Revision, state.Overrides), $"The file after {after}");
             return state;
         }
+    }
+
+    /// <summary>Checks what System and <c>melody.devlink</c> tell about the machine.</summary>
+    private async Task AssertMachineAsync(MelodyVm vm, string name, string timeZone)
+    {
+        MachineState state = await RetryAsync("the state of the machine", async cancellationToken => (true, await vm.Open<IMachine>().WatchStateAsync(cancellationToken).FirstAsync(cancellationToken)));
+        Assert.AreEqual(new MachineState(name, timeZone), state);
+        await RetryAsync($"the name {name}", async cancellationToken =>
+        {
+            string told = (await vm.Open<IDevlink>().GetDeviceAsync(cancellationToken)).Name;
+            return (told == name, told);
+        });
     }
 
     private static async Task InstallAsync(MelodyVm vm, string path)
