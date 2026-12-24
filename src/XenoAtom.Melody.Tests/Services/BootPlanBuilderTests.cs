@@ -4,6 +4,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Tests.Services;
@@ -39,7 +40,7 @@ public sealed class BootPlanBuilderTests
 
         Assert.IsEmpty(result.Errors);
         Assert.IsEmpty(BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson())).Services);
-        Assert.AreEqual(DateTimeOffset.UnixEpoch, BootPlan.Parse("""{ "format": 1, "defaultTarget": "rescue", "targets": { "rescue": { "services": [] } }, "services": [] }"""u8).ImageTime);
+        Assert.AreEqual(DateTimeOffset.UnixEpoch, BootPlan.Parse("""{ "format": 2, "defaultTarget": "rescue", "targets": { "rescue": { "services": [] } }, "services": [] }"""u8).ImageTime);
         Assert.IsEmpty(ServicePolicy.Parse(Encoding.UTF8.GetBytes(result.Policy!.ToJson())).Rules);
     }
 
@@ -314,38 +315,91 @@ public sealed class BootPlanBuilderTests
     [TestMethod]
     public void Settings_OfTheImage_AreInThePlanAndTheLastOneCounts()
     {
-        ServiceEntry time = WithSettings("a.time", "servers", "zone");
-        var image = new ImageDeclaration { Targets = [new("main", ["a.time"]) { IsDefault = true }], Grants = [Grant("a.time", 900)], Settings = [new("a.time", "servers", "one"), new("a.time", "zone", "")] };
-        BootPlanResult result = BootPlanBuilder.Build(image.Add(new ImageDeclaration { Settings = [new("a.time", "servers", "two")] }), [time]);
+        ServiceEntry net = WithSettings("a.net", "a.net", "a.net.wifi");
+        ImageDeclaration image = Declare([Grant("a.net", 900)], [net], []) with { Settings = [new("a.net", "nameServers", "10.0.0.1, 10.0.0.2"), new("a.net", "cards/52-54-00-00-00-0A/address", "10.0.0.5/8"), new("a.net", "level", "High"), new("a.net.wifi", "nameServers", "")] };
+        BootPlanResult result = BootPlanBuilder.Build(image.Add(new ImageDeclaration { Settings = [new("a.net", "nameServers", "10.0.0.3"), new("a.net", "cards/52:54:00:00:00:0a/gateway", "10.0.0.9")] }), [net]);
         Assert.IsEmpty(result.Errors);
 
         // System reads what the builder has written.
-        SortedDictionary<string, string> settings = BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson())).Find("a.time")!.Settings;
-        Assert.AreEqual("servers=two zone=", string.Join(" ", settings.Select(static setting => $"{setting.Key}={setting.Value}")));
+        ServiceEntry read = BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson())).Find("a.net")!;
+        CollectionAssert.AreEqual(new[] { "a.net", "a.net.wifi" }, read.Settings.Keys);
+        Assert.IsTrue(JsonElement.DeepEquals(TestSchemas.Json("""{"nameServers":["10.0.0.3"],"cards":{"52:54:00:00:00:0a":{"address":"10.0.0.5/8","gateway":"10.0.0.9"}},"level":"High"}"""), read.Settings["a.net"]));
+        Assert.IsTrue(JsonElement.DeepEquals(TestSchemas.Json("""{"nameServers":[]}"""), read.Settings["a.net.wifi"]), "Empty is a value too.");
+        Assert.IsTrue(read.HasSameSettings(result.Plan.Find("a.net")!));
+
+        // System checks a changed plan in the same way.
+        BootPlanResult again = BootPlanBuilder.Build(image with { Settings = [] }, [read]);
+        Assert.IsEmpty(again.Errors);
+        Assert.IsTrue(again.Plan!.Find("a.net")!.HasSameSettings(read), "What the service has already stays.");
+        Assert.IsFalse(result.Plan.Find("a.net")!.HasSameSettings(net));
     }
 
     [TestMethod]
-    public void WrongSetting_IsRefused()
-    {
-        ServiceEntry time = WithSettings("a.time", "servers", "zone");
-        ServiceRule[] grants = [Grant("a.time", 900), Grant("a.a", 901)];
-        AssertSettingError(new("a.x", "servers", "one"), "PLAN008: The image sets 'servers' of 'a.x', which is not in the image.");
-        AssertSettingError(new("a.time", "server", "one"), "PLAN008: a.time has no setting 'server'. It has: servers, zone.");
-        AssertSettingError(new("a.a", "servers", "one"), "PLAN008: a.a has no setting 'servers'. It has none at all.");
-        AssertSettingError(new("a.time", "servers", "one\ntwo"), "PLAN008: The value for the setting 'servers' of a.time has a line break or another control character.");
-        AssertSettingError(new("a.time", "servers", new string('a', 1025)), "PLAN008: The value for the setting 'servers' of a.time has more than 1024 characters.");
-        AssertSettingError(new("a.time", "servers", null!), "PLAN008: The value for the setting 'servers' of a.time is null.");
+    [DataRow("a.x", "servers", "one", "PLAN008: The image sets 'servers' of 'a.x', and no service of the image has settings with this name. There are a.net, a.net.wifi.")]
+    [DataRow("a.a", "servers", "one", "PLAN008: The image sets 'servers' of 'a.a', and no service of the image has settings with this name. There are a.net, a.net.wifi.")]
+    [DataRow("a.net", "servers", "one", "PLAN008: The value of the image for 'servers' of a.net is not possible. There is no such setting. There are: nameServers, cards, level, retries, delay, isQuiet, label.")]
+    [DataRow("a.net", "nameServers", "10.0.0.1, one", "PLAN008: The value of the image for 'nameServers' of a.net is not possible. Value 2 of the list is wrong. This must be an address such as 192.168.1.1 or fd00::1.")]
+    [DataRow("a.net", "cards/52:54:00:00:00:0a/gateway", "10.0.0.9", "PLAN008: The value of the image for 'cards/52:54:00:00:00:0a/address' of a.net is not possible. This is missing. Each entry needs it.")]
+    [DataRow("a.net", "retries", "4,5", "PLAN008: The value of the image for 'retries' of a.net is not possible. This must be a whole number such as 42.")]
+    [DataRow("a.net", "label", null, "PLAN008: The image has a [Setting] with a null: 'label' of 'a.net'.")]
+    [DataRow("a.net", null, "x", "PLAN008: The image has a [Setting] with a null: '' of 'a.net'.")]
+    [DataRow(null, "label", "x", "PLAN008: The image has a [Setting] with a null: 'label' of ''.")]
+    public void WrongSetting_IsRefused(string? group, string? path, string? text, string message) =>
+        AssertSettingsError([WithSettings("a.net", "a.net", "a.net.wifi"), Service("a.a")], message, new ImageSetting(group!, path!, text!));
 
-        void AssertSettingError(ImageSetting setting, string message)
+    [TestMethod]
+    public void TooManyValues_AreRefused()
+    {
+        AssertSettingsError([WithSettings("a.net", "a.net")], "PLAN008: The value of the image for 'cards' of a.net is not possible. This can have at most 2 entries.",
+            [.. Enumerable.Range(1, 3).Select(static i => new ImageSetting("a.net", $"cards/52:54:00:00:00:0{i}/address", "10.0.0.5/8"))]);
+
+        // Each group is small enough for itself. The service gets both in one message, where a quotation mark needs six bytes.
+        var service = new ServiceEntry { Path = "a", Manifest = Manifest("a.net") with { Settings = new(new[] { "a.net", "a.net.more" }.ToDictionary(static name => name, static name => Schema(name, "\"x\": { \"description\": \"X.\", \"type\": \"string\", \"default\": \"\" }")), StringComparer.Ordinal) } };
+        string text = new('a', SettingsChecker.MaxBytes / 2);
+        AssertSettingsError([service], "PLAN008: The values of the image for a.net have 49236 bytes in the message that a service gets at its start, and at most 49152 are possible.", new("a.net", "x", text), new("a.net.more", "x", text));
+        // The names, delimiters and quotes around the two JSON texts take another 28 bytes.
+        AssertSettingsError([service], "PLAN008: The values of the image for a.net have 49153 bytes in the message that a service gets at its start, and at most 49152 are possible.", new("a.net", "x", text), new("a.net.more", "x", text[83..]));
+        Assert.IsEmpty(BuildWithSettings([service], [new("a.net", "x", text), new("a.net.more", "x", text[84..])]).Errors);
+    }
+
+    [TestMethod]
+    public void TwoServicesWithTheSameSettings_AreRefused()
+    {
+        ServiceEntry[] services = [WithSettings("a.net", "a.net", "a.net.wifi"), WithSettings("a.net.wifi", "a.net.wifi")];
+        BootPlanResult result = BuildWithSettings(services, []);
+        PlanError error = Assert.ContainsSingle(result.Errors);
+        Assert.AreEqual("PLAN002: a.net and a.net.wifi have the same settings a.net.wifi.", error.ToString());
+        CollectionAssert.AreEqual(new[] { "a.net", "a.net.wifi" }, error.Services);
+    }
+
+    [TestMethod]
+    [DataRow("LosesConnection", "LosesConnection", null)]
+    [DataRow("LosesConnection", "LosesScreen", "A change of the settings a.net has the risk LosesConnection in the installed version, and LosesScreen in a.net 2.0.0. Another version keeps the risk.")]
+    [DataRow("LosesConnection", "None", "A change of the settings a.net has the risk LosesConnection in the installed version, and None in a.net 2.0.0. Another version keeps the risk.")]
+    [DataRow("None", "LosesConnection", null)]
+    public void AnotherVersion_KeepsTheRisk(string risk, string other, string? problem)
+    {
+        ServiceEntry installed = Create(risk);
+        Assert.AreEqual(problem, installed.FindRiskProblem(Create(other).Manifest with { Version = "2.0.0" }));
+        Assert.IsNull(installed.FindRiskProblem(Manifest("a.net")), "Without the settings, nobody can change them.");
+
+        static ServiceEntry Create(string risk)
         {
-            BootPlanResult result = BootPlanBuilder.Build(new ImageDeclaration { Targets = [new("main", ["a.time", "a.a"]) { IsDefault = true }], Grants = grants, Settings = [setting] }, [time, Service("a.a")]);
-            Assert.AreEqual(message, Assert.ContainsSingle(result.Errors).ToString());
+            ServiceEntry service = WithSettings("a.net", "a.net");
+            return service with { Manifest = service.Manifest with { Settings = new() { ["a.net"] = TestSchemas.Json(service.Manifest.Settings["a.net"].GetRawText().Replace("LosesConnection", risk)) } } };
         }
     }
+
+    private static void AssertSettingsError(ServiceEntry[] services, string message, params ImageSetting[] settings) =>
+        Assert.AreEqual(message, string.Join('\n', BuildWithSettings(services, settings).Errors.Select(static error => error.ToString())));
+
+    private static BootPlanResult BuildWithSettings(ServiceEntry[] services, ImageSetting[] settings) =>
+        BootPlanBuilder.Build(Declare([.. services.Select(static (service, i) => Grant(service.Id, 900 + i))], services, []) with { Settings = settings }, services);
 
     [TestMethod]
     [DataRow("melody.system")]
     [DataRow("melody.init")]
+    [DataRow("melody.machine")]
     public void IdOfTheSystem_IsRefused(string id) => AssertErrors([Grant(id, 900)], [Service(id)], $"PLAN007: No service can have the id {id}. It belongs to the system.");
 
     [TestMethod]
@@ -419,7 +473,7 @@ public sealed class BootPlanBuilderTests
     }
 
     [TestMethod]
-    [DataRow("\"format\": 1", "\"format\": 2", "boot-plan.json has the format 2.")]
+    [DataRow("\"format\": 2", "\"format\": 1", "boot-plan.json has the format 1.")]
     [DataRow("\"defaultTarget\": \"main\"", "\"defaultTarget\": \"other\"", "The target 'other' does not exist.")]
     [DataRow("\"path\": \"services/a.a\"", "\"path\": \"../a.a\"", "'../a.a' is not the path of a folder.")]
     [DataRow("\"path\": \"services/a.a\"", "\"path\": \"\"", "'' is not the path of a folder.")]
@@ -429,12 +483,43 @@ public sealed class BootPlanBuilderTests
     [DataRow("      \"services\": [", "      \"required\": [null], \"services\": [", "The target main is null, or has a value that is null.")]
     [DataRow("\"start\": \"demand\"", "\"start\": 1", "boot-plan.json cannot be read")]
     [DataRow("\"start\": \"demand\"", "\"start\": \"demand\", \"later\": true", "boot-plan.json cannot be read")]
-    [DataRow("\"path\": \"services/a.a\"", "\"path\": \"services/a.a\", \"settings\": { \"color\": \"red\" }", "a.a has no setting 'color'. It has none at all.")]
+    [DataRow("\"a.a\"", "\"melody.machine\"", "No service can have the id melody.machine.")]
     public void WrongPlan_IsRefusedWithTheReason(string text, string replacement, string message)
     {
         string json = Build([Grant("a.a", 900)], [Service("a.a") with { Path = "services/a.a" }]).Plan!.ToJson();
         Assert.Contains(text, json);
         StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => BootPlan.Parse(Encoding.UTF8.GetBytes(json.Replace(text, replacement)))).Message, message);
+    }
+
+    [TestMethod]
+    [DataRow("\"level\": \"High\"", "\"level\": \"high\"", "The value of the image for 'level' of a.net is not possible. This must be one of: Low, High.")]
+    [DataRow("\"level\": \"High\"", "\"cards\": { \"52:54:00:00:00:0a\": {} }", "The value of the image for 'cards' of a.net is not possible. This is missing. Each entry needs it.")]
+    [DataRow("\"level\": \"High\"", "\"cards\": { \"52:54:00:00:00:0a\": null }", "The value of the image for 'cards' of a.net is not possible. This must be an object with the members of the entry.")]
+    [DataRow("\"settings\": {\n        \"a.net\": {\n          \"level\"", "\"settings\": {\n        \"a.net.more\": {\n          \"level\"", "The image sets values of a.net.more, and a.net 1.0.0 has no settings with this name.")]
+    [DataRow("\"title\": \"a.net\"", "\"title\": \"a.other\"", "The settings 'a.net' have a schema that cannot be used: it is the schema of 'a.other'.")]
+    [DataRow("\"level\": \"High\"", "\"level\": \"High\", \"level\": \"High\"", "boot-plan.json cannot be read")]
+    public void PlanWithWrongSettings_IsRefusedWithTheReason(string text, string replacement, string message)
+    {
+        string json = BuildWithSettings([WithSettings("a.net", "a.net")], [new("a.net", "level", "High")]).Plan!.ToJson();
+        Assert.Contains(text, json);
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => BootPlan.Parse(Encoding.UTF8.GetBytes(json.Replace(text, replacement)))).Message, message);
+    }
+
+    [TestMethod]
+    public void APlanWithADuplicateKey_DoesNotNameItInTheError()
+    {
+        string json = BuildWithSettings([WithSettings("a.net", "a.net")], [new("a.net", "level", "High")]).Plan!.ToJson();
+        string broken = json.Replace("\"level\": \"High\"", """ "cards": { "private-key": {}, "private-key": {} } """);
+        InvalidDataException failure = Assert.ThrowsExactly<InvalidDataException>(() => BootPlan.Parse(Encoding.UTF8.GetBytes(broken)));
+        Assert.DoesNotContain("private-key", failure.ToString());
+    }
+
+    [TestMethod]
+    public void PlanWithTheSameSettingsTwice_IsRefused()
+    {
+        BootPlan plan = BuildWithSettings([WithSettings("a.net", "a.net"), Service("a.net.wifi")], []).Plan!;
+        plan = plan with { Services = [plan.Services[0] with { Manifest = WithSettings("a.net", "a.net.wifi").Manifest }, WithSettings("a.net.wifi", "a.net.wifi")] };
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => BootPlan.Parse(Encoding.UTF8.GetBytes(plan.ToJson()))).Message, "The services a.net and a.net.wifi have the same settings a.net.wifi.");
     }
 
     [TestMethod]
@@ -487,8 +572,11 @@ public sealed class BootPlanBuilderTests
     private static ServiceEntry Service(string id, ProvidedContract[]? provides = null, ContractRequest[]? uses = null) =>
         new() { Path = $"services/{id}", Manifest = Manifest(id) with { Provides = provides ?? [], Use = new() { Contracts = uses ?? [] } } };
 
-    private static ServiceEntry WithSettings(string id, params string[] settings) =>
-        new() { Path = $"services/{id}", Manifest = Manifest(id) with { Settings = [.. settings.Select(static name => new SettingDefinition { Name = name, Description = "…" })] } };
+    /// <summary>Creates a service with the settings of <see cref="TestSchemas.Network"/> in each of the groups.</summary>
+    private static ServiceEntry WithSettings(string id, params string[] groups) =>
+        new() { Path = $"services/{id}", Manifest = Manifest(id) with { Settings = new(groups.ToDictionary(static name => name, static name => Schema(name, TestSchemas.Members)), StringComparer.Ordinal) } };
+
+    private static JsonElement Schema(string group, string members) => TestSchemas.Json(TestSchemas.Group(members).Replace("\"title\":\"melody.network\"", $"\"title\":\"{group}\""));
 
     private static ContractVersion Version(string text) => ContractVersion.TryParse(text, out ContractVersion version) ? version : throw new ArgumentException(text);
 

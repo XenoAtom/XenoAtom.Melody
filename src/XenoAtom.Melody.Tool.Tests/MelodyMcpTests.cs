@@ -176,7 +176,7 @@ public sealed partial class MelodyMcpTests
         Assert.AreEqual("The service test.bad has ended before it was ready.", data.GetProperty("error").GetString());
         await agent.CallAsync("service_restart", new() { ["service"] = "test.good" });
         data = await agent.CallAsync("service_set", new() { ["service"] = "test.good", ["setting"] = "text", ["value"] = "new" });
-        Assert.AreEqual("machine", data.GetProperty("setting").GetProperty("source").GetString());
+        Assert.AreEqual("machine", data.GetProperty("settings")[0].GetProperty("source").GetString());
         Assert.AreSequenceEqual(["It starts with 'new'."], GetTexts(data.GetProperty("service")));
         data = await agent.CallAsync("service_set", new() { ["service"] = "test.good", ["setting"] = "text", ["value"] = "bad" }, isError: true);
         Assert.AreEqual("The service test.good does not like the text.", data.GetProperty("service").GetProperty("error").GetString());

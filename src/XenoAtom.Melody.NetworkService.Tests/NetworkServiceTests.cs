@@ -352,21 +352,21 @@ public sealed class NetworkServiceTests : IDisposable
     {
         _kernel.AddCard(2);
         _kernel.AddCard(3);
-        await using TestMachine machine = await StartAsync(new() { ["address"] = "10.0.2.50/24", ["gateway"] = "10.0.2.1", ["dns"] = "127.0.0.1, 2001:db8::53" });
+        await using TestMachine machine = await StartAsync(CreateSettings(3, "10.0.2.50/24", "10.0.2.1") with { NameServers = ["127.0.0.1", "2001:db8::53"] });
         INetwork network = machine.Open<INetwork>();
 
-        // Only the first card. The second one asks DHCP.
-        NetworkState state = await WaitAsync(network, static state => state.IsOnline && state.Cards[1].Source is not null);
-        Assert.AreEqual(new NetworkCard("eth0", "52:54:00:12:34:02", true, ["10.0.2.50/24"], "10.0.2.1", "setting", null), state.Cards[0]);
-        Assert.AreEqual("dhcp", state.Cards[1].Source);
+        // Only the card with this hardware address, whatever its place is. The other one asks DHCP.
+        NetworkState state = await WaitAsync(network, static state => state.IsOnline && state.Cards[0].Source is not null);
+        Assert.AreEqual(new NetworkCard("eth1", "52:54:00:12:34:03", true, ["10.0.2.50/24"], "10.0.2.1", "setting", null), state.Cards[1]);
+        Assert.AreEqual("dhcp", state.Cards[0].Source);
         CollectionAssert.AreEqual(new[] { "127.0.0.1", "2001:db8::53" }, state.DnsServers);
         Assert.AreEqual("# Written by melody.network. Changes are lost.\nnameserver 127.0.0.1\nnameserver 2001:db8::53\n", File.ReadAllText(ResolverPath));
-        Assert.AreEqual(RtAddress.Forever, _kernel.GetIPv4(2).Single().ValidSeconds);
-        Assert.AreEqual(RtProtocol.Static, _kernel.GetRoutes(2).Single().Protocol);
-        Assert.AreEqual(103u, _kernel.GetRoutes(3).Single().Metric);
+        Assert.AreEqual(RtAddress.Forever, _kernel.GetIPv4(3).Single().ValidSeconds);
+        Assert.AreEqual(RtProtocol.Static, _kernel.GetRoutes(3).Single().Protocol);
+        Assert.AreEqual(102u, _kernel.GetRoutes(2).Single().Metric);
 
         // The settings are gone. An address that never ends is not taken for one of DHCP.
-        _kernel.RemoveCard("eth1");
+        _kernel.RemoveCard("eth0");
         await machine.DisposeAsync();
         await using TestMachine next = await StartAsync();
         state = await WaitAsync(next.Open<INetwork>(), static state => state.IsOnline);
@@ -379,7 +379,7 @@ public sealed class NetworkServiceTests : IDisposable
     {
         _kernel.AddCard(2);
         await using (TestMachine machine = await StartAsync()) await machine.WaitForConditionAsync("network.address");
-        await using TestMachine next = await StartAsync(new() { ["address"] = "10.0.2.15/24" });
+        await using TestMachine next = await StartAsync(CreateSettings(2, "10.0.2.15/24"));
         NetworkState state = await WaitAsync(next.Open<INetwork>(), static state => state.Cards[0].Source == "setting");
         Assert.IsFalse(state.IsOnline); // Without a router, it only reaches its own cable.
         Assert.AreEqual(RtAddress.Forever, _kernel.GetIPv4(2).Single().ValidSeconds);
@@ -387,14 +387,44 @@ public sealed class NetworkServiceTests : IDisposable
     }
 
     [TestMethod]
-    public async Task Wrong_settings_are_reported_and_the_machine_still_gets_an_address()
+    public async Task A_card_that_is_missing_is_reported_after_a_while_and_the_others_get_an_address()
     {
+        const string Missing = "Fixed addresses for cards that the machine does not have: 1. The cards of the machine: 52:54:00:12:34:02.";
         _kernel.AddCard(2);
-        await using TestMachine machine = await StartAsync(new() { ["address"] = "10.0.2.300/24", ["dns"] = "nobody" });
-        NetworkState state = await WaitAsync(machine.Open<INetwork>(), static state => state.IsOnline);
-        Assert.AreEqual("dhcp", state.Cards[0].Source);
-        AssertLog("The setting 'address' is not an address such as 192.168.1.50/24: '10.0.2.300/24'. DHCP is used instead.");
-        AssertLog("The setting 'dns' contains what is not an address: 'nobody'.");
+        await using TestMachine machine = await StartAsync(CreateSettings(3, "10.0.2.50/24"));
+        INetwork network = machine.Open<INetwork>();
+        NetworkState state = await WaitAsync(network, static state => state.IsOnline);
+        Assert.AreEqual("dhcp", state.Cards.Single().Source);
+        lock (_log) Assert.IsFalse(_log.Exists(static line => line.Contains(Missing)));
+
+        _time.Advance(TimeSpan.FromSeconds(10));
+        await WaitUntilAsync(() =>
+        {
+            lock (_log) return _log.Exists(static line => line.Contains(Missing));
+        });
+        lock (_log) Assert.IsFalse(_log.Exists(static line => line.Contains("10.0.2.50") || line.Contains("52:54:00:12:34:03")), "Who reads the log may not have the right to read the settings.");
+
+        // It can still come, for example with a cable of USB.
+        _kernel.AddCard(3);
+        state = await WaitAsync(network, static state => state.Cards.Length == 2 && state.Cards[1].Source is not null);
+        CollectionAssert.AreEqual(new[] { "10.0.2.50/24" }, state.Cards[1].Addresses);
+    }
+
+    [TestMethod]
+    public async Task Two_cards_with_the_same_hardware_address_do_not_get_the_same_fixed_address()
+    {
+        const string Problem = "Another card has the same hardware address, so the fixed address of the settings is not used.";
+        _kernel.AddCard(2);
+        _kernel.AddCard(3, hardwareAddress: 2);
+        await using TestMachine machine = await StartAsync(CreateSettings(2, "10.0.2.50/24"));
+        INetwork network = machine.Open<INetwork>();
+        NetworkState state = await WaitAsync(network, static state => state.Cards.Length == 2 && state.Cards.All(static card => card.Source is not null));
+        Assert.IsTrue(state.Cards.All(static card => card is { Source: "dhcp", Problem: Problem }));
+
+        // Now it is clear which one it is.
+        _kernel.RemoveCard("eth1");
+        state = await WaitAsync(network, static state => state.Cards is [{ Source: "setting" }]);
+        Assert.IsNull(state.Cards[0].Problem);
     }
 
     [TestMethod]
@@ -495,19 +525,22 @@ public sealed class NetworkServiceTests : IDisposable
 
     public TestContext TestContext { get; set; } = null!;
 
-    private Task<TestMachine> StartAsync(Dictionary<string, string>? settings = null, FakeKernel? kernel = null) => TestMachine.StartAsync(
+    /// <summary>Gives the card with this index a fixed address.</summary>
+    private static NetworkSettings CreateSettings(int card, string address, string? gateway = null) => new() { Cards = { [$"52:54:00:12:34:{card:x2}"] = new FixedAddress { Address = address, Gateway = gateway } } };
+
+    private Task<TestMachine> StartAsync(NetworkSettings? settings = null, FakeKernel? kernel = null) => TestMachine.StartAsync(
         new TestMachineOptions
         {
             Time = _time,
             StateDirectory = StateDirectory,
-            Settings = settings ?? [],
+            Settings = settings is null ? [] : [settings],
             Output = line =>
             {
                 lock (_log) _log.Add(line);
                 TestContext.WriteLine(line);
             },
         },
-        context => new NetworkService(context, context.Time) { Kernel = kernel ?? _kernel, RunDirectory = RunDirectory, HostName = "melody-vm" });
+        context => new NetworkService(context.GetSettings<NetworkSettings>(), context, context.Time) { Kernel = kernel ?? _kernel, RunDirectory = RunDirectory, HostName = "melody-vm" });
 
     private static async Task<NetworkState> WaitAsync(INetwork network, Func<NetworkState, bool> condition)
     {

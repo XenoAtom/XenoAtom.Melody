@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -17,7 +18,7 @@ public sealed record BootPlan
     public const string FileName = "boot-plan.json";
 
     /// <summary>The format that this version of Melody reads and writes.</summary>
-    public const int KnownFormat = 1;
+    public const int KnownFormat = 2;
 
     /// <summary>Gets the format of the file.</summary>
     public int Format { get; init; } = KnownFormat;
@@ -96,12 +97,11 @@ public sealed record BootPlan
         foreach (ServiceEntry service in Services)
         {
             if (service.Manifest.FindProblem() is { } problem) return problem;
+            if (BootPlanBuilder.IsReserved(service.Id)) return $"No service can have the id {service.Id}. It belongs to the system.";
             if (!ServiceEntry.IsValidPath(service.Path)) return $"'{service.Path}' is not the path of a folder.";
-            foreach ((string name, string value) in service.Settings)
-            {
-                if (service.FindSettingProblem(name, value) is { } wrong) return wrong;
-            }
+            if (service.FindSettingsProblems().FirstOrDefault() is { } problemOfSettings) return problemOfSettings;
         }
+        if (FindSharedSettings(Services).FirstOrDefault() is { } shared) return $"The services {string.Join(" and ", shared)} have the same settings {shared.Key}.";
         if (Services.GroupBy(static service => service.Id).FirstOrDefault(static services => services.Count() > 1) is { } twice) return $"The service {twice.Key} is there twice.";
         if (DefaultTarget is null || !Targets.ContainsKey(DefaultTarget)) return $"The target '{DefaultTarget}' does not exist.";
         foreach ((string name, PlannedTarget target) in Targets)
@@ -112,6 +112,11 @@ public sealed record BootPlan
         }
         return null;
     }
+
+    /// <summary>Finds the groups of settings that more than one service has. Their values would be in the same file.</summary>
+    /// <returns>The ids of the services by the name of the group.</returns>
+    internal static IEnumerable<IGrouping<string, string>> FindSharedSettings(IEnumerable<ServiceEntry> services) =>
+        services.SelectMany(static service => service.Manifest.Settings.Keys, static (service, group) => (service.Id, Group: group)).GroupBy(static item => item.Group, static item => item.Id).Where(static ids => ids.Count() > 1);
 }
 
 /// <summary>A target, with the services of the targets that it includes.</summary>
@@ -134,19 +139,53 @@ public sealed record ServiceEntry
     [JsonPropertyName("service")]
     public required ServiceManifest Manifest { get; init; }
 
-    /// <summary>Gets the values of the image for settings of the service, by their name.</summary>
-    public SortedDictionary<string, string> Settings { get; init => field = value ?? new(StringComparer.Ordinal); } = new(StringComparer.Ordinal);
+    /// <summary>Gets the values of the image for the settings of the service: an object with what the image sets, by the name of the group.</summary>
+    public SortedDictionary<string, JsonElement> Settings { get; init => field = value ?? new(StringComparer.Ordinal); } = new(StringComparer.Ordinal);
 
     /// <summary>Gets the id of the service.</summary>
     [JsonIgnore]
     public string Id => Manifest.Id;
 
-    /// <summary>Finds out why a setting of the service cannot have a value.</summary>
-    internal string? FindSettingProblem(string name, string? value)
+    /// <summary>Checks the values of the image against the schemas of the service, which can be another version than the one of the image.</summary>
+    /// <returns>What is wrong. System can write it into its log, so it names only the first name of each path: the key of an entry can be private.</returns>
+    internal IEnumerable<string> FindSettingsProblems()
     {
-        if (!Array.Exists(Manifest.Settings, setting => setting.Name == name))
-            return $"{Id} has no setting '{name}'. {(Manifest.Settings.Length == 0 ? "It has none at all." : $"It has: {string.Join(", ", Manifest.Settings.Select(static setting => setting.Name))}.")}";
-        return (value is null ? "is null" : SettingDefinition.FindValueProblem(value)) is { } problem ? $"The value for the setting '{name}' of {Id} {problem}." : null;
+        SettingsSchema[] schemas = Manifest.ReadSettings();
+        var groups = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (SettingsSchema schema in schemas) groups.Add(schema.Name, "{}");
+        foreach ((string name, JsonElement values) in Settings)
+        {
+            if (Array.Find(schemas, schema => schema.Name == name) is not { } schema)
+            {
+                yield return $"The image sets values of {name}, and {Id} {Manifest.Version} has no settings with this name.";
+                continue;
+            }
+            var problems = new List<SettingProblem>();
+            var checkedValues = SettingsChecker.Read(schema, values, isLayer: false, problems);
+            if (problems.Count == 0) groups[name] = checkedValues.ToJsonString();
+            foreach (string problem in problems.Select(problem => DescribeProblem(name, problem.Path.Split('/')[0], problem.Text)).Distinct()) yield return problem;
+        }
+        if (SettingsChecker.GetMessageSize(groups.Select(static group => (group.Key, group.Value))) is var size and > SettingsChecker.MaxBytes)
+            yield return string.Create(CultureInfo.InvariantCulture, $"The values of the image for {Id} have {size} bytes in the message that a service gets at its start, and at most {SettingsChecker.MaxBytes} are possible.");
+    }
+
+    /// <summary>Describes a wrong value of the image.</summary>
+    internal static string DescribeProblem(string group, string path, string text) => path.Length == 0 ? $"The values of the image for {group} are not possible. {text}" : $"The value of the image for '{path}' of {group} is not possible. {text}";
+
+    /// <summary>Gets whether the image has the same values for another version of the service.</summary>
+    internal bool HasSameSettings(ServiceEntry other) =>
+        Settings.Count == other.Settings.Count && Settings.All(group => other.Settings.TryGetValue(group.Key, out JsonElement values) && JsonElement.DeepEquals(group.Value, values));
+
+    /// <summary>Finds out why another version of the service cannot take the place of this one: a change of its settings would need less care than the image wants.</summary>
+    internal string? FindRiskProblem(ServiceManifest other)
+    {
+        SettingsSchema[] others = other.ReadSettings();
+        foreach (SettingsSchema schema in Manifest.ReadSettings())
+        {
+            if (schema.Risk != SettingRisk.None && Array.Find(others, candidate => candidate.Name == schema.Name) is { } changed && changed.Risk != schema.Risk)
+                return $"A change of the settings {schema.Name} has the risk {schema.Risk} in the installed version, and {changed.Risk} in {other.Id} {other.Version}. Another version keeps the risk.";
+        }
+        return null;
     }
 
     internal static bool IsValidPath(string path) =>
@@ -207,7 +246,7 @@ public static class SystemContracts
 /// <summary>Reads and writes <c>boot-plan.json</c> and <c>policy.json</c>.</summary>
 internal static class ImageFile
 {
-    private static readonly JsonSerializerOptions s_options = new(ImageJson.Default.Options) { TypeInfoResolver = ImageJson.Default.WithAddedModifier(ServiceManifest.LeaveOutWhatIsEmpty) };
+    private static readonly JsonSerializerOptions s_options = new(ImageJson.Default.Options) { AllowDuplicateProperties = false, TypeInfoResolver = ImageJson.Default.WithAddedModifier(ServiceManifest.LeaveOutWhatIsEmpty) };
 
     internal static T Read<T>(ReadOnlySpan<byte> json, string name, int knownFormat) where T : class
     {
@@ -220,6 +259,8 @@ internal static class ImageFile
         }
         catch (JsonException exception)
         {
+            // Even the path or the inner exception can contain a dictionary key from the image.
+            if (name == BootPlan.FileName) throw new InvalidDataException($"{name} cannot be read. Check the JSON at line {exception.LineNumber + 1}, byte {exception.BytePositionInLine + 1}.");
             throw new InvalidDataException($"{name} cannot be read: {exception.Message}", exception);
         }
     }

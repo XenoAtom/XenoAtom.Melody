@@ -16,6 +16,8 @@ namespace XenoAtom.Melody.Runtime;
 // only builds and tests, refuses links when it opens a path, but pins no ancestor.
 internal sealed partial class SecureDirectory : IDisposable
 {
+    private const UnixFileMode PrivateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
     private readonly OwnedFd? _fd;
     private readonly List<SafeFileHandle> _pins = [];
     internal string PathName { get; }
@@ -68,6 +70,22 @@ internal sealed partial class SecureDirectory : IDisposable
             resolve: ResolveFlags.Beneath | ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
         return new SecureDirectory(Path.Combine(PathName, name),
             LinuxFs.OpenAt2(lease.Fd, Encoding.UTF8.GetBytes(name), in how).ThrowIfError("open child directory"));
+    }
+
+    /// <summary>Opens a child directory, and creates it first when it is not there. A new one is on the disk before this method ends.</summary>
+    /// <param name="name">The name of the directory.</param>
+    /// <param name="isPrivate">Whether only the owner of a new directory can use it, from its first moment on. On Windows, the parent decides that.</param>
+    internal SecureDirectory CreateDirectory(string name, bool isPrivate = false)
+    {
+        ValidateName(name);
+        string path = Path.Combine(AccessPath, name);
+        if (!Directory.Exists(path))
+        {
+            if (OperatingSystem.IsWindows()) Directory.CreateDirectory(path);
+            else Directory.CreateDirectory(path, isPrivate ? PrivateMode : PrivateMode | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            Flush();
+        }
+        return OpenDirectory(name);
     }
 
     internal FileStream OpenRead(string name)

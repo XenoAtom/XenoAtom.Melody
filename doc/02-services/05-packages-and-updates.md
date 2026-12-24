@@ -139,7 +139,7 @@ The project of the image says whom it trusts:
 | Comes from | Accepted when |
 | :--- | :--- |
 | nuget.org | Its signature is valid, and one of the **signed** names of its owners is trusted |
-| The paired PC | In a development image, unless the setting `melody.update:strict` is `1` |
+| The paired PC | In a development image, unless the machine has started with the [kernel parameter](../01-design/02-boot-and-self-hosting.md#failures-of-pid-1) `melody.strict=1` |
 | Anywhere else | Never |
 
 nuget.org signs every package, with the names of its owners in the signature, so Melody needs no keys of its own for packages. `melody.update` checks it without the NuGet client:
@@ -177,7 +177,7 @@ A package asks for its rights in `service.json`, as every service does. Each rig
 - Only the provider of a contract knows the level of its permissions, so System computes the rights of a package, and `melody.update` shows them.
 - An accepted limit includes each lower one, and `input:write` includes `input`.
 - What was accepted for the installed version still counts for a new version from the same source. A new version that asks for more asks again.
-- An owner cannot get more than the image trusts them with, also in a development image. There, a package from the paired PC can have everything, and so a signed package that asks for more than its owner may is installed as one from the PC, unless `melody.update:strict` is 1.
+- An owner cannot get more than the image trusts them with, also in a development image. There, a package from the paired PC can have everything, and so a signed package that asks for more than its owner may is installed as one from the PC, unless the machine has started with `melody.strict=1`.
 - A package is an installed version, as a service of the image is, and not one from the PC, also while its set is tried: it starts without [Hot Reload and diagnostics](07-hot-reload-and-profilers.md), and the end of `dotnet run` or `dotnet watch` does not take it away. Only a paired PC can start it again with diagnostics, for one start.
 
 ## If a Package Takes melody.update Over
@@ -192,7 +192,7 @@ A package asks for its rights in `service.json`, as every service does. Each rig
 | Wipe the other copy of the system | Write it while a trial is ordered, or two at once |
 | Install the running system on a disk that a person has [prepared for it](../01-design/02-boot-and-self-hosting.md#preparing-a-disk) | Erase a disk, or write one with a system or with other data: System checks the disk itself, and only `melody.storage` prepares one |
 
-A release image that trusts no owner on nuget.org therefore lets nothing run that it does not contain, whatever happens to `melody.update`. A development image also takes packages from the paired PC, unless `melody.update:strict` is 1.
+A release image that trusts no owner on nuget.org therefore lets nothing run that it does not contain, whatever happens to `melody.update`. A development image also takes packages from the paired PC, unless the machine has started with `melody.strict=1`.
 
 ## The Installed Packages
 
@@ -219,7 +219,7 @@ An installation writes in this order, and each file is replaced as a whole:
 4. System applies the set. When a changed service does not work, the old set returns. When the connection breaks, or System is still busy with an earlier change, `melody.update` asks again for up to 60 seconds, and without an answer it asks for the old set.
 5. `current` names the new set.
 
-A step that fails deletes its files at once, so that a full disk does not stay full. After a power cut, the machine has the old set or the new one. A boot test proves it: the setting `melody.update:test-stop` holds each change after one step (`extracted` is 2, `stored` 3, `applied` 4, `named` 5), and the test cuts the power there. **At its start, `melody.update` applies `current` again**, and when it runs, deletes what no kept set needs: older sets, their packages, and what an interrupted installation left behind. Otherwise System may still run a set that was not stored, and only the temporary files go. `undo` makes the previous set the current one again. The number of the set that it leaves is never given again.
+A step that fails deletes its files at once, so that a full disk does not stay full. After a power cut, the machine has the old set or the new one. A boot test proves it: the kernel parameter `melody.test_crash=package-<step>` holds each change after one step (`extracted` is 2, `stored` 3, `applied` 4, `named` 5), and the test cuts the power there. **At its start, `melody.update` applies `current` again**, and when it runs, deletes what no kept set needs: older sets, their packages, and what an interrupted installation left behind. Otherwise System may still run a set that was not stored, and only the temporary files go. `undo` makes the previous set the current one again. The number of the set that it leaves is never given again.
 
 ## What System Does With a Set
 

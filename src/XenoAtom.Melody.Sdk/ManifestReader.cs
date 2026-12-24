@@ -10,6 +10,8 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
+using System.Text;
+using System.Text.Json;
 
 namespace XenoAtom.Melody.Services.Build;
 
@@ -70,12 +72,12 @@ internal sealed class ManifestReader : IDisposable
         if (services.Length == 0)
         {
             // Nobody calls an app, so only its target can start it, or a person.
-            return Create(ServiceKind.App, apps[0].Get<string>(0), ServiceStart.Boot, ofAssembly, [], FindOpened());
+            return Create(ServiceKind.App, apps[0].Get<string>(0), ServiceStart.Boot, ofAssembly, [], FindOpened(), new(StringComparer.Ordinal));
         }
         (TypeInFile service, CustomAttributeValue<string> attribute) = services[0];
-        return Create(ServiceKind.Service, attribute.Get<string>(0), (ServiceStart)attribute.Get("Start", 0), service.Type.GetCustomAttributes(), FindProvided(service), FindInjected(service));
+        return Create(ServiceKind.Service, attribute.Get<string>(0), (ServiceStart)attribute.Get("Start", 0), service.Type.GetCustomAttributes(), FindProvided(service), FindInjected(service), FindSettings(service));
 
-        ServiceManifest Create(ServiceKind kind, string id, ServiceStart start, CustomAttributeHandleCollection attributes, Contract[] provided, List<UsedContract> used) => new()
+        ServiceManifest Create(ServiceKind kind, string id, ServiceStart start, CustomAttributeHandleCollection attributes, Contract[] provided, List<UsedContract> used, SortedDictionary<string, JsonElement> settings) => new()
         {
             Kind = kind,
             Id = id,
@@ -92,9 +94,22 @@ internal sealed class ManifestReader : IDisposable
             Use = CreateRequests(attributes, used),
             WaitFor = [.. GetAttributes(_program, attributes, "WaitFor").Select(static condition => condition.Get<string>(0)).Distinct()],
             Sets = [.. GetAttributes(_program, attributes, "SetsCondition").Select(static condition => condition.Get<string>(0)).Distinct()],
-            Settings = [.. GetAttributes(_program, attributes, "UseSetting").Select(static setting => new SettingDefinition { Name = setting.Get<string>(0), Description = setting.Get<string>(1), Default = setting.Get<string?>("Default", null) })],
+            Settings = settings,
             Limits = GetAttributes(_program, attributes, "ServiceLimits").Select(CreateLimits).FirstOrDefault() ?? new(),
         };
+    }
+
+    /// <summary>Creates the content of <c>service.json</c>.</summary>
+    /// <param name="version">The version of the project.</param>
+    /// <param name="entry">The name of the assembly with <c>Main</c>.</param>
+    /// <exception cref="ManifestException">The project has a mistake, or the file would be too large for a machine.</exception>
+    /// <exception cref="InvalidDataException">An attribute has an impossible value.</exception>
+    internal string ReadText(string version, string entry)
+    {
+        string manifest = Read(version, entry).ToJson();
+        return Encoding.UTF8.GetByteCount(manifest) is var length and > ServiceManifest.MaxLength
+            ? throw new ManifestException("MEL106", $"{ServiceManifest.FileName} would have {length} bytes, and a machine accepts at most {ServiceManifest.MaxLength}. Most of them are the settings: write shorter comments, or fewer settings.")
+            : manifest;
     }
 
     /// <summary>Reads the description of each contract that the service offers.</summary>
@@ -164,11 +179,8 @@ internal sealed class ManifestReader : IDisposable
     /// <summary>Finds the contracts among the parameters of the constructor of a service.</summary>
     private List<UsedContract> FindInjected(TypeInFile service)
     {
-        MetadataReader reader = service.File.Reader;
-        MethodDefinition constructor = service.Type.GetMethods().Select(reader.GetMethodDefinition)
-            .Single(method => reader.StringComparer.Equals(method.Name, ".ctor") && (method.Attributes & MethodAttributes.MemberAccessMask) is MethodAttributes.Public or MethodAttributes.Assembly or MethodAttributes.FamORAssem);
-        ImmutableArray<EntityHandle> types = constructor.DecodeSignature(SignatureTypes.Instance, null).ParameterTypes;
-        ILookup<int, Parameter> parameters = constructor.GetParameters().Select(reader.GetParameter).ToLookup(static parameter => parameter.SequenceNumber);
+        (MethodDefinition constructor, ImmutableArray<EntityHandle> types) = FindConstructor(service);
+        ILookup<int, Parameter> parameters = constructor.GetParameters().Select(service.File.Reader.GetParameter).ToLookup(static parameter => parameter.SequenceNumber);
 
         var used = new List<UsedContract>();
         for (int i = 0; i < types.Length; i++)
@@ -177,6 +189,38 @@ internal sealed class ManifestReader : IDisposable
         }
         return used;
     }
+
+    /// <summary>Finds the schemas of the groups of settings among the parameters of the constructor of a service.</summary>
+    /// <returns>The schemas by the name of their group.</returns>
+    private SortedDictionary<string, JsonElement> FindSettings(TypeInFile service)
+    {
+        var settings = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (EntityHandle handle in FindConstructor(service).Parameters)
+        {
+            if (Resolve(service.File, handle) is not { } type || GetAttributes(type, "MelodySettings").Select(static attribute => (CustomAttributeValue<string>?)attribute).FirstOrDefault() is not { } attribute) continue;
+            string name = attribute.Get<string>(0);
+            string content = FindGenerated(type.File, $"{name}.schema.json").Content
+                ?? throw new ManifestException("MEL103", $"The settings {name} in {type.File.Name} have no schema. Their project needs the SDK XenoAtom.Melody.Sdk, which generates it.");
+            using JsonDocument document = JsonDocument.Parse(content);
+            settings[name] = document.RootElement.Clone();
+        }
+        return settings;
+    }
+
+    /// <summary>Finds the constructor of a service. The analyzers have checked that there is only one.</summary>
+    /// <returns>The constructor, and the class or interface of each parameter.</returns>
+    private static (MethodDefinition Constructor, ImmutableArray<EntityHandle> Parameters) FindConstructor(TypeInFile service)
+    {
+        MetadataReader reader = service.File.Reader;
+        MethodDefinition constructor = service.Type.GetMethods().Select(reader.GetMethodDefinition)
+            .Single(method => reader.StringComparer.Equals(method.Name, ".ctor") && (method.Attributes & MethodAttributes.MemberAccessMask) is MethodAttributes.Public or MethodAttributes.Assembly or MethodAttributes.FamORAssem);
+        return (constructor, constructor.DecodeSignature(SignatureTypes.Instance, null).ParameterTypes);
+    }
+
+    /// <summary>Finds a file that the source generator of XenoAtom.JsonRpc has put into an assembly.</summary>
+    private static (string? Content, string? Hash) FindGenerated(AssemblyFile file, string name) =>
+        file.GetAttributes(file.Reader.GetAssemblyDefinition().GetCustomAttributes(), "XenoAtom.JsonRpc.Generated.JsonRpcGeneratedFileAttribute")
+            .Where(value => value.Get<string>(0) == name).Select(static value => ((string?)value.Get<string>(1), value.Get<string?>("Hash", null))).FirstOrDefault();
 
     /// <summary>Finds the contracts that an app opens, also in the libraries that it brings along. An assembly has a list of all generic methods that it calls, with their types.</summary>
     private List<UsedContract> FindOpened()
@@ -280,11 +324,10 @@ internal sealed class ManifestReader : IDisposable
         string name = attributes[0].Get<string>(0);
         int major = attributes[0].Get<int>(1);
         string document = (major == 1 ? name : $"{name}.v{major}") + ".openrpc.json";
-        (string Content, string? Hash) description = type.File.GetAttributes(type.File.Reader.GetAssemblyDefinition().GetCustomAttributes(), "XenoAtom.JsonRpc.Generated.JsonRpcGeneratedFileAttribute")
-            .Where(value => value.Get<string>(0) == document).Select(static value => (value.Get<string>(1), value.Get<string?>("Hash", null))).FirstOrDefault();
+        (string? Content, string? Hash) description = FindGenerated(type.File, document);
         if (description.Hash is null) throw new ManifestException("MEL103", $"The contract {name} in {type.File.Name} has no description. Its project needs the SDK XenoAtom.Melody.Sdk, which generates it.");
 
-        return new Contract(name, new ContractVersion(major, attributes[0].Get("Minor", 0)), description.Hash, document, description.Content, type.File.Name, type.FullName, GetPermissions(type));
+        return new Contract(name, new ContractVersion(major, attributes[0].Get("Minor", 0)), description.Hash, document, description.Content!, type.File.Name, type.FullName, GetPermissions(type));
     }
 
     /// <summary>Gets the permissions of a contract, also those of the objects that its methods return.</summary>

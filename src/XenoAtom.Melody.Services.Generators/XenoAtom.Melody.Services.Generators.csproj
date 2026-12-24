@@ -18,6 +18,7 @@
   <ItemGroup>
     <!-- The rules for names, which System and the builder check too. -->
     <Compile Include="..\XenoAtom.Melody\Services\ServiceName.cs" Link="ServiceName.cs" />
+    <Compile Include="..\XenoAtom.Melody\Services\Settings\SettingsGroupName.cs" Link="SettingsGroupName.cs" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Services.Generators.Tests" />
   </ItemGroup>
 </Project>

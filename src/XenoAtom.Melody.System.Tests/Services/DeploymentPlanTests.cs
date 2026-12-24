@@ -30,13 +30,23 @@ public sealed class DeploymentPlanTests
     [TestMethod]
     public void ServiceOfTheImage_KeepsTheSettingsOfTheImage()
     {
-        DeploymentPlan plan = DeploymentPlan.Create(s_installed, s_installed, Read("sample.set", """ "settings": [{ "name": "zone", "description": "x" }, { "name": "more", "description": "x" }]"""))!;
+        DeploymentPlan plan = DeploymentPlan.Create(s_installed, s_installed, Read("sample.set", TestSettings.Manifest("sample.set", $"{TestSettings.Zone}, {TestSettings.Place}")))!;
         Assert.IsNull(plan.FindProblem());
-        Assert.AreEqual("Europe/Paris", plan.Plan.Find("sample.set")!.Settings["zone"]);
+        Assert.AreEqual("""{"zone":"Europe/Paris"}""", plan.Plan.Find("sample.set")!.Settings["sample.set"].ToString());
     }
 
     [TestMethod]
-    [DataRow("sample.set", """ "settings": [{ "name": "place", "description": "x" }]""", "PLAN008: sample.set has no setting 'zone'. It has: place.")]
+    [DataRow("place", "PLAN008: The value of the image for 'zone' of sample.set is not possible. There is no such setting.")]
+    [DataRow("short", "PLAN008: The value of the image for 'zone' of sample.set is not possible. This must have at most 5 characters.")]
+    [DataRow("none", "PLAN008: The image sets values of sample.set, and sample.set 1.0.0 has no settings with this name.")]
+    public void SettingsOfTheImageThatDoNotFit_AreFound(string settings, string expected) => Assert.AreEqual(expected, DeploymentPlan.Create(s_installed, s_installed, Read("sample.set", settings switch
+    {
+        "place" => TestSettings.Manifest("sample.set", TestSettings.Place),
+        "short" => TestSettings.Manifest("sample.set", TestSettings.Zone.Replace("20", "5")),
+        _ => "",
+    }))!.FindProblem());
+
+    [TestMethod]
     [DataRow("sample.clock", """ "use": { "kernel": ["set-time"] }""", "PLAN004: sample.clock asks for the kernel right SetTime and the image does not grant it. If it should, its grant needs KernelRights = [KernelRight.SetTime].")]
     [DataRow("sample.log", """ "provides": []""", "PLAN001: sample.clock uses sample.log 1.0, and no service offers it.")]
     [DataRow("sample.new", """ "provides": [{ "contract": "sample.log", "version": "1.0", "hash": "" }]""", "PLAN002: sample.log and sample.new offer the same contract sample.log 1.")]
@@ -128,7 +138,7 @@ public sealed class DeploymentPlanTests
         [
             Read("sample.log", """ "provides": [{ "contract": "sample.log", "version": "1.0", "hash": "", "permissions": { "read": "sensitive", "tail": "normal" } }]"""),
             Read("sample.clock", """ "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }] }"""),
-            Read("sample.set", """ "settings": [{ "name": "zone", "description": "x" }]"""),
+            Read("sample.set", TestSettings.Manifest("sample.set", TestSettings.Zone)),
         ]);
         Assert.IsEmpty(result.Errors);
         return new DeploymentPlan(result.Plan!, result.Policy!, null);
@@ -137,6 +147,6 @@ public sealed class DeploymentPlanTests
     private static ServiceEntry Read(string id, string content = "") => new()
     {
         Path = $"/deployed/{id}",
-        Manifest = ServiceManifest.Parse(Encoding.UTF8.GetBytes($$"""{ "format": 1, "id": "{{id}}", "version": "1.0.0", "entry": "Test.dll", "start": "demand"{{(content.Length > 0 ? "," : "")}} {{content}} }""")),
+        Manifest = ServiceManifest.Parse(Encoding.UTF8.GetBytes($$"""{ "format": 2, "id": "{{id}}", "version": "1.0.0", "entry": "Test.dll", "start": "demand"{{(content.Length > 0 ? "," : "")}} {{content}} }""")),
     };
 }

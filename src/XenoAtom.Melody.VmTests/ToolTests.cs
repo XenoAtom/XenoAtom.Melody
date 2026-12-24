@@ -115,7 +115,7 @@ public sealed class ToolTests : VmTest
     [TestMethod]
     public async Task The_command_line_and_the_MCP_server_answer()
     {
-        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, KernelArguments = ["melody.set=melody.time:Servers=7c1e0b52"] });
+        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, KernelArguments = ["melody.set=Melody.time:servers=7c1e0b52", "melody.set=melody.time:Servers=7c1e0b52"] });
         await vm.Device.WaitForStartAsync(cancellationToken: TestContext.CancellationToken);
 
         // The commands are read by a person, and with --json by a program.
@@ -131,9 +131,10 @@ public sealed class ToolTests : VmTest
         List<LogEntry> messages = await ReadAsync(vm.Open<ILog>(), new LogQuery(Component: "melody.system", Count: 1000));
         Assert.ContainsSingle(static entry => entry.Text == "melody.devlink sets 'servers' of melody.time.", messages);
 
-        // The capital S makes the kernel parameter invalid. The warning of System names it without its value.
+        // A capital letter makes the first kernel parameter invalid, and the second one is for a setting that does not exist. The warnings of System name them without their values.
         Assert.DoesNotContain(static entry => entry.Text.Contains("7c1e0b52", StringComparison.Ordinal), messages);
-        Assert.Contains(static entry => entry.Text == "The kernel parameter 'melody.set=melody.time:Servers' has no effect, because it is not valid.", messages);
+        Assert.Contains(static entry => entry.Text == "The kernel parameter 'melody.set=Melody.time:servers' has no effect, because it is not valid.", messages);
+        Assert.Contains(static entry => entry.Text == "What the kernel command line sets for 'Servers' of melody.time does not count. There is no such setting. There are: servers.", messages);
 
         await RunAsync("release"); // The change has claimed the machine for this person, and the agent is somebody else.
 
@@ -147,7 +148,7 @@ public sealed class ToolTests : VmTest
         result = await CallToolAsync(agent, "contract_call", new() { ["method"] = "test.probe/getVersion" });
         Assert.AreEqual("The newer version.", result.GetProperty("values")[0].GetProperty("text").GetString());
         result = await CallToolAsync(agent, "service_set", new() { ["service"] = "melody.time", ["setting"] = "servers" });
-        Assert.AreEqual("default", result.GetProperty("setting").GetProperty("source").GetString());
+        Assert.AreEqual("default", result.GetProperty("settings").EnumerateArray().Single().GetProperty("source").GetString());
     }
 
     [TestMethod]

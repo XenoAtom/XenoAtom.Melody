@@ -4,7 +4,7 @@ A service is a process that offers something to the other programs of the machin
 
 An [image](02-service-manager.md) says which services a machine has, and what each of them can get at most.
 
-A service has three projects. This guide builds a small clock. [`samples/Clock`](../../samples/Clock) is the complete one, which also has a [second version](#a-new-version) of its contract.
+A service has three projects. This guide builds a small clock. [`samples/Clock`](../../samples/Clock) is the complete one, which also has a [setting](#settings) and a [second version](#a-new-version) of its contract.
 
 | Project | Contains | Who needs it |
 | :--- | :--- | :--- |
@@ -322,8 +322,9 @@ A constructor parameter can be:
 | `ServiceContext` | The id, the log, the state directory, the token `Stopping`, `RunInBackground`, the conditions |
 | `TimeProvider` | The clock. Its timers fire on the thread of the service. |
 | A contract, such as `ISampleNetwork` | Another service |
-| A contract with a question mark, such as `ISettings?` | Another service, or `null` when the machine does not have it |
+| A contract with a question mark, such as `INames?` | Another service, or `null` when the machine does not have it |
 | `MelodyClient` | The same as `context.Melody`, for [several calls at once](#several-calls-at-once) |
+| A record with `[MelodySettings]`, such as `ClockSettings` | What somebody can set from outside: the [settings](#settings) |
 
 The attributes of the class ask for the rest. A service gets nothing that it does not ask for:
 
@@ -335,7 +336,6 @@ The attributes of the class ask for the rest. A service gets nothing that it doe
 | `[UseDevice("input")]` | A class of devices: `input`, `disks`, `gpu` or `display`. With `ReadWrite = true` also to write, which `gpu` and `display` always need |
 | `[UseProgram("mke2fs")]` | A program of the image, in `/sbin`. Start it with `System.Diagnostics.Process`: it has the rights of the service, but none of its connections. |
 | `[UseKernelRight(KernelRight.SetTime)]` | One privilege of the kernel |
-| `[UseSetting("servers", "…")]` | A value from outside: [settings](#settings) |
 | `[UseAllContracts]` | Every contract of the machine with every permission, for a service that passes the calls of others on. Only a development image can grant it. |
 | `[SetsCondition("clock.synchronized")]` | The service may set this condition with `context.SetConditionAsync` |
 | `[WaitFor("time.synchronized")]` | The service starts only when this condition is true. Rarely needed: a call to another service waits by itself. |
@@ -343,21 +343,98 @@ The attributes of the class ask for the rest. A service gets nothing that it doe
 
 ## Settings
 
-A value that depends on the product or on the place of the machine is a setting. The class declares it with a text for the person who sets it, and reads it from its context:
+A value that depends on the product or on the place of the machine is a setting. The settings of a service are a record with `[MelodySettings]`:
 
 ```csharp
-[UseSetting("servers", "Time servers, separated by commas. Empty: those of DHCP.")]
+/// <summary>Where the clock gets the time from.</summary>
+[MelodySettings("sample.clock", SettingRisk.None, Json = typeof(ClockSettingsJson))]
+internal sealed record ClockSettings
+{
+    /// <summary>Whether the clock takes the time from the network. Without it, somebody has to set the time by hand.</summary>
+    public bool UseNetwork { get; init; } = true;
+}
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(ClockSettings))]
+internal sealed partial class ClockSettingsJson : JsonSerializerContext;
 ```
+
+The service gets the record as a parameter of its constructor:
 
 ```csharp
-string? servers = context.GetSetting("servers");
+internal sealed class ClockService(ClockSettings settings, ServiceContext context, TimeProvider time, ISampleNetwork network) : IClock, IServiceStart
 ```
 
-- The value is `Default` of the attribute, unless the [image, the machine or the kernel command line](02-service-manager.md#settings) has another one. Without any, it is `null`.
-- It does not change while the service runs. When somebody changes it, System starts the service again.
-- **A person has written it, so it can be wrong.** Say so in the log and go on without it: a service that ends because of a wrong value cannot help to correct it.
+- **The initial value of a property is its default.** It is a constant, `null`, or an empty list or dictionary (`[]`). Write a formatted default in its usual spelling, such as lower case for a hardware address. So the service also starts when nobody has set anything. The [image, the machine and the kernel command line](02-service-manager.md#settings) can have other values.
+- **The comments are the texts that a person sees.** The build writes them into `service.json`, with the types and the limits. A property without a comment is an error.
+- **The values do not change while the service runs.** After a change, System starts the service again.
 - **Never store a secret in a setting.** A client with [the permission `melody.services/read-settings`](../01-design/04-capabilities-and-security.md#services-and-their-settings) can read the settings of every service.
-- The name has only letters from `a` to `z`, digits and hyphens. A value is one line of at most 1,024 characters.
+- **The risk says what a wrong value can break** outside of the service: `None`, `LosesConnection` or `LosesScreen`. Nobody can use `WeakensSecurity` yet: the build refuses it, because a person has to allow such a change first.
+- The record and its enums belong to the project of the service, because the build reads their comments and initial values from the source.
+
+### What a setting can be
+
+| Type | In a text |
+| :--- | :--- |
+| `bool`, a number, a `string` or an enum. With a question mark, it can also be `null`. | `true`, `4.5`, `Europe/Paris` |
+| A list of these, such as `string[]` | With commas: `10.0.0.1,10.0.0.2`. An empty text is an empty list. |
+| `Dictionary<string, T>`, where `T` is another record | One text for each member of an entry. Only here, a member can be `required`. |
+
+Limits belong to the type, so the service never gets a value outside of them:
+
+| Attribute | For |
+| :--- | :--- |
+| `[Range(1, 24)]` | A number |
+| `[StringLength(40)]` | A text |
+| `[MaxCount(4)]` | A list or a dictionary |
+| `[TextFormat(TextFormat.IPAddress)]` | A text, or each one of a list. The formats are `IPAddress`, `IPv4Address`, `IPv4Prefix`, `HostAndPort`, `HardwareAddress`, `MachineName` and `TimeZone`. The service gets each value in one spelling, such as `fd00::1` for `FD00:0::1`. |
+| `[KeyFormat(TextFormat.HardwareAddress)]` | The keys of a dictionary |
+
+A list of objects is a dictionary, because the key of an entry keeps its meaning when others are added or removed. [`NetworkSettings`](../../src/XenoAtom.Melody.NetworkService/NetworkSettings.cs) has the network cards by their hardware address. All types and rules are in the [schemas of records](https://github.com/XenoAtom/XenoAtom.JsonRpc/blob/main/doc/schemas.md) of `XenoAtom.JsonRpc`.
+
+### What the types cannot say
+
+When two values have to fit together, the record implements `ICheckSettings`:
+
+```csharp
+public void Check(SettingProblems problems)
+{
+    foreach ((string card, FixedAddress entry) in Cards)
+    {
+        if (entry.HasWrongGateway()) problems.Add("This cannot be the router of the card.", "cards", card, "gateway");
+    }
+}
+```
+
+- The method looks only at the values. It uses no file, no network and no clock.
+- The process of the service runs it before the service starts. What it refuses [does not count](02-service-manager.md#settings), and the service starts without it.
+- A person sees the text of the problem beside the name of the setting, so the text repeats neither the value nor the key of an entry. System shows at most 16 problems of a group, and at most 200 characters of each one.
+
+### Several groups
+
+The settings of one record are a group. A service can have several groups, and gets each one as a parameter of its own. The name of a group is the id of the service, or this id and one more word, such as `sample.clock.display`. All groups travel in one message. The limit is 48 KiB for the groups together, including names and JSON escapes.
+
+To test a service with other values than the defaults, give the record to the [test machine](#testing). It checks the defaults first, then the values you supply. A refusal fails the test instead of starting the service with another value:
+
+```csharp
+var options = new TestMachineOptions { Provide = [_network], Settings = [new ClockSettings { UseNetwork = false }] };
+await using TestMachine machine = await TestMachine.StartAsync<ClockService>(options);
+```
+
+### Changes of a setting
+
+A machine keeps what somebody has set, also when a new version of the service comes. So publish the settings as you [publish a contract](#versions-of-a-contract), and commit the file `contracts/sample.clock.schema.json`:
+
+```sh
+dotnet build samples/Clock/Clock.Service -p:UpdateContracts=true
+```
+
+From then on, the build compares the record with this file:
+
+| Change | Result |
+| :--- | :--- |
+| A new setting, a new value of an enum, a wider limit, another default | `JRPC102`, until you publish again. Look at a new default with care: it changes each machine where nobody has set the value. |
+| A setting is removed or renamed, or has another type, a tighter limit or another format | `JRPC101`. A value on a machine would be lost, so keep the old setting, or give the new one another name. |
 
 ## Files That Stay
 
@@ -426,7 +503,7 @@ Task<string> name;
 using (context.Melody.BeginGroup())
 {
     now = network.AskTimeAsync(cancellationToken);
-    name = settings.GetNameAsync(cancellationToken);
+    name = names.GetAsync(cancellationToken);
 }
 return $"{await name}: {await now}";
 ```
@@ -650,7 +727,7 @@ surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
 | `TestMachine` | What it does |
 | :--- | :--- |
 | `StartAsync<T>(provide: …)` | Starts the service, with objects that implement the contracts of its constructor. Without such contracts, it is `StartAsync<T>()`. |
-| `StartAsync<T>(TestMachineOptions)` | Also with another clock (`Time`), `Settings`, `StateDirectory`, `Descriptors`, `Version`, `ImageTime`, `IsDevelopment` and `Output` |
+| `StartAsync<T>(TestMachineOptions)` | Also with another clock (`Time`), [`Settings`](#settings), `StateDirectory`, `Descriptors`, `Version`, `ImageTime`, `IsDevelopment` and `Output` |
 | `StartAsync(options, context => …)` | The test creates the service itself, see below |
 | `Open<T>()` | A client with all permissions of the contract and of its objects |
 | `Open<T>(permissions: ["sample.clock/set"])` | A client with only these. An empty list tests the refusal. |
@@ -711,13 +788,16 @@ surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
 | `MEL006` | The name of a service, a contract or a condition is not valid |
 | `MEL007` | The class cannot be a service. The message says why. |
 | `MEL008` | A helper in the project of a contract calls a method of it that needs a permission. The build of a service does not see this call, so the helper belongs to a project of its own. |
+| `MEL009` | The name of a group of settings does not belong to the service. It is the id of the service, or this id and one more word. |
+| `MEL010` | The constructor gets two groups of settings with the same name |
 | `MEL101` | The project has the output type `MelodyService` or `MelodyApp`, and neither a class with `[MelodyService]` nor an `[assembly: MelodyApp]` |
 | `MEL102` | An attribute has an impossible value, such as the port 70000 |
-| `MEL103` | A contract has no description, because its project does not use the SDK |
+| `MEL103` | A contract has no description, or a group of settings no schema, because its project does not use the SDK |
 | `MEL104` | One permission has two levels |
 | `MEL105` | The service or the app calls a contract that is a part of its own project. Its other side needs it too, so it belongs to a project of its own. |
+| `MEL106` | `service.json` would be larger than the 128 KiB that a machine accepts. Most of it are the settings. |
 | `MEL201` | `<PackageId>` is not the id of the service |
 | `MEL202` | The package and the service would have different versions, or NuGet would write the version in another way |
 | `MEL203` | The service cannot be packed. The message says why, for example because of a `<RuntimeIdentifier>`, or because it was not built before `dotnet pack --no-build`. |
 
-The codes `JRPC001` to `JRPC011` are mistakes in a contract, such as a type that cannot be sent.
+The codes `JRPC001` to `JRPC011` are mistakes in a contract, such as a type that cannot be sent. `JRPC012` to `JRPC016` are mistakes in the record of a group of settings, such as a property without a comment (`JRPC013`).

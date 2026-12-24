@@ -2,83 +2,64 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Net;
+using System.Globalization;
+using System.Text.Json.Serialization;
+using XenoAtom.JsonRpc;
 
 namespace XenoAtom.Melody.NetworkService;
 
-/// <summary>The settings of the service. A person has written them, so a wrong one is reported and left out.</summary>
-internal sealed record NetworkSettings
+/// <summary>How the machine reaches its networks.</summary>
+[MelodySettings("melody.network", SettingRisk.LosesConnection, Json = typeof(NetworkSettingsJson))]
+internal sealed record NetworkSettings : ICheckSettings
 {
-    /// <summary>The names of the settings.</summary>
-    public const string AddressName = "address", GatewayName = "gateway", DnsName = "dns";
+    /// <summary>The name servers to use instead of those of DHCP, the best one first.</summary>
+    [MaxCount(DhcpLease.MaxDnsServers), TextFormat(TextFormat.IPAddress)]
+    public string[] NameServers { get; init; } = [];
 
-    /// <summary>Gets the fixed address of the first card, or <see langword="null"/> for DHCP.</summary>
-    public IPv4? Address { get; private init; }
+    /// <summary>The cards with a fixed address, by their hardware address. All others use DHCP.</summary>
+    [MaxCount(8), KeyFormat(TextFormat.HardwareAddress)]
+    public Dictionary<string, FixedAddress> Cards { get; init; } = [];
 
-    /// <summary>Gets the length of the prefix of <see cref="Address"/>.</summary>
-    public int PrefixLength { get; private init; }
-
-    /// <summary>Gets the router of <see cref="Address"/>.</summary>
-    public IPv4? Gateway { get; private init; }
-
-    /// <summary>Gets the servers that find names, or an empty array for those of DHCP.</summary>
-    public string[] DnsServers { get; private init; } = [];
-
-    /// <summary>Gets what is wrong, for a person, or <see langword="null"/>.</summary>
-    public string? Problem { get; private init; }
-
-    /// <summary>Reads the settings.</summary>
-    /// <param name="get">Gets a setting by its name. An empty value means that it is not set.</param>
-    public static NetworkSettings Read(Func<string, string?> get)
+    /// <inheritdoc />
+    public void Check(SettingProblems problems)
     {
-        string address = Get(AddressName), gateway = Get(GatewayName), dns = Get(DnsName);
-        var problems = new List<string>();
-        IPv4? parsedAddress = null;
-        IPv4? parsedGateway = null;
-        int prefixLength = 0;
-
-        if (address.Length > 0)
+        foreach ((string card, FixedAddress entry) in Cards)
         {
-            if (TryParseAddress(address, out IPv4 value, out prefixLength)) parsedAddress = value;
-            else problems.Add($"The setting '{AddressName}' is not an address such as 192.168.1.50/24: '{address}'. DHCP is used instead.");
+            if (entry.HasWrongGateway()) problems.Add("This cannot be the router of the card. It has to be another machine, and not the address of a whole network.", "cards", card, "gateway");
         }
-
-        if (gateway.Length > 0)
-        {
-            if (address.Length == 0) problems.Add($"The setting '{GatewayName}' has no effect without '{AddressName}'.");
-            else if (parsedAddress is { } card)
-            {
-                if (IPv4.TryParse(gateway, out IPv4 value) && DhcpLease.IsGateway(value, card, prefixLength)) parsedGateway = value;
-                else problems.Add($"The setting '{GatewayName}' is not the address of a router: '{gateway}'.");
-            }
-        }
-
-        string[] servers = dns.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        string[] wrong = [.. servers.Where(static server => !IsServer(server))];
-        if (wrong.Length > 0) problems.Add($"The setting '{DnsName}' contains what is not an address: '{string.Join("', '", wrong)}'.");
-        string[] right = [.. servers.Except(wrong)];
-        if (right.Length > DhcpLease.MaxDnsServers) problems.Add($"The setting '{DnsName}' has more than {DhcpLease.MaxDnsServers} servers. Only the first ones are used.");
-
-        return new NetworkSettings
-        {
-            Address = parsedAddress,
-            PrefixLength = prefixLength,
-            Gateway = parsedGateway,
-            DnsServers = [.. right.Take(DhcpLease.MaxDnsServers)],
-            Problem = problems.Count == 0 ? null : string.Join(" ", problems),
-        };
-
-        string Get(string name) => get(name)?.Trim() ?? "";
     }
-
-    private static bool TryParseAddress(string text, out IPv4 address, out int prefixLength)
-    {
-        address = default;
-        prefixLength = 0;
-        return text.Split('/') is [var first, var second] && IPv4.TryParse(first, out address) && address.IsUnicast
-            && int.TryParse(second, System.Globalization.NumberStyles.None, null, out prefixLength) && prefixLength is >= 1 and <= 32 && address.IsHost(prefixLength);
-    }
-
-    // In resolv.conf, so only what an address prints itself, and no name of a card: it would only be right for one of them.
-    private static bool IsServer(string text) => IPv4.TryParse(text, out _) || (IPAddress.TryParse(text, out IPAddress? address) && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && !text.Contains('%') && !text.Contains('['));
 }
+
+/// <summary>The fixed address of a card.</summary>
+internal sealed record FixedAddress
+{
+    /// <summary>The address with the length of its prefix, such as 192.168.1.50/24.</summary>
+    [TextFormat(TextFormat.IPv4Prefix)]
+    public required string Address { get; init; }
+
+    /// <summary>The IPv4 router for this card, if it has one.</summary>
+    [TextFormat(TextFormat.IPv4Address)]
+    public string? Gateway { get; init; }
+
+    /// <summary>Gets the address and the length of its prefix.</summary>
+    internal (IPv4 Address, int PrefixLength) GetAddress()
+    {
+        string[] parts = Address.Split('/');
+        return IPv4.TryParse(parts[0], out IPv4 address) ? (address, int.Parse(parts[1], CultureInfo.InvariantCulture)) : throw new FormatException("The address of a card has another format than the one of the setting.");
+    }
+
+    /// <summary>Gets the router.</summary>
+    internal IPv4? GetGateway() => IPv4.TryParse(Gateway, out IPv4 gateway) ? gateway : null;
+
+    /// <summary>Gets whether the router is the card itself, or no machine at all. It may be outside of the network of the card.</summary>
+    internal bool HasWrongGateway()
+    {
+        (IPv4 address, int prefixLength) = GetAddress();
+        return GetGateway() is { } gateway && !DhcpLease.IsGateway(gateway, address, prefixLength);
+    }
+}
+
+/// <summary>The types of <see cref="NetworkSettings"/>.</summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(NetworkSettings))]
+internal sealed partial class NetworkSettingsJson : JsonSerializerContext;

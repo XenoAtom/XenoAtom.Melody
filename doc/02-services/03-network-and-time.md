@@ -60,7 +60,7 @@ A router, a name server or a time server that makes no sense is left out, and th
 
 The name servers are in `/run/melody/network/resolv.conf`, and `/etc/resolv.conf` of the image is a link to it. Every service with a network sees the directory, and only `melody.network` can write there. The C library reads the file again for each name, so a change needs no restart of a program. Each new version replaces the file at once, and nobody sees a part of it.
 
-With the setting `dns`, only its servers are used. Without it, those of DHCP are, but not those of a card without a cable while another card has one.
+With the setting `nameServers`, only its servers are used. Without it, those of DHCP are, but not those of a card without a cable while another card has one.
 
 ### Using it
 
@@ -79,11 +79,24 @@ Most services should not wait for `network.address`: a connection can fail at an
 
 | Setting | Value |
 | :--- | :--- |
-| `address` | A fixed address for the first card, such as `192.168.1.50/24`. This card then does not use DHCP. |
-| `gateway` | The address of the router, for a fixed address |
-| `dns` | Up to 3 addresses of name servers, separated by commas |
+| `nameServers` | Up to 3 addresses of name servers, separated by commas |
+| `cards/<hardware address>/address` | A fixed address for this card, such as `192.168.1.50/24`. The card then does not use DHCP. |
+| `cards/<hardware address>/gateway` | The address of the router for this card, if it has one |
 
-A wrong value is left out. The log and the state of the card say what is wrong with it. With a wrong `address`, DHCP is used.
+`melody call melody.network/getState` shows the hardware address of each card. This gives a card a fixed address and a router:
+
+```sh
+melody services set melody.network cards/52:54:00:12:34:56/address 192.168.1.50/24
+melody services set melody.network cards/52:54:00:12:34:56/gateway 192.168.1.1
+```
+
+> [!WARNING]
+> Between the two commands, the card has no router, so a PC in another network loses the machine. For such a machine, set both values in the image or on the [kernel command line](02-service-manager.md#settings).
+
+- The router has to be another machine than the card, and may be outside of its network.
+- An address and its router come [from one source](02-service-manager.md#settings), never from two. When one of them is wrong, neither counts.
+- The log has a warning when a card with a fixed address is not there after 10 seconds.
+- When two cards have the same hardware address, both use DHCP, and their `Problem` says why.
 
 ### Files
 
@@ -97,8 +110,7 @@ When it cannot be written, the old file stays, and the next change of the networ
 
 - A DHCP server has to send its answers to everybody when the client asks for this, as RFC 2131 says. The kernel drops an answer to an address that the card does not have yet.
 - The service does not check whether another computer already uses its IPv4 address.
-- Name servers that a router names for IPv6 are not used. A network with IPv6 alone needs the setting `dns`.
-- A fixed address is only possible for the first card.
+- Name servers that a router names for IPv6 are not used. A network with IPv6 alone needs the setting `nameServers`.
 
 ## The Time
 
@@ -162,7 +174,7 @@ A service that cannot work with a wrong clock has `[WaitFor("time.synchronized")
 
 | Setting | Value |
 | :--- | :--- |
-| `servers` | Time servers, separated by commas, 8 at most: `time.example.com`, `10.0.0.1:1123`, `fd00::1` or `[fd00::1]:1123`. The port is 123 when it is missing. A wrong entry is a warning in the log, and the others are used. |
+| `servers` | Time servers, separated by commas, 8 at most: `time.example.com`, `10.0.0.1:1123`, `fd00::1` or `[fd00::1]:1123`. The port is 123 when it is missing. |
 
 Without a value, the servers that DHCP names are used, and without those `time.cloudflare.com`.
 

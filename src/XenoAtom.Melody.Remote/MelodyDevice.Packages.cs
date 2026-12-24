@@ -15,7 +15,11 @@ public sealed record PackageCandidate(string Sha256, PackageCheck Check);
 /// <summary>What a change of the packages or of the system does now.</summary>
 /// <param name="Step">The step, such as <see cref="UpdateSteps.Writing"/>.</param>
 /// <param name="Percent">How much of this step is done, from 0 to 100.</param>
-public sealed record UpdateProgress(string Step, int Percent);
+public sealed record UpdateProgress(string Step, int Percent)
+{
+    /// <summary>Gets what a person should know before the machine changes, or <see langword="null"/>.</summary>
+    public string? Warning { get; init; }
+}
 
 public sealed partial class MelodyDevice
 {

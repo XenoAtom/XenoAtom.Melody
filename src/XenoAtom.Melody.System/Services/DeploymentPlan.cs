@@ -56,12 +56,11 @@ internal sealed record DeploymentPlan(BootPlan Plan, ServicePolicy Policy, strin
     /// <returns>All mistakes, each with the services to which it belongs.</returns>
     internal PlanError[] FindErrors()
     {
-        // The targets have the services of those that they include already.
+        // The targets have the services of those that they include already, and the services have the values of the image for their settings.
         var image = new ImageDeclaration
         {
             Targets = [.. Plan.Targets.Select(target => new ImageTarget(target.Key, target.Value.Services) { Required = target.Value.Required, IsDefault = target.Key == Plan.DefaultTarget })],
             Grants = Policy.Rules,
-            Settings = [.. Plan.Services.SelectMany(static service => service.Settings.Select(setting => new ImageSetting(service.Id, setting.Key, setting.Value)))],
             IsDevelopment = Plan.IsDevelopment,
         };
         return BootPlanBuilder.Build(image, Plan.Services).Errors;

@@ -33,7 +33,10 @@ internal sealed class TestApp
             OnFailure = failure => platform.Report("test machine", Logging.LogLevel.Error, $"{failure.Method} failed.", failure.Exception),
         });
         _control.Serve(system);
+        Contract = _control.GetClient<IMelodyProcess>();
     }
+
+    internal IMelodyProcess Contract { get; }
 
     internal async Task<MelodyClient> StartAsync(string id, string[] contracts)
     {
@@ -41,7 +44,7 @@ internal sealed class TestApp
         _output.Follow();
         _control.Start();
         Task<MelodyClient> connected = _host.ConnectAsync();
-        await _control.GetClient<IMelodyProcess>().StartAsync(new StartInfo(id, "1.0.0", IsDevelopment: true, _stateDirectory, contracts, []), CancellationToken.None).ConfigureAwait(false);
+        await Contract.StartAsync(new StartInfo(id, "1.0.0", IsDevelopment: true, _stateDirectory, contracts, []), CancellationToken.None).ConfigureAwait(false);
         return await connected.ConfigureAwait(false);
     }
 
@@ -51,7 +54,7 @@ internal sealed class TestApp
         if (_host.Ended.IsCompleted) return;
         try
         {
-            await _control.GetClient<IMelodyProcess>().StopAsync(CancellationToken.None).ConfigureAwait(false);
+            await Contract.StopAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Unavailable)
         {

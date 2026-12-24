@@ -153,7 +153,7 @@ internal sealed class FakeUpdate : IUpdate
     /// <summary>Creates what the builder writes, with a small content.</summary>
     /// <param name="parent">Where to create the folder.</param>
     /// <returns>The folder.</returns>
-    internal static string CreateImage(string parent)
+    internal static string CreateImage(string parent, string commandLine = "quiet")
     {
         string folder = Directory.CreateDirectory(Path.Combine(parent, "image")).FullName;
         SystemImageFile Write(string name, int length)
@@ -162,7 +162,7 @@ internal sealed class FakeUpdate : IUpdate
             File.WriteAllBytes(Path.Combine(folder, name), content);
             return SystemImageFile.FromBytes(content);
         }
-        var info = new SystemImageInfo(SystemImageInfo.CurrentFormat, "0.2.0", "os-2", "x64", "quiet", Write(SystemImageInfo.OsFileName, 300_000), Write(SystemDiskLayout.KernelFileName, 1000), Write(SystemDiskLayout.InitramfsFileName, 2000));
+        var info = new SystemImageInfo(SystemImageInfo.CurrentFormat, "0.2.0", "os-2", "x64", commandLine, Write(SystemImageInfo.OsFileName, 300_000), Write(SystemDiskLayout.KernelFileName, 1000), Write(SystemDiskLayout.InitramfsFileName, 2000));
         File.WriteAllText(Path.Combine(folder, SystemDiskLayout.ImageInfoFileName), $"{Encoding.UTF8.GetString(info.ToJson())}\n \n"); // The signature covers these bytes, also the strange end.
         return folder;
     }

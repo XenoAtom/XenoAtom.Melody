@@ -33,17 +33,15 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
     private ServiceLogs _logs = null!;
     private ServiceCrashes _crashes = null!;
     private KeptDescriptors _kept = null!;
-    private ServiceSettings _serviceSettings = null!;
 
     /// <summary>Tells the launcher to whom the processes talk. It must be called before the first start, and cannot be part of the constructor, because the manager needs the launcher.</summary>
-    internal void Attach(ServiceManager manager, ConnectionBroker broker, ServiceLogs logs, ServiceCrashes crashes, KeptDescriptors kept, ServiceSettings serviceSettings)
+    internal void Attach(ServiceManager manager, ConnectionBroker broker, ServiceLogs logs, ServiceCrashes crashes, KeptDescriptors kept)
     {
         _manager = manager;
         _broker = broker;
         _logs = logs;
         _crashes = crashes;
         _kept = kept;
-        _serviceSettings = serviceSettings;
     }
 
     // The one of System, which an installed package runs with too.
@@ -122,7 +120,6 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             var info = new StartInfo(service.Id, service.Manifest.Version, settings.IsDevelopment, rights.State ? $"{_supervisor.StateRoot}/{service.Id}" : null,
                 [.. rights.Contracts.Select(static right => MelodyClient.GetWireName(right.Contract, right.Major))], [.. opened, .. _kept.GetForStart(service.Id, development is not null)])
             {
-                Settings = _serviceSettings.Get(service.Id),
                 ImageTime = _manager.Plan.ImageTime,
             };
             return new ServiceProcess(_manager.Loop, process, control, info, opened, log, _crashes);

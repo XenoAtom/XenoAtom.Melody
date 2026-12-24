@@ -44,7 +44,7 @@ public sealed class RealNetworkTests
             using (FdLease lease = network.Borrow()) LinuxProcess.SetNs(lease.Fd, CloneFlags.NewNet).ThrowIfError();
             kernel?.Dispose();
             kernel = new NetworkKernel(context.Loop);
-            return new NetworkService(context, context.Time) { Kernel = kernel, RunDirectory = runDirectory, HostName = "melody-vm" };
+            return new NetworkService(new NetworkSettings(), context, context.Time) { Kernel = kernel, RunDirectory = runDirectory, HostName = "melody-vm" };
         }).GetAwaiter().GetResult();
         try
         {

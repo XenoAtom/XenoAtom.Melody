@@ -108,9 +108,9 @@ public sealed class LinuxTimePlatformTests
         // The clock is the one of this computer, and only a fake one is set.
         var fake = new FakePlatform(new MachineClock(DateTimeOffset.UtcNow));
         var network = new FakeNetwork();
-        var options = new TestMachineOptions { Provide = [network], Settings = new Dictionary<string, string> { ["servers"] = server.Client.LocalEndPoint!.ToString()! } };
+        var options = new TestMachineOptions { Provide = [network], Settings = [new TimeSettings { Servers = [server.Client.LocalEndPoint!.ToString()!] }] };
         await using (TestMachine machine = await TestMachine.StartAsync(options, context =>
-            new TimeService(context, context.Time, context.Melody.Open<INetwork>()) { Platform = new MixedPlatform(fake, new LinuxTimePlatform(context), hasRealSockets: true) }))
+            new TimeService(context.GetSettings<TimeSettings>(), context, context.Time, context.Melody.Open<INetwork>()) { Platform = new MixedPlatform(fake, new LinuxTimePlatform(context), hasRealSockets: true) }))
         {
             network.Change(true);
             await machine.WaitForConditionAsync("time.synchronized");
@@ -131,7 +131,7 @@ public sealed class LinuxTimePlatformTests
         var network = new FakeNetwork();
         var options = new TestMachineOptions { Provide = [network], Time = clock };
         await using TestMachine machine = await TestMachine.StartAsync(options, context =>
-            new TimeService(context, context.Time, context.Melody.Open<INetwork>()) { Platform = new MixedPlatform(fake, new LinuxTimePlatform(context), hasRealSockets: false) });
+            new TimeService(context.GetSettings<TimeSettings>(), context, context.Time, context.Melody.Open<INetwork>()) { Platform = new MixedPlatform(fake, new LinuxTimePlatform(context), hasRealSockets: false) });
         ITime time = machine.Open<ITime>();
         for (int i = 1; i <= 3; i++)
         {

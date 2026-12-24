@@ -60,16 +60,16 @@ public sealed class ServiceGenerator : IIncrementalGenerator
         {
             code.Append($"\n    public override {List}<{Generated}.UsedContract> Uses => field ??=\n    [\n");
             foreach (ParameterModel parameter in uses)
-                code.Append($"        new({Contract}<{parameter.Contract}>.Info, IsOptional: {(parameter.Kind == ParameterKind.OptionalContract ? "true" : "false")}),\n");
+                code.Append($"        new({Contract}<{parameter.TypeName}>.Info, IsOptional: {(parameter.Kind == ParameterKind.OptionalContract ? "true" : "false")}),\n");
             code.Append("    ];\n");
         }
 
         if (model.Sets.Items.Length > 0) code.Append($"\n    public override {List}<string> Sets {{ get; }} = [{string.Join(", ", model.Sets.Items.Select(Literal))}];\n");
         if (model.HasStateDirectory) code.Append("\n    public override bool HasStateDirectory => true;\n");
-        if (model.Settings.Items.Length > 0)
+        if (model.Groups.Items.Length > 0)
         {
-            code.Append($"\n    public override {List}<{Generated}.UsedSetting> Settings {{ get; }} =\n    [\n");
-            foreach (SettingModel setting in model.Settings.Items) code.Append($"        new({Literal(setting.Name)}, {(setting.Default is null ? "null" : Literal(setting.Default))}),\n");
+            code.Append($"\n    public override {List}<{Generated}.MelodySettingsInfo> Settings => field ??=\n    [\n");
+            foreach (GroupModel group in model.Groups.Items) code.Append($"        new {Generated}.MelodySettingsInfo<{group.TypeName}>({Literal(group.Name)}, {group.JsonName}.Default),\n");
             code.Append("    ];\n");
         }
 
@@ -78,8 +78,9 @@ public sealed class ServiceGenerator : IIncrementalGenerator
             ParameterKind.Context => "context",
             ParameterKind.Time => "context.Time",
             ParameterKind.Client => "context.Melody",
-            ParameterKind.Contract => $"context.Melody.Open<{parameter.Contract}>()",
-            _ => $"context.Melody.OpenIfAvailable<{parameter.Contract}>()",
+            ParameterKind.Contract => $"context.Melody.Open<{parameter.TypeName}>()",
+            ParameterKind.Settings => $"context.GetSettings<{parameter.TypeName}>()",
+            _ => $"context.Melody.OpenIfAvailable<{parameter.TypeName}>()",
         });
         code.Append($$"""
 

@@ -90,12 +90,12 @@ public sealed partial class PackageTests : VmTest
         using VmDisk disk = await VmDisk.CreatePreparedAsync();
         string? package = null;
 
-        // The step of melody.update after which the power goes, and the version that runs after it.
+        // The step after which the power goes, and the version that runs after it.
         foreach ((string step, string version) in new[] { ("extracted", First), ("stored", First), ("applied", First), ("named", Newer) })
         {
             using var cut = new CancellationTokenSource();
             Task<UpdateState> installation;
-            await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = [$"melody.set=melody.update:test-stop={step}"], IsLongTest = true }))
+            await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = [$"melody.test_crash=package-{step}"], IsLongTest = true }))
             {
                 Assert.AreEqual(First, (await vm.Device.Open<IProbe>().GetVersionAsync()).Text, "The power went before the set was named.");
                 Assert.IsEmpty(await vm.Device.ListPackagesAsync());
@@ -196,7 +196,7 @@ public sealed partial class PackageTests : VmTest
     {
         string newer = CreateProbe(Newer);
         using VmDisk disk = await VmDisk.CreatePreparedAsync();
-        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.set=melody.update:strict=1"] });
+        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.strict=1"] });
         ModuleFramework framework = await TestPackages.GetFrameworkAsync(vm.Device);
 
         MelodyDeviceException unsigned = await Assert.ThrowsAsync<MelodyDeviceException>(() => CheckAsync(vm, TestPackages.Create(newer, "1.1.0", framework)));

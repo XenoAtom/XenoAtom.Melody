@@ -1,0 +1,397 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace XenoAtom.Melody.Services;
+
+/// <summary>The values that one source gives to a group.</summary>
+/// <param name="Source">One of the names in <see cref="SettingsLayers"/>.</param>
+/// <param name="Values">The values, as <see cref="SettingsChecker.Read"/> returns them for a layer.</param>
+internal sealed record SettingsLayer(string Source, JsonObject Values);
+
+/// <summary>A value that counts.</summary>
+/// <param name="Path">The setting, or a member of an entry.</param>
+/// <param name="Value">The value.</param>
+/// <param name="Source">Where it comes from, such as <see cref="SettingsLayers.Machine"/>.</param>
+/// <param name="Description">What the setting is for.</param>
+internal sealed record LayeredValue(string Path, JsonNode? Value, string Source, string Description);
+
+/// <summary>
+/// Puts the values of several sources together, and changes the ones of this machine. The last source that has a setting wins. A setting comes from one source as a whole, and so does an entry of a
+/// dictionary: a router of the image never meets an address of the machine.
+/// </summary>
+internal static class SettingsLayers
+{
+    /// <summary>The sources, from the weakest to the strongest: the record of the service, the image, the file of this machine, and the kernel command line.</summary>
+    internal const string Default = "default", Image = "image", Machine = "machine", CommandLine = "command-line";
+
+    /// <summary>Gets the values that count. A default is not among them, because the record of the service has it.</summary>
+    internal static JsonObject Merge(SettingsSchema schema, params ReadOnlySpan<SettingsLayer> layers)
+    {
+        var result = new JsonObject();
+        foreach (SettingMember member in schema.Root.Members)
+        {
+            if (member.Type.Shape == SettingShape.Dictionary)
+            {
+                var entries = new JsonObject();
+                foreach ((string key, JsonNode? entry, _) in MergeEntries(member.Name, layers)) entries.Add(key, entry!.DeepClone());
+                if (entries.Count > 0) result.Add(member.Name, entries);
+            }
+            else if (Find(member.Name, layers) is { } layer)
+            {
+                result.Add(member.Name, layer.Values[member.Name]?.DeepClone());
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Lists each value that counts, also the defaults, with its source. A dictionary without an entry has none.</summary>
+    internal static List<LayeredValue> List(SettingsSchema schema, params ReadOnlySpan<SettingsLayer> layers)
+    {
+        var values = new List<LayeredValue>();
+        foreach (SettingMember member in schema.Root.Members)
+        {
+            string path = SettingPath.Append(string.Empty, member.Name);
+            if (member.Type.Shape == SettingShape.Dictionary)
+            {
+                foreach ((string key, JsonNode? entry, string source) in MergeEntries(member.Name, layers)) AddRecord(member.Type.Element!, entry!.AsObject(), SettingPath.Append(path, key), source);
+            }
+            else if (Find(member.Name, layers) is { } layer)
+            {
+                values.Add(new LayeredValue(path, layer.Values[member.Name], layer.Source, member.Type.Description));
+            }
+            else
+            {
+                values.Add(new LayeredValue(path, ToNode(member.Default), Default, member.Type.Description));
+            }
+        }
+        return values;
+
+        void AddRecord(SettingNode type, JsonObject record, string path, string source)
+        {
+            foreach (SettingMember member in type.Members)
+            {
+                string memberPath = SettingPath.Append(path, member.Name);
+                if (member.Type.Shape != SettingShape.Dictionary)
+                {
+                    bool isSet = record.TryGetPropertyValue(member.Name, out JsonNode? value);
+                    values.Add(new LayeredValue(memberPath, isSet ? value : ToNode(member.Default), isSet ? source : Default, member.Type.Description));
+                }
+                else if (record[member.Name] is JsonObject entries)
+                {
+                    foreach ((string key, JsonNode? entry) in entries) AddRecord(member.Type.Element!, entry!.AsObject(), SettingPath.Append(memberPath, key), source);
+                }
+            }
+        }
+    }
+
+    /// <summary>Puts the values together that a person has written as texts, such as those of the kernel command line.</summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="texts">The path and the text of each value. When there are several ones for the same path, the last one counts.</param>
+    /// <param name="problems">Gets what is wrong. The paths are in the usual spelling as far as the group has them.</param>
+    /// <returns>The values that are right. An entry with something wrong is left out as a whole.</returns>
+    internal static JsonObject Assemble(SettingsSchema schema, IEnumerable<(string Path, string Text)> texts, List<SettingProblem> problems)
+    {
+        var result = new JsonObject();
+        var last = new Dictionary<string, (Target Target, string Text)>(StringComparer.Ordinal);
+        foreach ((string path, string text) in texts)
+        {
+            if (FindTarget(schema, path, out string? problem) is not { } target)
+            {
+                problems.Add(new SettingProblem(path, problem!));
+                continue;
+            }
+
+            last[SettingPath.Join(target.Names)] = (target, text);
+        }
+
+        var wrong = new List<string[]>();
+        foreach ((Target target, string text) in last.Values)
+        {
+            int count = problems.Count;
+            if (CreateEdit(target, text, problems) is { } edit && ApplyOne(result, below: [], target, edit.Path, edit, problems) is { } refused) problems.Add(new SettingProblem(edit.Path, refused));
+            if (problems.Count > count && target.Names.Length > 1) wrong.Add(target.Names);
+        }
+        foreach (string[] names in wrong)
+        {
+            if (result[names[0]] is JsonObject entries && entries.Remove(names[1]) && entries.Count == 0) result.Remove(names[0]);
+        }
+
+        // Only now an entry has all of its members.
+        return SettingsChecker.Read(schema, ToElement(result), isLayer: true, problems);
+    }
+
+    /// <summary>Reads what a person has written to change a setting.</summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="path">The path of the setting.</param>
+    /// <param name="text">The value as a text, or <see langword="null"/> to reset the setting.</param>
+    /// <param name="problems">Gets what is wrong.</param>
+    /// <param name="exists">Whether the group has the setting.</param>
+    /// <returns>The change for <see cref="Apply"/>, or <see langword="null"/> when something is wrong.</returns>
+    internal static SettingEdit? CreateEdit(SettingsSchema schema, string path, string? text, List<SettingProblem> problems, out bool exists)
+    {
+        Target? target = FindTarget(schema, path, out string? problem);
+        exists = target is not null;
+        if (target is not null) return text is null ? new SettingEdit(SettingPath.Join(target.Names), SettingEditKind.Reset) : CreateEdit(target, text, problems);
+        problems.Add(new SettingProblem(path, problem!));
+        return null;
+    }
+
+    private static SettingEdit? CreateEdit(Target target, string text, List<SettingProblem> problems)
+    {
+        string path = SettingPath.Join(target.Names);
+        if (SettingText.TryParse(target.Types[^1], text, out JsonNode? value, out string? problem)) return new SettingEdit(path, SettingEditKind.Set, value?.ToJsonString() ?? "null");
+        problems.Add(new SettingProblem(path, problem!));
+        return null;
+    }
+
+    /// <summary>Changes the values of one source. All edits count together, or none does.</summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="overrides">The values of the source as they are stored, also with what this version of Melody does not know. They are not changed.</param>
+    /// <param name="below">The values that count without this source, see <see cref="Merge"/>. A change of one member takes the other ones of the entry from here when the source does not have it.</param>
+    /// <param name="edits">The changes.</param>
+    /// <param name="problems">Gets what is wrong with the changes. What was wrong before is not among it.</param>
+    /// <returns>The new values of the source, or <see langword="null"/> when something is wrong.</returns>
+    internal static JsonObject? Apply(SettingsSchema schema, JsonObject overrides, JsonObject below, IReadOnlyList<SettingEdit> edits, List<SettingProblem> problems)
+    {
+        int count = problems.Count;
+        JsonObject result = overrides.DeepClone().AsObject();
+        var paths = new List<string[]>();
+        foreach (SettingEdit edit in edits)
+        {
+            if (FindTarget(schema, edit.Path, out string? unknown) is not { } target)
+            {
+                problems.Add(new SettingProblem(edit.Path, unknown!));
+                continue;
+            }
+
+            string path = SettingPath.Join(target.Names);
+            if (paths.Exists(other => IsPrefix(other, target.Names) || IsPrefix(target.Names, other))) problems.Add(new SettingProblem(path, "Another edit changes the same."));
+            else if (ApplyOne(result, below, target, path, edit, problems) is { } problem) problems.Add(new SettingProblem(path, problem));
+            paths.Add(target.Names);
+        }
+        if (problems.Count > count) return null;
+
+        // The machine can have something wrong already, for example of another version. It does not stand in the way of a change elsewhere.
+        SettingProblem[] before = Check(overrides);
+        problems.AddRange(Check(result).Except(before));
+        return problems.Count > count ? null : result;
+
+        SettingProblem[] Check(JsonObject values)
+        {
+            var found = new List<SettingProblem>();
+            SettingsChecker.Read(schema, ToElement(values), isLayer: true, found);
+            return [.. found];
+        }
+    }
+
+    /// <summary>Converts values to what <see cref="SettingsChecker"/> reads.</summary>
+    internal static JsonElement ToElement(JsonNode values)
+    {
+        using JsonDocument document = JsonDocument.Parse(values.ToJsonString());
+        return document.RootElement.Clone();
+    }
+
+    private static JsonNode? ToNode(JsonElement? value) => value is { ValueKind: not JsonValueKind.Null } element ? JsonNode.Parse(element.GetRawText()) : null;
+
+    private static SettingsLayer? Find(string name, ReadOnlySpan<SettingsLayer> layers)
+    {
+        for (int i = layers.Length - 1; i >= 0; i--)
+        {
+            if (layers[i].Values.ContainsKey(name)) return layers[i];
+        }
+        return null;
+    }
+
+    /// <summary>Gets the entries of a dictionary that count, in the order in which the layers name them first.</summary>
+    private static IEnumerable<(string Key, JsonNode? Entry, string Source)> MergeEntries(string name, ReadOnlySpan<SettingsLayer> layers)
+    {
+        var entries = new OrderedDictionary<string, (JsonNode? Entry, string Source)>(StringComparer.Ordinal);
+        foreach (SettingsLayer layer in layers)
+        {
+            if (layer.Values[name] is not JsonObject values) continue;
+            foreach ((string key, JsonNode? entry) in values) entries[key] = (entry, layer.Source);
+        }
+        return entries.Where(static entry => entry.Value.Entry is not null).Select(static entry => (entry.Key, entry.Value.Entry, entry.Value.Source));
+    }
+
+    /// <summary>What an edit changes.</summary>
+    /// <param name="Names">The names of its path, each key in its usual spelling.</param>
+    /// <param name="Types">What each of the names leads to.</param>
+    private sealed record Target(string[] Names, SettingNode[] Types);
+
+    /// <summary>Finds what a path leads to.</summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="path">The path as somebody has written it.</param>
+    /// <param name="problem">Why it leads to nothing, in sentences for a person. They have no key, because the log can get them.</param>
+    private static Target? FindTarget(SettingsSchema schema, string path, out string? problem)
+    {
+        problem = null;
+        if (SettingPath.Parse(path) is not { } names)
+        {
+            problem = $"This is not a path. Each name in it has {SettingPath.NameRule}.";
+            return null;
+        }
+        var types = new SettingNode[names.Length];
+        SettingNode parent = schema.Root;
+        for (int i = 0; i < names.Length; i++)
+        {
+            if (parent.Shape == SettingShape.Dictionary)
+            {
+                if (SettingsChecker.NormalizeKey(parent, names[i]) is not { } key)
+                {
+                    problem = SettingsChecker.DescribeKey(parent);
+                    return null;
+                }
+                names[i] = key;
+                parent = parent.Element!;
+            }
+            else if (parent.Shape == SettingShape.Record && parent.Find(names[i]) is { } member)
+            {
+                parent = member.Type;
+            }
+            else
+            {
+                problem = parent.Shape != SettingShape.Record ? "There is no such setting, because a value has no members."
+                    : $"{(i == 0 ? "There is no such setting" : "An entry has no such member")}. There are: {string.Join(", ", parent.Members.Select(static member => member.Name))}.";
+                return null;
+            }
+            types[i] = parent;
+        }
+        return new Target(names, types);
+    }
+
+    private static bool IsPrefix(string[] first, string[] second) => first.Length <= second.Length && first.AsSpan().SequenceEqual(second.AsSpan(0, first.Length));
+
+    /// <returns>What is wrong, or <see langword="null"/>.</returns>
+    private static string? ApplyOne(JsonObject result, JsonObject below, Target target, string path, SettingEdit edit, List<SettingProblem> problems)
+    {
+        (string[] names, SettingNode[] types) = (target.Names, target.Types);
+        SettingNode type = types[^1];
+        JsonNode? value = null;
+        if (edit.Kind == SettingEditKind.Set)
+        {
+            if (type.Shape == SettingShape.Dictionary) return "This has entries. Set each of them for itself.";
+            if (Parse(edit.Value) is not { } json) return "The value is not JSON.";
+            if (!SettingsChecker.TryRead(type, json, path, problems, out value)) return null;
+        }
+        else if (edit.Kind is not (SettingEditKind.Remove or SettingEditKind.Reset))
+        {
+            return "This kind of change is not known.";
+        }
+        else if (edit.Value is not null)
+        {
+            return "Only an edit that sets something has a value.";
+        }
+
+        // A setting, or all entries of a dictionary
+        if (names.Length == 1)
+        {
+            if (edit.Kind == SettingEditKind.Remove) return "Only an entry can be removed. A reset brings back the value of the image or the default.";
+            if (result.TryGetPropertyValue(names[0], out JsonNode? old) && FindUnknown(type, old) is { } unknown) return WouldLose(unknown);
+            if (edit.Kind == SettingEditKind.Set) result[names[0]] = value;
+            else result.Remove(names[0]);
+            return null;
+        }
+
+        // Somebody has written something else there. It counts for nothing, but it is not ours to remove.
+        if (result[names[0]] is not (null or JsonObject)) return "The stored value is not an object with entries. Reset it first.";
+        JsonObject entries = result[names[0]] as JsonObject ?? [];
+        if (FindKey(entries, types[0], names[1]) is not { } key) return AmbiguousKey;
+        bool isStored = entries.TryGetPropertyValue(key, out JsonNode? entry);
+        if (names.Length == 2)
+        {
+            if (!isStored && edit.Kind == SettingEditKind.Reset) return null;
+            if (FindUnknown(type, entry) is { } unknown) return WouldLose(unknown);
+            if (edit.Kind == SettingEditKind.Reset) entries.Remove(key);
+            else entries[key] = value;
+        }
+        else
+        {
+            if (edit.Kind == SettingEditKind.Reset) return "An entry comes from one place as a whole. Set this member to another value, or reset the entry.";
+            if (entry is not (null or JsonObject)) return "The stored entry is not an object. Reset it first.";
+            JsonObject record = entry as JsonObject ?? (isStored ? null : (below[names[0]] as JsonObject)?[names[1]]?.DeepClone() as JsonObject) ?? [];
+            if (ChangeMember(record, target, edit.Kind, value) is { } problem) return problem;
+            entries[key] = record;
+        }
+
+        // Without an entry, the machine has set nothing.
+        if (entries.Count == 0) result.Remove(names[0]);
+        else if (entries.Parent is null) result[names[0]] = entries;
+        return null;
+    }
+
+    /// <summary>Changes a member of an entry, or an entry of a dictionary in it.</summary>
+    private static string? ChangeMember(JsonObject record, Target target, SettingEditKind kind, JsonNode? value)
+    {
+        (string[] names, SettingNode[] types) = (target.Names, target.Types);
+        JsonObject parent = record;
+        for (int i = 2; i < names.Length - 1; i++)
+        {
+            string? name = types[i - 1].Shape == SettingShape.Dictionary ? FindKey(parent, types[i - 1], names[i]) : names[i];
+            if (name is null) return AmbiguousKey;
+            if (parent[name] is not JsonObject child)
+            {
+                if (parent[name] is not null) return "The stored entry has another value there. Reset it first.";
+                parent[name] = child = [];
+            }
+            parent = child;
+        }
+
+        SettingNode type = types[^1];
+        bool isEntry = types[^2].Shape == SettingShape.Dictionary;
+        string? last = isEntry ? FindKey(parent, types[^2], names[^1]) : names[^1];
+        if (last is null) return AmbiguousKey;
+        if (FindUnknown(type, parent[last]) is { } unknown) return WouldLose(unknown);
+        if (kind == SettingEditKind.Remove && !isEntry) return "Only an entry can be removed. Set this member to another value.";
+        parent[last] = value;
+        return null;
+    }
+
+    private const string AmbiguousKey = "Two stored keys name this entry. Reset the dictionary first.";
+
+    // The reader ignores both copies. Editing the first one could make the other one count.
+    private static string? FindKey(JsonObject entries, SettingNode dictionary, string key)
+    {
+        if (dictionary.KeyFormat is null) return key;
+        string? found = null;
+        foreach ((string name, _) in entries)
+        {
+            if (SettingsChecker.NormalizeKey(dictionary, name) != key) continue;
+            if (found is not null) return null;
+            found = name;
+        }
+        return found ?? key;
+    }
+
+    private static string WouldLose(string name) => $"The stored value has '{name}', which this version of Melody does not know and would lose. The other copy of the system can change it.";
+
+    /// <summary>Finds a member that the schema does not have. The other copy of the system can have written it.</summary>
+    private static string? FindUnknown(SettingNode type, JsonNode? value)
+    {
+        if (value is not JsonObject members) return null;
+        foreach ((string name, JsonNode? node) in members)
+        {
+            if (type.Shape == SettingShape.Record && type.Find(name) is null) return name;
+            if ((type.Shape == SettingShape.Record ? type.Find(name)!.Type : type.Element) is { } inner && FindUnknown(inner, node) is { } unknown) return unknown;
+        }
+        return null;
+    }
+
+    private static JsonElement? Parse(string? json)
+    {
+        if (json is null) return null;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(json);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+}

@@ -18,6 +18,14 @@ public interface IMelodyProcess
     [Deadline(30)]
     Task StartAsync(StartInfo info, CancellationToken cancellationToken);
 
+    /// <summary>Runs <see cref="ICheckSettings.Check"/> for a group of settings, before or after the start of the service.</summary>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="values">The values as a JSON object. System has checked them against the schema of the group.</param>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    /// <returns>What is wrong with the values.</returns>
+    [Deadline(5)]
+    Task<SettingProblem[]> CheckSettingsAsync(string group, string values, CancellationToken cancellationToken);
+
     /// <summary>Gives the service the connection of a client, whose first calls can already be in it. Only after the start.</summary>
     /// <param name="contract">The contract that the client calls.</param>
     /// <param name="version">Its major version.</param>

@@ -40,13 +40,13 @@ internal sealed class DrmCard : DisplayCard
     private bool _usesLinearPictures;
     private bool _isDisposed;
 
-    internal DrmCard(ServiceContext context, DrmMachine machine, ScreenCard card)
+    internal DrmCard(ServiceContext context, DrmMachine machine, ScreenCard card, bool onlyCopies)
     {
         _context = context;
         _machine = machine;
         _card = card;
         _events = context.Loop.Watch(card.Descriptor);
-        _onlyCopies = context.GetSetting(DisplayService.WaySetting) == "copy";
+        _onlyCopies = onlyCopies;
     }
 
     internal override OwnedFd Descriptor => _card.Descriptor;
@@ -58,7 +58,7 @@ internal sealed class DrmCard : DisplayCard
     internal override Pointer? Pointer => _screen?.Pointer;
 
     /// <summary>Gets why only the CPU makes the pictures, or <see langword="null"/>.</summary>
-    private string? WhyOnlyCopies => _onlyCopies ? $"The setting '{DisplayService.WaySetting}' is 'copy'." : DrawsPointer ? "The card has no pointer of its own, so the CPU draws it into the picture." : null;
+    private string? WhyOnlyCopies => _onlyCopies ? "The settings of the display turn the GPU off." : DrawsPointer ? "The card has no pointer of its own, so the CPU draws it into the picture." : null;
 
     internal bool IsAt(DrmNodeInfo node) => node.Kind == DrmNodeKind.Primary && node.DevMajor == _card.Node.DevMajor && node.DevMinor == _card.Node.DevMinor;
 

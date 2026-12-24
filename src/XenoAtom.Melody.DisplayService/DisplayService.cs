@@ -20,11 +20,8 @@ namespace XenoAtom.Melody.DisplayService;
 [MelodyService("melody.display", Start = ServiceStart.Boot)]
 [WaitFor("devices.ready")]
 [UseDevice("display", ReadWrite = true)]
-[UseSetting(WaySetting, "'copy': the CPU copies each image, and the display uses no GPU. Without it, the display chooses the fastest way.")]
 internal sealed class DisplayService : IDisplay, IServiceStart
 {
-    internal const string WaySetting = "way";
-
     /// <summary>How long the app that was in front has to come back after a crash of the display. The others wait behind it.</summary>
     internal static readonly TimeSpan ReturnTime = TimeSpan.FromSeconds(2);
 
@@ -52,7 +49,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     private string? _state;
     private int _lastId;
 
-    public DisplayService(ServiceContext context, IInput input, IDevices devices) : this(context, input, devices, new DrmMachine(context))
+    public DisplayService(DisplaySettings settings, ServiceContext context, IInput input, IDevices devices) : this(context, input, devices, new DrmMachine(context, settings))
     {
     }
 

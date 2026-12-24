@@ -27,6 +27,7 @@ public sealed class PackagesServiceTests
 
     private readonly DeploymentFolders _folders = new();
     private readonly FakePackagesMachine _machine = new();
+    private readonly List<string> _deletedSettings = [];
 
     [TestCleanup]
     public void Cleanup() => _folders.Dispose();
@@ -111,19 +112,44 @@ public sealed class PackagesServiceTests
     }
 
     [TestMethod]
-    public async Task StrictSetting_StopsThePackagesFromThePc_WhenTheSetIsRestored()
+    public async Task SameSet_ChangesAgain_WhenAPackageCannotBeReadAnyMore()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
-        bool strict = false;
-        IPackages packages = await ConnectAsync(machine, Create(machine, isStrict: () => strict));
-        await ApplyAsync(packages, Set(2, Package(Zone)), machine);
+        IPackages packages = await ConnectAsync(machine, Create(machine));
+        PackageSet set = Set(2, Package(Zone));
+        await ApplyAsync(packages, set, machine);
         Assert.IsNotNull(machine.Harness.Manager.Plan.Find(Zone));
 
-        // melody.update restores the same set, and System now refuses what comes from the PC.
-        strict = true;
+        // melody.update restores the same set.
+        Assert.IsTrue(_machine.Files.Remove((Zone, "1.0.0"), out ServiceManifest? manifest));
+        await ApplyAsync(packages, set, machine);
+        Assert.IsNull(machine.Harness.Manager.Plan.Find(Zone));
+        Assert.AreEqual(Zone, Assert.ContainsSingle(machine.Deployments.Packages.LeftOut).Id);
+
+        _machine.Files.Add((Zone, "1.0.0"), manifest);
+        await ApplyAsync(packages, set, machine);
+        Assert.IsNotNull(machine.Harness.Manager.Plan.Find(Zone));
+    }
+
+    [TestMethod]
+    public async Task StrictMachine_RunsNoPackageFromThePc()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        IPackages packages = await ConnectAsync(machine, Create(machine, isStrict: true));
+        Assert.IsTrue((await packages.GetInfoAsync()).IsStrict);
         await ApplyAsync(packages, Set(2, Package(Zone)), machine);
         Assert.IsNull(machine.Harness.Manager.Plan.Find(Zone));
         StringAssert.StartsWith(Assert.ContainsSingle(machine.Deployments.Packages.LeftOut).Reason, "PLAN011");
+    }
+
+    [TestMethod]
+    public async Task ReleaseImage_NeverStopsAChangeForATest()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        Assert.AreEqual("stored", (await RunAsync(machine, () => Create(machine, testStop: "stored").GetInfoAsync())).TestStop);
+        Assert.IsNull((await RunAsync(machine, () => Create(machine).GetInfoAsync())).TestStop);
+        DeploymentPlan release = machine.Image with { Plan = machine.Image.Plan with { IsDevelopment = false } };
+        Assert.IsNull((await RunAsync(machine, () => Create(machine, image: release, testStop: "stored").GetInfoAsync())).TestStop);
     }
 
     [TestMethod]
@@ -138,9 +164,11 @@ public sealed class PackagesServiceTests
         await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "sample.clock is a service of the image, so its data stays.", () => packages.DeleteStateAsync(Clock, PackageEntry.FirstUser));
         await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "sample.zone is there, so its data stays. Remove the package first.", () => packages.DeleteStateAsync(Zone, PackageEntry.FirstUser));
         Assert.IsEmpty(_machine.Deleted);
+        Assert.IsEmpty(_deletedSettings);
 
         await packages.DeleteStateAsync("sample.gone", PackageEntry.FirstUser + 9);
         Assert.AreEqual(("sample.gone", PackageEntry.FirstUser + 9), _machine.Deleted.Single());
+        Assert.AreEqual("sample.gone", _deletedSettings.Single());
 
         _machine.OnDelete = static () => throw new UnauthorizedAccessException("It is a link.");
         await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "The data of sample.gone cannot be deleted: It is a link.", () => packages.DeleteStateAsync("sample.gone", PackageEntry.FirstUser + 9));
@@ -200,14 +228,12 @@ public sealed class PackagesServiceTests
     public async Task DevelopmentImage_WritesAnImageWithoutSignature_UnlessItIsStrict()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
-        bool strict = false;
-        PackagesService service = Create(machine, isStrict: () => strict);
+        PackagesService service = Create(machine);
         Assert.AreEqual(UpdateSteps.Done, (await WriteAsync(machine, service, s_image, null, new Files()))[^1].Step);
 
-        strict = true;
-        Assert.AreEqual(PackagesErrorCodes.Refused, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => WriteAsync(machine, service, s_image, null, new Files()))).Code);
+        PackagesService strict = Create(machine, isStrict: true);
+        Assert.AreEqual(PackagesErrorCodes.Refused, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => WriteAsync(machine, strict, s_image, null, new Files()))).Code);
 
-        strict = false;
         var files = new Files();
         JsonRpcException wrong = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => WriteAsync(machine, service, "{}", null, files));
         Assert.AreEqual((JsonRpcErrorCodes.InvalidParams, 3), (wrong.Code, files.Closed));
@@ -405,8 +431,12 @@ public sealed class PackagesServiceTests
         Assert.IsFalse((await packages.GetCopiesAsync()).LastTrial!.HasFailed, "The trial has not begun, so it has not failed: the PC waits for the restart.");
     }
 
-    private PackagesService Create(DeploymentMachine machine, string? refusal = null, DeploymentPlan? image = null, Func<bool>? isStrict = null) =>
-        new(machine.Deployments, image ?? machine.Image, _machine, refusal, isStrict ?? (static () => false));
+    private PackagesService Create(DeploymentMachine machine, string? refusal = null, DeploymentPlan? image = null, bool isStrict = false, string? testStop = null) =>
+        new(machine.Deployments, image ?? machine.Image, _machine, refusal, isStrict, testStop, package =>
+        {
+            _deletedSettings.Add(package);
+            return Task.FromResult(true);
+        });
 
     /// <summary>Offers the service, once for a machine, and connects melody.update with it.</summary>
     private static async Task<IPackages> ConnectAsync(DeploymentMachine machine, PackagesService service)

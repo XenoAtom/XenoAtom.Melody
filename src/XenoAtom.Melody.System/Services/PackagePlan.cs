@@ -21,11 +21,12 @@ internal sealed record PackageFiles(ServiceManifest Manifest, string AppFolder);
 /// <c>melody.update</c> gives it. It believes nothing of the set that it can check: who vouches for a package limits its rights, a person has to have accepted them, and some services of the image
 /// keep their place whatever happens.
 /// </summary>
+/// <param name="Image">The original plan. It tells which services belong to the image even when a package replaces one.</param>
 /// <param name="Installed">The plan and the policy.</param>
 /// <param name="Set">The set.</param>
 /// <param name="LeftOut">The packages of the set that do not run, with the reason and what to do.</param>
 /// <param name="Rights">What each package asks for, by its id, as far as its files could be read.</param>
-internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, LeftOutPackage[] LeftOut, IReadOnlyDictionary<string, PackageRight[]> Rights)
+internal sealed record PackagePlan(BootPlan Image, DeploymentPlan Installed, PackageSet Set, LeftOutPackage[] LeftOut, IReadOnlyDictionary<string, PackageRight[]> Rights)
 {
     /// <summary>
     /// The services that no package can replace: the one that installs and takes back packages, and those through which the PC reaches the machine. They change with an image, which the machine leaves
@@ -38,7 +39,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
 
     /// <summary>Gets the image alone, for the modes that run no package, or when the set cannot be read.</summary>
     /// <param name="image">The plan and the policy of the image.</param>
-    internal static PackagePlan FromImage(DeploymentPlan image) => new(image, PackageSet.Empty, [], new Dictionary<string, PackageRight[]>());
+    internal static PackagePlan FromImage(DeploymentPlan image) => new(image.Plan, image, PackageSet.Empty, [], new Dictionary<string, PackageRight[]>());
 
     /// <summary>Puts the packages of a set beside the services of the image.</summary>
     /// <param name="image">The plan and the policy of the image.</param>
@@ -94,7 +95,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
                     Add(breaking.Entry.Id, new PlanError(PlanError.WrongPackage, $"The services of the image do not work with {breaking.Entry.Id} {breaking.Entry.Version}, which " +
                         $"{(breaking.Replaced is null ? "offers a contract that they use" : "replaces the one of the image")}: {string.Join(' ', mistakes.Select(static mistake => mistake.ToString()))}").ToString());
                 }
-                if (errors.Count == 0) return new PackagePlan(plan, set, [.. leftOut.OrderBy(static package => package.Id, StringComparer.Ordinal)], rights);
+                if (errors.Count == 0) return new PackagePlan(image.Plan, plan, set, [.. leftOut.OrderBy(static package => package.Id, StringComparer.Ordinal)], rights);
             }
 
             foreach ((string id, List<string> messages) in errors)
@@ -151,7 +152,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
     internal static PackageFiles ReadFiles(string root, PackageEntry entry)
     {
         string folder = Path.GetFullPath(Path.Combine(root, PackageLayout.GetFolder(entry)));
-        ServiceManifest manifest = ServiceManifest.Parse(Read(Path.Combine(folder, ServiceManifest.FileName), DeploymentCheck.MaxManifestLength));
+        ServiceManifest manifest = ServiceManifest.Parse(Read(Path.Combine(folder, ServiceManifest.FileName), ServiceManifest.MaxLength));
         if (manifest.Id != entry.Id || manifest.Version != entry.Version)
             throw new InvalidDataException($"Its {ServiceManifest.FileName} is the one of {manifest.Id} {manifest.Version}.");
         string app = Path.Combine(folder, PackageLayout.AppFolder);
@@ -172,7 +173,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
         if (level is not { } trusted)
         {
             string why = entry.Source != PackageSource.Pc ? "which this image does not trust. Another owner needs [assembly: TrustedOwner(\"<name>\", <level>)] in the project of the image"
-                : isDevelopment ? $"and the setting {PackageLayout.UpdateService}:strict is 1, as in a release image" : "which only a development image trusts";
+                : isDevelopment ? "and the machine has started with melody.strict=1, so it trusts what a release image does" : "which only a development image trusts";
             return Error(PlanError.NotTrusted, $"{entry.Id} {entry.Version} comes from {Describe(entry.Source)}, {why}.");
         }
 
@@ -206,6 +207,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
                 return Error(PlanError.WrongPackage, $"No package can replace {entry.Id}, because {user.Service} needs it, which the target {user.Target} requires, and System ends when that fails. A new image brings another version of it.");
             if (PackageVersion.Parse(files.Manifest.Version) is not { } version || PackageVersion.Parse(replaced.Manifest.Version) is not { } imageVersion || version.CompareTo(imageVersion) <= 0)
                 return Error(PlanError.WrongPackage, $"The image has {entry.Id} {replaced.Manifest.Version}, which is not older than the package {entry.Version}, so the one of the image runs. Install a newer version, or remove the package.");
+            if (replaced.FindRiskProblem(files.Manifest) is { } risk) return Error(PlanError.WrongSetting, risk);
 
             // The data of the service belongs to its user, so the package keeps it.
             uid = image.Policy.Find(entry.Id)!.Uid;
@@ -215,7 +217,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
         {
             Path = files.AppFolder,
             Manifest = files.Manifest,
-            Settings = new(replaced?.Settings.Where(setting => Array.Exists(files.Manifest.Settings, known => known.Name == setting.Key)).ToDictionary() ?? new Dictionary<string, string>(), StringComparer.Ordinal),
+            Settings = replaced?.Settings ?? [],
         };
         candidate = new Candidate(entry, files, service, replaced, trusted, uid);
         return null;

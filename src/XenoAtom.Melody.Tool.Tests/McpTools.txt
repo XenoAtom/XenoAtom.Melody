@@ -114,14 +114,14 @@ service_restart (changes)
   - action?: restart | start | stop = restart. What to do.
   - device?: string. The name of the machine. Leave it out when only one runs.
 service_set (changes)
-  Changes a setting of a service on this machine, also for the next boots. A service that runs starts again with it. It gives the setting and the service after it, with the messages that this has caused.
-  - service: string. The id of the service, such as melody.log.
-  - setting: string. The name of the setting.
-  - value?: string. The value. Leave it out to go back to the one of the image or of the service.
+  Changes a setting of a service on this machine, also for the next boots. A service that runs starts again with it. It gives what is at this path after it, and the service, with the messages that this has caused.
+  - service: string. The name of a group of settings: the id of the service, such as melody.network, or this id and one more word.
+  - setting: string. The path of the setting, as service_settings shows it, such as servers or cards/52:54:00:12:34:56/address.
+  - value?: string. The value as a text. A list has commas. Leave it out to go back to the value of the image or of the service.
   - device?: string. The name of the machine. Leave it out when only one runs.
 service_settings (reads)
-  Shows the settings of a service: their values, what they do, and where each value comes from. The later one of these wins: default, image, machine, command-line.
-  - service: string. The id of the service, such as melody.log.
+  Shows the settings of a service: their values, what they do, and where each value comes from. The later one of these wins: default, image, machine, command-line. A 'problem' tells why something that was set does not count.
+  - service: string. The name of a group of settings: the id of the service, such as melody.network, or this id and one more word.
   - device?: string. The name of the machine. Leave it out when only one runs.
 service_trace (changes)
   Finds the functions in which a service spends its time. It records the service for some seconds with the program dotnet-trace of this PC, and gives the 20 functions with the most time and the path of the trace on this PC, which stays there until you delete it. 'exclusive' is the time in the function itself, 'inclusive' also has what it has called, both in percent of the time of all threads. A thread that waits counts too, so a service that has nothing to do shows functions that wait: let it work meanwhile. When dotnet-trace is missing, the answer has the command that installs it.

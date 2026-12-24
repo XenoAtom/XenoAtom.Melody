@@ -47,7 +47,8 @@ internal sealed record McpScreen(
 /// <summary>The tools of the MCP server. Each one calls <see cref="MelodyDevice"/>, as the command of the same purpose does, and gives the same data as its option <c>--json</c>.</summary>
 internal sealed class MelodyMcpTools(McpMachines machines)
 {
-    private const string DeviceHelp = "The name of the machine. Leave it out when only one runs.", ServiceHelp = "The id of the service, such as melody.log.";
+    private const string DeviceHelp = "The name of the machine. Leave it out when only one runs.", ServiceHelp = "The id of the service, such as melody.log.",
+        GroupHelp = "The name of a group of settings: the id of the service, such as melody.network, or this id and one more word.";
 
     private static readonly TimeSpan s_timeForStatus = TimeSpan.FromSeconds(3);
 
@@ -158,15 +159,15 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         });
 
     [McpServerTool(Name = "service_settings", ReadOnly = true)]
-    [Description("Shows the settings of a service: their values, what they do, and where each value comes from. The later one of these wins: default, image, machine, command-line.")]
-    public Task<CallToolResult> ListSettingsAsync([Description(ServiceHelp)] string service, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+    [Description("Shows the settings of a service: their values, what they do, and where each value comes from. The later one of these wins: default, image, machine, command-line. A 'problem' tells why something that was set does not count.")]
+    public Task<CallToolResult> ListSettingsAsync([Description(GroupHelp)] string service, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         RunAsync(device, machine => machine.Open<IServices>().ListSettingsAsync(service, cancellationToken), ToolJson.Lines.ServiceSettingArray);
 
     [McpServerTool(Name = "service_set", Destructive = true)]
-    [Description("Changes a setting of a service on this machine, also for the next boots. A service that runs starts again with it. It gives the setting and the service after it, with the messages that this has caused.")]
+    [Description("Changes a setting of a service on this machine, also for the next boots. A service that runs starts again with it. It gives what is at this path after it, and the service, with the messages that this has caused.")]
     public Task<CallToolResult> ChangeSettingAsync(
-        [Description(ServiceHelp)] string service, [Description("The name of the setting.")] string setting,
-        [Description("The value. Leave it out to go back to the one of the image or of the service.")] string? value = null,
+        [Description(GroupHelp)] string service, [Description("The path of the setting, as service_settings shows it, such as servers or cards/52:54:00:12:34:56/address.")] string setting,
+        [Description("The value as a text. A list has commas. Leave it out to go back to the value of the image or of the service.")] string? value = null,
         [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         RunAsync(device, async machine =>
         {

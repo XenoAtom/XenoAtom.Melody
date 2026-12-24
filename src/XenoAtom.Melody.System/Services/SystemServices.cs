@@ -43,13 +43,13 @@ internal sealed class SystemServices
     private readonly SelfHostService? _selfHost;
     private readonly SystemLink? _link;
     private readonly MachineReport? _report;
-    private readonly ServiceSettings _settings;
+    private readonly SettingsManager _settings;
     private readonly Action<SystemEnd, string?> _end;
     private readonly GenerationStore _generations;
     private readonly BootTarget _target;
     private LandlockDenialWatch? _denials;
 
-    /// <summary>Reads the settings of the services too. The plan belongs to the manager from then on.</summary>
+    /// <summary>The plan belongs to the manager from then on.</summary>
     private SystemServices(BootPlan plan, ServicePolicy policy, LaunchSettings settings, GenerationStore generations, BootConfig config, BootTarget target, SystemCompiler? compiler, SystemLink? link, Action<SystemEnd, string?> end)
     {
         _link = link;
@@ -60,25 +60,25 @@ internal sealed class SystemServices
         ServiceSockets sockets = new LinuxSockets();
         TimeProvider time = TimeProvider.System;
         var launcher = new LinuxServiceLauncher(settings, sockets);
-        ServiceManager? manager = null;
-        _settings = ServiceSettings.Load(() => manager?.Plan ?? plan, config.Settings, ServiceSettings.FilePath);
         var image = new DeploymentPlan(plan, policy, null);
         bool isStored = !IsInMemory();
-        PackagePlan packages = ReadPackages(image, target, isStored, IsStrict);
-        _manager = manager = new ServiceManager(packages.Installed.Plan, packages.Installed.Policy, launcher, time, Random.Shared);
+        PackagePlan packages = ReadPackages(image, target, isStored, config.IsStrict);
+        _manager = new ServiceManager(packages.Installed.Plan, packages.Installed.Policy, launcher, time, Random.Shared);
         _broker = new ConnectionBroker(_manager, sockets, time);
         _logs = new ServiceLogs(plan, _manager, _broker, sockets, time);
         _system = new SystemClient(_manager, _broker, sockets, time);
         _crashes = new ServiceCrashes(plan, _manager, _system, new LinuxCrashFiles(), time);
-        launcher.Attach(_manager, _broker, _logs, _crashes, _kept, _settings);
+        launcher.Attach(_manager, _broker, _logs, _crashes, _kept);
 
         // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
         var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
         var machine = new LinuxDeploymentMachine(_system, message => End(message, SystemContracts.Provider));
         _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time, packages) { Refusal = DescribeRefusal(target) };
+        _settings = new SettingsManager(() => _manager.Plan, _deployments.FindSettingsOwner, config.Settings, new SettingsStore(SettingsStore.Folder, time), EarlierSettings.FilePath, _manager.Loop.Time);
+        _manager.GetSettings = _settings.GetForStartAsync;
         if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
         _packages = new PackagesService(_deployments, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),
-            DescribePackagesRefusal(target, plan), IsStrict);
+            DescribePackagesRefusal(target, plan), config.IsStrict, SystemTestCrash.FindPackageStep(config, settings.GenerationId), _settings.DeleteAsync);
 
         // The setup mode has no network, and what it does is on the screen.
         if (plan.Find(MachineReport.DevlinkService) is not null && config.Copy is { } copy && target.Disk is null)
@@ -86,8 +86,6 @@ internal sealed class SystemServices
 
         TimeSpan confirmAfter = SystemTestCrash.NeverGetsReady(config, settings.GenerationId) ? Timeout.InfiniteTimeSpan : config.ConfirmPeriod;
         _reporter = new SystemReporter(_manager, Send, settings.GenerationId, confirmAfter, Task.WhenAll(_deployments.CanBeReady, _packages.CanBeReady), reason => _end(reason, null), time);
-
-        bool IsStrict() => plan.Find(PackageLayout.UpdateService) is not null && _settings.Get(PackageLayout.UpdateService).GetValueOrDefault(PackageLayout.StrictSetting) == "1";
     }
 
     /// <summary>Tells why nothing can be deployed, or <see langword="null"/> in the normal system.</summary>
@@ -109,7 +107,7 @@ internal sealed class SystemServices
     /// Puts the installed packages beside the services of the image, as far as they fit. A set that cannot be read leaves only the image: the machine has to start. Packages only run in the normal
     /// system, from the disk.
     /// </summary>
-    private static PackagePlan ReadPackages(DeploymentPlan image, BootTarget target, bool isStored, Func<bool> isStrict)
+    private static PackagePlan ReadPackages(DeploymentPlan image, BootTarget target, bool isStored, bool isStrict)
     {
         if (!isStored || DescribePackagesRefusal(target, image.Plan) is not null) return PackagePlan.FromImage(image);
         string folder = $"{StateRoot}/{PackageLayout.UpdateService}";
@@ -117,7 +115,7 @@ internal sealed class SystemServices
         {
             PackageSet set = PackagePlan.ReadCurrentSet(folder);
             if (set.Number == 0) return PackagePlan.FromImage(image);
-            PackagePlan packages = PackagePlan.Create(image, set, entry => PackagePlan.ReadFiles(folder, entry), isStrict(), assumeAccepted: null);
+            PackagePlan packages = PackagePlan.Create(image, set, entry => PackagePlan.ReadFiles(folder, entry), isStrict, assumeAccepted: null);
             Log.Info($"The set {set.Number} of installed packages runs with {set.Packages.Length - packages.LeftOut.Length} of its {set.Packages.Length} packages.");
             foreach (LeftOutPackage package in packages.LeftOut) Log.Warn($"The package {package.Id} does not run: {package.Reason}");
             return packages;

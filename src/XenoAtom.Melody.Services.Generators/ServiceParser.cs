@@ -46,10 +46,13 @@ internal static class ServiceParser
         if (problem is not null) Report(Diagnostics.NotAService, location, type.Name, problem);
 
         var parameters = ImmutableArray.CreateBuilder<ParameterModel>();
+        var groups = ImmutableArray.CreateBuilder<GroupModel>();
         foreach (IParameterSymbol parameter in FindConstructor(type)?.Parameters ?? [])
         {
-            if (GetParameter(parameter) is { } model) parameters.Add(model);
-            else Report(Diagnostics.WrongParameter, parameter.Locations.FirstOrDefault(), parameter.Name, parameter.Type.ToDisplayString());
+            Location? place = parameter.Locations.FirstOrDefault();
+            if (parameter.RefKind == RefKind.None && FindAttribute(parameter.Type, "MelodySettingsAttribute") is { } group) AddGroup(parameter.Type, group, place);
+            else if (GetParameter(parameter) is { } model) parameters.Add(model);
+            else Report(Diagnostics.WrongParameter, place, parameter.Name, parameter.Type.ToDisplayString());
         }
 
         var provides = ImmutableArray.CreateBuilder<ContractModel>();
@@ -68,14 +71,27 @@ internal static class ServiceParser
             else if (Is(attribute.AttributeClass, "SetsConditionAttribute") && !sets.Contains(name)) sets.Add(name);
         }
 
-        // The build checks the names when it writes service.json.
-        IEnumerable<SettingModel> settings = type.GetAttributes().Where(static attribute => Is(attribute.AttributeClass, "UseSettingAttribute"))
-            .Select(static attribute => new SettingModel(GetName(attribute) ?? "", attribute.NamedArguments.FirstOrDefault(static argument => argument.Key == "Default").Value.Value as string));
-
         if (!isValid) return null;
         string fullName = type.ToDisplayString(s_fullName);
         string infoName = fullName.Replace("global::", "").Replace("@", "").Replace('.', '_') + "Info";
-        return new ServiceModel(fullName, infoName, id, new(parameters.ToImmutable()), new(provides.ToImmutable()), new(sets.ToImmutable()), FindAttribute(type, "UseStateDirectoryAttribute") is not null, new([.. settings]));
+        return new ServiceModel(fullName, infoName, id, new(parameters.ToImmutable()), new(provides.ToImmutable()), new(sets.ToImmutable()), FindAttribute(type, "UseStateDirectoryAttribute") is not null, new(groups.ToImmutable()));
+
+        void AddGroup(ITypeSymbol record, AttributeData attribute, Location? place)
+        {
+            string name = GetName(attribute) ?? "";
+            if (SettingsGroupName.FindWord(id, name) is null) Report(Diagnostics.WrongGroupName, place, name, id);
+            else if (groups.Any(group => group.Name == name)) Report(Diagnostics.GroupTwice, place, name);
+
+            // The generator of XenoAtom.JsonRpc reports a record without a JSON context.
+            if (attribute.NamedArguments.FirstOrDefault(static argument => argument.Key == "Json").Value.Value is not INamedTypeSymbol json)
+            {
+                isValid = false;
+                return;
+            }
+            string typeName = record.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_fullName);
+            groups.Add(new GroupModel(typeName, name, json.ToDisplayString(s_fullName)));
+            parameters.Add(new ParameterModel(ParameterKind.Settings, typeName));
+        }
     }
 
     /// <summary>Gets the constructor that creates the service, or <see langword="null"/> if it is not clear which one.</summary>

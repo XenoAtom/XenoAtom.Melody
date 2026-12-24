@@ -380,6 +380,8 @@ public sealed class ServiceControlTests
 
         public Task StartAsync(StartInfo info, CancellationToken cancellationToken) => throw new NotSupportedException();
 
+        public Task<SettingProblem[]> CheckSettingsAsync(string group, string values, CancellationToken cancellationToken) => throw new NotSupportedException();
+
         public Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;

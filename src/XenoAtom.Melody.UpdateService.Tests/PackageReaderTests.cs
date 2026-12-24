@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 
 namespace XenoAtom.Melody.UpdateService.Tests;
@@ -98,6 +99,27 @@ public sealed class PackageReaderTests
         zip.Entries.RemoveAll(static entry => entry.Name == "melody/service.json");
 
         AssertRefused(zip.Build(), "no melody/service.json");
+    }
+
+    [TestMethod]
+    [DataRow(4, null, DisplayName = "As large as the settings of a machine can be")]
+    [DataRow(5, "at most 131072", DisplayName = "Larger")]
+    public void SettingsInServiceJson_AreKept_UpToTheLimit(int groups, string? error)
+    {
+        var package = new TestPackage { ChangeManifest = manifest => manifest with { Settings = new(Enumerable.Range(0, groups).ToDictionary(static i => $"sample.clock.g{i}", static i => CreateSchema($"sample.clock.g{i}")), StringComparer.Ordinal) } };
+        if (error is not null)
+        {
+            AssertRefused(package, error);
+            return;
+        }
+
+        ServiceManifest manifest = Read(package.Build()).Content.Manifest;
+        Assert.AreEqual(2, manifest.Format);
+        Assert.IsTrue(JsonElement.DeepEquals(CreateSchema("sample.clock.g3"), manifest.Settings["sample.clock.g3"]));
+
+        static JsonElement CreateSchema(string name) => JsonElement.Parse($$"""
+            {"$schema":"http://json-schema.org/draft-07/schema#","title":"{{name}}","x-jsonrpc-schema":true,"description":"{{new string('a', 31 * 1024)}}","type":"object","properties":{},"additionalProperties":false}
+            """);
     }
 
     [TestMethod]

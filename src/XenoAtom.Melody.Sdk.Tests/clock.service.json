@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 2,
   "id": "sample.clock",
   "version": "1.0.0",
   "entry": "Clock.Service.dll",
@@ -36,6 +36,24 @@
   "sets": [
     "clock.synchronized"
   ],
+  "settings": {
+    "sample.clock": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "sample.clock",
+      "x-jsonrpc-schema": true,
+      "description": "Where the clock gets the time from.",
+      "type": "object",
+      "properties": {
+        "useNetwork": {
+          "description": "Whether the clock takes the time from the network. Without it, somebody has to set the time by hand.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false,
+      "x-risk": "None"
+    }
+  },
   "limits": {
     "memoryMiB": 64
   }

@@ -161,13 +161,13 @@ internal static class MelodyTool
                 AddLog(command, values);
                 AddService(command, values);
             }));
-            command.Add(Create("settings", "Show the settings of a service, and where their values come from", ListSettingsAsync, Options.Device | Options.Json, AddService));
+            command.Add(Create("settings", "Show the settings of a service, and where their values come from", ListSettingsAsync, Options.Device | Options.Json, AddGroup));
             command.Add(Create("set", "Change a setting on this machine. A service that runs starts again with it", ChangeSettingAsync, Options.All, static (command, values) =>
             {
                 command.Add("reset", "Go back to the value of the image or of the service", value => values["reset"] = value);
-                AddService(command, values);
-                command.Add("<setting>", "The name of the setting", value => values["setting"] = value);
-                command.Add("<value>?", "The value, in quotes when it has spaces", value => values["value"] = value);
+                AddGroup(command, values);
+                command.Add("<setting>", "The path of the setting, such as servers or cards/52:54:00:12:34:56/address", value => values["setting"] = value);
+                command.Add("<value>?", "The value, in quotes when it has spaces. A list has commas", value => values["value"] = value);
             }));
             command.Add(Create("start", "Start a service, also one that has failed too often", (run, values) => ChangeServiceAsync(run, values, static (device, service, token) => device.StartServiceAsync(service, token)), Options.All, AddService));
             command.Add(Create("stop", "Stop a service. It starts again when somebody calls it", (run, values) => ChangeServiceAsync(run, values, static (device, service, token) => device.StopServiceAsync(service, token)), Options.All, AddService));
@@ -563,6 +563,8 @@ internal static class MelodyTool
     }
 
     private static void AddService(Command command, Values values) => command.Add("<service>", "The id of the service, such as melody.log", value => values["service"] = value);
+
+    private static void AddGroup(Command command, Values values) => command.Add("<group>", "The group of settings: the id of the service, such as melody.network, or this id and one more word", value => values["service"] = value);
 
     private static void AddFollow(Command command, Values values) => command.Add("f|follow", "Go on with what is new, until Ctrl+C", value => values["follow"] = value);
 

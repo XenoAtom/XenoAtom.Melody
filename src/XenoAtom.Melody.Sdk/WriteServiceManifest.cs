@@ -41,7 +41,7 @@ public sealed class WriteServiceManifest : Task
         try
         {
             using var reader = new ManifestReader(Assembly, References.Select(static item => item.ItemSpec), Libraries.Select(static item => item.ItemSpec));
-            File.WriteAllText(OutputFile, reader.Read(Version, Path.GetFileName(Assembly)).ToJson());
+            File.WriteAllText(OutputFile, reader.ReadText(Version, Path.GetFileName(Assembly)));
         }
         catch (ManifestException exception)
         {

@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text.Json;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 
@@ -15,7 +16,7 @@ public sealed record PlanError(string Code, string Message)
     /// <summary>A service uses a contract that nobody offers.</summary>
     public const string NoProvider = "PLAN001";
 
-    /// <summary>Two services offer the same contract, or set the same condition.</summary>
+    /// <summary>Two services offer the same contract, set the same condition or have the same settings.</summary>
     public const string TwoProviders = "PLAN002";
 
     /// <summary>Services wait for each other.</summary>
@@ -33,7 +34,7 @@ public sealed record PlanError(string Code, string Message)
     /// <summary>A target or a grant is wrong, for example with a service that does not exist, or with a user id that is not free.</summary>
     public const string WrongDeclaration = "PLAN007";
 
-    /// <summary>The image sets something that the service does not have, or to a value that is not possible.</summary>
+    /// <summary>The image sets something that the service does not have, or to a value that is not possible. Or another version of the service would weaken the risk of its settings.</summary>
     public const string WrongSetting = "PLAN008";
 
     /// <summary>Something that only a <see cref="DevelopmentImageAttribute">development image</see> can have.</summary>
@@ -65,12 +66,17 @@ public sealed record BootPlanResult(BootPlan? Plan, ServicePolicy? Policy, PlanE
 /// <summary>Makes the plan and the policy of an image from what it declares and from what its services say, and finds the mistakes in them.</summary>
 public static class BootPlanBuilder
 {
-    /// <summary>Those who write to the log or call services beside the services. A service with one of these names could pass for them.</summary>
-    private static readonly string[] s_reservedIds = [SystemContracts.Provider, KernelMessage.InitComponent];
+    /// <summary>Those who write to the log or call services beside the services, and the group of settings of System. A service with one of these names could pass for them.</summary>
+    private static readonly string[] s_reservedIds = [SystemContracts.Provider, KernelMessage.InitComponent, MachineSettings];
+
+    /// <summary>The group with the settings of the machine itself, which belongs to System. The name of a group begins with the id of its service, so no other service can have it.</summary>
+    private const string MachineSettings = "melody.machine";
+
+    internal static bool IsReserved(string id) => s_reservedIds.Contains(id);
 
     /// <summary>Makes the plan.</summary>
     /// <param name="image">What the image declares.</param>
-    /// <param name="services">The services of the image, in any order.</param>
+    /// <param name="services">The services of the image, in any order. The values that they have in <see cref="ServiceEntry.Settings"/> stay, and are checked too.</param>
     /// <returns>The plan and the policy, or the errors.</returns>
     public static BootPlanResult Build(ImageDeclaration image, IEnumerable<ServiceEntry> services)
     {
@@ -80,7 +86,7 @@ public static class BootPlanBuilder
         ServiceEntry[] entries = [.. services.OrderBy(static service => service.Id, StringComparer.Ordinal)];
         foreach (IGrouping<string, ServiceEntry> same in entries.GroupBy(static service => service.Id).Where(static same => same.Count() > 1))
             errors.Add(new(PlanError.WrongDeclaration, $"The image has {same.Count()} services with the id {same.Key}.") { Services = [same.Key] });
-        foreach (ServiceEntry reserved in entries.Where(static service => s_reservedIds.Contains(service.Id)))
+        foreach (ServiceEntry reserved in entries.Where(static service => IsReserved(service.Id)))
             errors.Add(new(PlanError.WrongDeclaration, $"No service can have the id {reserved.Id}. It belongs to the system.") { Services = [reserved.Id] });
         entries = [.. entries.DistinctBy(static service => service.Id)];
         entries = AddSettings(image.Settings, entries, errors);
@@ -97,17 +103,39 @@ public static class BootPlanBuilder
         return errors.Count == 0 ? new BootPlanResult(plan, policy, []) : new BootPlanResult(null, null, [.. errors]);
     }
 
+    /// <summary>Adds the values that the image declares to those that the services have already, and checks all of them.</summary>
     private static ServiceEntry[] AddSettings(ImageSetting[] settings, ServiceEntry[] services, List<PlanError> errors)
     {
-        var values = services.ToDictionary(static service => service.Id, static _ => new SortedDictionary<string, string>(StringComparer.Ordinal), StringComparer.Ordinal);
-        foreach (ImageSetting setting in settings)
+        foreach (IGrouping<string, string> shared in BootPlan.FindSharedSettings(services))
+            errors.Add(new(PlanError.TwoProviders, $"{string.Join(" and ", shared)} have the same settings {shared.Key}.") { Services = [.. shared] });
+
+        // A null in an attribute reaches what cannot be null.
+        foreach (ImageSetting setting in settings.Where(static setting => setting is { Group: null } or { Path: null } or { Text: null }))
+            errors.Add(new(PlanError.WrongSetting, $"The image has a [Setting] with a null: '{setting.Path}' of '{setting.Group}'."));
+        settings = Array.FindAll(settings, static setting => setting is { Group: not null, Path: not null, Text: not null });
+        string[] groups = [.. services.SelectMany(static service => service.Manifest.Settings.Keys)];
+        foreach (ImageSetting setting in settings.Where(setting => !groups.Contains(setting.Group)))
         {
-            ServiceEntry? service = Array.Find(services, service => service.Id == setting.Service);
-            string? problem = service is null ? $"The image sets '{setting.Name}' of '{setting.Service}', which is not in the image." : service.FindSettingProblem(setting.Name, setting.Value);
-            if (problem is null) values[setting.Service][setting.Name] = setting.Value;
-            else errors.Add(new(PlanError.WrongSetting, problem) { Services = [setting.Service] });
+            errors.Add(new(PlanError.WrongSetting, $"The image sets '{setting.Path}' of '{setting.Group}', and no service of the image has settings with this name. There are {(groups.Length == 0 ? "none" : string.Join(", ", groups))}."));
         }
-        return [.. services.Select(service => service with { Settings = values[service.Id] })];
+
+        return [.. services.Select(service =>
+        {
+            var values = new SortedDictionary<string, JsonElement>(service.Settings, StringComparer.Ordinal);
+            foreach (SettingsSchema schema in service.Manifest.ReadSettings())
+            {
+                (string, string)[] texts = [.. settings.Where(setting => setting.Group == schema.Name).Select(static setting => (setting.Path, setting.Text))];
+                if (texts.Length == 0) continue;
+                var problems = new List<SettingProblem>();
+                values[schema.Name] = SettingsLayers.ToElement(SettingsLayers.Assemble(schema, texts, problems));
+                foreach (SettingProblem problem in problems) Add(ServiceEntry.DescribeProblem(schema.Name, problem.Path, problem.Text));
+            }
+            ServiceEntry result = service with { Settings = values };
+            foreach (string problem in result.FindSettingsProblems()) Add(problem);
+            return result;
+
+            void Add(string problem) => errors.Add(new(PlanError.WrongSetting, problem) { Services = [service.Id] });
+        })];
     }
 
     private static (string Default, SortedDictionary<string, PlannedTarget> Targets) BuildTargets(ImageTarget[] declared, ServiceEntry[] services, List<PlanError> errors)

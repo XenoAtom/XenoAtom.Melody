@@ -90,6 +90,9 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     /// <summary>Gets or sets the answer to the start. The default is an answer at once.</summary>
     internal Func<Task> OnStart { get; set; } = static () => Task.CompletedTask;
 
+    /// <summary>Gets or sets the answer to the check of a group of settings. By default, nothing is wrong.</summary>
+    internal Func<string, string, Task<SettingProblem[]>> OnCheckSettings { get; set; } = static (_, _) => Task.FromResult<SettingProblem[]>([]);
+
     internal Func<Task> OnPing { get; set; } = static () => Task.CompletedTask;
 
     /// <summary>Gets or sets the answer to the stop. The default is an answer and the end of the process.</summary>
@@ -117,6 +120,9 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     public int ProcessId => processId;
 
     public StartInfo StartInfo { get; } = new(id, "1.0.0", false, null, [], []);
+
+    /// <summary>Gets the settings that the service has got at its start, or <see langword="null"/> before that.</summary>
+    internal Dictionary<string, string>? StartSettings { get; private set; }
 
     public IMelodyProcess Control => this;
 
@@ -179,8 +185,9 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
 
     public Task StartAsync(StartInfo info, CancellationToken cancellationToken)
     {
-        launcher.Check(info == StartInfo, "Another StartInfo.");
+        launcher.Check(info with { Settings = StartInfo.Settings } == StartInfo, "Another StartInfo.");
         Verify();
+        StartSettings = info.Settings;
         return OnStart();
     }
 
@@ -202,6 +209,12 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     {
         Verify();
         return OnAccept(contract, version, caller, connection);
+    }
+
+    public Task<SettingProblem[]> CheckSettingsAsync(string group, string values, CancellationToken cancellationToken)
+    {
+        Verify();
+        return OnCheckSettings(group, values);
     }
 
     public Task SetLogLevelAsync(string logger, string level, CancellationToken cancellationToken) => throw new NotSupportedException();

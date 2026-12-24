@@ -27,17 +27,9 @@ namespace XenoAtom.Melody.UpdateService;
 /// </remarks>
 [MelodyService(PackageLayout.UpdateService, Start = ServiceStart.Boot)]
 [UseStateDirectory]
-[UseSetting(StrictSetting, "1 refuses packages and images from the paired PC, as a release image does. Tests use it to try what a release refuses.", Default = "0")]
-[UseSetting(TestStopSetting, "For a test that cuts the power in the middle of a change: extracted, stored, applied or named stops each change after this step until the service ends. Empty: no stop.", Default = "")]
 [ServiceLimits(MemoryMiB = 256)]
 internal sealed class UpdateService(ServiceContext context, IPackages packages, IDevlink? devlink) : IUpdate, IServiceStart
 {
-    /// <summary>The setting that refuses the PC as a source.</summary>
-    internal const string StrictSetting = PackageLayout.StrictSetting;
-
-    /// <summary>The setting that stops a change halfway, for a test that cuts the power there.</summary>
-    internal const string TestStopSetting = "test-stop";
-
     /// <summary>How many ended operations are kept for <see cref="WatchAsync"/>.</summary>
     internal const int KeptOperations = 16;
 
@@ -75,8 +67,6 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
     internal TimeSpan MaxApplyWait { get; init; } = TimeSpan.FromSeconds(60);
 
     private PackageStore Store => _store ??= new PackageStore(context.StateDirectory);
-
-    private bool IsStrict => context.GetSetting(StrictSetting) == "1";
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -173,7 +163,7 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
             // The signature first: nothing of the image is read before.
             byte[] json = Encoding.UTF8.GetBytes(image.ImageJson);
             PackagesInfo info = await AskSystemAsync(() => packages.GetInfoAsync(cancellationToken));
-            if (!ImageSignature.Verify(json, image.Signature, info.Trust.ImageKeys, out string? problem) && (image.Signature is not null || !info.IsDevelopment || IsStrict))
+            if (!ImageSignature.Verify(json, image.Signature, info.Trust.ImageKeys, out string? problem) && (image.Signature is not null || !TrustsPc(info)))
                 throw new JsonRpcException(UpdateErrorCodes.Refused, $"This machine does not accept the image: {problem}");
             SystemImageInfo parsed;
             try
@@ -309,7 +299,6 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
                 string.Join(' ', missing.Select(static right => $"--accept {right.Name}")) + ".");
         }
         if (candidate.Errors.Count > 0) throw new UpdateException(string.Join(' ', candidate.Errors));
-        await StopForTestAsync("extracted", stopping);
         await ChangeAsync(operation, candidate.Set, isNew: true, stopping);
         Finish(operation);
     }
@@ -345,9 +334,10 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
     private async Task ChangeAsync(Watched<UpdateState> operation, PackageSet target, bool isNew, CancellationToken stopping)
     {
         PackagesInfo info = await GetStoredInfoAsync(stopping);
+        await StopForTestAsync(info, "extracted", stopping);
         PackageSet old = await Task.Run(() => Store.ReadSet(Store.ReadCurrentNumber()), stopping);
         PackageSet set = isNew ? await Task.Run(() => StoreNew(target), stopping) : target;
-        await StopForTestAsync("stored", stopping);
+        await StopForTestAsync(info, "stored", stopping);
         if (info.RunsPackages)
         {
             operation.Value = operation.Value with { Step = UpdateSteps.Applying, Percent = 0 };
@@ -371,22 +361,22 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
             }
         }
 
-        await StopForTestAsync("applied", stopping);
+        await StopForTestAsync(info, "applied", stopping);
         if (await WriteCurrentAsync(set.Number, stopping) is { } problem)
         {
             if (info.RunsPackages) await PutBackAsync(old, stopping);
             throw new UpdateException($"The new set works, but the disk does not keep it ({problem}), so the old one is back. Free some space on the disk, and try again.");
         }
         _runsCurrent = true;
-        await StopForTestAsync("named", stopping);
+        await StopForTestAsync(info, "named", stopping);
         await CleanAsync(keepIncoming: null, stopping);
     }
 
-    /// <summary>Stops a change for good after the step that the setting <see cref="TestStopSetting"/> names, so that a test cuts the power exactly there. The loop goes on answering.</summary>
-    private async Task StopForTestAsync(string step, CancellationToken stopping)
+    /// <summary>Stops a change for good after the step that <see cref="PackagesInfo.TestStop"/> names, so that a test cuts the power exactly there. The loop goes on answering.</summary>
+    private async Task StopForTestAsync(PackagesInfo info, string step, CancellationToken stopping)
     {
-        if (context.GetSetting(TestStopSetting) != step) return;
-        context.Log.Warn($"The change stops after the step '{step}', as the setting {TestStopSetting} says, until the service ends.");
+        if (info.TestStop != step) return;
+        context.Log.Warn($"The change stops after the step '{step}' until the service ends, as melody.test_crash asks.");
         await Task.Delay(Timeout.Infinite, stopping);
     }
 
@@ -511,7 +501,7 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         if (!info.RunsPackages) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The machine runs in the rescue mode, which runs no packages. Start it normally to install one.");
         string path = await GetFileAsync(sha256, cancellationToken);
         string[] certificates = [.. NuGetSignature.Certificates, .. info.Trust.Certificates];
-        bool strict = IsStrict;
+        bool trustsPc = TrustsPc(info);
 
         (PackageSet current, PackageNumbers numbers) = await Task.Run(() => (Store.ReadSet(Store.ReadCurrentNumber()), Store.ReadNumbers()), cancellationToken);
         PackageContent content;
@@ -532,8 +522,8 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
             }
 
             string? source = FindSource(content, info, out string? problem);
-            if (source is null && !(info.IsDevelopment && !strict))
-                throw new JsonRpcException(UpdateErrorCodes.Refused, $"This machine does not accept {content.Manifest.Id} {content.Manifest.Version}: {problem}. {DescribeTrust(info, strict)}");
+            if (source is null && !trustsPc)
+                throw new JsonRpcException(UpdateErrorCodes.Refused, $"This machine does not accept {content.Manifest.Id} {content.Manifest.Version}: {problem}. {DescribeTrust(info)}");
 
             PackageEntry? installed = current.Find(content.Manifest.Id);
             var entry = new PackageEntry(content.Manifest.Id, content.Manifest.Version, sha256, numbers.GetUser(content.Manifest.Id).User, source ?? PackageSource.Pc, []);
@@ -547,7 +537,7 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
             }
 
             Candidate candidate = await CheckCandidateAsync(current, installed, entry, accepted, cancellationToken);
-            if (source is not null && candidate.Errors.Any(static error => error.StartsWith(PlanError.NotTrusted, StringComparison.Ordinal)) && info.IsDevelopment && !strict)
+            if (source is not null && candidate.Errors.Any(static error => error.StartsWith(PlanError.NotTrusted, StringComparison.Ordinal)) && trustsPc)
             {
                 // The owner is trusted with less than the package asks for. A development image trusts the PC with all of it.
                 candidate = await CheckCandidateAsync(current, installed, entry with { Source = PackageSource.Pc }, accepted, cancellationToken);
@@ -587,10 +577,12 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         return null;
     }
 
-    private static string DescribeTrust(PackagesInfo info, bool strict)
+    private static bool TrustsPc(PackagesInfo info) => info is { IsDevelopment: true, IsStrict: false };
+
+    private static string DescribeTrust(PackagesInfo info)
     {
         string owners = info.Trust.Owners.Length == 0 ? "This image trusts no owner of packages on nuget.org" : $"This image trusts the packages of {string.Join(", ", info.Trust.Owners.Select(static owner => $"{owner.Name} ({owner.Level})"))} on nuget.org";
-        string pc = strict ? $"the setting {PackageLayout.UpdateService}:{StrictSetting} is 1" : "it is a release image";
+        string pc = info.IsDevelopment ? "it has started with melody.strict=1" : "it is a release image";
         return $"{owners}, and none from the PC, because {pc}. Another owner needs [assembly: TrustedOwner(\"<name>\", <level>)] in the project of the image.";
     }
 

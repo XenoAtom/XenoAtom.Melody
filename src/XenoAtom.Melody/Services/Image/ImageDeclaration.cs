@@ -13,7 +13,7 @@ public sealed record ImageDeclaration
     /// <summary>Gets what each service can get at most.</summary>
     public ServiceRule[] Grants { get; init; } = [];
 
-    /// <summary>Gets the values for the settings of the services. When there are several ones for the same setting, the last one counts.</summary>
+    /// <summary>Gets the values for the settings of the services. When there are several ones for the same path, the last one counts.</summary>
     public ImageSetting[] Settings { get; init; } = [];
 
     /// <summary>Gets from whom the machine accepts packages and other images.</summary>
@@ -40,10 +40,10 @@ public sealed record ImageDeclaration
 }
 
 /// <summary>The content of a <see cref="SettingAttribute"/>.</summary>
-/// <param name="Service">The id of the service.</param>
-/// <param name="Name">The name of the setting.</param>
-/// <param name="Value">The value.</param>
-public sealed record ImageSetting(string Service, string Name, string Value);
+/// <param name="Group">The name of the group of settings.</param>
+/// <param name="Path">The path of the setting in the group.</param>
+/// <param name="Text">The value as a text.</param>
+public sealed record ImageSetting(string Group, string Path, string Text);
 
 /// <summary>The content of a <see cref="TargetAttribute"/>.</summary>
 /// <param name="Name">The name of the target.</param>

@@ -13,7 +13,7 @@ internal static class Diagnostics
         "'{0}' is a second service in this project. A project is one process with one service: move it to a project of its own.", isAtEnd: true);
 
     internal static readonly DiagnosticDescriptor WrongParameter = Create("MEL002", "Constructor parameter that is not possible",
-        "The service cannot get the parameter '{0}' of the type '{1}'. A parameter is a ServiceContext, a TimeProvider, a MelodyClient, or an interface with a [MelodyContract].");
+        "The service cannot get the parameter '{0}' of the type '{1}'. A parameter is a ServiceContext, a TimeProvider, a MelodyClient, a record with a [MelodySettings], or an interface with a [MelodyContract].");
 
     internal static readonly DiagnosticDescriptor Blocks = Create("MEL003", "Call that blocks the service",
         "'{0}' blocks the only thread of the service: no other call runs meanwhile, and the service can wait for itself for ever. {1}", DiagnosticSeverity.Warning);
@@ -32,6 +32,12 @@ internal static class Diagnostics
 
     internal static readonly DiagnosticDescriptor CallBesideContract = Create("MEL008", "Call that the build of a service does not see",
         "A service that uses this code would not ask for the permission '{1}' of '{0}', because its build does not see calls in the project of the contract. Move the code to a project of its own.");
+
+    internal static readonly DiagnosticDescriptor WrongGroupName = Create("MEL009", "Name of a group of settings that is not possible",
+        "'{0}' cannot be a group of settings of the service '{1}'. " + SettingsGroupName.Rule + ".");
+
+    internal static readonly DiagnosticDescriptor GroupTwice = Create("MEL010", "Group of settings that is there twice",
+        "The service gets the group of settings '{0}' twice. Each parameter with settings needs a record with another name.");
 
     private static DiagnosticDescriptor Create(string id, string title, string message, DiagnosticSeverity severity = DiagnosticSeverity.Error, bool isAtEnd = false) =>
         new(id, title, message, "Melody", severity, isEnabledByDefault: true, customTags: isAtEnd ? [WellKnownDiagnosticTags.CompilationEnd] : []);

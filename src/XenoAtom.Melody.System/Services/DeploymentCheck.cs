@@ -21,9 +21,6 @@ internal static class DeploymentCheck
     /// <summary>The most that one change of the sources on the machine can have.</summary>
     internal const long MaxSourcesSize = 16 * MiB;
 
-    /// <summary>The longest <c>service.json</c>.</summary>
-    internal const int MaxManifestLength = 32 * 1024;
-
     private const long MiB = 1024 * 1024;
     private const int MaxPathLength = 512, MaxNameLength = 200, MaxOwnerLength = 200;
 
@@ -117,7 +114,7 @@ internal static class DeploymentCheck
     private static string? FindServiceProblem(DeployedFile[] files)
     {
         if (Array.Find(files, static file => file.Path == ServiceManifest.FileName) is not { } manifest) return $"There is no {ServiceManifest.FileName}. The build writes it beside the assembly of the service. Deploy that folder.";
-        return manifest.Length > MaxManifestLength ? $"The {ServiceManifest.FileName} has {manifest.Length} bytes. It can have {MaxManifestLength}." : null;
+        return manifest.Length > ServiceManifest.MaxLength ? $"The {ServiceManifest.FileName} has {manifest.Length} bytes. It can have {ServiceManifest.MaxLength}." : null;
     }
 
     private static string? FindGenerationProblem(string id, DeployedFile[] files)

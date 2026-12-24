@@ -69,7 +69,7 @@ public sealed class DeploymentCheckTests
 
     [TestMethod]
     [DataRow(-1L, "has the length -1")]
-    [DataRow(32 * 1024 + 1L, "It can have 32768")]
+    [DataRow(128 * 1024 + 1L, "It can have 131072")]
     [DataRow(256 * 1024 * 1024 + 1L, "256 MiB of memory together, and 0 MiB of it are used")]
     [DataRow(long.MaxValue, "256 MiB of memory together, and 0 MiB of it are used")]
     public void Lengths(long length, string expected) => AssertProblem(expected, Service("service.json") with { Files = [new("service.json", Hash, length)] });

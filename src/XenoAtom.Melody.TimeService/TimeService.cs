@@ -19,13 +19,11 @@ namespace XenoAtom.Melody.TimeService;
 [UseNetwork]
 [UseKernelRight(KernelRight.SetTime)]
 [UseStateDirectory]
-[UseSetting(ServersSetting, "Time servers, separated by commas: a name or an address, with a port if it is not 123, such as 'time.example.com, 10.0.0.1:1123, [fd00::1]:123'. Empty: those of DHCP, or time.cloudflare.com.")]
 [SetsCondition(Condition)]
 [ServiceLimits(MemoryMiB = 64)]
-internal sealed class TimeService(ServiceContext context, TimeProvider time, INetwork network) : ITime, IServiceStart, IServiceStop, IDisposable
+internal sealed class TimeService(TimeSettings settings, ServiceContext context, TimeProvider time, INetwork network) : ITime, IServiceStart, IServiceStop, IDisposable
 {
     internal const string Condition = "time.synchronized";
-    internal const string ServersSetting = "servers";
     internal const string DefaultServer = "time.cloudflare.com";
 
     /// <summary>A larger offset is corrected at once.</summary>
@@ -39,7 +37,7 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
     private static readonly TimeSpan s_nameTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>Nobody needs more, and DHCP could name hundreds.</summary>
-    private const int MaxServerCount = 8;
+    internal const int MaxServerCount = 8;
 
     // A person looks at another clock and presses a key.
     private static readonly TimeSpan s_errorOfAPerson = TimeSpan.FromSeconds(1);
@@ -72,7 +70,7 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
         if (ReadKept() is { } state) _state.Value = state;
         else SetToLastKnownTime();
 
-        _ownServers = ParseServers(context.GetSetting(ServersSetting)?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [], "the setting 'servers'");
+        _ownServers = ParseServers(settings.Servers);
         context.RunInBackground(SynchronizeAsync);
         context.RunInBackground(FollowNetworkAsync);
         context.RunInBackground(SaveSometimesAsync);
@@ -407,7 +405,7 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
     private void OnNetwork(NetworkState state)
     {
         TimeServer[] servers = _ownServers;
-        if (servers.Length == 0) servers = ParseServers(state.TimeServers, "DHCP");
+        if (servers.Length == 0) servers = ParseServers(state.TimeServers);
         if (servers.Length == 0) servers = [new TimeServer(DefaultServer, TimeServer.DefaultPort)];
         if (!_schedule.SetNetwork(state.IsOnline, servers)) return;
         _problems.Clear();
@@ -415,13 +413,13 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
         OnChanged();
     }
 
-    /// <summary>Reads the servers that a person or a stranger has named. The wrong ones are left out.</summary>
-    private TimeServer[] ParseServers(string[] entries, string source)
+    /// <summary>Reads the servers of the settings, whose format System has checked, or of DHCP. There, a stranger can have named them, and the wrong ones are left out.</summary>
+    private TimeServer[] ParseServers(string[] entries)
     {
         var servers = new List<TimeServer>();
         foreach (string entry in entries)
         {
-            if (!TimeServer.TryParse(entry, out TimeServer? server)) context.Log.Warn($"'{entry}' in {source} is not a time server such as 'time.example.com', '10.0.0.1:123' or '[fd00::1]:123'. It is not used.");
+            if (!TimeServer.TryParse(entry, out TimeServer? server)) context.Log.Warn($"'{entry}' of DHCP is not a time server such as 'time.example.com', '10.0.0.1:123' or '[fd00::1]:123'. It is not used.");
             else if (!servers.Contains(server) && servers.Count < MaxServerCount) servers.Add(server);
         }
         return [.. servers];

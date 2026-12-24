@@ -15,9 +15,6 @@ public static class PackageLayout
     /// <summary>The service that installs packages.</summary>
     public const string UpdateService = "melody.update";
 
-    /// <summary>The setting of <see cref="UpdateService"/> that refuses packages and images from the paired PC when it is <c>1</c>, as a release image does.</summary>
-    public const string StrictSetting = "strict";
-
     /// <summary>The file with the number of the set that runs. It is replaced as a whole, after the set has worked.</summary>
     public const string CurrentFile = "current";
 

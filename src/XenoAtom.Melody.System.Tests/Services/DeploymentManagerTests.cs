@@ -53,6 +53,21 @@ public sealed class DeploymentManagerTests
         Assert.IsTrue(list.All(static state => state.Messages.Length == 0));
     }
 
+    /// <summary>The settings of a service stay the ones of its installed version, and a name alone gives none.</summary>
+    [TestMethod]
+    public async Task SettingsOwner_IsWhoVouchesForTheInstalledVersion()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        Assert.AreEqual(new SettingsOwner(ServiceRule.ImageSigner, IsTemporary: false), await FindAsync(Clock));
+        await machine.DeployAsync(Clock);
+        Assert.AreEqual(new SettingsOwner(ServiceRule.ImageSigner, IsTemporary: true), await FindAsync(Clock));
+        await machine.DeployAsync("sample.new");
+        Assert.AreEqual(new SettingsOwner(null, IsTemporary: true), await FindAsync("sample.new"));
+        Assert.AreEqual(new SettingsOwner(null, IsTemporary: false), await FindAsync("sample.nobody"));
+
+        Task<SettingsOwner> FindAsync(string service) => machine.Harness.RunAsync(_ => machine.Deployments.FindSettingsOwner(service));
+    }
+
     [TestMethod]
     public async Task Steps_ComeInTheirOrder()
     {
@@ -159,6 +174,7 @@ public sealed class DeploymentManagerTests
     [DataRow("id", "The service.json is the one of sample.hello, and the request is for sample.clock.")]
     [DataRow("entry", "names the program Other.dll, which is not among the files")]
     [DataRow("grant", "PLAN004: sample.clock asks for the kernel right SetTime")]
+    [DataRow("risk", "PLAN008: A change of the settings sample.clock has the risk LosesScreen in the installed version, and None in sample.clock 2.0.0.")]
     [DataRow("client", "PLAN001: sample.clock uses sample.log 1.0, and no service offers it.")]
     public async Task RefusedDeployment_ChangesNothing(string mistake, string expected)
     {
@@ -170,6 +186,7 @@ public sealed class DeploymentManagerTests
             "id" => machine.CreateRequest(Hello) with { Id = Clock },
             "entry" => machine.CreateRequest(Clock, static manifest => manifest with { Entry = "Other.dll" }),
             "grant" => machine.CreateRequest(Clock, static manifest => manifest with { Use = manifest.Use with { Kernel = [KernelRight.SetTime] } }),
+            "risk" => machine.CreateRequest(Clock, static manifest => manifest with { Settings = new() { [Clock] = TestSettings.Json(TestSettings.Schema(Clock, TestSettings.Zone)) } }),
             "client" => machine.CreateRequest(LogId, static manifest => manifest with { Provides = [] }),
             _ => machine.CreateRequest(Clock),
         };

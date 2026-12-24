@@ -81,6 +81,8 @@ internal abstract class ProcessHost : IMelodyProcess
 
     public abstract Task StartAsync(StartInfo info, CancellationToken cancellationToken);
 
+    public abstract Task<SettingProblem[]> CheckSettingsAsync(string group, string values, CancellationToken cancellationToken);
+
     public abstract Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken);
 
     public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;

@@ -57,7 +57,7 @@ internal static class PackageReader
         (string nuspecId, string nuspecVersion) = ReadNuspec(archive);
 
         ArchiveEntry manifestEntry = archive.Find(ManifestPath) ?? throw new InvalidDataException($"It has no {ManifestPath}, so it is not the package of a Melody service. {UsePackage}");
-        byte[] manifestJson = archive.ReadAll(manifestEntry, MaxSmallFileLength);
+        byte[] manifestJson = archive.ReadAll(manifestEntry, ServiceManifest.MaxLength);
         ServiceManifest manifest;
         try
         {

@@ -34,7 +34,7 @@ internal interface IServiceProcess : IDisposable
     /// <summary>Gets the id of the process.</summary>
     int ProcessId { get; }
 
-    /// <summary>Gets what the service gets with <see cref="IMelodyProcess.StartAsync"/>. The descriptors in it belong to the process object.</summary>
+    /// <summary>Gets what the service gets with <see cref="IMelodyProcess.StartAsync"/>, beside the values of its groups of settings. The descriptors in it belong to the process object.</summary>
     StartInfo StartInfo { get; }
 
     /// <summary>Gets what the process offers to System, over its descriptor 3.</summary>

@@ -469,7 +469,7 @@ public sealed class UpdateServiceTests
             JsonRpcException refused = await Assert.ThrowsAsync<JsonRpcException>(() => machine.Open<IUpdate>().CheckPackageAsync(sha256));
             Assert.AreEqual(UpdateErrorCodes.Refused, refused.Code);
             Assert.Contains("it is not signed", refused.Message);
-            Assert.Contains("melody.update:strict is 1", refused.Message);
+            Assert.Contains("melody.strict=1", refused.Message);
         }
 
         _packages.Info = _packages.Info with { IsDevelopment = false };
@@ -638,21 +638,24 @@ public sealed class UpdateServiceTests
         return (Encoding.UTF8.GetString(info.ToJson()), os);
     }
 
-    private Task<TestMachine> StartAsync(bool strict = false, long freeSpace = long.MaxValue, TimeSpan? maxApplyWait = null, string? testStop = null, Action<string>? output = null) => TestMachine.StartAsync(
-        new TestMachineOptions
-        {
-            Provide = [_packages, _devlink],
-            StateDirectory = State,
-            Settings = new Dictionary<string, string> { [UpdateService.StrictSetting] = strict ? "1" : "0", [UpdateService.TestStopSetting] = testStop ?? string.Empty },
-            Output = output,
-        },
-        context => new UpdateService(context, context.Melody.Open<IPackages>(), context.Melody.Open<IDevlink>())
-        {
-            OpenDescriptor = _devlink.Open,
-            FreeSpace = _ => freeSpace,
-            RetryDelay = TimeSpan.FromMilliseconds(10),
-            MaxApplyWait = maxApplyWait ?? s_timeout,
-        });
+    private Task<TestMachine> StartAsync(bool strict = false, long freeSpace = long.MaxValue, TimeSpan? maxApplyWait = null, string? testStop = null, Action<string>? output = null)
+    {
+        _packages.Info = _packages.Info with { IsStrict = strict, TestStop = testStop };
+        return TestMachine.StartAsync(
+            new TestMachineOptions
+            {
+                Provide = [_packages, _devlink],
+                StateDirectory = State,
+                Output = output,
+            },
+            context => new UpdateService(context, context.Melody.Open<IPackages>(), context.Melody.Open<IDevlink>())
+            {
+                OpenDescriptor = _devlink.Open,
+                FreeSpace = _ => freeSpace,
+                RetryDelay = TimeSpan.FromMilliseconds(10),
+                MaxApplyWait = maxApplyWait ?? s_timeout,
+            });
+    }
 
     private string[] FilesOf(string folder) => [.. Directory.EnumerateFileSystemEntries(Path.Combine(State, folder)).Select(Path.GetFileName).OfType<string>()];
 

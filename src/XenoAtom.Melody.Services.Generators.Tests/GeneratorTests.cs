@@ -20,8 +20,6 @@ public sealed class GeneratorTests
             [MelodyService("sample.clock", Start = ServiceStart.Boot)]
             [SetsCondition("clock.synchronized")]
             [UseStateDirectory]
-            [UseSetting("servers", "Time servers")]
-            [UseSetting("zone", "The \"zone\"", Default = "\"UTC\"")]
             internal sealed class ClockService(ServiceContext context, TimeProvider time, MelodyClient melody, INetwork network, IClock2? next) : IClock, IServiceStart
             {
                 public object[] All => [context, time, melody, network, next!];
@@ -56,12 +54,6 @@ public sealed class GeneratorTests
 
                 public override bool HasStateDirectory => true;
 
-                public override global::System.Collections.Generic.IReadOnlyList<global::XenoAtom.Melody.Services.Generated.UsedSetting> Settings { get; } =
-                [
-                    new("servers", null),
-                    new("zone", "\"UTC\""),
-                ];
-
                 public override global::Sample.Clock.ClockService Create(global::XenoAtom.Melody.Services.ServiceContext context) => new(context, context.Time, context.Melody, context.Melody.Open<global::Contracts.INetwork>(), context.Melody.OpenIfAvailable<global::Contracts.IClock2>());
 
                 public override bool Serve(global::XenoAtom.JsonRpc.JsonRpcConnection connection, global::Sample.Clock.ClockService service, string contract, int version)
@@ -81,6 +73,46 @@ public sealed class GeneratorTests
             }
 
             """.ReplaceLineEndings("\n"), code);
+    }
+
+    [TestMethod]
+    public void Settings_AreParametersToo()
+    {
+        string code = Assert.ContainsSingle(Compiler.Generate("""
+            namespace Sample;
+
+            [MelodySettings("sample.clock", SettingRisk.None, Json = typeof(Json))] internal sealed record ClockSettings;
+            [MelodySettings("sample.clock.display", SettingRisk.LosesScreen, Json = typeof(Outer.Json))] internal sealed record DisplaySettings;
+            [MelodyService("sample.clock")] internal sealed class ClockService(DisplaySettings display, ServiceContext context, ClockSettings? settings) { public object[] All => [display, context, settings!]; }
+
+            internal sealed class Json : System.Text.Json.Serialization.JsonSerializerContext
+            {
+                public Json() : base(null) { }
+                public static Json Default { get; } = new();
+                protected override System.Text.Json.JsonSerializerOptions? GeneratedSerializerOptions => null;
+                public override System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type) => null;
+            }
+            internal static class Outer
+            {
+                internal sealed class Json : System.Text.Json.Serialization.JsonSerializerContext
+                {
+                    public Json() : base(null) { }
+                    public static Json Default { get; } = new();
+                    protected override System.Text.Json.JsonSerializerOptions? GeneratedSerializerOptions => null;
+                    public override System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type) => null;
+                }
+            }
+            """));
+
+        StringAssert.Contains(code, """
+                public override global::System.Collections.Generic.IReadOnlyList<global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo> Settings => field ??=
+                [
+                    new global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo<global::Sample.DisplaySettings>("sample.clock.display", global::Sample.Outer.Json.Default),
+                    new global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo<global::Sample.ClockSettings>("sample.clock", global::Sample.Json.Default),
+                ];
+
+                public override global::Sample.ClockService Create(global::XenoAtom.Melody.Services.ServiceContext context) => new(context.GetSettings<global::Sample.DisplaySettings>(), context, context.GetSettings<global::Sample.ClockSettings>());
+            """.ReplaceLineEndings("\n"));
     }
 
     [TestMethod]

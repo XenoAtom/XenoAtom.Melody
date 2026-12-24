@@ -14,11 +14,18 @@ internal sealed class FakeNetwork : ISampleNetwork
 
     internal static DateTimeOffset Time { get; } = new(2030, 1, 1, 12, 0, 0, TimeSpan.Zero);
 
+    /// <summary>Gets whether a service has asked for the state.</summary>
+    internal bool IsUsed { get; private set; }
+
     internal void GoOnline() => _state.Value = new(IsOnline: true);
 
     internal void GoOffline() => _state.Value = new(IsOnline: false);
 
-    public IAsyncEnumerable<NetworkState> WatchStateAsync(CancellationToken cancellationToken) => _state.WatchAsync(cancellationToken);
+    public IAsyncEnumerable<NetworkState> WatchStateAsync(CancellationToken cancellationToken)
+    {
+        IsUsed = true;
+        return _state.WatchAsync(cancellationToken);
+    }
 
     public Task<DateTimeOffset> AskTimeAsync(CancellationToken cancellationToken) => Task.FromResult(Time);
 }

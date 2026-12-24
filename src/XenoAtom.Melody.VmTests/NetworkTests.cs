@@ -21,6 +21,9 @@ namespace XenoAtom.Melody.VmTests;
 public sealed class NetworkTests : VmTest
 {
     private const string Address = "10.0.2.15/24", Router = "10.0.2.2";
+
+    // What QEMU gives to the first card.
+    private const string HardwareAddress = "52:54:00:12:34:56";
     private const int EchoPort = 8080;
 
     [TestMethod]
@@ -134,28 +137,29 @@ public sealed class NetworkTests : VmTest
     [TestMethod]
     public async Task A_fixed_address_and_a_name_server_are_used()
     {
+        const string Card = $"cards/{HardwareAddress}";
         using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await MelodyVm.StartAsync(new()
         {
-            Image = await VmImage.WithTestServices, Disk = disk, Address = "10.0.2.50", KernelArguments = ["melody.set=melody.network:address=10.0.2.50/24", "melody.set=melody.network:dns=127.0.0.1"],
+            Image = await VmImage.WithTestServices, Disk = disk, Address = "10.0.2.50",
+            KernelArguments = [$"melody.set=melody.network:{Card}/address=10.0.2.50/24", $"melody.set=melody.network:{Card}/gateway={Router}"],
         });
         INetwork network = vm.Open<INetwork>();
         NetworkState state = await WaitForNetworkAsync(network, "the fixed address", static state => state.Cards.Single().Addresses.Contains("10.0.2.50/24"));
-        Assert.AreEqual("setting", state.Cards.Single().Source);
+        Assert.AreEqual((HardwareAddress, "setting"), (state.Cards.Single().HardwareAddress, state.Cards.Single().Source));
         CollectionAssert.DoesNotContain(state.Cards.Single().Addresses, Address);
-        Assert.IsNull(state.Cards.Single().Gateway);
 
-        // The probe is the name server, and asks it with the C library.
+        // A value of this machine counts at once. The probe is the name server, and asks it with the C library.
+        IServices services = vm.Open<IServices>();
+        await services.ChangeSettingAsync("melody.network", "nameServers", "127.0.0.1");
         IGrantedProbe granted = vm.Open<IGrantedProbe>();
         Assert.AreEqual("allowed", await granted.TryAsync("answer-names", "melody.test 10.9.8.7"));
         Assert.AreEqual("allowed: 10.9.8.7", await granted.TryAsync("resolve", "melody.test"));
         Assert.StartsWith("refused: ", await granted.TryAsync("resolve", "other.test"));
         Assert.Contains("127.0.0.1", await granted.TryAsync("resolve", "localhost"));
 
-        // Another value of this machine counts at once, and after the next start. The command line is stronger.
-        IServices services = vm.Open<IServices>();
-        await services.ChangeSettingAsync("melody.network", "gateway", Router);
-        await services.ChangeSettingAsync("melody.network", "address", "10.0.2.51/24");
+        // The command line is stronger, and pins the whole entry of the card. The other value of this machine counts also after the next start.
+        await services.ChangeSettingAsync("melody.network", $"{Card}/address", "10.0.2.51/24");
         await AssertSettingsAsync();
         await vm.ResetAsync();
         await vm.Console.WaitForAsync("The data of Melody is on ");
@@ -167,8 +171,9 @@ public sealed class NetworkTests : VmTest
             NetworkState state = await WaitForNetworkAsync(network, "the router", static state => state.IsOnline);
             Assert.AreEqual(Router, state.Cards.Single().Gateway);
             CollectionAssert.Contains(state.Cards.Single().Addresses, "10.0.2.50/24");
+            CollectionAssert.AreEqual(new[] { "127.0.0.1" }, state.DnsServers);
             ServiceSetting[] settings = await RetryAsync("the settings", async cancellationToken => (true, await services.ListSettingsAsync("melody.network", cancellationToken)));
-            CollectionAssert.AreEquivalent(new[] { "address=10.0.2.50/24 command-line", "dns=127.0.0.1 command-line", $"gateway={Router} machine" }, settings.Select(static setting => $"{setting.Name}={setting.Value} {setting.Source}").ToArray());
+            CollectionAssert.AreEquivalent(new[] { "nameServers=127.0.0.1 machine", $"{Card}/address=10.0.2.50/24 command-line", $"{Card}/gateway={Router} command-line" }, settings.Select(static setting => $"{setting.Name}={setting.Value} {setting.Source}").ToArray());
         }
     }
 

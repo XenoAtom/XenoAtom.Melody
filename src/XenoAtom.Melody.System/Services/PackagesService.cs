@@ -29,7 +29,9 @@ internal sealed class PackagesService : IPackages
     private readonly DeploymentPlan _image;
     private readonly IPackagesMachine _machine;
     private readonly string? _refusal;
-    private readonly Func<bool> _isStrict;
+    private readonly bool _isStrict;
+    private readonly string? _testStop;
+    private readonly Func<string, Task<bool>> _deleteSettings;
     private readonly TaskCompletionSource _trialConfirmed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string? _busy;
     private bool _hasOrderedTrial;
@@ -39,14 +41,20 @@ internal sealed class PackagesService : IPackages
     /// <param name="image">The plan and the policy of the image, without packages.</param>
     /// <param name="machine">The disk and the firmware.</param>
     /// <param name="refusal">Why no package runs in this mode, or <see langword="null"/> in the normal system.</param>
-    /// <param name="isStrict">Gets whether the paired PC is refused, as in a release image: the setting <c>melody.update:strict</c>.</param>
-    internal PackagesService(DeploymentManager deployments, DeploymentPlan image, IPackagesMachine machine, string? refusal, Func<bool> isStrict)
+    /// <param name="isStrict">Whether the paired PC is refused, as in a release image: the boot option <c>melody.strict=1</c>.</param>
+    /// <param name="testStop">See <see cref="PackagesInfo.TestStop"/>.</param>
+    /// <param name="deleteSettings">Deletes what this machine sets for a service that is gone. See <see cref="SettingsManager.DeleteAsync"/>.</param>
+    internal PackagesService(DeploymentManager deployments, DeploymentPlan image, IPackagesMachine machine, string? refusal, bool isStrict, string? testStop, Func<string, Task<bool>> deleteSettings)
     {
         _deployments = deployments;
         _image = image;
         _machine = machine;
         _refusal = refusal ?? (machine.IsStored ? null : "The machine runs without its disk, so the packages are not there. Repair or prepare the disk in the rescue mode.");
         _isStrict = isStrict;
+
+        // Nobody stops a change of a release image.
+        _testStop = image.Plan.IsDevelopment ? testStop : null;
+        _deleteSettings = deleteSettings;
         if (machine.WaitingTrial is null) _trialConfirmed.SetResult();
     }
 
@@ -58,7 +66,7 @@ internal sealed class PackagesService : IPackages
 
     /// <inheritdoc />
     public Task<PackagesInfo> GetInfoAsync(CancellationToken cancellationToken = default) =>
-        Task.FromResult(new PackagesInfo(_image.Policy.Trust, _image.Plan.IsDevelopment, _refusal is null, _machine.IsStored, _deployments.Packages.LeftOut));
+        Task.FromResult(new PackagesInfo(_image.Policy.Trust, _image.Plan.IsDevelopment, _refusal is null, _machine.IsStored, _deployments.Packages.LeftOut) { IsStrict = _isStrict, TestStop = _testStop });
 
     /// <inheritdoc />
     public async Task<PackageSetCheck> CheckAsync(PackageSet set, string? package, CancellationToken cancellationToken = default)
@@ -109,7 +117,9 @@ internal sealed class PackagesService : IPackages
             throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} is there, so its data stays. Remove the package first.");
         try
         {
-            if (await Task.Run(() => _machine.DeleteState(package, user), CancellationToken.None)) Log.Info($"The data of the removed package {package} is deleted.");
+            // A package without a directory for its data can have settings.
+            bool hadSettings = await _deleteSettings(package);
+            if (await Task.Run(() => _machine.DeleteState(package, user), CancellationToken.None) || hadSettings) Log.Info($"The data of the removed package {package} is deleted.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or LinuxException)
         {
@@ -253,7 +263,7 @@ internal sealed class PackagesService : IPackages
     private SystemImageInfo Check(string imageJson, string? signature)
     {
         byte[] json = Encoding.UTF8.GetBytes(imageJson);
-        if (!ImageSignature.Verify(json, signature, _image.Policy.Trust.ImageKeys, out string? problem) && (signature is not null || !_image.Plan.IsDevelopment || _isStrict()))
+        if (!ImageSignature.Verify(json, signature, _image.Policy.Trust.ImageKeys, out string? problem) && (signature is not null || !_image.Plan.IsDevelopment || _isStrict))
             throw new JsonRpcException(PackagesErrorCodes.Refused, $"This machine does not accept the image: {problem}");
         try
         {
@@ -308,7 +318,6 @@ internal sealed class PackagesService : IPackages
     /// <summary>Computes the plan of a set. The files are read on another thread.</summary>
     private async Task<PackagePlan> CreateAsync(PackageSet set, string? assumeAccepted)
     {
-        bool isStrict = _isStrict();
-        return await Task.Run(() => PackagePlan.Create(_image, set, _machine.ReadFiles, isStrict, assumeAccepted), CancellationToken.None);
+        return await Task.Run(() => PackagePlan.Create(_image, set, _machine.ReadFiles, _isStrict, assumeAccepted), CancellationToken.None);
     }
 }
