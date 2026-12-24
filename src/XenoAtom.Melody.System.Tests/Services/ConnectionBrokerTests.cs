@@ -648,6 +648,15 @@ public sealed class ConnectionBrokerTests
     public async Task Settings_HavePermissionsOfTheirOwn(bool isReal)
     {
         await using var machine = new Machine(isReal);
+        // The connections below have different subsets of the rights of the client in the running plan.
+        await machine.Harness.RunAsync(manager =>
+        {
+            ServiceEntry client = ManagerHarness.Service("a.client");
+            var use = new ServiceRequests { Contracts = [new ContractRequest { Contract = "melody.settings", Version = new(1, 0), Permissions = ["read", "change"] }] };
+            client = client with { Manifest = client.Manifest with { Use = use } };
+            var rule = new ServiceRule { Id = client.Id, Uid = 950, Contracts = ["melody.settings/read", "melody.settings/change"] };
+            manager.ChangePlan(manager.Plan with { Services = [.. manager.Plan.Services, client] }, manager.Policy with { Rules = [.. manager.Policy.Rules, rule] });
+        });
         ISettings none = Open([]), read = Open(["read"]), change = Open(["change"]), both = Open(["read", "change"]);
         var request = new SettingsRequest(SettingsMachine.CreateId(), Log, (await SettingsMachine.ReadAsync(read, Log)).View, [new SettingEdit("level", SettingEditKind.Set, "\"warn\"")]);
         await AssertDeniedAsync(() => SettingsMachine.ReadAsync(none, Log));

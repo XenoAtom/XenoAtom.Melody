@@ -72,15 +72,16 @@ internal sealed partial class SettingsManager
     /// <summary>Refuses a change for a person, see <see cref="ISettings.RefuseAsync"/>.</summary>
     internal void Refuse(int number, string view, SettingsCaller caller) => Close(FindQuestion(number, view, caller), SettingsResult.Refused);
 
-    /// <summary>A paired PC has lost its access, so nobody can allow what it has asked for any more.</summary>
+    /// <summary>A paired PC has lost its access. Its questions and requests still being checked can no longer be accepted.</summary>
     /// <param name="key">The key of the PC.</param>
     internal void ExpireQuestionsOf(string key)
     {
-        foreach (Question question in _questions.Where(question => question.Operation.Caller.Key == key).ToArray())
+        foreach (Operation operation in _operations.Values)
         {
-            question.IsWithdrawn = true;
-            if (question.Number > 0) Close(question, SettingsResult.Expired, "The PC that has asked is not paired any more.");
+            if (operation.Step == Step.Checking && operation.Caller.Key == key) operation.IsWithdrawn = true;
         }
+        foreach (Question question in _questions.Where(question => question.Number > 0 && question.Operation.Caller.Key == key).ToArray())
+            Close(question, SettingsResult.Expired, "The PC that has asked is not paired any more.");
     }
 
     /// <summary>Checks a change as if it would begin now, and asks a person. Nothing waits for the answer.</summary>
@@ -125,7 +126,7 @@ internal sealed partial class SettingsManager
             void ThrowIfOld()
             {
                 if (_manager.IsStopping) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The machine stops.");
-                if (question.IsWithdrawn || !CanAsk(operation.Caller)) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"{author.For ?? author.By} may not ask for a change any more.");
+                if (operation.IsWithdrawn || !CanAsk(operation.Caller)) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"{author.For ?? author.By} may not ask for a change any more.");
                 if (group.View != view || FindService(name) is not { } now || !ReferenceEquals(FindLoaded(now), loaded)) throw CreateOldRevision(name);
             }
         }
@@ -146,6 +147,8 @@ internal sealed partial class SettingsManager
     /// (<see cref="SettingsErrorCodes.Busy"/>).</exception>
     private Question FindQuestion(int number, string view, SettingsCaller caller)
     {
+        // A missing view is only valid when reading a question, never when answering one.
+        if (string.IsNullOrEmpty(view)) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "An answer needs the view of the question.");
         Question question = FindQuestion(number, view);
         if (question.Operation.Caller.IsSame(caller)) throw new JsonRpcException(JsonRpcErrorCodes.Denied, "Nobody can answer its own question. Another program or another paired PC has to do it.");
         return !question.IsTaken ? question : throw new JsonRpcException(SettingsErrorCodes.Busy, "Somebody else has allowed this a moment ago, and System checks it now.");
@@ -198,7 +201,9 @@ internal sealed partial class SettingsManager
         JsonRpcContractInfo contract = JsonRpcContract<ISettings>.Info;
         if (_manager.Plan.Find(caller.Component) is not { } service || _manager.Policy.Find(caller.Component) is not { } rule) return false;
         _manager.Plan.FindProvider(contract.Name, contract.Version, out ProvidedContract? provided);
-        ServiceCaller? now = new BrokerClient(service.Id, ServiceRights.Compute(_manager.Plan, service.Manifest, rule)).GetCaller(contract.Name, contract.Version, provided);
+        var client = new BrokerClient(service.Id, ServiceRights.Compute(_manager.Plan, service.Manifest, rule));
+        if (caller.Key is not null && !client.RelaysPcs) return false;
+        ServiceCaller? now = client.GetCaller(contract.Name, contract.Version, provided);
         foreach (string permission in permissions)
         {
             if (now?.HasPermission(permission) != true) return false;
@@ -249,9 +254,6 @@ internal sealed partial class SettingsManager
 
         /// <summary>Gets or sets whether a client has allowed it, and System checks this now.</summary>
         internal bool IsTaken { get; set; }
-
-        /// <summary>Gets or sets whether the client has lost its access.</summary>
-        internal bool IsWithdrawn { get; set; }
 
         internal CancellationToken Closed => _closed.Token;
 

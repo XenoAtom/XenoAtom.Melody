@@ -263,6 +263,13 @@ internal static class SettingsLayers
             }
 
             JsonObject first = before[name] as JsonObject ?? [], second = after[name] as JsonObject ?? [];
+
+            // One key cannot stand for two entries of a file that somebody has edited by hand.
+            if (HasAmbiguousKey(first, type) || HasAmbiguousKey(second, type))
+            {
+                changed.Add([name]);
+                continue;
+            }
             string[] keys = [.. first.Select(static item => item.Key).Union(second.Select(static item => item.Key), StringComparer.Ordinal).Where(key => IsDifferent(first, second, key))
                 .Select(key => SettingsChecker.NormalizeKey(type, key) ?? key).Distinct(StringComparer.Ordinal)];
 
@@ -437,6 +444,10 @@ internal static class SettingsLayers
     }
 
     private const string AmbiguousKey = "Two stored keys name this entry. Reset the dictionary first.";
+
+    /// <summary>Gets whether two stored keys are spellings of the same one.</summary>
+    private static bool HasAmbiguousKey(JsonObject entries, SettingNode dictionary) =>
+        entries.Select(entry => SettingsChecker.NormalizeKey(dictionary, entry.Key) ?? entry.Key).Distinct(StringComparer.Ordinal).Count() != entries.Count;
 
     // The reader ignores both copies. Editing the first one could make the other one count.
     private static string? FindKey(JsonObject entries, SettingNode dictionary, string key)

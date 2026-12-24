@@ -175,13 +175,21 @@ internal sealed partial class SettingsManager
         return new SettingsCaller(caller.Component, caller.Pc?.Key, caller.Pc?.Name);
     }
 
+    // The connection tells what was granted when it opened. A later plan may have taken that right away.
+    private SettingsCaller GetEditor()
+    {
+        SettingsCaller caller = GetCaller(ReadPermission, ChangePermission);
+        if (!HasPermissions(caller, ReadPermission, ChangePermission)) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"{caller.Component} may not change settings any more.");
+        return caller;
+    }
+
     /// <inheritdoc />
     public Task<SettingProblem[]> ChangeAsync(SettingsRequest request, CancellationToken cancellationToken = default) =>
-        ChangeAsync(request, GetCaller(ReadPermission, ChangePermission), cancellationToken);
+        ChangeAsync(request, GetEditor(), cancellationToken);
 
     /// <inheritdoc />
     public Task<SettingProblem[]> UndoAsync(UndoRequest request, CancellationToken cancellationToken = default) =>
-        UndoAsync(request, GetCaller(ReadPermission, ChangePermission), cancellationToken);
+        UndoAsync(request, GetEditor(), cancellationToken);
 
     /// <inheritdoc />
     public Task<SettingProblem[]> ProposeAsync(SettingsRequest request, CancellationToken cancellationToken = default) =>
@@ -194,25 +202,26 @@ internal sealed partial class SettingsManager
     /// <inheritdoc />
     public IAsyncEnumerable<SettingsProposal[]> WatchProposalsAsync(CancellationToken cancellationToken = default)
     {
-        _ = GetCaller(ReadPermission, ChangePermission);
+        _ = GetEditor();
+        CloseOldQuestions();
         return _proposals.WatchAsync(cancellationToken);
     }
 
     /// <inheritdoc />
     public Task<SettingsQuestion> GetProposalAsync(int proposal, CancellationToken cancellationToken = default)
     {
-        _ = GetCaller(ReadPermission, ChangePermission);
+        _ = GetEditor();
         return Task.FromResult(GetQuestion(proposal));
     }
 
     /// <inheritdoc />
     public Task<SettingProblem[]> AllowAsync(int proposal, string view, string id, CancellationToken cancellationToken = default) =>
-        AllowAsync(proposal, view, id, GetCaller(ReadPermission, ChangePermission), cancellationToken);
+        AllowAsync(proposal, view, id, GetEditor(), cancellationToken);
 
     /// <inheritdoc />
     public Task RefuseAsync(int proposal, string view, CancellationToken cancellationToken = default)
     {
-        Refuse(proposal, view, GetCaller(ReadPermission, ChangePermission));
+        Refuse(proposal, view, GetEditor());
         return Task.CompletedTask;
     }
 
@@ -228,7 +237,7 @@ internal sealed partial class SettingsManager
     /// <inheritdoc />
     public Task ConfirmAsync(string id, CancellationToken cancellationToken = default)
     {
-        Confirm(id, GetCaller(ReadPermission, ChangePermission));
+        Confirm(id, GetEditor());
         return Task.CompletedTask;
     }
 

@@ -488,6 +488,159 @@ public sealed class SettingsProposalTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task UnpairingDuringValidation_WithdrawsTheAnswerOrChange(bool isAnswer)
+    {
+        await using SettingsMachine machine = new(_folder);
+        (ISettings asker, ISettings person) = await StartAsync(machine);
+        string view = (await ReadAsync(person)).View;
+        if (isAnswer) await AskAsync(asker, Zone("Paris"));
+        var pc = new SettingsCaller("melody.devlink", new string('b', 64), "laptop");
+        var answer = new TaskCompletionSource<SettingProblem[]>();
+        machine.Harness.Launcher.Last(Clock).OnCheckSettings = (_, _) => answer.Task;
+        string id = CreateId();
+        Task checking = await machine.Harness.RunAsync(_ => isAnswer
+            ? machine.Settings.AllowAsync(1, view, id, pc, CancellationToken.None)
+            : machine.Settings.ChangeAsync(new(id, Clock, view, [Zone("Paris")]), pc, CancellationToken.None));
+        Assert.IsFalse(checking.IsCompleted);
+        await machine.RemovePcAsync(Pc('b', "laptop"));
+        await machine.Harness.RunAsync(_ => answer.SetResult([]));
+        await RefusedAsync(JsonRpcErrorCodes.Denied, () => checking);
+        Assert.AreEqual(isAnswer ? 1 : 0, (await ListAsync(person)).Length);
+        Assert.IsNull(await machine.Harness.RunAsync(_ => machine.Gate.Busy));
+        Assert.AreEqual((1, Rome), machine.ReadFile());
+        Assert.AreEqual(1, machine.Harness.Launcher.Count(Clock));
+    }
+
+    [TestMethod]
+    public async Task UnpairingDuringATrial_DoesNotWithdrawAnAcceptedAnswer()
+    {
+        await using SettingsMachine machine = new(_folder, risk: SettingRisk.LosesConnection);
+        (ISettings asker, _) = await StartAsync(machine);
+        ISettings pc = machine.ConnectPc(Pc('b', "desk")).GetClient<ISettings>();
+        string asked = await AskAsync(asker, Zone("Paris"));
+        string id = await AllowAsync(pc, await GetAsync(pc));
+        await UntilAsync(pc, id, "watching");
+        await machine.RemovePcAsync(Pc('b', "desk"));
+        await machine.Harness.AdvanceAsync(3);
+        await UntilAsync(asker, asked, "confirming");
+        await RefusedAsync(JsonRpcErrorCodes.NotFound, () => machine.OpenEditor().ConfirmAsync(id));
+        await machine.Harness.AdvanceAsync(57);
+        Assert.AreEqual(SettingsResult.Undone, (await machine.EndAsync(asker, asked)).Result);
+        Assert.AreEqual((1, Rome), machine.ReadFile());
+    }
+
+    [TestMethod]
+    public async Task ARemovedGrantCannotReturnDuringTheCheck()
+    {
+        await using SettingsMachine machine = new(_folder);
+        (ISettings asker, ISettings person) = await StartAsync(machine);
+        string view = (await ReadAsync(person)).View;
+        var answer = new TaskCompletionSource<SettingProblem[]>();
+        machine.Harness.Launcher.Last(Clock).OnCheckSettings = (_, _) => answer.Task;
+        string id = CreateId();
+        Task checking = asker.ProposeAsync(new(id, Clock, view, [Zone("Paris")]));
+        await UntilAsync(asker, id, "checking");
+        await machine.GrantAsync("sample.asker", null);
+        await machine.GrantAsync("sample.asker", "read", "propose");
+        await machine.Harness.RunAsync(_ => answer.SetResult([]));
+        await RefusedAsync(JsonRpcErrorCodes.Denied, () => checking);
+        Assert.IsEmpty(await ListAsync(person));
+    }
+
+    [TestMethod]
+    public async Task AQuestionListDoesNotWaitForALateTimer()
+    {
+        await using SettingsMachine machine = new(_folder);
+        (ISettings asker, ISettings person) = await StartAsync(machine);
+        string id = await AskAsync(asker, Zone("Paris"));
+        machine.Harness.Time.DelayTimers(SettingsManager.QuestionTime);
+        Assert.IsEmpty(await ListAsync(person));
+        await AssertEndedAsync(machine, asker, id, person);
+    }
+
+    [TestMethod]
+    public async Task ARejectionAfterExpiryDoesNotReplaceTheExpiry()
+    {
+        await using SettingsMachine machine = new(_folder);
+        (ISettings asker, ISettings person) = await StartAsync(machine);
+        string asked = await AskAsync(asker, Zone("Paris"));
+        SettingsQuestion question = await GetAsync(person);
+        await machine.Harness.AdvanceAsync(599);
+        var answer = new TaskCompletionSource<SettingProblem[]>();
+        machine.Harness.Launcher.Last(Clock).OnCheckSettings = (_, _) => answer.Task;
+        string id = CreateId();
+        Task allowing = person.AllowAsync(1, question.View, id);
+        await UntilAsync(person, id, "checking");
+        await machine.Harness.AdvanceAsync(1);
+        await machine.Harness.RunAsync(_ => answer.SetResult([new("zone", "Too late.")]));
+        await RefusedAsync(JsonRpcErrorCodes.NotFound, () => allowing);
+        Assert.Contains("10 minutes", (await AssertEndedAsync(machine, asker, asked, person))!);
+    }
+
+    [TestMethod]
+    public async Task ResetOfAmbiguousKeys_ShowsEverythingThatWouldBeLost()
+    {
+        await using SettingsMachine machine = new(_folder);
+        machine.Store("""{"cards":{"52-54-00-12-34-56":{"address":"10.0.0.1/8"},"52:54:00:12:34:56":{"address":"10.0.0.2/8"}}}""");
+        await machine.StartAsync();
+        await AskAsync(machine.OpenAsker(), new SettingEdit("cards", SettingEditKind.Reset));
+        SettingsQuestion question = await GetAsync(machine.OpenEditor());
+        string removed = string.Join(' ', question.Changes.Select(static change => change.OverrideBefore));
+        Assert.Contains("10.0.0.1/8", removed);
+        Assert.Contains("10.0.0.2/8", removed);
+    }
+
+    [TestMethod]
+    public async Task AQuestionAboutTheGroupOnTrial_IsRefused()
+    {
+        await using SettingsMachine machine = new(_folder);
+        (ISettings asker, ISettings person) = await StartAsync(machine);
+        string id = await BeginAsync(person, Zone("Paris"));
+        await UntilAsync(person, id, "watching");
+        await RefusedAsync(SettingsErrorCodes.Busy, () => AskAsync(asker, Zone("Oslo")));
+        Assert.IsEmpty(await ListAsync(person));
+        await machine.Harness.AdvanceAsync(3);
+        await machine.EndAsync(person, id);
+        await AskAsync(asker, Zone("Oslo"));
+    }
+
+    [TestMethod]
+    public async Task AnAnswerWithoutAViewCannotReferToAnEarlierQuestion()
+    {
+        await using SettingsMachine machine = new(_folder);
+        (ISettings asker, ISettings person) = await StartAsync(machine);
+        await AskAsync(asker, Zone("Paris"));
+        var client = new SettingsCaller("sample.editor");
+        await RefusedAsync(JsonRpcErrorCodes.NotFound, () => machine.Harness.RunAsync(_ => machine.Settings.Refuse(1, null!, client)));
+        await RefusedAsync(JsonRpcErrorCodes.NotFound, () => machine.RunAsync(settings => settings.AllowAsync(1, null!, CreateId(), client, CancellationToken.None)));
+        Assert.HasCount(1, await ListAsync(person));
+    }
+
+    [TestMethod]
+    public async Task AnOldConnectionDoesNotKeepAChangeGrant()
+    {
+        await using SettingsMachine machine = new(_folder, risk: SettingRisk.LosesConnection);
+        (ISettings asker, ISettings person) = await StartAsync(machine);
+        string asked = await AskAsync(asker, Zone("Paris"));
+        SettingsQuestion question = await GetAsync(person);
+        await machine.GrantAsync("sample.editor", "read");
+        await RefusedAsync(JsonRpcErrorCodes.Denied, () => person.RefuseAsync(1, question.View));
+        await RefusedAsync(JsonRpcErrorCodes.Denied, () => BeginAsync(person, Zone("Oslo")));
+        ISettings another = machine.OpenEditor("sample.other");
+        string id = await AllowAsync(another, question);
+        await UntilAsync(another, id, "watching");
+        await machine.Harness.AdvanceAsync(3);
+        await UntilAsync(another, id, "confirming");
+        await machine.GrantAsync("sample.other", "read");
+        await RefusedAsync(JsonRpcErrorCodes.Denied, () => another.ConfirmAsync(id));
+        await machine.Harness.AdvanceAsync(57);
+        Assert.AreEqual(SettingsResult.Undone, (await UntilAsync(asker, asked)).Result);
+        Assert.AreEqual((1, Rome), machine.ReadFile());
+    }
+
+    [TestMethod]
     public async Task Questions_HaveLimits()
     {
         await using SettingsMachine machine = new(_folder);

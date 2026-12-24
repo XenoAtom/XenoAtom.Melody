@@ -162,6 +162,15 @@ internal sealed partial class SettingsManager
         }
     }
 
+    /// <summary>Ends the requests that System still checks when their client has lost its right. At once, because the client can get the right back before the check ends, for example with another version of its package.</summary>
+    private void WithdrawOperations()
+    {
+        foreach (Operation operation in _operations.Values)
+        {
+            if (operation.Step == Step.Checking && !HasPermissions(operation.Caller, ReadPermission, operation.IsQuestion ? ProposePermission : ChangePermission)) operation.IsWithdrawn = true;
+        }
+    }
+
     private static SettingsAuthor CreateAuthor(SettingsCaller caller, string? reason) => new(caller.Component, caller.Name, string.IsNullOrWhiteSpace(reason) ? null : reason);
 
     /// <summary>Begins an operation, or joins the one that an identical request has begun. Whoever has lost the answer to a request sends it again.</summary>
@@ -252,6 +261,7 @@ internal sealed partial class SettingsManager
             void ThrowIfOld()
             {
                 if (_manager.IsStopping) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The machine stops.");
+                if (operation.IsWithdrawn) throw new JsonRpcException(JsonRpcErrorCodes.Denied, "The caller lost the right to make this change.");
                 if (question is not null)
                 {
                     _ = FindQuestion(question.Number, question.View);
@@ -291,9 +301,9 @@ internal sealed partial class SettingsManager
         // One that has failed can have failed because of its settings. Its next process checks the new ones.
         bool hasFailed = isEffective && candidate.Later is null && _manager.Explain(service, 0).Status.State is ServiceState.Failed or ServiceState.Backoff;
         if (process is null) return hasFailed ? candidate : throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} is not ready, so it cannot try other settings. Start it first.");
-        if (await CheckInServiceAsync(loaded.Service, process, candidate, waits) is { Length: > 0 } problems) return candidate with { Problems = problems };
+        SettingProblem[] problems = await CheckInServiceAsync(loaded.Service, process, candidate, waits);
         throwIfOld();
-        return candidate;
+        return problems.Length == 0 ? candidate : candidate with { Problems = problems };
     }
 
     /// <summary>Gets whether the service gets other values, and not only the same ones from another source.</summary>
@@ -674,6 +684,9 @@ internal sealed partial class SettingsManager
 
         /// <summary>Gets or sets whether the client asks a person, and only follows what comes of it.</summary>
         internal bool IsQuestion { get; set; }
+
+        /// <summary>Gets or sets whether the caller lost access before acceptance. A later grant does not revive the request.</summary>
+        internal bool IsWithdrawn { get; set; }
 
         internal void Confirm() => _confirmed.TrySetResult();
     }

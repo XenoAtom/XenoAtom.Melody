@@ -48,6 +48,24 @@ public sealed class SettingsCallerTests
         Assert.DoesNotContain(new string('a', 64), File.ReadAllText(Path.Combine(machine.Root, Clock, "main.json")), "The key says nothing to a person.");
     }
 
+    [TestMethod]
+    public async Task AGrantLostWhileCheckingACall_PreventsTheChange()
+    {
+        await using SettingsMachine machine = new(_folder);
+        await machine.StartAsync();
+        ISettings editor = machine.OpenEditor();
+        var answer = new TaskCompletionSource<SettingProblem[]>();
+        machine.Harness.Launcher.Last(Clock).OnCheckSettings = (_, _) => answer.Task;
+        string id = CreateId();
+        Task changing = editor.ChangeAsync(new(id, Clock, (await ReadAsync(editor)).View, [Zone("Paris")]));
+        await UntilAsync(editor, id, "checking");
+        await machine.GrantAsync("sample.editor", "read");
+        await machine.Harness.RunAsync(_ => answer.SetResult([]));
+        await RefusedAsync(JsonRpcErrorCodes.Denied, () => changing);
+        Assert.IsNull(await machine.Harness.RunAsync(_ => machine.Gate.Busy));
+        Assert.AreEqual(1, machine.Harness.Launcher.Count(Clock));
+    }
+
     /// <summary>All PCs would be the same caller otherwise.</summary>
     [TestMethod]
     [DataRow(null, null)]

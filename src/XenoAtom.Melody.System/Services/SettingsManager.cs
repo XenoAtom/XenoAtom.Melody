@@ -70,6 +70,7 @@ internal sealed partial class SettingsManager : ISettings
             Log.Warn($"The kernel parameter 'melody.set={setting.Group}:{GetFirstName(setting.Path)}' has no effect. {DescribeUnknown(setting.Group)}");
 
         // Another plan, or another owner after the end of a deployment.
+        manager.Changed += WithdrawOperations;
         manager.Changed += OnChanged;
         gate.Opened += OnChanged;
     }
