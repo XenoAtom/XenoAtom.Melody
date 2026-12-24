@@ -88,6 +88,8 @@ internal class TestSystem : IMelodySystem, IAsyncDisposable
         service.Start();
     }
 
+    public Task RemovePcAsync(string key, CancellationToken cancellationToken) => Task.CompletedTask;
+
     public Task SetConditionAsync(string name, bool value, CancellationToken cancellationToken)
     {
         Conditions.Add($"{name} {value}");

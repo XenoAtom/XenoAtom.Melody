@@ -82,6 +82,7 @@ internal sealed class SystemServices
             Mode = target.Disk is not null || !isStored ? SettingsMode.InMemory : target.IsNormal ? SettingsMode.Normal : SettingsMode.Rescue,
         };
         _manager.GetSettings = _settings.GetForStartAsync;
+        _broker.PcRemoved += _settings.ExpireQuestionsOf;
         if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, _gate, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
         _packages = new PackagesService(_deployments, _gate, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),
             DescribePackagesRefusal(target, plan), config.IsStrict, SystemTestCrash.FindPackageStep(config, settings.GenerationId), _settings.DeleteAsync)

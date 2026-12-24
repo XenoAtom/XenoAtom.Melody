@@ -369,7 +369,7 @@ internal sealed class ClockService(ClockSettings settings, ServiceContext contex
 - **The comments are the texts that a person sees.** The build writes them into `service.json`, with the types and the limits. A property without a comment is an error.
 - **The values do not change while the service runs.** After a change, System starts the service again.
 - **Never store a secret in a setting.** A client with [the permission `melody.services/read-settings`](../01-design/04-capabilities-and-security.md#services-and-their-settings) can read the settings of every service.
-- **The risk says what a wrong value can break** outside of the service: `None`, `LosesConnection` or `LosesScreen`. Nobody can use `WeakensSecurity` yet: the build refuses it, because a person has to allow such a change first.
+- **The risk says what a wrong value can break** outside of the service: `None`, `LosesConnection`, `LosesScreen` or `WeakensSecurity`. The last one is for values that give somebody more access to the machine. No program can change such a group alone: it asks, and a person allows the change from another paired PC.
 - The record and its enums belong to the project of the service, because the build reads their comments and initial values from the source.
 
 ### What a setting can be

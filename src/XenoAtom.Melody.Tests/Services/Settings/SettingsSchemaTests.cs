@@ -132,7 +132,13 @@ public sealed class SettingsSchemaTests
     }
 
     [TestMethod]
-    [DataRow("\"x-risk\":\"LosesConnection\"", "\"x-risk\":\"WeakensSecurity\"", "the group has the risk WeakensSecurity, which this version of Melody does not support yet")]
+    public void ReadsEachRisk()
+    {
+        foreach (SettingRisk risk in Enum.GetValues<SettingRisk>())
+            Assert.AreEqual(risk, SettingsSchema.Parse(TestSchemas.Json(TestSchemas.Group("\"x\":{\"description\":\"X.\",\"type\":\"boolean\",\"default\":false}").Replace("LosesConnection", risk.ToString()))).Risk);
+    }
+
+    [TestMethod]
     [DataRow("\"x-risk\":\"LosesConnection\"", "\"x-live\":true", "the group is live, which this version of Melody does not support yet")]
     [DataRow("\"x-risk\":\"LosesConnection\"", "\"x-risk\":\"All\"", "the group has 'All' for 'x-risk', which this version of Melody does not know")]
     [DataRow("\"x-risk\":\"LosesConnection\"", "\"required\":[]", "the group has 'required', which this version of Melody does not know there")]

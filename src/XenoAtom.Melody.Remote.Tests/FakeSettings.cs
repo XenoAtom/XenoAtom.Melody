@@ -18,6 +18,7 @@ internal sealed class FakeSettings : ISettings
     private readonly TaskCompletionSource _confirmed = new(TaskCreationOptions.RunContinuationsAsynchronously), _expired = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Watched<SettingsChange> _now = new(new(SettingsResult.Running, "checking"));
     private Task? _running;
+    private string? _askedId;
 
     /// <summary>Gets the requests that have arrived, also those that are the same.</summary>
     internal List<SettingsRequest> Requests { get; } = [];
@@ -69,6 +70,9 @@ internal sealed class FakeSettings : ISettings
         return problems;
     }
 
+    /// <summary>Gets or sets the question that is open. Its number is 7.</summary>
+    internal SettingsQuestion? Question { get; set; }
+
     private async Task RunAsync(string group)
     {
         // Each step stays long enough for the one who follows. A real process needs this time to start.
@@ -100,10 +104,10 @@ internal sealed class FakeSettings : ISettings
             count = Watching.Count;
         }
         await OnWatch(count).WaitAsync(cancellationToken);
-        Assert.AreEqual(Requests[^1].Id, id);
+        Assert.IsTrue(Requests.Exists(request => request.Id == id));
         await foreach (SettingsChange state in _now.WatchAsync(cancellationToken))
         {
-            yield return state;
+            yield return id == _askedId ? state with { NeedsConfirmation = false } : state;
             if (state.Result != SettingsResult.Running) yield break;
         }
     }
@@ -124,15 +128,40 @@ internal sealed class FakeSettings : ISettings
 
     public Task<SettingProblem[]> CheckAsync(string group, SettingEdit[] edits, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-    public Task<SettingProblem[]> ProposeAsync(SettingsRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public async Task<SettingProblem[]> ProposeAsync(SettingsRequest request, CancellationToken cancellationToken)
+    {
+        lock (Requests) Requests.Add(request);
+        SettingProblem[] problems = await Answer(request);
+        if (problems.Length > 0) return problems;
+        var proposal = new SettingsProposal(7, "melody.devlink", "desk", request.Group, "WeakensSecurity");
+        _askedId = request.Id;
+        Question = new SettingsQuestion(proposal, View, request.Reason, [.. request.Edits.Select(static edit => new SettingDifference(edit.Path, "A setting.", "set", null, null, null, edit.Value))]);
+        _now.Value = new SettingsChange(SettingsResult.Running, "asking", SecondsLeft: 600, Proposal: 7);
+        return [];
+    }
 
-    public Task<SettingProblem[]> ProposeUndoAsync(UndoRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<SettingProblem[]> ProposeUndoAsync(UndoRequest request, CancellationToken cancellationToken) =>
+        ProposeAsync(new SettingsRequest(request.Id, request.Group, request.View, [new SettingEdit($"{request.Earlier}", SettingEditKind.Reset)], request.Reason), cancellationToken);
 
-    public IAsyncEnumerable<SettingsProposal[]> WatchProposalsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+    public async IAsyncEnumerable<SettingsProposal[]> WatchProposalsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        yield return Question is null ? [] : [Question.Proposal];
+        await Task.Delay(Timeout.Infinite, cancellationToken);
+    }
 
-    public Task<SettingsQuestion> GetProposalAsync(int proposal, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<SettingsQuestion> GetProposalAsync(int proposal, CancellationToken cancellationToken) => Task.FromResult(Find(proposal, View));
 
-    public Task<SettingProblem[]> AllowAsync(int proposal, string view, string id, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<SettingProblem[]> AllowAsync(int proposal, string view, string id, CancellationToken cancellationToken) =>
+        ChangeAsync(new SettingsRequest(id, Requests.Exists(request => request.Id == id) ? Question!.Proposal.Group : Find(proposal, view).Proposal.Group, view, []), cancellationToken);
 
-    public Task RefuseAsync(int proposal, string view, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task RefuseAsync(int proposal, string view, CancellationToken cancellationToken)
+    {
+        _ = Find(proposal, view);
+        Question = null;
+        _now.Value = new SettingsChange(SettingsResult.Refused, "refused", Proposal: 7);
+        return Task.CompletedTask;
+    }
+
+    private SettingsQuestion Find(int proposal, string view) =>
+        Question is { } open && open.Proposal.Number == proposal && open.View == view ? open : throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The question {proposal} is not open any more.");
 }

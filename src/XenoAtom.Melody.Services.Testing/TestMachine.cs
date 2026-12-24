@@ -48,6 +48,7 @@ public sealed class TestMachine : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly List<ContractConnection> _clients = [];
     private readonly List<TestApp> _apps = [];
+    private readonly List<string> _removedPcs = [];
     private readonly HashSet<string> _conditions = [];
     private readonly List<Waiter> _waiters = [];
     private readonly Dictionary<string, OwnedFd> _kept = [];
@@ -92,6 +93,15 @@ public sealed class TestMachine : IAsyncDisposable
         get
         {
             lock (_gate) return [.. _apps];
+        }
+    }
+
+    /// <summary>Gets the keys of the PCs that have lost their access, as the service has told it.</summary>
+    internal string[] RemovedPcs
+    {
+        get
+        {
+            lock (_gate) return [.. _removedPcs];
         }
     }
 
@@ -555,6 +565,12 @@ public sealed class TestMachine : IAsyncDisposable
         public Task OpenForPcAsync(string contract, int version, RelayedPc pc, OwnedFd connection, CancellationToken cancellationToken) =>
             machine.ServeAsync(contract, version, new ServiceCaller(machine._service.Id, 900, []) { Pc = pc }, connection);
 
+        public Task RemovePcAsync(string key, CancellationToken cancellationToken)
+        {
+            lock (machine._gate) machine._removedPcs.Add(key);
+            return Task.CompletedTask;
+        }
+
         public Task SetConditionAsync(string name, bool value, CancellationToken cancellationToken)
         {
             machine.SetCondition(name, value);
@@ -588,6 +604,8 @@ public sealed class TestMachine : IAsyncDisposable
         }
 
         public Task OpenForPcAsync(string contract, int version, RelayedPc pc, OwnedFd connection, CancellationToken cancellationToken) => OpenAsync(contract, version, connection, cancellationToken);
+
+        public Task RemovePcAsync(string key, CancellationToken cancellationToken) => throw new JsonRpcException(JsonRpcErrorCodes.Denied, "An app has no paired PCs.");
 
         public Task SetConditionAsync(string name, bool value, CancellationToken cancellationToken) => throw new JsonRpcException(JsonRpcErrorCodes.Denied, "An app sets no condition.");
 

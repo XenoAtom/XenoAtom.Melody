@@ -397,7 +397,7 @@ public sealed class SettingsManagerTests
         await using SettingsMachine machine = new(_folder);
         ServiceManager manager = machine.Harness.Manager;
         BootPlan before = manager.Plan;
-        BootPlan after = before with { Services = [before.Services.Single() with { Path = "other" }] };
+        BootPlan after = before with { Services = [before.Services[0] with { Path = "other" }, .. before.Services[1..]] };
         var store = new SettingsStore(machine.Root, TimeProvider.System, step =>
         {
             if (step != SettingsSaveStep.Written) return;
@@ -452,10 +452,10 @@ public sealed class SettingsManagerTests
     {
         await using SettingsMachine machine = new(_folder);
         BootPlan plan = machine.Harness.Manager.Plan;
-        ServiceEntry service = plan.Services.Single();
+        ServiceEntry service = plan.Services[0];
         const string Count = """ "count": { "description": "How many.", "type": "integer", "format": "int32", "default": 1 } """;
         ServiceEntry changed = service with { Manifest = service.Manifest with { Settings = new() { [Clock] = TestSettings.Json(TestSettings.Schema(Clock, Count)) } } };
-        await machine.Harness.RunAsync(manager => manager.ChangePlan(plan with { Services = [changed] }, manager.Policy));
+        await machine.Harness.RunAsync(manager => manager.ChangePlan(plan with { Services = [changed, .. plan.Services[1..]] }, manager.Policy));
 
         var store = new SettingsStore(machine.Root, TimeProvider.System);
         store.Save(Clock, Clock, "image", JsonNode.Parse("""{"count":3.0}""")!.AsObject(), new SettingsAuthor("test"), []);
@@ -516,7 +516,7 @@ public sealed class SettingsManagerTests
         BootPlan plan = machine.Harness.Manager.Plan;
         ServiceEntry service = plan.Services[0];
         ServiceEntry changed = service with { Path = "other", Manifest = service.Manifest with { Settings = new() { [Clock] = TestSettings.Json(TestSettings.Schema(Clock, TestSettings.Place)) } } };
-        await machine.Harness.RunAsync(manager => manager.ChangePlan(plan with { Services = [changed] }, manager.Policy));
+        await machine.Harness.RunAsync(manager => manager.ChangePlan(plan with { Services = [changed, .. plan.Services[1..]] }, manager.Policy));
 
         // The other copy of the system can still have the setting, so it stays in the file.
         ServiceSetting[] settings = await machine.ListAsync();

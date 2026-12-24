@@ -24,6 +24,16 @@ internal sealed class SettingsMachine : IAsyncDisposable
     private readonly List<JsonRpcConnection> _connections = [];
     private readonly BrokerClient _devlink = new("melody.devlink", 908, null);
 
+    // The services that call melody.settings, with what the image grants to them. They never run here.
+    private readonly Dictionary<string, string[]> _granted = new(StringComparer.Ordinal)
+    {
+        ["melody.devlink"] = [ServiceRule.AllContracts],
+        ["sample.editor"] = ["read", "change"],
+        ["sample.other"] = ["read", "change"],
+        ["sample.asker"] = ["read", "propose"],
+        ["sample.all"] = ["read", "propose", "change"],
+    };
+
     internal SettingsMachine(string folder, string image = "{}", params BootSetting[] commandLine) : this(folder, image, false, commandLine)
     {
     }
@@ -45,8 +55,8 @@ internal sealed class SettingsMachine : IAsyncDisposable
         var groups = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal) { [id] = TestSettings.Json(TestSettings.Schema(id, members, risk)) };
         if (hasDisplay) groups.Add(Display, TestSettings.Json(TestSettings.Schema(Display, TestSettings.Place)));
         service = service with { Manifest = service.Manifest with { Settings = groups }, Settings = new(StringComparer.Ordinal) { [id] = TestSettings.Json(image) } };
-        var plan = new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = [id], Required = [id] } }, Services = [service] };
-        Harness = new ManagerHarness(plan, new FixedRandom(0.5));
+        (BootPlan plan, ServicePolicy policy) = CreatePlan(service);
+        Harness = new ManagerHarness(plan, new FixedRandom(0.5), policy);
         Broker = new ConnectionBroker(Harness.Manager, _sockets, Harness.Time);
         Gate = new ChangeGate(Harness.Manager.Loop);
         Settings = new SettingsManager(Harness.Manager, Gate, _ => Owner, commandLine ?? [], new SettingsStore(Root, Harness.Time, step => OnSave?.Invoke(step)), Root + ".json", Harness.Time)
@@ -62,6 +72,50 @@ internal sealed class SettingsMachine : IAsyncDisposable
             return Task.FromResult(Check(group, values));
         };
         Broker.Provide<ISettings>(Settings);
+        Broker.PcRemoved += Settings.ExpireQuestionsOf;
+    }
+
+    /// <summary>Another version of a service that calls <c>melody.settings</c> gets other permissions, or the service goes away.</summary>
+    internal Task GrantAsync(string client, params string[]? permissions) => Harness.RunAsync(manager =>
+    {
+        if (permissions is null) _granted.Remove(client);
+        else _granted[client] = permissions;
+        (BootPlan plan, ServicePolicy policy) = CreatePlan(manager.Plan.Services[0]);
+        manager.ChangePlan(plan, policy);
+    });
+
+    private (BootPlan Plan, ServicePolicy Policy) CreatePlan(ServiceEntry service)
+    {
+        string id = service.Id;
+        KeyValuePair<string, string[]>[] clients = [.. _granted.Where(client => client.Key != id)];
+        return (new BootPlan
+        {
+            IsDevelopment = true,
+            DefaultTarget = "test",
+            Targets = new() { ["test"] = new PlannedTarget { Services = [id], Required = [id] } },
+            Services = [service, .. clients.Select(static client => CreateClient(client.Key, client.Value))],
+        }, new ServicePolicy
+        {
+            Rules = [.. clients.Select(static (client, i) => new ServiceRule
+            {
+                Id = client.Key,
+                Uid = 920 + i,
+                Contracts = client.Value is [ServiceRule.AllContracts] ? client.Value : [.. client.Value.Select(static permission => $"melody.settings{ServiceRule.PermissionSeparator}{permission}")],
+            })],
+        });
+
+        static ServiceEntry CreateClient(string id, string[] permissions)
+        {
+            ServiceEntry client = ManagerHarness.Service(id);
+            return client with
+            {
+                Manifest = client.Manifest with
+                {
+                    Use = permissions is [ServiceRule.AllContracts] ? new ServiceRequests { AllContracts = true }
+                        : new ServiceRequests { Contracts = [new ContractRequest { Contract = "melody.settings", Version = new(1, 0), Permissions = permissions }] },
+                },
+            };
+        }
     }
 
     internal string Root { get; }
@@ -95,6 +149,12 @@ internal sealed class SettingsMachine : IAsyncDisposable
 
     /// <summary>Opens <c>melody.settings</c> for a service that can read and change everything.</summary>
     internal ISettings OpenEditor(string client = "sample.editor") => Open(client, "read", "change");
+
+    /// <summary>Opens <c>melody.settings</c> for a service that can only ask for a change.</summary>
+    internal ISettings OpenAsker() => Open("sample.asker", "read", "propose");
+
+    /// <summary>Tells System that a PC is not paired any more, as <c>melody.devlink</c> does.</summary>
+    internal Task RemovePcAsync(RelayedPc pc) => Harness.RunAsync(_ => Broker.RemovePc(_devlink, pc.Key));
 
     /// <summary>Opens <c>melody.settings</c> for a paired PC, over the service that all PCs share.</summary>
     /// <param name="pc">The PC, or <see langword="null"/> when the service does not say which one it is.</param>

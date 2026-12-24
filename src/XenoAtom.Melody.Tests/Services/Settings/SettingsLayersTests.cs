@@ -289,6 +289,30 @@ public sealed class SettingsLayersTests
     public void WhatIsDifferent(string before, string after, string expected) =>
         Assert.AreEqual(expected, Shorten(string.Join('|', SettingsLayers.FindChanged(TestSchemas.Network, TestSchemas.Object(Expand(before)), TestSchemas.Object(Expand(after))).Select(static path => string.Join('/', path)))));
 
+    /// <summary>A person sees a setting, or an entry as a whole: what counts with its source, and what one source has stored.</summary>
+    [TestMethod]
+    [DataRow("isQuiet", "false", "default", null)]
+    [DataRow("level", "\"High\"", "machine", "\"High\"")]
+    [DataRow("cards/#1", """{"address":"10.0.0.1/8"}""", "image", null)]
+    [DataRow("cards/#2", null, null, "null")]
+    [DataRow("cards/#3", null, null, null)]
+    [DataRow("cards", """{"#1":{"address":"10.0.0.1/8"}}""", "image", """{"#2":null}""")]
+    [DataRow("nothing", null, null, null)]
+    public void WhatAPersonSees(string target, string? value, string? source, string? stored)
+    {
+        string[] names = Expand(target).Split('/');
+        JsonObject image = TestSchemas.Object(Expand("""{"level":"Low","cards":{"#1":{"address":"10.0.0.1/8"},"#2":{"address":"10.0.0.2/8"}}}""")), machine = TestSchemas.Object(Expand("""{"level":"High","cards":{"#2":null}}"""));
+        LayeredValue? found = SettingsLayers.FindValue(TestSchemas.Network, names, new SettingsLayer("image", image), new SettingsLayer("machine", machine));
+        Assert.AreEqual((value, source), (found is null ? null : Shorten(found.Value!.ToJsonString()), found?.Source));
+        if (found is not null) Assert.AreEqual(Expand(target), found.Path);
+
+        Assert.AreEqual(stored, SettingsLayers.FindText(TestSchemas.Network, machine, names) is { } text ? Shorten(text) : null);
+    }
+
+    [TestMethod]
+    public void StoredEntry_IsFoundWithAnotherSpellingOfItsKey() =>
+        Assert.AreEqual("null", SettingsLayers.FindText(TestSchemas.Network, TestSchemas.Object("""{"cards":{"52-54-00-00-00-01":null}}"""), ["cards", "52:54:00:00:00:01"]));
+
     /// <summary>The way back to an earlier version replaces everything, also what only the other copy of the system knows.</summary>
     [TestMethod]
     [DataRow("{}", "{}", null)]

@@ -41,7 +41,8 @@ internal sealed record SavedSettings(StoredRevision Revision, string? Notice);
 /// <param name="By">The service that asks System, such as <c>melody.devlink</c>.</param>
 /// <param name="For">For whom it asks, such as the name of a PC, or <see langword="null"/>.</param>
 /// <param name="Reason">The reason in the words of who asks, or <see langword="null"/>.</param>
-internal sealed record SettingsAuthor(string By, string? For = null, string? Reason = null);
+/// <param name="AllowedBy">Who has allowed it for a person, or <see langword="null"/> when nobody was asked.</param>
+internal sealed record SettingsAuthor(string By, string? For = null, string? Reason = null, string? AllowedBy = null);
 
 /// <summary>The steps of <see cref="SettingsStore.Save"/>, so that a test can let each of them fail.</summary>
 internal enum SettingsSaveStep
@@ -199,7 +200,7 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
                 folder.Flush();
                 break;
             case FileState.Missing when highest == 0:
-                earlier.WriteAtomically($"{name}.0.json", (revision with { Revision = 0, By = SystemContracts.Provider, For = null, Reason = null, Values = initial }).ToJson(), isPrivate: true);
+                earlier.WriteAtomically($"{name}.0.json", (revision with { Revision = 0, By = SystemContracts.Provider, For = null, Reason = null, AllowedBy = null, Values = initial }).ToJson(), isPrivate: true);
                 break;
         }
 
@@ -228,6 +229,7 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
         By = author.By,
         For = author.For,
         Reason = author.Reason,
+        AllowedBy = author.AllowedBy,
         Service = service,
         Group = group,
         Owner = owner,
@@ -485,6 +487,9 @@ internal sealed record StoredRevision
 
     /// <summary>Gets the reason in the words of who has asked.</summary>
     public string? Reason { get; init; }
+
+    /// <summary>Gets who has allowed it for a person, or <see langword="null"/> when nobody was asked.</summary>
+    public string? AllowedBy { get; init; }
 
     /// <summary>Gets the service that owns the group.</summary>
     public required string Service { get; init; }

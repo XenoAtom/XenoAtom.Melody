@@ -151,6 +151,19 @@ public sealed class MelodyClient : IAsyncDisposable
     }
 
     /// <summary>
+    /// Tells System that a paired PC has lost its access. System ends what is left of its connections, and nobody can allow what it has asked for any more. System listens only to <c>melody.devlink</c>.
+    /// </summary>
+    /// <param name="key">The key of the PC, as in <see cref="RelayedPc.Key"/>.</param>
+    /// <param name="cancellationToken">Stops to wait for System.</param>
+    /// <returns>A task that ends when System has done it.</returns>
+    /// <exception cref="JsonRpcException">Another service has called it (<see cref="JsonRpcErrorCodes.Denied"/>), or an earlier version of System does not know this.</exception>
+    public Task RemovePcAsync(string key, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        return _host.System.RemovePcAsync(key, cancellationToken);
+    }
+
+    /// <summary>
     /// Begins a group: the calls until its <c>Dispose</c> leave together, in one message for each service. See <see cref="JsonRpcGroup"/>.
     /// </summary>
     /// <returns>The group, for a <c>using</c>. No <c>await</c> can be inside.</returns>

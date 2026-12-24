@@ -113,6 +113,67 @@ public sealed class SettingsTests
     }
 
     [TestMethod]
+    public async Task AQuestion_IsAllowed_AndTheOneWhoAllowsItConfirms()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        SettingsOutcome asked = await machine.Device.ProposeSettingsAsync(FakeSettings.Network, "1-1", s_edits, "For the test");
+        Assert.AreEqual((SettingsResult.Running, "asking", 7), (asked.Change?.Result, asked.Change?.Step, asked.Change?.Proposal));
+        Assert.AreEqual((asked.Id, "For the test"), (_settings.Requests.Single().Id, _settings.Requests.Single().Reason));
+        Assert.IsTrue((await machine.Device.Open<IDevlink>().ClaimAsync("another PC", 1)).IsGranted, "The other PC needs the machine for its answer.");
+        await machine.Device.Open<IDevlink>().ReleaseAsync("another PC");
+
+        var steps = new List<string>();
+        Task<SettingsOutcome> followed = machine.Device.FollowSettingsAsync(FakeSettings.Network, asked.Id, state => steps.Add(state.Step));
+        SettingsQuestion question = await machine.Device.GetSettingsProposalAsync((await machine.Device.ListSettingsProposalsAsync()).Single().Number);
+        Assert.AreEqual((7, "nameServers"), (question.Proposal.Number, question.Changes.Single().Path));
+        while (_settings.Watching.Count < 2) await Task.Delay(10);
+        SettingsOutcome allowed = await machine.Device.AllowSettingsAsync(question);
+        Assert.AreEqual((SettingsResult.Saved, "127.0.0.1"), (allowed.Change?.Result, allowed.ConfirmedAt));
+        Assert.AreEqual(allowed.Id, _settings.Confirmed.Single().Id);
+        Assert.AreNotEqual(asked.Id, allowed.Id);
+
+        SettingsOutcome end = await followed;
+        Assert.AreEqual((SettingsResult.Saved, 13, null), (end.Change?.Result, end.State?.Revision, end.ConfirmedAt));
+        Assert.AreEqual("asking", steps[0]);
+        Assert.AreEqual("saved", steps[^1]);
+    }
+
+    [TestMethod]
+    public async Task ARefusedQuestion_ChangesNothing()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        SettingsOutcome asked = await machine.Device.ProposeUndoSettingsAsync(FakeSettings.Network, "1-1", 11);
+        SettingsQuestion question = await machine.Device.GetSettingsProposalAsync(7);
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Device.RefuseSettingsAsync(question with { View = "0-1" }))).Code);
+        await machine.Device.RefuseSettingsAsync(question);
+        SettingsOutcome end = await machine.Device.FollowSettingsAsync(FakeSettings.Network, asked.Id);
+        Assert.AreEqual((SettingsResult.Refused, false), (end.Change?.Result, end.IsUnknown));
+        Assert.IsEmpty(await machine.Device.ListSettingsProposalsAsync());
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Device.AllowSettingsAsync(question))).Code);
+
+        _settings.Answer = static _ => Task.FromResult<SettingProblem[]>([new(string.Empty, "This changes nothing.")]);
+        end = await machine.Device.ProposeSettingsAsync(FakeSettings.Network, "1-1", s_edits);
+        Assert.AreEqual(("This changes nothing.", null), (end.Problems.Single().Text, end.Change));
+    }
+
+    [TestMethod]
+    public async Task AQuestion_SurvivesItsConnection()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        LoseFirstAnswer(machine);
+        SettingsOutcome asked = await machine.Device.ProposeSettingsAsync(FakeSettings.Network, "1-1", s_edits);
+        Assert.AreEqual("asking", asked.Change?.Step);
+        Assert.AreSequenceEqual([asked.Id, asked.Id], _settings.Requests.Select(static request => request.Id));
+
+        Task<SettingsOutcome> followed = machine.Device.FollowSettingsAsync(FakeSettings.Network, asked.Id);
+        while (_settings.Watching.Count < 2) await Task.Delay(10);
+        await machine.RestartAsync();
+        while (_settings.Watching.Count < 3) await Task.Delay(10);
+        await machine.Device.RefuseSettingsAsync(await machine.Device.GetSettingsProposalAsync(7));
+        Assert.AreEqual(SettingsResult.Refused, (await followed).Change?.Result);
+    }
+
+    [TestMethod]
     public async Task AChange_SurvivesItsConnection()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);

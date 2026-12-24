@@ -186,7 +186,7 @@ public sealed class ServiceManifestTests
     [DataRow("\"sample.clock.night\": {", "\"sample.night\": {", "'sample.night' cannot be a group of settings of the service 'sample.clock'. A group has the id of its service", DisplayName = "The group of another service")]
     [DataRow("\"sample.clock.night\": {", "\"sample.clock.main\": {", "'sample.clock.main' cannot be a group of settings", DisplayName = "The reserved word")]
     [DataRow("\"sample.clock.night\": {", "\"sample.clock.day\": {", "The settings 'sample.clock.day' have a schema that cannot be used: it is the schema of 'sample.clock.night'.", DisplayName = "The schema of another group")]
-    [DataRow("\"x-risk\": \"None\"", "\"x-risk\": \"WeakensSecurity\"", "The settings 'sample.clock' have a schema that cannot be used: the group has the risk WeakensSecurity, which this version of Melody does not support yet.", DisplayName = "A newer feature")]
+    [DataRow("\"x-risk\": \"None\"", "\"x-risk\": \"None\", \"x-live\": true", "The settings 'sample.clock' have a schema that cannot be used: the group is live, which this version of Melody does not support yet.", DisplayName = "A newer feature")]
     [DataRow("\"The time servers.\"", "\"\"", "The settings 'sample.clock' have a schema that cannot be used: 'servers' has no description.", DisplayName = "No description")]
     [DataRow("\"properties\": {},", "", "The settings 'sample.clock.night' have a schema that cannot be used: the group has no 'properties'.", DisplayName = "No members")]
     public void WrongSettings_AreRefusedWithTheReason(string text, string replacement, string message)

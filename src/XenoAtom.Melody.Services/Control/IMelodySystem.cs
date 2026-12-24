@@ -35,6 +35,15 @@ public interface IMelodySystem
     [OneWay]
     Task OpenForPcAsync(string contract, int version, RelayedPc pc, OwnedFd connection, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Tells that a paired PC has lost its access. System ends its connections, and nobody can allow what it has asked for any more. The call fails with <see cref="JsonRpcErrorCodes.Denied"/> for everybody
+    /// except <c>melody.devlink</c>.
+    /// </summary>
+    /// <param name="key">The key of the PC, as in <see cref="RelayedPc.Key"/>.</param>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    /// <returns>A task that ends when this has happened.</returns>
+    Task RemovePcAsync(string key, CancellationToken cancellationToken);
+
     /// <summary>Sets a condition of the machine.</summary>
     /// <param name="name">The condition. The service has a <see cref="SetsConditionAttribute"/> for it.</param>
     /// <param name="value">The value.</param>

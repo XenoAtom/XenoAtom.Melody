@@ -67,8 +67,7 @@ internal sealed class SettingsSchema
             var risk = SettingRisk.None;
             if (keywords.Find("x-risk") is not null) risk = keywords.GetEnum<SettingRisk>("x-risk");
 
-            // Without these features, the setting would only look as if it were safe or live.
-            if (risk == SettingRisk.WeakensSecurity) throw keywords.Fail($"has the risk {risk}, which this version of Melody does not support yet");
+            // Without this feature, the setting would only look as if it were live.
             if (keywords.Find("x-live") is not null) throw keywords.Fail("is live, which this version of Melody does not support yet");
             return new SettingsSchema(name, risk, ReadRecord(keywords, string.Empty, level: 1));
         }

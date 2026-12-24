@@ -188,25 +188,46 @@ internal sealed partial class SettingsManager
         AllowsChanges ? UndoAsync(request, GetCaller(ReadPermission, ChangePermission), cancellationToken) : throw NotYet();
 
     /// <inheritdoc />
-    public Task<SettingProblem[]> ProposeAsync(SettingsRequest request, CancellationToken cancellationToken = default) => throw NotYet();
+    public Task<SettingProblem[]> ProposeAsync(SettingsRequest request, CancellationToken cancellationToken = default) =>
+        AllowsChanges ? ProposeAsync(request, GetCaller(ReadPermission, ProposePermission), cancellationToken) : throw NotYet();
 
     /// <inheritdoc />
-    public Task<SettingProblem[]> ProposeUndoAsync(UndoRequest request, CancellationToken cancellationToken = default) => throw NotYet();
+    public Task<SettingProblem[]> ProposeUndoAsync(UndoRequest request, CancellationToken cancellationToken = default) =>
+        AllowsChanges ? ProposeUndoAsync(request, GetCaller(ReadPermission, ProposePermission), cancellationToken) : throw NotYet();
 
     /// <inheritdoc />
-    public IAsyncEnumerable<SettingsProposal[]> WatchProposalsAsync(CancellationToken cancellationToken = default) => throw NotYet();
+    public IAsyncEnumerable<SettingsProposal[]> WatchProposalsAsync(CancellationToken cancellationToken = default)
+    {
+        _ = GetCaller(ReadPermission, ChangePermission);
+        return _proposals.WatchAsync(cancellationToken);
+    }
 
     /// <inheritdoc />
-    public Task<SettingsQuestion> GetProposalAsync(int proposal, CancellationToken cancellationToken = default) => throw NotYet();
+    public Task<SettingsQuestion> GetProposalAsync(int proposal, CancellationToken cancellationToken = default)
+    {
+        _ = GetCaller(ReadPermission, ChangePermission);
+        return Task.FromResult(GetQuestion(proposal));
+    }
 
     /// <inheritdoc />
-    public Task<SettingProblem[]> AllowAsync(int proposal, string view, string id, CancellationToken cancellationToken = default) => throw NotYet();
+    public Task<SettingProblem[]> AllowAsync(int proposal, string view, string id, CancellationToken cancellationToken = default) =>
+        AllowAsync(proposal, view, id, GetCaller(ReadPermission, ChangePermission), cancellationToken);
 
     /// <inheritdoc />
-    public Task RefuseAsync(int proposal, string view, CancellationToken cancellationToken = default) => throw NotYet();
+    public Task RefuseAsync(int proposal, string view, CancellationToken cancellationToken = default)
+    {
+        Refuse(proposal, view, GetCaller(ReadPermission, ChangePermission));
+        return Task.CompletedTask;
+    }
 
     /// <inheritdoc />
-    public IAsyncEnumerable<SettingsChange> WatchChangeAsync(string id, CancellationToken cancellationToken = default) => WatchChangeAsync(id, GetCaller(ReadPermission, ChangePermission), cancellationToken);
+    public IAsyncEnumerable<SettingsChange> WatchChangeAsync(string id, CancellationToken cancellationToken = default)
+    {
+        // The same permissions as for the request, and without any of them nobody has sent one.
+        SettingsCaller caller = GetCaller(ReadPermission, ServiceCaller.Current.HasPermission(ProposePermission) ? ProposePermission : ChangePermission);
+        _ = GetCaller(IsQuestion(id, caller) ? ProposePermission : ChangePermission);
+        return WatchChangeAsync(id, caller, cancellationToken);
+    }
 
     /// <inheritdoc />
     public Task ConfirmAsync(string id, CancellationToken cancellationToken = default)
@@ -222,7 +243,11 @@ internal sealed partial class SettingsManager
 
     private SettingsSchema[] GetSchemas(ServiceEntry service) => _schemas.GetValue(service, static service => service.Manifest.ReadSettings());
 
-    private void OnChanged() => _changes.Value++;
+    private void OnChanged()
+    {
+        CloseOldQuestions();
+        _changes.Value++;
+    }
 
     /// <summary>What a client has read of a group does not count any more.</summary>
     private void Renew(Group group)

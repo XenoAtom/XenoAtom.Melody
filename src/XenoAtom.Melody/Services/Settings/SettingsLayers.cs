@@ -92,6 +92,41 @@ internal static class SettingsLayers
         }
     }
 
+    /// <summary>Gets what counts for a setting, or for an entry as the source sets it.</summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="target">The name of the setting, and the key of the entry if it is only about this one, as <see cref="FindChanged"/> returns them.</param>
+    /// <param name="layers">The sources, the weakest first.</param>
+    /// <returns>The value, or <see langword="null"/> when there is no such setting or no entry.</returns>
+    internal static LayeredValue? FindValue(SettingsSchema schema, string[] target, params ReadOnlySpan<SettingsLayer> layers)
+    {
+        if (schema.Root.Find(target[0]) is not { } member) return null;
+        string path = SettingPath.Join(target);
+        if (member.Type.Shape != SettingShape.Dictionary) return List(schema, layers).Find(value => value.Path == path);
+        (string Key, JsonNode? Entry, string Source)[] entries = [.. MergeEntries(member.Name, layers).Where(entry => target.Length == 1 || entry.Key == target[1])];
+        if (entries.Length == 0) return null;
+        JsonNode? value = target.Length > 1 ? entries[0].Entry : new JsonObject(entries.Select(static entry => KeyValuePair.Create(entry.Key, entry.Entry?.DeepClone())));
+        return new LayeredValue(path, value, entries[^1].Source, member.Type.Description);
+    }
+
+    /// <summary>Gets what one source sets for a setting or for an entry, as it is stored.</summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="values">The values of the source.</param>
+    /// <param name="target">The name of the setting, and the key of the entry if it is only about this one, as <see cref="FindChanged"/> returns them.</param>
+    /// <returns>JSON, or <see langword="null"/> when the source has nothing. An entry that it removes is <c>null</c> in JSON.</returns>
+    internal static string? FindText(SettingsSchema schema, JsonObject values, string[] target)
+    {
+        if (!values.TryGetPropertyValue(target[0], out JsonNode? value)) return null;
+        if (target.Length == 1) return Write(value);
+        SettingNode? type = schema.Root.Find(target[0])?.Type;
+        foreach ((string key, JsonNode? entry) in value as JsonObject ?? [])
+        {
+            if (key == target[1] || (type is not null && SettingsChecker.NormalizeKey(type, key) == target[1])) return Write(entry);
+        }
+        return null;
+
+        static string Write(JsonNode? value) => value?.ToJsonString() ?? "null";
+    }
+
     /// <summary>Puts the values together that a person has written as texts, such as those of the kernel command line.</summary>
     /// <param name="schema">The group.</param>
     /// <param name="texts">The path and the text of each value. When there are several ones for the same path, the last one counts.</param>

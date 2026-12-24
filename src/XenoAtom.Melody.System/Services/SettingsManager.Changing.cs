@@ -22,6 +22,10 @@ namespace XenoAtom.Melody.SystemHost;
 //
 //   State       What System has then                      Goes to      When, and who causes it
 //   ----------  ---------------------------------------  -----------  ----------------------------------------------------------------------------------------------------------
+//   Asking      A question, see SettingsManager.Asking.  Saving,      Another client allows it, which begins a change of its own in Checking. From there on, the client that has asked
+//               No gate. The service runs as before.      Stopping     sees the steps of this change, and cannot confirm it.
+//                                                         Refused      Another client refuses it.
+//                                                         Expired      10 minutes have passed, the view has changed, or the client that has asked has lost the right to do so.
 //   Checking    The gate. The service runs as before.     (gone)       Something is wrong, or the service, its owner or the view changes meanwhile. The id is forgotten.
 //               An identical request joins this one.      Saving       Only the source of a value changes, or nothing that runs now uses it (the command line, the rescue mode).
 //                                                         Stopping     The process that runs accepts the values. From here on, the caller is not needed any more.
@@ -38,8 +42,10 @@ namespace XenoAtom.Melody.SystemHost;
 //               nothing stops that.                       Undoing      The file does not have them, or nobody knows it.
 //   Undoing     The gate. The old values are those of     Undone       The service is ready with the old values, or fails with them too, or is not ready in 10 seconds. The result has
 //               the memory. The process on trial ends.                 both reasons then, and the manager goes on with the service as after each other failure.
-//   Saved,      Nothing. The gate is open, the view is    (gone)       20 other changes have ended after this one.
+//   Saved,      Nothing. The gate is open, the view is    (gone)       20 other requests have ended after this one.
 //   Undone      new, and what nobody needs is closed.
+//   Refused,    Nothing. Nothing has changed.             (gone)       The same.
+//   Expired
 //
 // The file changes only in Saving. The end of System can come in each state, and waits for none of them. No save begins after it. Before Saving, the values are lost, and the next System starts the services
 // with the saved ones.
@@ -55,7 +61,7 @@ internal sealed partial class SettingsManager
     /// <summary>How long somebody has to confirm the values, from the moment when the service is ready.</summary>
     internal static readonly TimeSpan ConfirmTimeout = TimeSpan.FromSeconds(60);
 
-    /// <summary>How many changes System remembers after their end.</summary>
+    /// <summary>How many changes and questions System remembers after their end.</summary>
     internal const int MaxFinished = 20;
 
     /// <summary>The longest reason.</summary>
@@ -76,6 +82,7 @@ internal sealed partial class SettingsManager
     private enum Step
     {
         Checking,
+        Asking,
         Stopping,
         Starting,
         Watching,
@@ -102,14 +109,21 @@ internal sealed partial class SettingsManager
 
     /// <summary>Changes what this machine sets, see <see cref="ISettings.ChangeAsync"/>.</summary>
     internal Task<SettingProblem[]> ChangeAsync(SettingsRequest request, SettingsCaller caller, CancellationToken cancellationToken) =>
-        BeginAsync(request.Id, caller, GetHash(request, SettingsJson.Default.SettingsRequest), request.Reason, operation => AcceptAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason),
-            (loaded, group) =>
-            {
-                if (Mode == SettingsMode.Rescue && !Array.TrueForAll(request.Edits, static edit => edit is { Kind: SettingEditKind.Reset })) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
-                return Task.FromResult(CreateCandidate(loaded, group, request.Edits));
-            }), cancellationToken);
+        BeginAsync(request.Id, caller, GetHash(request, SettingsJson.Default.SettingsRequest), request.Reason,
+            operation => AcceptAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason), CreateFrom(request)), cancellationToken);
 
-    /// <summary>Follows a change, see <see cref="ISettings.WatchChangeAsync"/>.</summary>
+    /// <summary>Applies the edits of a request when it is checked.</summary>
+    private Func<Loaded, Group, Task<Candidate>> CreateFrom(SettingsRequest request) => (loaded, group) =>
+    {
+        if (Mode == SettingsMode.Rescue && !Array.TrueForAll(request.Edits, static edit => edit is { Kind: SettingEditKind.Reset })) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
+        return Task.FromResult(CreateCandidate(loaded, group, request.Edits));
+    };
+
+    /// <summary>Gets whether a client follows a question with an id, and not a change of its own. It needs another permission then.</summary>
+    /// <exception cref="JsonRpcException">System does not know the id, or it has another client (<see cref="JsonRpcErrorCodes.NotFound"/>).</exception>
+    internal bool IsQuestion(string id, SettingsCaller caller) => Find(id, caller).IsQuestion;
+
+    /// <summary>Follows a change or a question, see <see cref="ISettings.WatchChangeAsync"/>.</summary>
     internal IAsyncEnumerable<SettingsChange> WatchChangeAsync(string id, SettingsCaller caller, CancellationToken cancellationToken)
     {
         return WatchAsync(Find(id, caller), cancellationToken);
@@ -130,6 +144,7 @@ internal sealed partial class SettingsManager
     internal void Confirm(string id, SettingsCaller caller)
     {
         Operation operation = Find(id, caller);
+        if (operation.IsQuestion) throw new JsonRpcException(JsonRpcErrorCodes.Denied, "This is the id of a question. Only the client that has allowed the change can confirm it, with its own id.");
         switch (operation.Step)
         {
             // The timer can be late, and the manager can know more than the one who waits.
@@ -203,7 +218,13 @@ internal sealed partial class SettingsManager
         new(JsonRpcErrorCodes.NotFound, $"System does not know this change{(id.Length == IdLength ? string.Empty : ", and this is not the id of one")}. It has another client, or it ended before the latest {MaxFinished}, or System has started again since. Read the settings to see what counts now.");
 
     /// <summary>Checks a change under the gate. When nothing is wrong, the change goes on by itself, and keeps the gate until its end.</summary>
-    private async Task<SettingProblem[]> AcceptAsync(Operation operation, string name, string view, SettingsAuthor author, Func<Loaded, Group, Task<Candidate>> create)
+    /// <param name="operation">The request.</param>
+    /// <param name="name">The name of the group.</param>
+    /// <param name="view">The values that the client has read.</param>
+    /// <param name="author">Who changes it.</param>
+    /// <param name="create">Creates the new values.</param>
+    /// <param name="question">The question that the client has allowed for a person, or <see langword="null"/> when it changes something directly.</param>
+    private async Task<SettingProblem[]> AcceptAsync(Operation operation, string name, string view, SettingsAuthor author, Func<Loaded, Group, Task<Candidate>> create, Question? question = null)
     {
         if (Mode == SettingsMode.InMemory) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
         ServiceEntry service = FindService(name) ?? throw NotFound(name);
@@ -215,36 +236,27 @@ internal sealed partial class SettingsManager
             Loaded loaded = await LoadAsync(name);
             Group group = loaded.Find(name);
             if (group.Uncertainty is not null) await ReadAgainAsync(loaded, group);
-            if (loaded.Owner.IsTemporary || loaded.Owner.Signer is null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeTemporary(service.Id));
             ThrowIfOld();
-            if (group.Schema.Risk == SettingRisk.WeakensSecurity) throw new JsonRpcException(SettingsErrorCodes.NeedsPerson, $"A change of {name} can make the machine less safe, so a person has to allow it. Ask for it with a proposal.");
+            if (group.Schema.Risk == SettingRisk.WeakensSecurity && question is null) throw new JsonRpcException(SettingsErrorCodes.NeedsPerson, $"A change of {name} can make the machine less safe, so a person has to allow it. Ask for it with a proposal.");
 
-            Candidate candidate = await create(loaded, group);
-            ThrowIfOld();
+            Candidate candidate = await CheckChangeAsync(loaded, group, author, create, waits: true, ThrowIfOld);
             if (candidate.Problems.Length > 0) return candidate.Problems;
-            if (candidate.Hidden is { } hidden && FindRisk(loaded.Service, group.Schema) != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
-            if (SettingsStore.FindSizeProblem(service.Id, name, loaded.Owner.Signer, candidate.Overrides, author) is { } tooLarge) return [new SettingProblem(string.Empty, tooLarge)];
 
-            var trial = new Trial(operation, loaded, group, candidate, author) { NeedsConfirmation = NeedsConfirmation(loaded.Service, group.Schema) };
-            bool isEffective = !candidate.Merged.HasSameValues(group.Merged);
-            if (isEffective || candidate.Later is not null)
-            {
-                IServiceProcess? process = _manager.GetReadyProcess(service.Id);
-
-                // One that has failed can have failed because of its settings. Its next process checks the new ones.
-                bool hasFailed = isEffective && candidate.Later is null && _manager.Explain(service.Id, 0).Status.State is ServiceState.Failed or ServiceState.Backoff;
-                if (process is null && !hasFailed) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service.Id} is not ready, so it cannot try other settings. Start it first.");
-                if (process is not null && await CheckInServiceAsync(loaded.Service, process, candidate, waits: true) is { Length: > 0 } problems) return problems;
-                ThrowIfOld();
-            }
-
+            // From here on, its answer is this change, and the new view does not end it.
+            if (question is not null) Remove(question);
+            var trial = new Trial(operation, loaded, group, candidate, author) { NeedsConfirmation = NeedsConfirmation(loaded.Service, group.Schema), Question = question };
             isAccepted = true;
-            _ = RunAsync(trial, pass, isEffective);
+            _ = RunAsync(trial, pass, IsEffective(group, candidate));
             return [];
 
             void ThrowIfOld()
             {
                 if (_manager.IsStopping) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The machine stops.");
+                if (question is not null)
+                {
+                    _ = FindQuestion(question.Number, question.View);
+                    if (!HasPermissions(operation.Caller, ReadPermission, ChangePermission)) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"{operation.Caller.Component} may not allow a change any more.");
+                }
                 if (group.View != view || FindService(name) is not { } now || !ReferenceEquals(FindLoaded(now), loaded)) throw CreateOldRevision(name);
             }
         }
@@ -253,6 +265,39 @@ internal sealed partial class SettingsManager
             if (!isAccepted) pass.Dispose();
         }
     }
+
+    /// <summary>Checks new values for a group: with the schema, with what the machine can save, and with the process that runs.</summary>
+    /// <param name="loaded">The service.</param>
+    /// <param name="group">The group.</param>
+    /// <param name="author">Who changes it.</param>
+    /// <param name="create">Creates the new values.</param>
+    /// <param name="waits">Whether to wait for the end of another check in the service, instead of a refusal.</param>
+    /// <param name="throwIfOld">Fails when the request does not fit to the machine any more. It is called after each wait.</param>
+    /// <returns>The new values, or what is wrong with them.</returns>
+    private async Task<Candidate> CheckChangeAsync(Loaded loaded, Group group, SettingsAuthor author, Func<Loaded, Group, Task<Candidate>> create, bool waits, Action throwIfOld)
+    {
+        (string service, string name) = (loaded.Service.Id, group.Schema.Name);
+        if (loaded.Owner.IsTemporary || loaded.Owner.Signer is not { } signer) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeTemporary(service));
+        Candidate candidate = await create(loaded, group);
+        throwIfOld();
+        if (candidate.Problems.Length > 0) return candidate;
+        if (candidate.Hidden is { } hidden && FindRisk(loaded.Service, group.Schema) != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
+        if (SettingsStore.FindSizeProblem(service, name, signer, candidate.Overrides, author) is { } tooLarge) return candidate with { Problems = [new SettingProblem(string.Empty, tooLarge)] };
+        bool isEffective = IsEffective(group, candidate);
+        if (!isEffective && candidate.Later is null) return candidate;
+
+        IServiceProcess? process = _manager.GetReadyProcess(service);
+
+        // One that has failed can have failed because of its settings. Its next process checks the new ones.
+        bool hasFailed = isEffective && candidate.Later is null && _manager.Explain(service, 0).Status.State is ServiceState.Failed or ServiceState.Backoff;
+        if (process is null) return hasFailed ? candidate : throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} is not ready, so it cannot try other settings. Start it first.");
+        if (await CheckInServiceAsync(loaded.Service, process, candidate, waits) is { Length: > 0 } problems) return candidate with { Problems = problems };
+        throwIfOld();
+        return candidate;
+    }
+
+    /// <summary>Gets whether the service gets other values, and not only the same ones from another source.</summary>
+    private static bool IsEffective(Group group, Candidate candidate) => !candidate.Merged.HasSameValues(group.Merged);
 
     /// <summary>Gets whether a client has to confirm a change, whatever the service says about its risk: without some services, no PC reaches the machine.</summary>
     private static bool NeedsConfirmation(ServiceEntry service, SettingsSchema schema) => FindRisk(service, schema) is SettingRisk.LosesConnection or SettingRisk.LosesScreen || DeploymentManager.IsDoor(service.Id);
@@ -267,7 +312,7 @@ internal sealed partial class SettingsManager
         try
         {
             string names = string.Join(" and ", SettingsLayers.FindChanged(trial.Group.Schema, trial.Group.Overrides, trial.Candidate.Overrides).Select(static path => $"'{path[0]}'").Distinct());
-            if (names.Length > 0) Log.Info($"{by} changes {names} of {group}.");
+            if (names.Length > 0) Log.Info($"{by} changes {names} of {group}{(trial.Question is { } allowed ? $", which {trial.Operation.Caller.Component} has allowed for a person with the question {allowed.Number}" : string.Empty)}.");
             result = isEffective ? await TryAsync(trial) : await SaveOnlyAsync(trial);
         }
         catch (Exception exception)
@@ -285,7 +330,14 @@ internal sealed partial class SettingsManager
         if (result.Result == SettingsResult.Saved) Log.Info($"The settings of {group} are saved.");
         else Log.Warn($"The change of {group} is undone.");
 
-        Operation operation = trial.Operation;
+        result = result with { Proposal = trial.Question?.Number };
+        End(trial.Operation, result);
+        if (trial.Question is { } question) End(question.Operation, result);
+    }
+
+    /// <summary>Tells the client how its request has ended, also when it asks later.</summary>
+    private void End(Operation operation, SettingsChange result)
+    {
         operation.Step = Step.Ended;
         operation.State.Value = new OperationState(result);
         _finished.Enqueue(operation.Id);
@@ -565,7 +617,9 @@ internal sealed partial class SettingsManager
         }
     }
 
-    private static SettingsChange CreateUndone(string error) => new(SettingsResult.Undone, "undone", Error: error.Length <= MaxErrorLength ? error : $"{error.AsSpan(0, MaxErrorLength)}…");
+    private static SettingsChange CreateUndone(string error) => new(SettingsResult.Undone, "undone", Error: Limit(error));
+
+    private static string Limit(string error) => error.Length <= MaxErrorLength ? error : $"{error.AsSpan(0, MaxErrorLength)}…";
 
     private static SettingsChange CreateSaved(Trial trial, string? more = null)
     {
@@ -575,8 +629,17 @@ internal sealed partial class SettingsManager
 
     private void SetStep(Trial trial, Step step, TimeSpan? time = null, TimeSpan? since = null)
     {
+        var change = new SettingsChange(SettingsResult.Running, step.ToString().ToLowerInvariant(), NeedsConfirmation: step == Step.Confirming, Proposal: trial.Question?.Number);
+        TimeSpan? end = time is { } rest ? (since ?? _time.GetElapsedTime(0)) + rest : null;
         trial.Operation.Step = step;
-        trial.Operation.State.Value = new OperationState(new SettingsChange(SettingsResult.Running, step.ToString().ToLowerInvariant(), NeedsConfirmation: step == Step.Confirming), time is { } rest ? (since ?? _time.GetElapsedTime(0)) + rest : null);
+        trial.Operation.State.Value = new OperationState(change, end);
+
+        // The client that has asked follows the change, but cannot do anything for it.
+        if (trial.Question is { Operation: var asked })
+        {
+            asked.Step = step;
+            asked.State.Value = new OperationState(change with { NeedsConfirmation = false }, end);
+        }
         OnChanged();
     }
 
@@ -609,6 +672,9 @@ internal sealed partial class SettingsManager
 
         internal bool IsConfirmed => _confirmed.Task.IsCompleted;
 
+        /// <summary>Gets or sets whether the client asks a person, and only follows what comes of it.</summary>
+        internal bool IsQuestion { get; set; }
+
         internal void Confirm() => _confirmed.TrySetResult();
     }
 
@@ -633,6 +699,9 @@ internal sealed partial class SettingsManager
         internal SettingsAuthor Author => author;
 
         internal bool NeedsConfirmation { get; init; }
+
+        /// <summary>Gets the question that led to the change, or <see langword="null"/>. Its client follows the change too.</summary>
+        internal Question? Question { get; init; }
 
         /// <summary>The start with the new values.</summary>
         internal ServiceTrial Launch { get; set; } = null!;

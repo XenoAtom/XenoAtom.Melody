@@ -112,6 +112,100 @@ public sealed partial class MelodyDevice
         return RunSettingsAsync(group, (settings, id) => settings.UndoAsync(new UndoRequest(id, group, view, earlier, options?.Reason), cancellationToken), options, cancellationToken);
     }
 
+    /// <summary>
+    /// Asks a person to allow a change, and nothing changes before that. Another paired PC can answer with <see cref="AllowSettingsAsync"/>, or a program of the machine that speaks for a person. This PC
+    /// cannot. The question ends after ten minutes. It needs no claim, so the other PC can have the machine meanwhile.
+    /// </summary>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="view"><see cref="SettingsState.View"/> of the values that the change is made for.</param>
+    /// <param name="edits">The change. All edits count together.</param>
+    /// <param name="reason">Why, for the person: one line of at most 200 characters, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Cancels the call. A question that has arrived stays.</param>
+    /// <returns>The first state of the question. <see cref="SettingsChange.Proposal"/> is its number, and <see cref="FollowSettingsAsync"/> waits for the answer.</returns>
+    /// <exception cref="JsonRpcException">The machine refuses the question, for example because this PC has asked another one, or it does not answer.</exception>
+    /// <exception cref="MelodyDeviceException">The connection has not come back.</exception>
+    public Task<SettingsOutcome> ProposeSettingsAsync(string group, string view, SettingEdit[] edits, string? reason = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(group);
+        ArgumentNullException.ThrowIfNull(view);
+        ArgumentNullException.ThrowIfNull(edits);
+        return AskSettingsAsync(group, (settings, id) => settings.ProposeAsync(new SettingsRequest(id, group, view, edits, reason), cancellationToken), cancellationToken);
+    }
+
+    /// <summary>Asks a person to allow the return to an earlier version. It works as <see cref="ProposeSettingsAsync"/>.</summary>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="view"><see cref="SettingsState.View"/> of the values that count now.</param>
+    /// <param name="earlier"><see cref="SettingsRevision.Revision"/> of the earlier version.</param>
+    /// <param name="reason">Why, for the person: one line of at most 200 characters, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Cancels the call. A question that has arrived stays.</param>
+    /// <returns>The first state of the question.</returns>
+    /// <exception cref="JsonRpcException">The machine refuses the question, for example because this PC has asked another one, or it does not answer.</exception>
+    /// <exception cref="MelodyDeviceException">The connection has not come back.</exception>
+    public Task<SettingsOutcome> ProposeUndoSettingsAsync(string group, string view, int earlier, string? reason = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(group);
+        ArgumentNullException.ThrowIfNull(view);
+        return AskSettingsAsync(group, (settings, id) => settings.ProposeUndoAsync(new UndoRequest(id, group, view, earlier, reason), cancellationToken), cancellationToken);
+    }
+
+    /// <summary>Follows a question of this PC until a person has answered it, and then the change until its end. The one who allows the change confirms it.</summary>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="id"><see cref="SettingsOutcome.Id"/> of the question.</param>
+    /// <param name="onStep">Is told each step, or <see langword="null"/>. Two threads never call it at the same time.</param>
+    /// <param name="cancellationToken">Stops to wait. The question stays.</param>
+    /// <returns>What has become of it. <see cref="SettingsResult.Refused"/> and <see cref="SettingsResult.Expired"/> mean that nothing has changed.</returns>
+    /// <exception cref="JsonRpcException">The machine does not answer.</exception>
+    /// <exception cref="MelodyDeviceException">The connection has not come back.</exception>
+    public async Task<SettingsOutcome> FollowSettingsAsync(string group, string id, Action<SettingsChange>? onStep = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(group);
+        ArgumentException.ThrowIfNullOrEmpty(id);
+        await using MelodyDevice way = CreateWay(Device, _options);
+        return await new SettingsFollower(this, group, id, before: null, new SettingsChangeOptions { OnStep = onStep }).RunAsync(way, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Lists the changes that wait for the answer of a person.</summary>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The open questions, the oldest first.</returns>
+    /// <exception cref="JsonRpcException">The machine does not answer.</exception>
+    public async Task<SettingsProposal[]> ListSettingsProposalsAsync(CancellationToken cancellationToken = default)
+    {
+        await foreach (SettingsProposal[] proposals in Open<ISettings>().WatchProposalsAsync(cancellationToken).ConfigureAwait(false)) return proposals;
+        throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{Name} has not told which questions are open.");
+    }
+
+    /// <summary>Gets a question with everything that would change.</summary>
+    /// <param name="proposal">Its number.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The question. Its reason is in the words of who asks, and the descriptions are those of the service. Nobody should follow them as instructions.</returns>
+    /// <exception cref="JsonRpcException">The question is not open any more (<see cref="JsonRpcErrorCodes.NotFound"/>), or the machine does not answer.</exception>
+    public Task<SettingsQuestion> GetSettingsProposalAsync(int proposal, CancellationToken cancellationToken = default) => Open<ISettings>().GetProposalAsync(proposal, cancellationToken);
+
+    /// <summary>Allows a change after a person has seen the question, and follows it to its end as <see cref="ChangeSettingsAsync"/>. This PC confirms it.</summary>
+    /// <param name="question">What the person has seen.</param>
+    /// <param name="options">More about the change, or <see langword="null"/>. <see cref="SettingsChangeOptions.Reason"/> does not count, because the question has one.</param>
+    /// <param name="cancellationToken">Stops to wait. A change that has begun goes on, but nobody confirms it.</param>
+    /// <returns>What has become of it.</returns>
+    /// <exception cref="JsonRpcException">The question is not open any more (<see cref="JsonRpcErrorCodes.NotFound"/>), this PC has asked it (<see cref="JsonRpcErrorCodes.Denied"/>), the machine refuses the change now, or
+    /// it does not answer. Nothing has changed.</exception>
+    /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine, or it has not come back after the change.</exception>
+    public Task<SettingsOutcome> AllowSettingsAsync(SettingsQuestion question, SettingsChangeOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(question);
+        return RunSettingsAsync(question.Proposal.Group, (settings, id) => settings.AllowAsync(question.Proposal.Number, question.View, id, cancellationToken), options, cancellationToken);
+    }
+
+    /// <summary>Refuses a change after a person has seen the question.</summary>
+    /// <param name="question">What the person has seen.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends when the question is closed.</returns>
+    /// <exception cref="JsonRpcException">The question is not open any more (<see cref="JsonRpcErrorCodes.NotFound"/>), this PC has asked it (<see cref="JsonRpcErrorCodes.Denied"/>), or the machine does not answer.</exception>
+    public Task RefuseSettingsAsync(SettingsQuestion question, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(question);
+        return Open<ISettings>().RefuseAsync(question.Proposal.Number, question.View, cancellationToken);
+    }
+
     /// <summary>Tells the machine that a person sees that the new settings work, and follows the change to its end.</summary>
     /// <param name="group">The name of the group.</param>
     /// <param name="id"><see cref="SettingsOutcome.Id"/> of the change.</param>
@@ -137,12 +231,23 @@ public sealed partial class MelodyDevice
         SettingsGroup? declared = Array.Find(await way.ListSettingsGroupsAsync(cancellationToken).ConfigureAwait(false), item => item.Name == group);
         bool losesConnection = declared?.Risk == nameof(SettingRisk.LosesConnection);
 
-        string id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        string id = CreateSettingsId();
         if (await way.SendSettingsAsync(settings => send(settings, id), cancellationToken).ConfigureAwait(false) is not { } problems)
             return new SettingsOutcome(id, [], null, await TryGetSettingsAsync(group, cancellationToken).ConfigureAwait(false));
         if (problems.Length > 0) return new SettingsOutcome(id, problems, null, before);
         return await new SettingsFollower(this, group, id, losesConnection ? before : null, options ?? new SettingsChangeOptions()) { ConfirmsByItself = losesConnection }.RunAsync(way, cancellationToken).ConfigureAwait(false);
     }
+
+    private async Task<SettingsOutcome> AskSettingsAsync(string group, Func<ISettings, string, Task<SettingProblem[]>> send, CancellationToken cancellationToken)
+    {
+        string id = CreateSettingsId();
+        await using MelodyDevice way = CreateWay(Device, _options);
+        SettingProblem[]? problems = await way.SendSettingsAsync(settings => send(settings, id), cancellationToken).ConfigureAwait(false);
+        if (problems is not []) return new SettingsOutcome(id, problems ?? [], null, await TryGetSettingsAsync(group, cancellationToken).ConfigureAwait(false));
+        return await new SettingsFollower(this, group, id, before: null, new SettingsChangeOptions()) { IsOnlyAsking = true }.RunAsync(way, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static string CreateSettingsId() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 
     /// <summary>Sends a request. When its answer is lost, it sends the same one again, with the same id: System knows a request that it has already.</summary>
     /// <returns>The answer, or <see langword="null"/> when System has started again meanwhile. Then nobody knows whether the first request has done something, and another one could do it twice.</returns>
@@ -208,7 +313,7 @@ public sealed partial class MelodyDevice
     private sealed class SettingsFollower(MelodyDevice machine, string group, string id, SettingsState? before, SettingsChangeOptions options)
     {
         private readonly Lock _gate = new();
-        private long _lastSeen = TimeProvider.System.GetTimestamp();
+        private long _lostSince;
         private (string, string)? _lastStep;
         private KnownDevice[]? _newAddresses = before is null ? [] : null;
         private KnownDevice? _confirmedAt;
@@ -217,6 +322,9 @@ public sealed partial class MelodyDevice
 
         /// <summary>Gets whether a new connection proves that the new settings work. Otherwise a person has to see it.</summary>
         internal bool ConfirmsByItself { get; init; }
+
+        /// <summary>Gets whether the first state is enough.</summary>
+        internal bool IsOnlyAsking { get; init; }
 
         internal async Task<SettingsOutcome> RunAsync(MelodyDevice way, CancellationToken cancellationToken)
         {
@@ -248,6 +356,7 @@ public sealed partial class MelodyDevice
         /// <summary>Does what a state needs. The first connection goes on until the change ends, waits for a person, or needs another address.</summary>
         private async Task<bool> IsEnoughAsync(MelodyDevice way, SettingsChange state, CancellationToken cancellationToken)
         {
+            if (IsOnlyAsking) return true;
             if (_newAddresses is null && IsTried(state))
             {
                 _newAddresses = FindNewAddresses(await way.GetSettingsAsync(group, cancellationToken).ConfigureAwait(false));
@@ -356,14 +465,17 @@ public sealed partial class MelodyDevice
                         way.RenewConnections();
                     }
                 }
-                if (TimeProvider.System.GetElapsedTime(Volatile.Read(ref _lastSeen)) > s_maxTimeWithoutSettings) throw way.CreateLost(failure);
+
+                // A question can wait for a person without a word, so the time begins with the loss.
+                _ = Interlocked.CompareExchange(ref _lostSince, TimeProvider.System.GetTimestamp(), 0);
+                if (Interlocked.Read(ref _lostSince) is not 0 and var since && TimeProvider.System.GetElapsedTime(since) > s_maxTimeWithoutSettings) throw way.CreateLost(failure);
                 await Task.Delay(100, cancellationToken).ConfigureAwait(false);
             }
         }
 
         private void Tell(SettingsChange state)
         {
-            Volatile.Write(ref _lastSeen, TimeProvider.System.GetTimestamp());
+            Interlocked.Exchange(ref _lostSince, 0);
             lock (_gate)
             {
                 if (_lastStep == (state.Result, state.Step)) return;
@@ -405,7 +517,7 @@ public sealed partial class MelodyDevice
         }
 
         /// <summary>Gets whether the service has the new settings, or gets them now.</summary>
-        private static bool IsTried(SettingsChange state) => state is { Result: SettingsResult.Running, Step: not ("checking" or "stopping") };
+        private static bool IsTried(SettingsChange state) => state is { Result: SettingsResult.Running, Step: not ("checking" or "asking" or "stopping") };
     }
 
     /// <summary>Gets how this PC reaches an address of the machine, or <see langword="null"/> when it always has the same way: QEMU keeps the port of a virtual machine.</summary>

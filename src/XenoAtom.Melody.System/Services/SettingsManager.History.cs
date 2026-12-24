@@ -27,18 +27,21 @@ internal sealed partial class SettingsManager
 
             // The version 0 is the first one of all. What was there before the others that are the last ones here, nobody knows.
             JsonObject? before = i + 1 < versions.Length ? versions[i + 1].Values : version.Revision == 0 ? [] : null;
-            yield return new SettingsRevision(version.Revision, version.Time, version.By, version.For, version.Reason, before is null ? [] : DescribeChanged(found.Schema, before, version.Values));
+            yield return new SettingsRevision(version.Revision, version.Time, version.By, version.For, version.Reason, before is null ? [] : DescribeChanged(found.Schema, before, version.Values), version.AllowedBy);
         }
     }
 
     /// <summary>Brings an earlier version back, see <see cref="ISettings.UndoAsync"/>.</summary>
     internal Task<SettingProblem[]> UndoAsync(UndoRequest request, SettingsCaller caller, CancellationToken cancellationToken) =>
-        BeginAsync(request.Id, caller, GetHash(request, SettingsJson.Default.UndoRequest), request.Reason, operation => AcceptAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason),
-            async (loaded, group) =>
-            {
-                if (Mode == SettingsMode.Rescue) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
-                return CreateUndo(loaded, group, await FindVersionAsync(loaded, group, request.Earlier));
-            }), cancellationToken);
+        BeginAsync(request.Id, caller, GetHash(request, SettingsJson.Default.UndoRequest), request.Reason,
+            operation => AcceptAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason), CreateFrom(request)), cancellationToken);
+
+    /// <summary>Reads the version of a request when it is checked. From then on, only its values count, and not its number.</summary>
+    private Func<Loaded, Group, Task<Candidate>> CreateFrom(UndoRequest request) => async (loaded, group) =>
+    {
+        if (Mode == SettingsMode.Rescue) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
+        return CreateUndo(loaded, group, await FindVersionAsync(loaded, group, request.Earlier));
+    };
 
     /// <summary>Finds a version of what this machine has set for a group.</summary>
     /// <exception cref="JsonRpcException">There is no such version (<see cref="JsonRpcErrorCodes.NotFound"/>), or the disk cannot be read (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>

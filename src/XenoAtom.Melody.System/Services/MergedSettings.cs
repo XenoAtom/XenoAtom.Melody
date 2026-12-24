@@ -4,6 +4,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.SystemHost;
@@ -52,6 +53,24 @@ internal sealed class MergedSettings
 
     /// <summary>Lists each value that counts, also the defaults.</summary>
     internal List<LayeredValue> List() => SettingsLayers.List(Schema, [.. _layers]);
+
+    /// <summary>Gets what counts for a setting, or for an entry as a whole.</summary>
+    /// <param name="target">The name of the setting, and the key of the entry if it is only about this one.</param>
+    /// <returns>The value, or <see langword="null"/> when there is no such entry.</returns>
+    internal SettingValue? Find(string[] target) => SettingsLayers.FindValue(Schema, target, [.. _layers]) is { } value ? new SettingValue(value.Path, value.Value?.ToJsonString() ?? "null", value.Source) : null;
+
+    /// <summary>Finds the settings and the entries that count with another value, or because of another source.</summary>
+    /// <param name="other">The same group with other values.</param>
+    /// <returns>For each one its name, and the key when it is an entry.</returns>
+    internal IEnumerable<string[]> FindChanged(MergedSettings other)
+    {
+        List<LayeredValue> before = List(), after = other.List();
+        HashSet<(string, string?, string)> first = [.. before.Select(Describe)], second = [.. after.Select(Describe)];
+        return before.Where(value => !second.Contains(Describe(value))).Concat(after.Where(value => !first.Contains(Describe(value)))).Select(static value => SettingPath.Parse(value.Path)!)
+            .Select(static names => names.Length > 1 ? names[..2] : names).DistinctBy(SettingPath.Join);
+
+        static (string, string?, string) Describe(LayeredValue value) => (value.Path, value.Value?.ToJsonString(), value.Source);
+    }
 
     /// <summary>
     /// Leaves out what the service refuses. The value of the strongest source goes for each setting and each entry that a problem names, and everything of the strongest source when no problem names one.

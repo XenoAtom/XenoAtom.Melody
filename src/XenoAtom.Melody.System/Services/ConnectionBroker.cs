@@ -176,6 +176,21 @@ internal sealed class ConnectionBroker : IDisposable
         }
     }
 
+    /// <summary>Raised when a paired PC has lost its access, with its key. Its connections to System have ended before that.</summary>
+    internal event Action<string>? PcRemoved;
+
+    /// <summary>Ends the connections of a paired PC to System, which knows for whom they are.</summary>
+    /// <param name="client">The service that passes its calls on.</param>
+    /// <param name="key">The key of the PC.</param>
+    internal void RemovePc(BrokerClient client, string key)
+    {
+        foreach ((JsonRpcConnection connection, BrokerClient owner) in _served.ToArray())
+        {
+            if (owner == client && connection.State is ServiceCaller { Pc: { } pc } && pc.Key == key) _ = connection.CloseAsync();
+        }
+        PcRemoved?.Invoke(key);
+    }
+
     /// <summary>Gets how many connections wait for a provider.</summary>
     internal int GetWaitingCount(string provider) => _connections.TryGetValue(provider, out List<Connection>? connections) ? connections.Count(static connection => connection.IsWaiting) : 0;
 

@@ -93,7 +93,9 @@ public sealed class SessionListTests
         // It cannot lock itself out by mistake. Another PC can, and that ends its connections at once.
         Assert.Contains("is this PC", (await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.RemovePcAsync("laptop"))).Message);
         await using SslStream open = await ConnectAsync(machine, laptop);
+        Assert.IsEmpty(machine.Machine.RemovedPcs);
         await machine.Device.RemovePcAsync("laptop");
+        Assert.AreEqual(laptop.Hash, machine.Machine.RemovedPcs.Single(), "System ends its questions too.");
         await Assert.ThrowsAsync<IOException>(() => ReadToEndAsync(open).WaitAsync(s_timeout));
         Assert.AreEqual(JsonRpcErrorCodes.Denied, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.Open<IEcho>().EchoAsync("and now?"))).Code);
         Assert.AreSequenceEqual([pcs[0]], await machine.Device.Open<IDevlink>().ListPcsAsync());
