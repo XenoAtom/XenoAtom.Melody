@@ -319,11 +319,28 @@ internal sealed partial class SettingsManager
             error = $"System has failed: {exception.Message}";
         }
 
-        if (error is null && _manager.EndTrial(service, trial.Launch) is not null) return CreateSaved(trial);
+        if (error is null && _manager.EndTrial(service, trial.Launch) is { } process)
+        {
+            _ = TellAsync(process);
+            return CreateSaved(trial);
+        }
         if (error is not null) SetStep(trial, Step.Undoing, s_endTimeout + ReadyTimeout);
         string? problem = await StartAgainAsync(service, trial.Author.By);
         if (error is null) return CreateSaved(trial, $"{service} has ended while its settings were saved. {(problem is null ? "It has started again with them." : $"It does not start again with them: {problem}")}");
         return CreateUndone(problem is null ? error : $"{error}\nThe settings from before count again, but {service} does not work with them either: {problem}");
+    }
+
+    /// <summary>Tells the process that it can keep what comes from its settings. One that ends now starts again with them.</summary>
+    private static async Task TellAsync(IServiceProcess process)
+    {
+        try
+        {
+            await process.Control.KeepSettingsAsync(CancellationToken.None);
+        }
+        catch (JsonRpcException)
+        {
+            // The connection has ended, and the manager learns that itself.
+        }
     }
 
     /// <summary>Starts the service with the new values, and waits until it is sure that they work.</summary>

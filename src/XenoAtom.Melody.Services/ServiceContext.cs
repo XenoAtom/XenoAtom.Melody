@@ -49,6 +49,16 @@ public sealed class ServiceContext
         return group.Read(_info.Settings.GetValueOrDefault(group.Name, "{}"));
     }
 
+    /// <summary>
+    /// Gets a task that ends when the settings of this process are saved. At an ordinary start it has already ended. After a change, the service first tries the new values: until the task ends, they can go back.
+    /// The process stops then, and the next one gets the old values.
+    /// </summary>
+    /// <remarks>
+    /// Most services do not need it. It is for one whose settings leave something behind that outlives the process, such as the address of a network card. Such a service should not be ready before the new values
+    /// really work, and should save nothing that comes from them before this task ends.
+    /// </remarks>
+    public Task SettingsSaved => _host.SettingsSaved;
+
     /// <summary>Gets the clock. Its timers fire on the <see cref="Loop"/>, and a test can replace it.</summary>
     public TimeProvider Time => _host.Time;
 

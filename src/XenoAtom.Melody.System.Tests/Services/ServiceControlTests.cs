@@ -386,6 +386,8 @@ public sealed class ServiceControlTests
 
         public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+        public Task KeepSettingsAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
         public Task SetLogLevelAsync(string logger, string level, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

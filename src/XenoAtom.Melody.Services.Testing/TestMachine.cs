@@ -52,6 +52,7 @@ public sealed class TestMachine : IAsyncDisposable
     private readonly List<Waiter> _waiters = [];
     private readonly Dictionary<string, OwnedFd> _kept = [];
     private TestProcess _process;
+    private bool _isTrial;
     private bool _isDisposed;
 
     private TestMachine(MelodyServiceInfo service, TestMachineOptions options, Func<ServiceContext, object>? create)
@@ -59,6 +60,7 @@ public sealed class TestMachine : IAsyncDisposable
         _service = service;
         _options = options;
         _create = create;
+        _isTrial = options.IsTrial;
         foreach (object provided in options.Provide) AddProvided(provided);
         AddSettings();
         _output = new TestOutput(options.Output);
@@ -290,6 +292,26 @@ public sealed class TestMachine : IAsyncDisposable
         await StartProcessAsync(next).ConfigureAwait(false);
     }
 
+    /// <summary>Tells the service that the settings which it tries are saved, see <see cref="TestMachineOptions.IsTrial"/>.</summary>
+    /// <returns>A task that ends when the service knows it.</returns>
+    /// <exception cref="InvalidOperationException">The service has ended.</exception>
+    public async Task SaveSettingsAsync()
+    {
+        TestProcess process;
+        lock (_gate) process = _process;
+        try
+        {
+            await process.Contract.KeepSettingsAsync(CancellationToken.None).ConfigureAwait(false);
+
+            // The first message has no answer. The process reads them in order.
+            await process.Contract.PingAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (JsonRpcException) when (process.Ended.IsCompleted)
+        {
+            throw CreateEnded(process, "so its settings cannot be saved");
+        }
+    }
+
     /// <summary>Tells the apps to stop, and stops the service as a machine does.</summary>
     /// <returns>A task that ends when the service has stopped.</returns>
     /// <exception cref="InvalidOperationException">The service failed while it stopped.</exception>
@@ -354,8 +376,13 @@ public sealed class TestMachine : IAsyncDisposable
     private Task StartProcessAsync(TestProcess process)
     {
         NamedDescriptor[] descriptors;
-        lock (_gate) descriptors = [.. _kept.Select(static kept => new NamedDescriptor(kept.Key, kept.Value))];
-        return process.StartAsync(new StartInfo(_service.Id, _options.Version, _options.IsDevelopment, _stateDirectory, [.. _provided.Keys], descriptors) { Settings = _settings, ImageTime = _options.ImageTime });
+        bool isTrial;
+        lock (_gate)
+        {
+            descriptors = [.. _kept.Select(static kept => new NamedDescriptor(kept.Key, kept.Value))];
+            (isTrial, _isTrial) = (_isTrial, false);
+        }
+        return process.StartAsync(new StartInfo(_service.Id, _options.Version, _options.IsDevelopment, _stateDirectory, [.. _provided.Keys], descriptors) { Settings = _settings, IsTrial = isTrial, ImageTime = _options.ImageTime });
     }
 
     /// <summary>Gives the service the connection of a client, as System does.</summary>

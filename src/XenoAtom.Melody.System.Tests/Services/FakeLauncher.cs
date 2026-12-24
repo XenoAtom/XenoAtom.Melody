@@ -127,6 +127,9 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     /// <summary>Gets whether these settings were only tried.</summary>
     internal bool IsTrial { get; private set; }
 
+    /// <summary>Gets whether the process knows that its settings are saved.</summary>
+    internal bool HasSavedSettings { get; private set; }
+
     public IMelodyProcess Control => this;
 
     IDevelopmentAccess? IServiceProcess.Development => Development;
@@ -219,6 +222,14 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     {
         Verify();
         return OnCheckSettings(group, values);
+    }
+
+    public Task KeepSettingsAsync(CancellationToken cancellationToken)
+    {
+        Verify();
+        launcher.Check(IsTrial && !HasSavedSettings, $"{id} does not try any settings.");
+        HasSavedSettings = true;
+        return Task.CompletedTask;
     }
 
     public Task SetLogLevelAsync(string logger, string level, CancellationToken cancellationToken) => throw new NotSupportedException();

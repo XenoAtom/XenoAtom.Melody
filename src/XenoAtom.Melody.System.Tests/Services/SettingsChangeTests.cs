@@ -79,8 +79,10 @@ public sealed class SettingsChangeTests
 
         await machine.Harness.AdvanceAsync(2.999);
         Assert.AreEqual(1, machine.ReadFile()!.Value.Revision);
+        Assert.IsFalse(machine.Harness.Launcher.Last(Clock).HasSavedSettings);
         await machine.Harness.AdvanceAsync(0.001);
         Assert.AreEqual(new SettingsChange(SettingsResult.Saved, "saved", Revision: 2), await machine.EndAsync(client, id));
+        Assert.IsTrue(machine.Harness.Launcher.Last(Clock).HasSavedSettings);
         Assert.AreEqual((2, Paris), machine.ReadFile());
         SettingsState after = await ReadAsync(client);
         Assert.AreNotEqual(trial.View, after.View);

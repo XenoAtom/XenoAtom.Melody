@@ -33,6 +33,9 @@ public sealed class TestMachineOptions
     /// </summary>
     public IReadOnlyList<object> Settings { get; init; } = [];
 
+    /// <summary>Gets whether the first process of the service only tries the <see cref="Settings"/>, as after a change. They are saved with <see cref="TestMachine.SaveSettingsAsync"/>, see <see cref="ServiceContext.SettingsSaved"/>.</summary>
+    public bool IsTrial { get; init; }
+
     /// <summary>Gets what <see cref="ServiceContext.TakeDescriptor"/> finds, by name. The machine owns the descriptors.</summary>
     public IReadOnlyDictionary<string, OwnedFd> Descriptors { get; init; } = new Dictionary<string, OwnedFd>();
 

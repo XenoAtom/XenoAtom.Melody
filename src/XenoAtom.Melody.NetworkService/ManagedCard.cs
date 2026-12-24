@@ -103,6 +103,23 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
     /// <summary>Gets whether the card reaches other networks.</summary>
     public bool IsOnline(KernelNetwork network) => IsConnected && (IsOnline(network, AddressFamily.InterNetwork) || IsOnline(network, AddressFamily.InterNetworkV6));
 
+    /// <summary>Finds what the kernel does not have yet of what the card should have, or what it still has although it should not.</summary>
+    /// <param name="network">The network now.</param>
+    /// <param name="now">The time.</param>
+    /// <returns>The first difference, for a person, or <see langword="null"/>. It has no address: whoever reads the log may not have the right to read the settings.</returns>
+    public string? FindDifference(KernelNetwork network, TimeSpan now)
+    {
+        Wanted? wanted = GetWanted(now);
+        RtAddress[] addresses = [.. GetAddresses(network)];
+        if (wanted is null && addresses.Length > 0) return $"{Name} still has an address.";
+        if (wanted is not null && (addresses is not [var address] || !IsWanted(address, wanted) || (address.ValidSeconds == RtAddress.Forever) != (wanted.Seconds == DhcpLease.Forever))) return $"{Name} does not have its address.";
+
+        RtRoute? route = GetWantedRoute(wanted);
+        RtRoute[] routes = [.. GetDefaultRoutes(network, AddressFamily.InterNetwork)];
+        if (route is null && routes.Length > 0) return $"{Name} still has a router.";
+        return route is null || (routes is [var only] && only == route) ? null : $"{Name} does not have its router.";
+    }
+
     /// <summary>Describes the card for the clients of the service.</summary>
     public NetworkCard Describe(KernelNetwork network)
     {
@@ -156,9 +173,9 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
         RtAddress? current = null;
 
         // First what has to go: with the first address of a network, the kernel would also remove a new one of the same network.
-        foreach (RtAddress address in network.Addresses.Where(address => address.LinkIndex == Index && address.Address.AddressFamily == AddressFamily.InterNetwork))
+        foreach (RtAddress address in GetAddresses(network))
         {
-            if (wanted is not null && address.PrefixLength == wanted.PrefixLength && IPv4.TryConvert(address.Address, out IPv4 value) && value == wanted.Address) current = address;
+            if (wanted is not null && IsWanted(address, wanted)) current = address;
             else isChanged |= Try(kernel.RemoveAddress(address), $"remove the address {address.Address}", LinuxError.AddressNotAvailable);
         }
 
@@ -174,9 +191,12 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
             isChanged = true;
         }
 
-        bool isUsable = IsConnected && dhcp is null or { State: DhcpState.Online };
-        return UpdateRoute(network, isUsable && wanted.Gateway is { } gateway ? CreateRoute(wanted, gateway) : null) | isChanged;
+        return UpdateRoute(network, GetWantedRoute(wanted)) | isChanged;
     }
+
+    private IEnumerable<RtAddress> GetAddresses(KernelNetwork network) => network.Addresses.Where(address => address.LinkIndex == Index && address.Address.AddressFamily == AddressFamily.InterNetwork);
+
+    private static bool IsWanted(RtAddress address, Wanted wanted) => address.PrefixLength == wanted.PrefixLength && IPv4.TryConvert(address.Address, out IPv4 value) && value == wanted.Address;
 
     private Wanted? GetWanted(TimeSpan now)
     {
@@ -189,6 +209,8 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
         uint seconds = dhcp.GetRemainingSeconds(now);
         return seconds == 0 ? null : new Wanted(lease.Address, lease.PrefixLength, seconds, lease.Gateway, lease.Mtu, RtProtocol.Dhcp);
     }
+
+    private RtRoute? GetWantedRoute(Wanted? wanted) => wanted?.Gateway is { } gateway && IsConnected && dhcp is null or { State: DhcpState.Online } ? CreateRoute(wanted, gateway) : null;
 
     // With several cards, the first one is preferred.
     private RtRoute CreateRoute(Wanted wanted, IPv4 gateway) => new(Index, IPAddress.Any, 0, gateway.ToIPAddress())
