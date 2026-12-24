@@ -179,7 +179,7 @@ sequenceDiagram
 | :--- | ---: | :--- |
 | Connections that wait for one provider | 64 | `Exhausted` |
 | Connections of one client that wait | 16 | `Exhausted` |
-| Open connections of one client | 128 | `Exhausted` |
+| Open connections of one client | 128 | The connection is closed without a reason, and its calls fail with `Unavailable` |
 | Descriptors that System [keeps](01-writing-a-service.md#file-descriptors) for one service | 16 | `Exhausted` |
 
 The connections of a client end with its process.
