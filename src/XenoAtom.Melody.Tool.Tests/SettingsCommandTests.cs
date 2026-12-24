@@ -210,7 +210,7 @@ public sealed class SettingsCommandTests
         string[] command = ["settings", "set", Network, "nameServers=10.0.2.4", "--reason=For the test"];
         (int exitCode, _, string error) = await ToolHome.RunAsync(command);
         Assert.AreEqual(1, exitCode);
-        Assert.StartsWith("Only a person can allow this.\nNothing was changed. At a terminal, 'melody settings set'", error);
+        Assert.StartsWith("Only a person can allow this.\nNothing was changed. At a terminal, the commands melody settings set", error);
         (exitCode, _, error) = await ToolHome.RunAsync(command, "n\n", isTerminal: true);
         Assert.AreEqual(1, exitCode);
         Assert.EndsWith("Nothing was changed, and nobody is asked.", error);
@@ -316,7 +316,7 @@ public sealed class SettingsCommandTests
         Assert.IsNull(home.Settings.Question);
         (exitCode, _, error) = await ToolHome.RunAsync(["settings", "refuse", "7"]);
         Assert.AreEqual(1, exitCode);
-        Assert.StartsWith("The question 7 is not open any more.\n", error);
+        Assert.AreEqual("The question 7 is not open any more.\n'melody settings proposals' shows the open questions.", error);
     }
 
     [TestMethod]

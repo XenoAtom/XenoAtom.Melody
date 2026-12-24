@@ -78,7 +78,7 @@ internal static class SettingsCommand
     public static Task<int> AllowAsync(ToolRun run, int number) => RunAsync(run, async device =>
     {
         ThrowIfNobodyIsThere(run, "Only a person can allow a change.");
-        SettingsQuestion question = await device.GetSettingsProposalAsync(number, run.CancellationToken);
+        SettingsQuestion question = await FindQuestionAsync(run, device, number);
         SettingsState before = await device.GetSettingsAsync(question.Proposal.Group, run.CancellationToken);
         run.Tell(ToolText.Format(question));
         if (!await run.AskAsync("Do you allow this change?"))
@@ -91,11 +91,23 @@ internal static class SettingsCommand
 
     public static Task<int> RefuseAsync(ToolRun run, int number) => RunAsync(run, async device =>
     {
-        SettingsQuestion question = await device.GetSettingsProposalAsync(number, run.CancellationToken);
+        SettingsQuestion question = await FindQuestionAsync(run, device, number);
         await device.RefuseSettingsAsync(question, run.CancellationToken);
         run.Tell($"The question {number} about {ToolText.Clean(question.Proposal.Group)} is refused. Nothing was changed.");
         return 0;
     });
+
+    private static async Task<SettingsQuestion> FindQuestionAsync(ToolRun run, MelodyDevice device, int number)
+    {
+        try
+        {
+            return await device.GetSettingsProposalAsync(number, run.CancellationToken);
+        }
+        catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.NotFound)
+        {
+            throw new MelodyDeviceException(exception.Message, "'melody settings proposals' shows the open questions.", exception);
+        }
+    }
 
     internal static async Task<SettingsView> ReadAsync(MelodyDevice device, string group, CancellationToken cancellationToken)
     {
@@ -126,10 +138,11 @@ internal static class SettingsCommand
             SettingsErrorCodes.Busy => "Nothing was changed. Do it again when this has ended.",
             SettingsErrorCodes.OldRevision => "Nothing was changed. Look at what counts now, for example with 'melody settings get <group>', before you do it again.",
             SettingsErrorCodes.Hidden => "Nothing was changed. The kernel parameter melody.set counts more than this machine, so change the value there.",
-            SettingsErrorCodes.NeedsPerson => $"Nothing was changed. At a terminal, 'melody settings set' and 'melody settings undo' offer to ask a person on another PC that {device.Name} lets in.",
+            // Without quotes: an agent gets the names of its tools for quoted commands, and no tool asks a person.
+            SettingsErrorCodes.NeedsPerson => $"Nothing was changed. At a terminal, the commands melody settings set and melody settings undo offer to ask a person on another PC that {device.Name} lets in.",
             JsonRpcErrorCodes.Exhausted => "'melody settings proposals' shows the open questions. A person on another paired PC answers them.",
             JsonRpcErrorCodes.Denied when exception.Permission is null => "'melody pair list' shows the PCs that the machine lets in. Each of the others can do it.",
-            JsonRpcErrorCodes.NotFound when device.Device.IsPossible => "'melody settings' lists the groups, and 'melody settings proposals' the open questions.",
+            JsonRpcErrorCodes.NotFound when device.Device.IsPossible => "'melody settings' lists the groups.",
             _ => null,
         };
         return nextStep is null ? device.Explain(exception) : new MelodyDeviceException(exception.Message, nextStep, exception);

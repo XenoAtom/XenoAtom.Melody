@@ -325,6 +325,42 @@ public sealed class ServicesTests
     [DataRow("sample.storage/prepareDisk", false)]
     public void AMethodThatErasesADisk_IsForPersons(string method, bool expected) => Assert.AreEqual(expected, MelodyDevice.IsForPersons(method));
 
+    /// <summary>What reads settings is known, so a method that a later machine adds is refused too.</summary>
+    [TestMethod]
+    [DataRow("melody.settings/change", true)]
+    [DataRow("melody.settings/undo", true)]
+    [DataRow("melody.settings/propose", true)]
+    [DataRow("melody.settings/proposeUndo", true)]
+    [DataRow("melody.settings/allow", true)]
+    [DataRow("melody.settings/refuse", true)]
+    [DataRow("melody.settings/confirm", true)]
+    [DataRow("melody.settings/later", true)]
+    [DataRow("melody.settings.v2/change", true)]
+    [DataRow(" Melody_Settings // CHANGE ", true)]
+    [DataRow("melody.services/changeSetting", true)]
+    [DataRow("melody.services.v2/ChangeSettingAsync", true)]
+    [DataRow("melody.settings/list", false)]
+    [DataRow("melody.settings/describe", false)]
+    [DataRow("melody.settings/search", false)]
+    [DataRow("melody.settings/watch", false)]
+    [DataRow("melody.settings/getHistory", false)]
+    [DataRow("melody.settings/check", false)]
+    [DataRow("melody.settings/watchProposals", false)]
+    [DataRow("melody.settings/getProposal", false)]
+    [DataRow("melody.settings/watchChange", false)]
+    [DataRow("melody.services/restart", false)]
+    [DataRow("sample.settings/change", false)]
+    [DataRow("melody.settings", false)]
+    public void AMethodThatChangesSettings_IsNotCalledByItsName(string method, bool expected) => Assert.AreEqual(expected, MelodyDevice.ChangesSettings(method));
+
+    /// <summary>A new method of the contract has to be sorted here: does it only read, or not?</summary>
+    [TestMethod]
+    public void EachMethodOfTheSettings_IsKnown()
+    {
+        string[] refused = [.. JsonRpcContract<ISettings>.Info.Methods.Select(static method => method.Name).Where(MelodyDevice.ChangesSettings).Select(static name => name[(name.IndexOf('/') + 1)..]).Order(StringComparer.Ordinal)];
+        Assert.AreSequenceEqual(["allow", "change", "confirm", "propose", "proposeUndo", "refuse", "undo"], refused);
+    }
+
     [TestMethod]
     [DataRow("melody.storage/prepareDisk")]
     [DataRow("Melody.Storage.v2/PREPAREDISK")]

@@ -154,7 +154,8 @@ internal sealed class FakeSettings : ISettings
         }
         """);
 
-    public Task<SettingMatch[]> SearchAsync(string words, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<SettingMatch[]> SearchAsync(string words, CancellationToken cancellationToken) =>
+        Task.FromResult<SettingMatch[]>(words == "name server" ? [new(Network, "nameServers", "The name servers.")] : []);
 
     public IAsyncEnumerable<SettingsRevision> GetHistoryAsync(string group, CancellationToken cancellationToken) => History.ToAsyncEnumerable();
 

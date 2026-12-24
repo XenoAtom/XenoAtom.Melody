@@ -9,8 +9,10 @@ using System.Text.Json.Serialization.Metadata;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Tool.Mcp;
 
@@ -43,6 +45,17 @@ internal sealed record McpScreen(
     int Height,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? IsQuiet,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WhyQemu);
+
+/// <summary>What <c>settings_search</c> has found: the settings with the words, or without words the groups.</summary>
+internal sealed record McpSettings(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SettingMatch[]? Settings,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SettingsGroup[]? Groups);
+
+/// <summary>An edit of <c>settings_change</c>. An agent has read the schema, so it gives the value in JSON and not as a text.</summary>
+internal sealed record McpSettingEdit(
+    [property: Description("The path of a setting or of an entry, such as nameServers or cards/52:54:00:12:34:56/address.")] string Path,
+    [property: Description("The new value, as the schema wants it. Only for 'set'.")] JsonElement? Value = null,
+    [property: Description("'set' gives a value, 'remove' takes an entry away, also one of the image, and 'reset' goes back to the image or the default.")] SettingEditKind Kind = SettingEditKind.Set);
 
 /// <summary>The tools of the MCP server. Each one calls <see cref="MelodyDevice"/>, as the command of the same purpose does, and gives the same data as its option <c>--json</c>.</summary>
 internal sealed class MelodyMcpTools(McpMachines machines)
@@ -175,6 +188,51 @@ internal sealed class MelodyMcpTools(McpMachines machines)
             return Give(machine.Name, change, ToolJson.Lines.SettingChange, isError: change.Service.Error is not null);
         });
 
+    [McpServerTool(Name = "settings_search", ReadOnly = true)]
+    [Description("Finds settings of the machine by words of their name or description. Without words, it lists the groups of settings, with what a wrong value can break: the 'risk'. settings_get shows the values of a group.")]
+    public Task<CallToolResult> SearchSettingsAsync([Description("The words, such as 'name server'. A setting has to have all of them.")] string? words = null, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        UseSettingsAsync(device, async machine => Give(machine.Name, string.IsNullOrWhiteSpace(words)
+            ? new McpSettings(null, await machine.ListSettingsGroupsAsync(cancellationToken))
+            : new McpSettings(await machine.Open<ISettings>().SearchAsync(words, cancellationToken), null), ToolJson.Lines.McpSettings));
+
+    [McpServerTool(Name = "settings_get", ReadOnly = true)]
+    [Description("Shows a group of settings: in 'schema' the type, the limits, the default and the description of each one, and in 'state' the values that count. The later one of these sources wins: default, image, machine, command-line. 'problems' tells what was set and does not count. A change needs the 'view' of the state.")]
+    public Task<CallToolResult> GetSettingsAsync([Description(GroupHelp)] string group, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        UseSettingsAsync(device, async machine => Give(machine.Name, await SettingsCommand.ReadAsync(machine, group, cancellationToken), ToolJson.Lines.SettingsView));
+
+    [McpServerTool(Name = "settings_change", Destructive = true)]
+    [Description("Changes settings of a group on this machine, also for the next boots. All edits count together. The service tries the new values first, and the old ones come back when it does not work with them, or when this PC does not reach the machine any more. In 'change', the 'result' is 'saved' or 'undone', with the reason in 'error'. When it is 'running' with 'needsConfirmation', only a person can tell whether the screen still works: ask, and then call settings_confirm with the 'id' within 'secondsLeft'. Without it, the old values come back.")]
+    public Task<CallToolResult> ChangeSettingsAsync(
+        [Description(GroupHelp)] string group,
+        [Description("The 'view' from settings_get. When something has changed since then, the change is refused: read the group again.")] string view,
+        [Description("The edits, such as [{\"path\": \"nameServers\", \"value\": [\"10.0.2.3\"]}]. With 'kind', an edit can also 'remove' an entry, also one of the image, or 'reset' a setting to the image or the default.")] McpSettingEdit[] edits,
+        IProgress<ProgressNotificationValue> progress,
+        [Description("Why, in one line, for the history of the machine.")] string? reason = null,
+        [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        UseSettingsAsync(device, async machine => Give(machine.Name, await machine.ChangeSettingsAsync(group, view,
+            [.. edits.Select(static edit => new SettingEdit(edit.Path, edit.Kind, edit.Kind == SettingEditKind.Set ? edit.Value?.GetRawText() ?? "null" : null))], CreateOptions(progress, reason), cancellationToken)));
+
+    [McpServerTool(Name = "settings_undo", Destructive = true)]
+    [Description("Brings all that this machine has set for a group in an earlier version back. It works and answers as settings_change. contract_call with melody.settings/getHistory shows the versions.")]
+    public Task<CallToolResult> UndoSettingsAsync(
+        [Description(GroupHelp)] string group,
+        [Description("The 'view' from settings_get.")] string view,
+        IProgress<ProgressNotificationValue> progress,
+        [Description("The 'revision' of the earlier version. Leave it out for the one before the current one.")] int? version = null,
+        [Description("Why, in one line, for the history of the machine.")] string? reason = null,
+        [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) => UseSettingsAsync(device, async machine =>
+        {
+            int earlier = version ?? SettingsCommand.FindEarlier(await SettingsCommand.ReadHistoryAsync(machine, group, cancellationToken), group);
+            return Give(machine.Name, await machine.UndoSettingsAsync(group, view, earlier, CreateOptions(progress, reason), cancellationToken));
+        });
+
+    [McpServerTool(Name = "settings_confirm", Destructive = true)]
+    [Description("Keeps a change of settings that waits for a person. Only call it when a person has told you, after this change, that the screen of the machine still shows what it should. No picture and no other tool can tell that. Otherwise do nothing: the old values come back by themselves.")]
+    public Task<CallToolResult> ConfirmSettingsAsync(
+        [Description(GroupHelp)] string group, [Description("The 'id' from settings_change or settings_undo.")] string id,
+        [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        UseSettingsAsync(device, async machine => Give(machine.Name, await machine.ConfirmSettingsAsync(group, id, cancellationToken)));
+
     [McpServerTool(Name = "service_deploy", Destructive = true)]
     [Description("Runs the version of a service that was just built, in place of the one that runs, and waits until it is ready. The 'result' is 'Done' when it works, or 'Undone' when the deployment failed. Read 'error' and the messages on failure: restoring the previous version can fail too. A 'missingGrant' is no error: the service runs until the next start of the machine, and the image needs this line to keep it. It also deploys System itself. Build a service first with 'dotnet build'.")]
     public Task<CallToolResult> DeployAsync(
@@ -279,7 +337,7 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         }, ToolJson.Lines.ContractDescription);
 
     [McpServerTool(Name = "contract_call", Destructive = true)]
-    [Description("Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile. Only a person can erase a disk or install the system on one, with 'melody setup' at a terminal: such a method is refused.")]
+    [Description("Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile. Only a person can erase a disk or install the system on one, with 'melody setup' at a terminal: such a method is refused. Settings can only be read here: settings_change follows a change to its end, and a single call does not.")]
     public Task<CallToolResult> CallAsync(
         [Description("The contract and the method, such as melody.services/explain.")] string method,
         [Description("An object with the parameters by their name, such as {\"service\": \"melody.log\"}.")] JsonElement? parameters = null,
@@ -348,6 +406,24 @@ internal sealed class MelodyMcpTools(McpMachines machines)
     private Task<CallToolResult> UseScreenAsync(string? device, Func<MelodyDevice, Task<string?>> use) => RunAsync(device, async machine =>
         Tell($"{machine.Name} has got it{(await use(machine) is { } whyQemu ? $", from QEMU in place of Melody ({ToolText.Clean(whyQemu).TrimEnd('.')})" : "")}. screen_capture shows what it does."));
 
+    private Task<CallToolResult> UseSettingsAsync(string? device, Func<MelodyDevice, Task<CallToolResult>> run) => RunAsync(device, async machine =>
+    {
+        try
+        {
+            return await run(machine);
+        }
+        catch (JsonRpcException exception)
+        {
+            throw SettingsCommand.Explain(exception, machine);
+        }
+    });
+
+    private static SettingsChangeOptions CreateOptions(IProgress<ProgressNotificationValue> progress, string? reason)
+    {
+        Action<string> report = CreateReport(progress);
+        return new SettingsChangeOptions { Reason = reason, OnStep = state => report(state.Step) };
+    }
+
     private Task<CallToolResult> RunAsync<T>(string? device, Func<MelodyDevice, Task<T>> run, JsonTypeInfo<T> type) => RunAsync(device, async machine => Give(machine.Name, await run(machine), type));
 
     private Task<CallToolResult> RunAsync(string? device, Func<MelodyDevice, Task<CallToolResult>> run)
@@ -373,6 +449,10 @@ internal sealed class MelodyMcpTools(McpMachines machines)
     }
 
     private static CallToolResult Give(string machine, DeploymentState state) => Give(machine, state, ToolJson.Lines.DeploymentState, isError: state.Result != DeploymentResult.Done);
+
+    /// <summary>Gives what has become of a change of settings. It is no error that one waits for a person.</summary>
+    private static CallToolResult Give(string machine, SettingsOutcome outcome) =>
+        Give(machine, outcome, ToolJson.Lines.SettingsOutcome, isError: outcome.Change is not ({ Result: SettingsResult.Saved } or { Result: SettingsResult.Running, NeedsConfirmation: true }));
 
     private static CallToolResult Give(string machine, UpdateState state) => Give(machine, state, ToolJson.Lines.UpdateState, isError: state.Result != DeploymentResult.Done);
 
