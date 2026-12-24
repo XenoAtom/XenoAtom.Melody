@@ -6,6 +6,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.SystemHost;
@@ -35,11 +37,12 @@ internal sealed class EarlierSettings
         try
         {
             if (!File.Exists(path)) return new EarlierSettings([]);
-            EarlierSettingsFile? file = JsonSerializer.Deserialize(File.ReadAllBytes(path), EarlierSettingsJson.Default.EarlierSettingsFile);
+            using FileStream stream = SecureDirectory.OpenReadPath(path);
+            EarlierSettingsFile? file = JsonSerializer.Deserialize(SettingsStore.ReadFile(stream), EarlierSettingsJson.Default.EarlierSettingsFile);
             if (file is { Format: KnownFormat, Services: { } services } && services.Values.All(static values => values?.Values.All(static value => value is not null) == true)) return new EarlierSettings(services);
             Log.Error($"The settings of an earlier version of Melody do not count: {path} has another content than they have.");
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or LinuxException)
         {
             // The message of a JsonException can have a part of the content.
             Log.Error($"The settings of an earlier version of Melody do not count: {path} cannot be read ({(exception is JsonException ? "it is no JSON" : exception.Message)}).");

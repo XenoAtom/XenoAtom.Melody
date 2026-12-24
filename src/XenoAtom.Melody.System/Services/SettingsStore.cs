@@ -95,7 +95,7 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
             if (!Directory.Exists(Path.Combine(root, service))) return new StoredSettings(null, null);
             using var all = new SecureDirectory(root);
             using SecureDirectory folder = all.OpenDirectory(service);
-            Found found = Read(folder, name, owner);
+            Found found = Read(folder, name, service, group, owner);
             return new StoredSettings(found.Current, found.Problem);
         }
         catch (Exception exception) when (IsFailure(exception))
@@ -113,13 +113,14 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
     /// <param name="values">All that this machine sets.</param>
     /// <param name="author">Who changes it.</param>
     /// <param name="initial">What this machine has set before its first version. It becomes the version 0.</param>
+    /// <param name="expected">What the manager read before it applied the edit. A full replacement needs no earlier values.</param>
     /// <returns>The new version, which has replaced the old one.</returns>
     /// <exception cref="ArgumentException">The group cannot belong to the service.</exception>
     /// <exception cref="InvalidDataException">The new version is too large, or the file has a newer format. The old version stays.</exception>
     /// <exception cref="IOException">The new version cannot be written. The old version stays, unless the message says that this is not known.</exception>
     /// <exception cref="UnauthorizedAccessException">The new version cannot be written. The old version stays.</exception>
     /// <exception cref="LinuxException">The new version cannot be written. The old version stays.</exception>
-    internal SavedSettings Save(string service, string group, string owner, JsonObject values, SettingsAuthor author, JsonObject initial)
+    internal SavedSettings Save(string service, string group, string owner, JsonObject values, SettingsAuthor author, JsonObject initial, StoredSettings? expected = null)
     {
         string name = GetFileName(service, group);
         onStep?.Invoke(SettingsSaveStep.Folders);
@@ -135,8 +136,11 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
             _uncertain.Remove(group);
         }
 
-        Found found = Read(folder, name, owner);
+        Found found = Read(folder, name, service, group, owner);
         if (found.State == FileState.Newer) throw new InvalidDataException($"{found.Problem} So this version of Melody cannot change them.");
+        if (expected is not null && (found.Current?.Revision != expected.Current?.Revision || !JsonNode.DeepEquals(found.Current?.Values, expected.Current?.Values)))
+            throw new InvalidDataException("The file has changed since System read it. Read the settings again before changing them.");
+        if (found.Highest >= StoredRevision.MaxRevision) throw new InvalidDataException("The next revision would have a number that System cannot read.");
         var revision = new StoredRevision
         {
             Revision = found.Highest + 1,
@@ -144,6 +148,8 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
             By = author.By,
             For = author.For,
             Reason = author.Reason,
+            Service = service,
+            Group = group,
             Owner = owner,
             Values = values,
         };
@@ -298,7 +304,7 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
     /// <param name="Problem">What is wrong.</param>
     private sealed record Found(FileState State, StoredRevision? Current, byte[]? Content, int FileRevision, int Highest, string? Problem);
 
-    private static Found Read(SecureDirectory folder, string name, string owner)
+    private static Found Read(SecureDirectory folder, string name, string service, string group, string owner)
     {
         string file = name + ".json";
         using SecureDirectory? earlier = Directory.Exists(Path.Combine(folder.AccessPath, EarlierFolder)) ? folder.OpenDirectory(EarlierFolder) : null;
@@ -312,7 +318,7 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
             try
             {
                 byte[] content = ReadFile(folder, file);
-                StoredRevision revision = StoredRevision.Parse(content);
+                StoredRevision revision = StoredRevision.Parse(content, service, group);
                 highest = Math.Max(highest, revision.Revision);
                 return revision.Owner == owner
                     ? new Found(FileState.Good, revision, content, revision.Revision, highest, null)
@@ -335,17 +341,17 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
             return new Found(FileState.Missing, null, null, 0, 0, null);
         }
 
-        StoredRevision? backup = versions.Select(version => TryReadEarlier(earlier!, version, owner)).FirstOrDefault(static version => version is not null);
+        StoredRevision? backup = versions.Select(version => TryReadEarlier(earlier!, version, service, group, owner)).FirstOrDefault(static version => version is not null);
         problem += backup is null ? " No earlier version can be used either, so this machine sets nothing." : string.Create(CultureInfo.InvariantCulture, $" The earlier version {backup.Revision} counts instead.");
         return new Found(state, backup, null, 0, highest, problem);
     }
 
-    private static StoredRevision? TryReadEarlier(SecureDirectory earlier, (int Number, string File) version, string owner)
+    private static StoredRevision? TryReadEarlier(SecureDirectory earlier, (int Number, string File) version, string service, string group, string owner)
     {
         if (!version.File.EndsWith(".json", StringComparison.Ordinal)) return null;
         try
         {
-            StoredRevision revision = StoredRevision.Parse(ReadFile(earlier, version.File));
+            StoredRevision revision = StoredRevision.Parse(ReadFile(earlier, version.File), service, group);
             return revision.Revision == version.Number && revision.Owner == owner ? revision : null;
         }
         catch (Exception exception) when (IsFailure(exception))
@@ -369,6 +375,12 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
     private static byte[] ReadFile(SecureDirectory folder, string name)
     {
         using FileStream file = folder.OpenRead(name);
+        return ReadFile(file);
+    }
+
+    /// <summary>Reads at most one settings file, also for the file of an earlier version of Melody.</summary>
+    internal static byte[] ReadFile(FileStream file)
+    {
         var content = new byte[MaxLength + 1];
         int length = file.ReadAtLeast(content, content.Length, throwOnEndOfStream: false);
         return length <= MaxLength ? content[..length] : throw new InvalidDataException($"It has more than {MaxLength} bytes.");
@@ -422,6 +434,12 @@ internal sealed record StoredRevision
     /// <summary>Gets the reason in the words of who has asked.</summary>
     public string? Reason { get; init; }
 
+    /// <summary>Gets the service that owns the group.</summary>
+    public required string Service { get; init; }
+
+    /// <summary>Gets the group that these values belong to.</summary>
+    public required string Group { get; init; }
+
     /// <summary>Gets who vouches for the service, see <see cref="ServiceRule.Signer"/>.</summary>
     public required string Owner { get; init; }
 
@@ -431,7 +449,7 @@ internal sealed record StoredRevision
     /// <summary>Reads a file.</summary>
     /// <exception cref="NewerSettingsException">The file has a newer format.</exception>
     /// <exception cref="InvalidDataException">The content cannot be used. The message has no value of a setting.</exception>
-    internal static StoredRevision Parse(byte[] json)
+    internal static StoredRevision Parse(byte[] json, string service, string group)
     {
         StoredRevision? revision;
         try
@@ -448,13 +466,17 @@ internal sealed record StoredRevision
             // A JsonObject would only complain about a name that is there twice when somebody looks at it.
             using JsonDocument strict = JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false });
             revision = strict.Deserialize(StoredRevisionJson.Default.StoredRevision);
+
+            // JsonObject leaves escaped characters unread until the values are written to the service.
+            _ = revision!.Values.ToJsonString();
         }
-        catch (JsonException)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
             // Its message can have a key, and a key can be private.
             throw new InvalidDataException("It is not the JSON that System writes.");
         }
-        return revision!.Revision is >= 0 and <= MaxRevision ? revision : throw new InvalidDataException("It has a number that no version has.");
+        if (revision.Service != service || revision.Group != group) throw new InvalidDataException("It belongs to another service or group.");
+        return revision.Revision is >= 0 and <= MaxRevision ? revision : throw new InvalidDataException("It has a number that no version has.");
     }
 
     /// <summary>Gets the content of the file.</summary>

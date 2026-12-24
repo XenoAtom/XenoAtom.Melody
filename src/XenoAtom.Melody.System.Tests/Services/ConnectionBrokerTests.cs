@@ -683,6 +683,8 @@ public sealed class ConnectionBrokerTests
         Assert.AreEqual((ServicesErrorCodes.StartFailed, "The value is saved, but it does not count, because melody.log refuses it: level: There is no such level."), (exception.Code, exception.Message));
         Assert.AreEqual(ServiceState.Ready, (await services.ListAsync()).Single().State);
         Assert.AreEqual(new ServiceSetting("level", "info", "default", "What is stored.", "What this machine sets does not count: There is no such level."), (await services.ListSettingsAsync(Log)).Single());
+        JsonRpcException repeated = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => services.ChangeSettingAsync(Log, "level", "loud"));
+        Assert.AreEqual((exception.Code, exception.Message), (repeated.Code, repeated.Message));
         await services.ChangeSettingAsync(Log, "level", "warn");
         Assert.AreEqual(new ServiceSetting("level", "warn", "machine", "What is stored."), (await services.ListSettingsAsync(Log)).Single());
         await services.StopAsync(Log);

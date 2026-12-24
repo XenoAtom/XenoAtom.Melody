@@ -69,7 +69,7 @@ internal sealed class ServicesService : IServices
         string by = ServiceCaller.Current.Component;
         if (await _settings.ChangeAsync(service, name, value, new SettingsAuthor(by), cancellationToken) is not { } changed) return;
         await _manager.RenewAsync(changed, by, cancellationToken);
-        if (_settings.FindRefusal(service, name) is { } refusal) throw new JsonRpcException(ServicesErrorCodes.StartFailed, $"The value is saved, but it does not count, because {changed} refuses it: {refusal}");
+        _settings.ThrowIfRefused(service, name, changed);
     }
 
     public Task PowerOffAsync(CancellationToken cancellationToken)

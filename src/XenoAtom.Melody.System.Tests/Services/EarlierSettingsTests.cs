@@ -131,6 +131,24 @@ public sealed class EarlierSettingsTests
         Assert.AreEqual(("image.example.com", "image"), await machine.FindAsync(Time, "servers"));
     }
 
+    [TestMethod]
+    public async Task AServiceOfAnotherOwner_DoesNotInheritAnEarlierSetting()
+    {
+        Write($$"""{ "{{Time}}": { "servers": "earlier.example.com", "zone": "UTC" } }""");
+        await using Machine machine = new(this, "nuget.org/Another");
+        Assert.AreEqual("An earlier version of Melody has set 'zone' of melody.time on this machine. It does not count any more.", Assert.ContainsSingle(await machine.GetWarningsAsync(Time)));
+        Assert.AreEqual(("image.example.com", "image"), await machine.FindAsync(Time, "servers"));
+    }
+
+    [TestMethod]
+    public async Task AnOversizedEarlierFile_DoesNotCount()
+    {
+        string content = Write($$"""{ "{{Time}}": { "servers": "earlier.example.com" } }""");
+        File.WriteAllText(EarlierPath, content.PadRight(SettingsStore.MaxLength + 1));
+        await using Machine machine = new(this);
+        Assert.AreEqual(("image.example.com", "image"), await machine.FindAsync(Time, "servers"));
+    }
+
     private string Write(string services)
     {
         string content = $$"""{ "format": 1, "services": {{services}} }""";
@@ -144,7 +162,7 @@ public sealed class EarlierSettingsTests
         private readonly ManagerHarness _harness;
         private readonly SettingsManager _settings;
 
-        internal Machine(EarlierSettingsTests test)
+        internal Machine(EarlierSettingsTests test, string owner = ServiceRule.ImageSigner)
         {
             _harness = new ManagerHarness(
                 Create(Network, """ "nameServers": { "description": "The name servers.", "type": "array", "items": { "type": "string", "x-format": "IPAddress" }, "maxItems": 3, "default": [] } """),
@@ -152,7 +170,7 @@ public sealed class EarlierSettingsTests
                 Create(Display, """ "useGpu": { "description": "Whether it uses the GPU.", "type": "boolean", "default": true } """, """{ "useGpu": false }"""),
                 ManagerHarness.Service(Update));
             string root = Path.Combine(test._folder, "state", "settings");
-            _settings = new SettingsManager(() => _harness.Manager.Plan, static _ => new SettingsOwner("image", IsTemporary: false), [], new SettingsStore(root, TimeProvider.System), test.EarlierPath, _harness.Time);
+            _settings = new SettingsManager(() => _harness.Manager.Plan, _ => new SettingsOwner(owner, IsTemporary: false), [], new SettingsStore(root, TimeProvider.System), test.EarlierPath, _harness.Time);
             _harness.Manager.GetSettings = _settings.GetForStartAsync;
 
             static ServiceEntry Create(string id, string members, string image = "{}")

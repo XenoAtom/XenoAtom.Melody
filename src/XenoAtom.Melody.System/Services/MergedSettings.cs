@@ -86,19 +86,23 @@ internal sealed class MergedSettings
 
     private void LeaveOut(List<SettingProblem> problems, bool isFromService)
     {
-        // Two problems can name the same entry, and only one source loses it.
-        var removed = new Dictionary<string, string>(StringComparer.Ordinal);
+        // Resolve every path before removing anything. A problem can name an entire dictionary and another one an entry of it.
+        var removed = new List<(SettingsLayer Layer, string[] Target)>();
         foreach (SettingProblem problem in problems)
         {
             if (FindTarget(problem.Path) is not { } target) continue;
-            string path = SettingPath.Join(target);
-            if (!removed.TryGetValue(path, out string? source))
-            {
-                source = Remove(target);
-                if (source is null) continue;
-                removed.Add(path, source);
-            }
-            _leftOut.Add(new LeftOutSetting(problem.Path, problem.Text, source, isFromService));
+            SettingsLayer? layer = _layers.FindLast(layer => target.Length == 1
+                ? layer.Values.ContainsKey(target[0])
+                : layer.Values[target[0]] is JsonObject entries && entries.ContainsKey(target[1]));
+            if (layer is null) continue;
+            removed.Add((layer, target));
+            _leftOut.Add(new LeftOutSetting(problem.Path, problem.Text, layer.Source, isFromService));
+        }
+        foreach ((SettingsLayer layer, string[] target) in removed)
+        {
+            JsonObject values = layer.Values;
+            if (target.Length == 1) values.Remove(target[0]);
+            else if (values[target[0]] is JsonObject entries && entries.Remove(target[1]) && entries.Count == 0) values.Remove(target[0]);
         }
         if (removed.Count > 0) return;
 
@@ -117,25 +121,5 @@ internal sealed class MergedSettings
         if (SettingPath.Parse(path) is not { } names || Schema.Root.Find(names[0]) is not { } member) return null;
         if (member.Type.Shape != SettingShape.Dictionary || names.Length == 1) return [names[0]];
         return SettingsChecker.NormalizeKey(member.Type, names[1]) is { } key ? [names[0], key] : null;
-    }
-
-    /// <summary>Takes a setting or an entry away from the strongest source that sets it.</summary>
-    /// <returns>The source, or <see langword="null"/> when none sets it.</returns>
-    private string? Remove(string[] target)
-    {
-        for (int i = _layers.Count - 1; i >= 0; i--)
-        {
-            JsonObject values = _layers[i].Values;
-            if (target.Length == 1)
-            {
-                if (values.Remove(target[0])) return _layers[i].Source;
-            }
-            else if (values[target[0]] is JsonObject entries && entries.Remove(target[1]))
-            {
-                if (entries.Count == 0) values.Remove(target[0]);
-                return _layers[i].Source;
-            }
-        }
-        return null;
     }
 }

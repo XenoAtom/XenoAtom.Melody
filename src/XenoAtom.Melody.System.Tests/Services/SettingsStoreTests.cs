@@ -54,7 +54,7 @@ public sealed class SettingsStoreTests
         // The version 0 is what the machine had before, so that somebody can go back to it.
         AssertFiles("earlier/main.0.json", "main.json");
         JsonNode first = JsonNode.Parse(File.ReadAllBytes(Path.Combine(Root, Clock, "earlier", "main.0.json")))!;
-        Assert.AreEqual("""{"format":1,"revision":0,"time":"2026-12-24T09:12:00+00:00","by":"melody.system","owner":"image","values":{}}""", first.ToJsonString().Replace("\\u002B", "+"));
+        Assert.AreEqual("""{"format":1,"revision":0,"time":"2026-12-24T09:12:00+00:00","by":"melody.system","service":"sample.clock","group":"sample.clock","owner":"image","values":{}}""", first.ToJsonString().Replace("\\u002B", "+"));
     }
 
     [TestMethod]
@@ -191,11 +191,12 @@ public sealed class SettingsStoreTests
     [DataRow("""{ "format": 0 }""", "It has no format.")]
     [DataRow("""{ "format": "1" }""", "It has no format.")]
     [DataRow("""{ "format": 1, "revision": 2 }""", "It is not the JSON that System writes.")]
-    [DataRow("""{ "format": 1, "revision": 2, "time": "2026-12-24T09:12:00Z", "by": null, "owner": "image", "values": {} }""", "It is not the JSON that System writes.")]
-    [DataRow("""{ "format": 1, "revision": 2, "time": "2026-12-24T09:12:00Z", "by": "x", "owner": "image", "values": null }""", "It is not the JSON that System writes.")]
-    [DataRow("""{ "format": 1, "revision": 2, "time": "2026-12-24T09:12:00Z", "by": "x", "owner": "image", "values": { "private-key": 1, "private-key": 2 } }""", "It is not the JSON that System writes.")]
-    [DataRow("""{ "format": 1, "revision": -1, "time": "2026-12-24T09:12:00Z", "by": "x", "owner": "image", "values": {} }""", "It has a number that no version has.")]
-    [DataRow("""{ "format": 1, "revision": 2147483647, "time": "2026-12-24T09:12:00Z", "by": "x", "owner": "image", "values": {} }""", "It has a number that no version has.")]
+    [DataRow("""{ "format": 1, "revision": 2, "time": "2026-12-24T09:12:00Z", "by": null, "service": "sample.clock", "group": "sample.clock", "owner": "image", "values": {} }""", "It is not the JSON that System writes.")]
+    [DataRow("""{ "format": 1, "revision": 2, "time": "2026-12-24T09:12:00Z", "by": "x", "service": "sample.clock", "group": "sample.clock", "owner": "image", "values": null }""", "It is not the JSON that System writes.")]
+    [DataRow("""{ "format": 1, "revision": 2, "time": "2026-12-24T09:12:00Z", "by": "x", "service": "sample.clock", "group": "sample.clock", "owner": "image", "values": { "private-key": 1, "private-key": 2 } }""", "It is not the JSON that System writes.")]
+    [DataRow("""{ "format": 1, "revision": -1, "time": "2026-12-24T09:12:00Z", "by": "x", "service": "sample.clock", "group": "sample.clock", "owner": "image", "values": {} }""", "It has a number that no version has.")]
+    [DataRow("""{ "format": 1, "revision": 2147483647, "time": "2026-12-24T09:12:00Z", "by": "x", "service": "sample.clock", "group": "sample.clock", "owner": "image", "values": {} }""", "It has a number that no version has.")]
+    [DataRow("""{ "format": 1, "revision": 2, "time": "2026-12-24T09:12:00Z", "by": "x", "service": "sample.clock", "group": "sample.clock", "owner": "image", "values": { "greeting": "\ud800" } }""", "It is not the JSON that System writes.")]
     [DataRow("too long", "It has more than 49152 bytes.")]
     public void DamagedFile_StaysBesideTheNextVersion(string content, string reason)
     {
@@ -256,6 +257,34 @@ public sealed class SettingsStoreTests
         Assert.AreEqual(3, Save(store, "c").Revision.Revision);
         Assert.IsTrue(File.Exists(Path.Combine(Root, Clock, "earlier", "main.2.bad")));
         Assert.IsNull(store.Load(Clock, Clock, Image).Problem);
+    }
+
+    [TestMethod]
+    public void AFileOfAnotherGroupOrService_DoesNotCount()
+    {
+        SettingsStore store = CreateStore();
+        Save(store, "here");
+        store.Save(Clock, Display, Image, [], new SettingsAuthor("test"), []);
+        store.Save("sample.zone", "sample.zone", Image, [], new SettingsAuthor("test"), []);
+        foreach ((string service, string group, string file) in new[] { (Clock, Display, "display.json"), ("sample.zone", "sample.zone", "main.json") })
+        {
+            File.Copy(MainFile, Path.Combine(Root, service, file), overwrite: true);
+            StoredSettings loaded = store.Load(service, group, Image);
+            Assert.IsNotNull(loaded.Problem);
+            AssertValues("{}", loaded);
+        }
+    }
+
+    [TestMethod]
+    public void LastPossibleRevision_IsNotReplacedByOneThatCannotBeRead()
+    {
+        SettingsStore store = CreateStore();
+        Save(store, "a");
+        JsonNode file = JsonNode.Parse(File.ReadAllBytes(MainFile))!;
+        file["revision"] = StoredRevision.MaxRevision;
+        File.WriteAllText(MainFile, file.ToJsonString());
+        Assert.ThrowsExactly<InvalidDataException>(() => Save(store, "b"));
+        AssertValues("""{"greeting":"a"}""", store.Load(Clock, Clock, Image));
     }
 
     [TestMethod]

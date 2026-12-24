@@ -32,6 +32,7 @@ public sealed class PackageApplyTests
         Watched<DeploymentState> applied = await ApplyAsync(machine, Plan(machine, 2, Package(Zone)));
         await UntilAsync(machine, applied, "watching");
         Assert.AreEqual(ServiceState.Ready, await machine.Harness.GetStateAsync(Zone));
+        Assert.AreEqual(new SettingsOwner(PackageSource.Pc, IsTemporary: false), await machine.Harness.RunAsync(_ => machine.Deployments.FindSettingsOwner(Zone)));
         await machine.Harness.AdvanceAsync(2.9);
         Assert.AreEqual(DeploymentResult.Running, applied.Value.Result);
         await machine.Harness.AdvanceAsync(0.1);
@@ -138,6 +139,15 @@ public sealed class PackageApplyTests
         machine.Harness.Launcher.Prepare = null;
         await ApplyAndWaitAsync(machine, Plan(machine, 4, Package(Zone, "2.0.0")));
         Assert.AreEqual("2.0.0", (await machine.Harness.GetStatusAsync(Zone)).Version);
+    }
+
+    [TestMethod]
+    public async Task AReplacement_KeepsTheImageAsSettingsOwner()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        await ApplyAndWaitAsync(machine, Plan(machine, 2, Package(Clock, "2.0.0", uses: [LogId], accepted: [$"replace:{Clock}"])));
+        Assert.AreEqual(PackageSource.Pc, machine.Harness.Manager.Policy.Find(Clock)!.Signer);
+        Assert.AreEqual(new SettingsOwner(ServiceRule.ImageSigner, IsTemporary: false), await machine.Harness.RunAsync(_ => machine.Deployments.FindSettingsOwner(Clock)));
     }
 
     [TestMethod]

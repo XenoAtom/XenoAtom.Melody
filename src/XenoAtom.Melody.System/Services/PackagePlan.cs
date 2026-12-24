@@ -21,11 +21,12 @@ internal sealed record PackageFiles(ServiceManifest Manifest, string AppFolder);
 /// <c>melody.update</c> gives it. It believes nothing of the set that it can check: who vouches for a package limits its rights, a person has to have accepted them, and some services of the image
 /// keep their place whatever happens.
 /// </summary>
+/// <param name="Image">The original plan. It tells which services belong to the image even when a package replaces one.</param>
 /// <param name="Installed">The plan and the policy.</param>
 /// <param name="Set">The set.</param>
 /// <param name="LeftOut">The packages of the set that do not run, with the reason and what to do.</param>
 /// <param name="Rights">What each package asks for, by its id, as far as its files could be read.</param>
-internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, LeftOutPackage[] LeftOut, IReadOnlyDictionary<string, PackageRight[]> Rights)
+internal sealed record PackagePlan(BootPlan Image, DeploymentPlan Installed, PackageSet Set, LeftOutPackage[] LeftOut, IReadOnlyDictionary<string, PackageRight[]> Rights)
 {
     /// <summary>
     /// The services that no package can replace: the one that installs and takes back packages, and those through which the PC reaches the machine. They change with an image, which the machine leaves
@@ -38,7 +39,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
 
     /// <summary>Gets the image alone, for the modes that run no package, or when the set cannot be read.</summary>
     /// <param name="image">The plan and the policy of the image.</param>
-    internal static PackagePlan FromImage(DeploymentPlan image) => new(image, PackageSet.Empty, [], new Dictionary<string, PackageRight[]>());
+    internal static PackagePlan FromImage(DeploymentPlan image) => new(image.Plan, image, PackageSet.Empty, [], new Dictionary<string, PackageRight[]>());
 
     /// <summary>Puts the packages of a set beside the services of the image.</summary>
     /// <param name="image">The plan and the policy of the image.</param>
@@ -94,7 +95,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
                     Add(breaking.Entry.Id, new PlanError(PlanError.WrongPackage, $"The services of the image do not work with {breaking.Entry.Id} {breaking.Entry.Version}, which " +
                         $"{(breaking.Replaced is null ? "offers a contract that they use" : "replaces the one of the image")}: {string.Join(' ', mistakes.Select(static mistake => mistake.ToString()))}").ToString());
                 }
-                if (errors.Count == 0) return new PackagePlan(plan, set, [.. leftOut.OrderBy(static package => package.Id, StringComparer.Ordinal)], rights);
+                if (errors.Count == 0) return new PackagePlan(image.Plan, plan, set, [.. leftOut.OrderBy(static package => package.Id, StringComparer.Ordinal)], rights);
             }
 
             foreach ((string id, List<string> messages) in errors)

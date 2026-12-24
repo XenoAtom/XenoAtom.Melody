@@ -75,11 +75,15 @@ The last one of these sources that has a value wins:
 - `ChangeSettingAsync` of `IServices` refuses a value that the setting cannot have. Any other value is saved, and the service starts again if it runs and gets another value. The call fails with the reason when the service does not start with the value, or refuses it. The value stays saved, and the next call can correct it.
 - Listing settings and changing them require [separate permissions](../01-design/04-capabilities-and-security.md#services-and-their-settings). The permission to start a service (`melody.services/control`) grants neither.
 - When a setting changes, System logs who changed which setting. It omits the value, and the key of an entry.
+- When the same path occurs more than once in the image or on the command line, only the last value in that source counts. An invalid last value leaves the choice to the source below.
 - A kernel parameter for a group or a setting that the machine does not have has no effect, and is a warning in the log.
-- A version of a service that was [deployed from the PC](04-from-the-pc.md#what-a-deployment-does) gets the settings of the installed one. Nobody can change them until the installed version is back.
+- A service has five seconds to finish its checks. If it does not answer, the start fails. If the groups do not fit into the start message, System uses the defaults for the largest group and checks the size again.
+- A version [deployed from the PC](04-from-the-pc.md#what-a-deployment-does) reads the settings of the installed service. Without an installed version it uses only its defaults. Nobody can change the settings during a deployment.
 
 Each group has a file of its own, such as `melody.network/main.json` for `melody.network` and `melody.network/wifi.json` for `melody.network.wifi`:
 
+- Each file names its service, its group and their owner. System does not use a file of another one. The owner of a service of the image is `image`, also when a package replaces the service. For any other service, it is the verified source of its package.
+- When somebody has replaced the file since System read it, the next change is refused, because it would lose what the new file has. System then reads the file again, and the same change can be repeated.
 - The last ten versions of the file are in the folder `earlier/` beside it.
 - A damaged file costs only its own group. The last earlier version that System can read counts instead, or only the other sources when there is none. The log and the list of the settings tell why. The next change keeps the damaged file in `earlier/`, with a name such as `main.12.bad`.
 - A value stays in the file when the service does not have the setting, because the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) can have it.
@@ -87,7 +91,7 @@ Each group has a file of its own, such as `melody.network/main.json` for `melody
 
 #### Settings of an earlier version
 
-An earlier version of Melody has saved the settings of all services in one file, `/melody/state/settings.json`. System reads it and never changes it, because the other copy of the system can be such a version. A value in it counts until its group has a file of its own:
+An earlier version of Melody has saved the settings of all services in one file, `/melody/state/settings.json`. System reads it and never changes it, because the other copy of the system can be such a version. The file can have 48 KiB at most. A value in it counts only for a service of the image, and only until its group has a file of its own:
 
 | Before | Now | The old value |
 | :--- | :--- | :--- |

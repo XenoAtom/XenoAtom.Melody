@@ -275,6 +275,7 @@ An exception in `Check` rejects the group. A process that does not answer within
 {
   "format": 1, "revision": 13, "time": "2026-12-24T09:12:00Z",
   "by": "melody.devlink", "for": "lab-pc", "reason": "Static address for the test rack",
+  "service": "melody.network", "group": "melody.network", "owner": "image",
   "values": {
     "nameServers": ["192.168.1.1"],
     "cards": { "52:54:00:12:34:56": { "address": "192.168.1.50/24", "gateway": "192.168.1.1" } }
@@ -282,7 +283,7 @@ An exception in `Check` rejects the group. A process that does not answer within
 }
 ```
 
-- A file has only what this machine sets. System builds paths from validated ids and uses private directories owned by root. With `SecureDirectory` it sets `isPrivate: true` even for history, and syncs new directories and their parents.
+- A file has only what this machine sets. It names its service, its group and their owner, and a file of another one does not count. System builds paths from validated ids and uses private directories owned by root. With `SecureDirectory` it sets `isPrivate: true` even for history, and syncs new directories and their parents.
 - **Saving has three steps:** archive the current overrides (initially empty, revision 0), replace the group with [WriteAtomically](../../src/XenoAtom.Melody/Runtime/SecureDirectory.cs#L137), then prune to ten earlier versions. A failed cleanup cannot undo a save. A retry ignores duplicate history.
 - If writing fails before rename, System brings the old values back. After rename even a successful read does not prove durability. System verifies the revision and retries the directory sync. If the outcome is still uncertain, it says so and refuses further writes to the group until it knows.
 - The next revision is one above the highest number in the current and earlier files. When a file is damaged, System reports it and uses the latest readable backup. It preserves the damaged bytes and never overwrites a newer format.

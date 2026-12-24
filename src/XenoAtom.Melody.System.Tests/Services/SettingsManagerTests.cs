@@ -90,6 +90,7 @@ public sealed class SettingsManagerTests
         Assert.AreEqual("What this machine sets does not count: The card is wrong.", settings.Single(static setting => setting.Name == $"cards/{Card}").Problem);
         Assert.AreEqual($"cards/{Card}/gateway: This is the machine itself. cards/{Card}: The card is wrong.", machine.Settings.FindRefusal(Clock, $"cards/{Card}/address"));
         Assert.IsNull(machine.Settings.FindRefusal(Clock, "zone"));
+        Assert.IsNull(machine.Settings.FindRefusal(Clock, $"cards/{OtherCard}/address"));
 
         // The next process checks the file again, and a correction counts.
         await machine.StopAsync();
@@ -204,6 +205,29 @@ public sealed class SettingsManagerTests
     }
 
     [TestMethod]
+    public async Task ErrorOfTheCheck_DoesNotGoToTheLog()
+    {
+        using var logs = new TestLog();
+        await using Machine machine = new(this, """{ "zone": "image" }""");
+        await machine.ListAsync();
+        machine.Check = static (_, _) => throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "private-check-text");
+        await machine.Harness.RunAsync(static manager => manager.Request(Clock, StartReason.Demand, "test"));
+        string? failure = (await machine.Harness.ExplainAsync(Clock)).LastFailure;
+        await machine.Harness.ProcessAsync(Clock, static process => process.End(exitCode: 1));
+        Assert.AreEqual("The program has no such settings.", failure);
+        Assert.DoesNotContain("private-check-text", SystemLog.FormatRecent());
+    }
+
+    [TestMethod]
+    public async Task MissingAnswerOfTheCheck_DoesNotAcceptTheValues()
+    {
+        await using Machine machine = new(this, """{ "zone": "image" }""");
+        machine.Check = static (_, _) => null!;
+        Assert.AreEqual("{}", await machine.StartAsync());
+        Assert.IsNotNull((await machine.ListAsync())[^1].Problem);
+    }
+
+    [TestMethod]
     public async Task StopDuringTheCheck_StartsNothing()
     {
         await using Machine machine = new(this, """{ "zone": "image" }""");
@@ -289,6 +313,15 @@ public sealed class SettingsManagerTests
     }
 
     [TestMethod]
+    public async Task GroupNamesAndQuotes_CountTowardsTheMessageLimit()
+    {
+        await using Machine machine = new(this, hasDisplay: true);
+        int overhead = SettingsChecker.GetSizeInMessage(new JsonObject { ["place"] = "" });
+        JsonRpcException error = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.ChangeAsync("place", new string('x', SettingsChecker.MaxBytes - overhead - 2)));
+        Assert.AreEqual(JsonRpcErrorCodes.InvalidParams, error.Code);
+    }
+
+    [TestMethod]
     public async Task ValueThatCannotBeSaved_DoesNotCount()
     {
         await using Machine machine = new(this);
@@ -302,6 +335,23 @@ public sealed class SettingsManagerTests
         File.Delete(Path.Combine(_folder, "state"));
         Assert.AreEqual(Clock, await machine.ChangeAsync("zone", "new"));
         Assert.AreEqual(("new", "machine"), await machine.FindAsync("zone"));
+    }
+
+    [TestMethod]
+    public async Task AReplacedFile_DoesNotLoseWhatTheOtherCopyHasWritten()
+    {
+        await using Machine machine = new(this);
+        await machine.ChangeAsync("zone", "here");
+        string path = Path.Combine(machine.Root, Clock, "main.json");
+        JsonNode file = JsonNode.Parse(File.ReadAllBytes(path))!;
+        file["values"]!["new"] = 42;
+        File.WriteAllText(path, file.ToJsonString());
+
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.ChangeAsync("place", "there"));
+        Assert.AreEqual(JsonRpcErrorCodes.WrongState, exception.Code);
+        Assert.AreEqual(file.ToJsonString(), File.ReadAllText(path));
+        Assert.AreEqual(Clock, await machine.ChangeAsync("place", "there"));
+        Assert.AreEqual(42, JsonNode.Parse(File.ReadAllBytes(path))!["values"]!["new"]!.GetValue<int>());
     }
 
     [TestMethod]
@@ -334,6 +384,16 @@ public sealed class SettingsManagerTests
         Assert.AreEqual(("UTC", "default"), await machine.FindAsync("zone"));
         machine.Owner = new SettingsOwner("image", IsTemporary: false);
         Assert.AreEqual(("installed", "machine"), await machine.FindAsync("zone"));
+    }
+
+    [TestMethod]
+    public async Task AnUninstalledService_DoesNotGetValuesFromTheKernel()
+    {
+        await using Machine machine = new(this, "{}", new BootSetting(Clock, "zone", "kernel"));
+        machine.Owner = new SettingsOwner(null, IsTemporary: true);
+        Assert.AreEqual("{}", await machine.StartAsync());
+        Assert.AreEqual(("UTC", "default"), await machine.FindAsync("zone"));
+        Assert.IsEmpty(machine.Checks);
     }
 
     [TestMethod]
@@ -390,6 +450,33 @@ public sealed class SettingsManagerTests
             "What this machine sets for 'cards' of sample.clock does not count. The service refuses it.",
         }, messages);
         foreach (string secret in new[] { Value, Other, Card, OtherCard, "10.0.0.2" }) Assert.DoesNotContain(secret, SystemLog.FormatRecent());
+    }
+
+    [TestMethod]
+    public async Task AServiceCannotRemoveTwoLayersOfOneEntryInOneAnswer()
+    {
+        const string Image = $$"""{ "cards": { "{{Card}}": { "address": "10.0.0.1/8" } } }""";
+        await using Machine machine = new(this, Image);
+        await machine.ChangeAsync($"cards/{Card}/address", "10.0.0.2/8");
+        machine.Check = static (_, values) => values.Contains("10.0.0.2/8", StringComparison.Ordinal)
+            ? [new("cards", "The dictionary is wrong."), new($"cards/{Card}/address", "The entry is wrong.")]
+            : [];
+        Assert.Contains("10.0.0.1/8", await machine.StartAsync());
+        Assert.HasCount(2, machine.Checks);
+    }
+
+    [TestMethod]
+    public async Task ProblemsOfAllSourcesTogether_HaveALimit()
+    {
+        BootSetting[] wrong = [.. Enumerable.Range(1, SettingProblems.MaxCount + 3).Select(i => new BootSetting(Clock, $"unknown{i}", "value"))];
+        await using Machine machine = new(this, "{}", wrong);
+        await machine.ChangeAsync("zone", "here");
+        machine.Check = static (_, _) => [new SettingProblem("zone", new string('x', 500))];
+        Assert.AreEqual("{}", await machine.StartAsync());
+        ServiceSetting[] problems = [.. (await machine.ListAsync()).Where(static setting => setting.Problem is not null)];
+        Assert.HasCount(SettingProblems.MaxCount, problems);
+        Assert.IsTrue(problems.All(static setting => setting.Problem!.Length <= SettingProblems.MaxTextLength));
+        Assert.IsNotNull(machine.Settings.FindRefusal(Clock, "zone"));
     }
 
     [TestMethod]

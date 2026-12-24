@@ -137,7 +137,12 @@ internal sealed partial class DeploymentManager
 
     /// <summary>Finds out to whom the settings of a service belong. What the PC has deployed does not get those of a service that is not installed, whatever its name is.</summary>
     /// <param name="service">The id of the service.</param>
-    internal SettingsOwner FindSettingsOwner(string service) => new(_installed.Plan.Find(service) is null ? null : _installed.Policy.Find(service)?.Signer, IsDeployed(service));
+    internal SettingsOwner FindSettingsOwner(string service)
+    {
+        // A replacement keeps the settings of the image. Its own signer still determines its rights.
+        string? owner = Packages.Image.Find(service) is not null ? ServiceRule.ImageSigner : _installed.Plan.Find(service) is null ? null : _installed.Policy.Find(service)?.Signer;
+        return new SettingsOwner(owner, IsDeployed(service));
+    }
 
     private bool IsDeployed(string service) => _manager.Plan.Find(service) is { } entry && IsDeployed(entry);
 
