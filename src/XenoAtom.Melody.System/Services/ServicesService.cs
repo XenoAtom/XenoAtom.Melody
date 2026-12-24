@@ -84,7 +84,14 @@ internal sealed class ServicesService : IServices
         string by = ServiceCaller.Current.Component;
         using ChangeGate.Pass pass = _gate.Enter($"A change of the settings by {by} runs. Wait until it has ended, and try again.", ServicesErrorCodes.Busy);
         if (await _settings.ChangeSettingAsync(service, name, value, new SettingsAuthor(by), cancellationToken) is not { } changed) return;
-        await _manager.RenewAsync(changed, by, cancellationToken);
+        try
+        {
+            await _manager.RenewAsync(changed, by, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            throw new JsonRpcException(ServicesErrorCodes.StartFailed, $"The value is saved, but {changed} has not started again within a minute.");
+        }
         _settings.ThrowIfRefused(service, name, changed);
     }
 

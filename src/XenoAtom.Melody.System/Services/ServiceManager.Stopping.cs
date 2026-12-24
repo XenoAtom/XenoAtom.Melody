@@ -19,6 +19,9 @@ internal sealed partial class ServiceManager
 
     private StopAll? _stopping;
 
+    /// <summary>Gets whether System has begun to stop the services. On the loop.</summary>
+    internal bool IsStopping => _stopping is not null;
+
     /// <summary>
     /// Gets or sets what tells whether a service still gets something that would be lost. It then stops later than its turn, but not later than after the time that all have together. When this
     /// changes, call <see cref="ReviewStop"/>. On the loop.

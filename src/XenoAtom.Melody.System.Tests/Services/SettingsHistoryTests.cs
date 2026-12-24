@@ -174,6 +174,19 @@ public sealed class SettingsHistoryTests
         Assert.AreEqual(1, machine.Harness.Launcher.Count(Clock));
     }
 
+    [TestMethod]
+    public async Task UndoCannotReplaceAnInvalidValueWithAnotherInvalidValue()
+    {
+        await using SettingsMachine machine = new(_folder);
+        WriteVersion(machine, "main.json", 2, $$"""{"zone":"{{new string('x', 21)}}"}""");
+        WriteVersion(machine, "earlier/main.1.json", 1, $$"""{"zone":"{{new string('y', 21)}}"}""");
+        await machine.StartAsync();
+        SettingProblem[] problems = await UndoAsync(machine.OpenEditor(), CreateId(), earlier: 1);
+        Assert.AreEqual("zone: This must have at most 20 characters.", problems.Single().ToString());
+        Assert.AreEqual(2, machine.ReadFile()!.Value.Revision);
+        Assert.IsNull(await machine.Harness.RunAsync(_ => machine.Gate.Busy));
+    }
+
     /// <summary>The other copy of the system can have a version of the service with more settings.</summary>
     [TestMethod]
     public async Task Undo_KeepsWhatThisVersionDoesNotKnow()

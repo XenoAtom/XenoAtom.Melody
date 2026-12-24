@@ -237,6 +237,11 @@ internal sealed partial class ServiceManager
         await process.Control.StartAsync(process.StartInfo with { Settings = settings, IsTrial = instance.Trial is not null }, CancellationToken.None);
     }
 
+    /// <summary>Gets whether a check of the settings still belongs to this start. On the loop.</summary>
+    internal bool IsStarting(ServiceEntry service, IMelodyProcess process) =>
+        !IsStopping && _byId.GetValueOrDefault(service.Id) is { State: ServiceState.Starting, Instance: { } instance } found
+        && ReferenceEquals(found.Entry, service) && instance.Process.Control == process;
+
     private void OnReady(Instance instance)
     {
         Service service = instance.Service;

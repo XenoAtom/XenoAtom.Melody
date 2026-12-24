@@ -247,6 +247,25 @@ public sealed class SettingsManagerTests
     }
 
     [TestMethod]
+    public async Task AStoppedProcessCannotRefuseValuesOrCheckAnotherGroup()
+    {
+        await using SettingsMachine machine = new(_folder, """{"zone":"image"}""", hasDisplay: true, commandLine: [new BootSetting(Display, "place", "x")]);
+        await machine.ListAsync();
+        var answer = new TaskCompletionSource<SettingProblem[]>();
+        int asked = 0;
+        machine.Harness.Launcher.Prepare = process => process.OnCheckSettings = (_, _) =>
+        {
+            asked++;
+            return answer.Task;
+        };
+        await machine.Harness.RunAsync(static manager => manager.Request(Clock, StartReason.Demand, "test"));
+        await machine.StopAsync();
+        await machine.Harness.RunAsync(_ => answer.SetResult([new("zone", "Too late.")]));
+        Assert.AreEqual(1, asked);
+        Assert.AreEqual(("image", "image"), await machine.FindAsync("zone"));
+    }
+
+    [TestMethod]
     public async Task ChangeDuringTheCheck_Counts()
     {
         await using SettingsMachine machine = new(_folder, """{ "zone": "image" }""");

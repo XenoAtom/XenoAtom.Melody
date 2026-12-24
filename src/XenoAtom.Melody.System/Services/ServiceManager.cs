@@ -223,14 +223,15 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     /// <param name="service">The id of the service.</param>
     /// <param name="by">Who has changed it.</param>
     /// <param name="cancellationToken">Stops to wait. The service still starts again.</param>
-    /// <returns>A task that ends as the one of <see cref="RestartAsync"/>, or at once.</returns>
+    /// <returns>A task that ends as the one of <see cref="RestartAsync"/>, or at once. It times out if the service cannot restart within a minute.</returns>
     /// <exception cref="JsonRpcException">The image has no such service (<see cref="JsonRpcErrorCodes.NotFound"/>).</exception>
     internal Task RenewAsync(string service, string by, CancellationToken cancellationToken = default)
     {
         using Scope scope = Enter();
         Service found = Find(service);
         bool isStopped = found.State is ServiceState.Stopped or ServiceState.Waiting || (found.State == ServiceState.Stopping && found.Instance!.IsStopWanted && found.Pending is null);
-        return isStopped ? Task.CompletedTask : RestartAsync(service, by, cancellationToken);
+        // A start may wait indefinitely for a condition. A change that holds the gate cannot.
+        return isStopped ? Task.CompletedTask : RestartAsync(service, by, cancellationToken).WaitAsync(TimeSpan.FromMinutes(1), _time);
     }
 
     /// <summary>
@@ -319,10 +320,15 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         await Loop.Ended.ConfigureAwait(false);
     }
 
-    private Task StartAsync(Service service, string by, CancellationToken cancellationToken)
+    private Task StartAsync(Service service, string by, CancellationToken cancellationToken, bool hasWaiters = false)
     {
         if (service.State == ServiceState.Ready) return Task.CompletedTask;
-        if (Request(service, StartReason.Hand, by) is { } refusal) return Task.FromException(CreateNotStarted(refusal));
+        if (Request(service, StartReason.Hand, by) is { } refusal)
+        {
+            // A replacement may already have clients waiting for it. No launch will tell them about this refusal.
+            if (hasWaiters) RaiseDown(service, refusal);
+            return Task.FromException(CreateNotStarted(refusal));
+        }
         return (service.WhenReady ??= CreateCompletion()).Task.WaitAsync(cancellationToken);
     }
 

@@ -72,6 +72,7 @@ internal static class SettingsLayers
 
         void AddRecord(SettingNode type, JsonObject record, string path, string source)
         {
+            int before = values.Count;
             foreach (SettingMember member in type.Members)
             {
                 string memberPath = SettingPath.Append(path, member.Name);
@@ -85,6 +86,9 @@ internal static class SettingsLayers
                     foreach ((string key, JsonNode? entry) in entries) AddRecord(member.Type.Element!, entry!.AsObject(), SettingPath.Append(memberPath, key), source);
                 }
             }
+
+            // Even an entry without a single leaf changes which keys the service sees.
+            if (values.Count == before) values.Add(new LayeredValue(path, new JsonObject(), source, type.Description));
         }
     }
 
@@ -176,15 +180,36 @@ internal static class SettingsLayers
         if (problems.Count > count) return null;
 
         // The machine can have something wrong already, for example of another version. It does not stand in the way of a change elsewhere.
-        SettingProblem[] before = Check(overrides);
-        problems.AddRange(Check(result).Except(before));
+        CheckChanges(schema, overrides, result, problems);
         return problems.Count > count ? null : result;
+    }
 
-        SettingProblem[] Check(JsonObject values)
+    /// <summary>Checks an edit or an undo. A problem can stay only when the value that causes it stays too.</summary>
+    internal static void CheckChanges(SettingsSchema schema, JsonObject before, JsonObject after, List<SettingProblem> problems)
+    {
+        var found = new List<SettingProblem>();
+        SettingsChecker.Read(schema, ToElement(after), isLayer: true, found);
+        if (found.Count == 0) return;
+
+        var previous = new List<SettingProblem>();
+        SettingsChecker.Read(schema, ToElement(before), isLayer: true, previous);
+        var known = new HashSet<SettingProblem>(previous);
+        foreach (SettingProblem problem in found)
         {
-            var found = new List<SettingProblem>();
-            SettingsChecker.Read(schema, ToElement(values), isLayer: true, found);
-            return [.. found];
+            if (!known.Contains(problem) || HasChanged(problem.Path)) problems.Add(problem);
+        }
+
+        bool HasChanged(string path)
+        {
+            if (SettingPath.Parse(path) is not { } names) return false;
+            JsonObject first = before, second = after;
+            foreach (string name in names.AsSpan(0, names.Length - 1))
+            {
+                if (first[name] is not JsonObject left || second[name] is not JsonObject right) return true;
+                first = left;
+                second = right;
+            }
+            return IsDifferent(first, second, names[^1]);
         }
     }
 

@@ -233,7 +233,9 @@ public sealed class SettingsReadingTests
         {
             ISettings client = machine.Open(permissions: "read");
             StringAssert.Contains((await RefusedAsync(SettingsErrorCodes.Hidden, () => client.CheckAsync(Clock, [new("zone", SettingEditKind.Set, "\"new\"")]))).Message, "'zone'");
-            await RefusedAsync(SettingsErrorCodes.Hidden, () => client.CheckAsync(Clock, [new($"cards/{Card}", SettingEditKind.Remove)]));
+            JsonRpcException refusal = await RefusedAsync(SettingsErrorCodes.Hidden, () => client.CheckAsync(Clock, [new($"cards/{Card}", SettingEditKind.Remove)]));
+            Assert.Contains("'cards'", refusal.Message);
+            Assert.DoesNotContain(Card, refusal.Message);
             Assert.IsEmpty(await client.CheckAsync(Clock, [new($"cards/{OtherCard}/address", SettingEditKind.Set, "\"10.0.0.2/8\"")]));
         }
     }

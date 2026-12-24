@@ -667,6 +667,29 @@ public sealed class ConnectionBrokerTests
     }
 
     [TestMethod]
+    public async Task AnOldSettingsCallCannotHoldTheGateForAnEndlessStart()
+    {
+        await using var machine = new Machine(isReal: false);
+        IServices services = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["change-settings", "control"])));
+        await services.StartAsync(Log);
+        var preparing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prepared = new TaskCompletionSource();
+        machine.Harness.Launcher.OnPrepare = _ =>
+        {
+            preparing.TrySetResult();
+            return prepared.Task;
+        };
+        Task change = services.ChangeSettingAsync(Log, "level", "warn");
+        await preparing.Task.WaitAsync(ManagerHarness.Timeout);
+        await machine.Harness.AdvanceAsync(90);
+        string? busy = await machine.Harness.RunAsync(_ => machine.Gate.Busy);
+        prepared.SetResult();
+        Assert.IsNull(busy);
+        Assert.AreEqual(ServicesErrorCodes.StartFailed, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => change.WaitAsync(ManagerHarness.Timeout))).Code);
+        await services.StopAsync(Log);
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task ChangedSetting_StartsTheServiceAgain(bool isReal)

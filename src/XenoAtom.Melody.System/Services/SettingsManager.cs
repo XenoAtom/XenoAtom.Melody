@@ -86,16 +86,18 @@ internal sealed partial class SettingsManager : ISettings
     internal async Task<Dictionary<string, string>> GetForStartAsync(ServiceEntry service, IMelodyProcess process)
     {
         Loaded loaded = await LoadAsync(service);
+        ThrowIfStopped(service, process);
         MergedSettings[] before = Array.ConvertAll(loaded.Groups, static group => group.Merged);
         MergedSettings[] all = Array.ConvertAll(loaded.Groups, group => Merge(service, group));
         FitIntoMessage(all);
         if (Array.Exists(all, static settings => settings.Values.Count > 0))
         {
-            await WaitUntilItAnswersAsync(process);
+            await WaitUntilItAnswersAsync(service, process);
+            long since = _time.GetTimestamp();
             using var isOver = new CancellationTokenSource(CheckTimeout, _time);
             try
             {
-                foreach (MergedSettings settings in all) await CheckAsync(settings, all, process, isOver.Token);
+                foreach (MergedSettings settings in all) await CheckAsync(service, settings, all, process, since, isOver.Token);
             }
             catch (Exception exception) when (exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
             {
@@ -121,7 +123,7 @@ internal sealed partial class SettingsManager : ISettings
         if (_manager.Plan.Find(name) is { Manifest.Settings.Count: 0 } && FindService(name) is null) return [];
         Loaded loaded = await LoadAsync(FindService(name) ?? throw NotFound(name));
         Group group = loaded.Find(name);
-        Dictionary<string, string> problems = DescribeProblems(group.Stored.Problem, group.Merged);
+        Dictionary<string, string> problems = DescribeProblems(group.Uncertainty ?? group.Stored.Problem, group.Merged);
         var settings = new List<ServiceSetting>();
         foreach (LayeredValue value in group.Merged.List())
         {
@@ -385,10 +387,13 @@ internal sealed partial class SettingsManager : ISettings
             all.MaxBy(static settings => SettingsChecker.GetSizeInMessage(settings.Values))!.UseDefaults($"All settings of the service together have more than the {SettingsChecker.MaxBytes} bytes that it can get at its start.");
     }
 
-    /// <summary>
-    /// Waits for the first answer of a process, because the start of a program is not a part of the time for its checks. The manager ends a process that is not ready in time, and then this fails.
-    /// </summary>
-    private static async Task WaitUntilItAnswersAsync(IMelodyProcess process)
+    private void ThrowIfStopped(ServiceEntry service, IMelodyProcess process)
+    {
+        if (!_manager.IsStarting(service, process)) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{service.Id} has stopped while checking its settings.");
+    }
+
+    /// <summary>The time for checks begins with the first answer. A process that is not ready in time is stopped by the manager.</summary>
+    private async Task WaitUntilItAnswersAsync(ServiceEntry service, IMelodyProcess process)
     {
         try
         {
@@ -396,12 +401,23 @@ internal sealed partial class SettingsManager : ISettings
         }
         catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.DeadlineExceeded)
         {
-            // A start has twice the time of an answer.
+            ThrowIfStopped(service, process);
             await process.PingAsync(CancellationToken.None);
         }
+        ThrowIfStopped(service, process);
     }
 
-    private static async Task CheckAsync(MergedSettings settings, MergedSettings[] all, IMelodyProcess process, CancellationToken isOver)
+    private async Task<SettingProblem[]?> AskAtStartAsync(ServiceEntry service, MergedSettings settings, IMelodyProcess process, long since, CancellationToken isOver)
+    {
+        ThrowIfStopped(service, process);
+        if (_time.GetElapsedTime(since) >= CheckTimeout) throw CreateCheckTimeout();
+        SettingProblem[]? problems = await process.CheckSettingsAsync(settings.Schema.Name, settings.Values.ToJsonString(), isOver).WaitAsync(isOver);
+        ThrowIfStopped(service, process);
+        if (_time.GetElapsedTime(since) >= CheckTimeout) throw CreateCheckTimeout();
+        return problems;
+    }
+
+    private async Task CheckAsync(ServiceEntry service, MergedSettings settings, MergedSettings[] all, IMelodyProcess process, long since, CancellationToken isOver)
     {
         // Nobody sets anything, and the service knows its defaults.
         for (int i = 0; i < MaxChecks && settings.Values.Count > 0; i++)
@@ -409,7 +425,7 @@ internal sealed partial class SettingsManager : ISettings
             SettingProblem?[]? problems;
             try
             {
-                problems = await process.CheckSettingsAsync(settings.Schema.Name, settings.Values.ToJsonString(), isOver).WaitAsync(isOver);
+                problems = await AskAtStartAsync(service, settings, process, since, isOver);
             }
             catch (JsonRpcException exception)
             {
@@ -475,8 +491,8 @@ internal sealed partial class SettingsManager : ISettings
         /// <summary>Gets or sets the name of this state, see <see cref="SettingsState.View"/>.</summary>
         internal string View { get; set; } = null!;
 
-        /// <summary>Gets or sets whether the disk has failed during a change, so that nobody knows which version it has.</summary>
-        internal bool IsUncertain { get; set; }
+        /// <summary>Gets or sets why the version on disk is unknown. The last readable state stays intact, including values from settings.json.</summary>
+        internal string? Uncertainty { get; set; }
 
         /// <summary>Gets what an earlier version of Melody has saved. It counts until the group has a file, also a damaged one.</summary>
         internal JsonObject Earlier => earlier;

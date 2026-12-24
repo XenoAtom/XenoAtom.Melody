@@ -125,7 +125,8 @@ internal sealed partial class SettingsManager
     /// <summary>Describes what counts for a group now.</summary>
     private SettingsState CreateState(Loaded loaded, Group group, Trial? trial)
     {
-        SettingsState state = CreateState(loaded, group, group.Overrides, trial?.Candidate.Merged ?? group.Merged);
+        MergedSettings current = trial is { Operation.Step: Step.Starting or Step.Watching or Step.Confirming or Step.Saving } ? trial.Candidate.Merged : group.Merged;
+        SettingsState state = CreateState(loaded, group, group.Overrides, current);
         if (trial is { Author: var author }) state = state with { Trial = new SettingsTrial(author.By, author.For, author.Reason, GetSecondsLeft(trial.Operation.State.Value.End) ?? 0) };
         if (GetSize(state) <= MaxStateBytes) return state;
 
@@ -136,7 +137,7 @@ internal sealed partial class SettingsManager
     /// <summary>Describes what would count for a group with other values.</summary>
     private SettingsState CreateState(Loaded loaded, Group group, JsonObject overrides, MergedSettings merged) => new(group.Schema.Name, group.Stored.Current?.Revision ?? 0, group.View, overrides.ToJsonString(),
         [.. merged.List().Select(static value => new SettingValue(value.Path, value.Value?.ToJsonString() ?? "null", value.Source))],
-        [.. DescribeProblems(group.Stored.Problem, merged).OrderBy(static problem => problem.Key, StringComparer.Ordinal).Select(static problem => new SettingProblem(problem.Key, problem.Value))],
+        [.. DescribeProblems(group.Uncertainty ?? group.Stored.Problem, merged).OrderBy(static problem => problem.Key, StringComparer.Ordinal).Select(static problem => new SettingProblem(problem.Key, problem.Value))],
         Notice: Mode != SettingsMode.Normal ? DescribeMode() : loaded.Owner.IsTemporary ? DescribeTemporary(loaded.Service.Id) : null);
 
     private static int GetSize(SettingsState state) => GetMessageSize(state, SettingsJson.Default.SettingsState);

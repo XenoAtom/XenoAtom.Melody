@@ -164,6 +164,26 @@ public sealed class ServiceManagerTrialTests
         Assert.AreEqual(ServiceState.Ready, await harness.GetStateAsync("b"));
     }
 
+    /// <summary>The service that sets its condition has failed for good, so the old values do not bring it back either.</summary>
+    [TestMethod]
+    public async Task PendingStartsLearnThatRecoveryCannotStart()
+    {
+        await using ManagerHarness harness = await StartAsync(Service("b", waitFor: ["online"]));
+        await harness.RunAsync(static manager => manager.SetCondition("online", true, "a"));
+        await await harness.RunAsync(static manager => manager.StartAsync("b", "test"));
+        await await harness.RunAsync(static manager => manager.StopToChangeAsync("b"));
+        Assert.IsNull(await harness.ConnectAsync("b"));
+        Task pending = await harness.RunAsync(static manager => manager.StartAsync("b", "test"));
+        harness.Launcher.Prepare = static _ => throw new IOException("No network.");
+        await harness.ProcessAsync("a", static process => process.End(signal: 9));
+        await harness.AdvanceAsync(10);
+        Assert.AreEqual(ServiceState.Failed, await harness.GetStateAsync("a"));
+        Task restore = await harness.RunAsync(static manager => manager.StartChangedAsync("b", "test"));
+        string failure = await GetFailureAsync(restore);
+        Assert.AreEqual(0, harness.GetWaiting("b"));
+        Assert.AreEqual(failure, await GetFailureAsync(pending));
+    }
+
     /// <summary>The service that sets the condition can be stopped, and the trial then has no process at all.</summary>
     [TestMethod]
     public async Task TrialThatNeverStarts_CanBeGivenUp()

@@ -42,6 +42,12 @@ internal sealed class ManualTime : TimeProvider
         lock (_gate) return _timers.Exists(timer => timer.Due == _now + dueTime.Ticks);
     }
 
+    /// <summary>The loop is busy. Time passes, but the next turn has not run the timers yet.</summary>
+    internal void DelayTimers(TimeSpan elapsed)
+    {
+        lock (_gate) _now += elapsed.Ticks;
+    }
+
     /// <summary>Moves to the next timer and fires it, or to the end when no timer comes before.</summary>
     /// <returns><see langword="false"/> at the end.</returns>
     internal bool MoveToNext(TimeSpan end)

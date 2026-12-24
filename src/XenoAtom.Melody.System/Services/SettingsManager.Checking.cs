@@ -26,7 +26,7 @@ internal sealed partial class SettingsManager
         string view = found.View;
         Candidate candidate = CreateCandidate(loaded, found, edits);
         if (candidate.Problems.Length > 0) return candidate.Problems;
-        if (candidate.Hidden is { } hidden && found.Schema.Risk != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
+        if (candidate.Hidden is { } hidden && FindRisk(loaded.Service, found.Schema) != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
 
         // Without a process, only the schema can say something.
         if (_manager.GetReadyProcess(loaded.Service.Id) is not { } process) return [];
@@ -71,7 +71,9 @@ internal sealed partial class SettingsManager
         else if (GetSize(CreateState(loaded, group, overrides, after)) is var size and > MaxStateBytes && size > GetSize(CreateState(loaded, group, group.Overrides, before)))
             problems.Add(new SettingProblem(string.Empty, $"With this change, the settings would not fit into the {MaxStateBytes} bytes that an answer can have."));
 
-        string[] hidden = [.. SettingsLayers.FindChanged(group.Schema, group.Overrides, overrides).Where(target => after.Has(SettingsLayers.CommandLine, target)).Select(SettingPath.Join)];
+        // A reset in rescue mode is for the next normal boot. No machine overrides count now.
+        string[] hidden = Mode == SettingsMode.Rescue ? [] : [.. SettingsLayers.FindChanged(group.Schema, group.Overrides, overrides)
+            .Where(target => after.Has(SettingsLayers.CommandLine, target)).Select(static target => target[0]).Distinct()];
         MergedSettings? later = null;
         if (hidden.Length > 0)
         {
@@ -106,6 +108,7 @@ internal sealed partial class SettingsManager
     /// <exception cref="JsonRpcException">Another check runs (<see cref="SettingsErrorCodes.Busy"/>), or there is no answer in time or none any more (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
     private async Task<SettingProblem[]> CheckInServiceAsync(ServiceEntry service, IServiceProcess process, Candidate candidate, bool waits)
     {
+        long since = _time.GetTimestamp();
         using var isOver = new CancellationTokenSource(CheckTimeout, _time);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task answer = Task.CompletedTask;
@@ -115,6 +118,7 @@ internal sealed partial class SettingsManager
             {
                 if (!waits) throw new JsonRpcException(SettingsErrorCodes.Busy, $"{service.Id} still checks other values. Try again.");
                 await other.Done.WaitAsync(isOver.Token);
+                VerifyProcess();
             }
             _checks[service.Id] = (process, done.Task);
             foreach (MergedSettings settings in candidate.Later is { } later ? (MergedSettings[])[candidate.Merged, later] : [candidate.Merged])
@@ -124,7 +128,7 @@ internal sealed partial class SettingsManager
                 Task<SettingProblem[]> checking = AskAsync(process, settings);
                 answer = checking;
                 SettingProblem[] problems = ReadAnswer(settings.Schema, await checking.WaitAsync(isOver.Token));
-                if (!ReferenceEquals(_manager.Plan.Find(service.Id), service) || _manager.GetReadyProcess(service.Id) != process) throw CreateEnded();
+                VerifyProcess();
                 if (problems.Length > 0) return problems;
             }
             return [];
@@ -140,6 +144,13 @@ internal sealed partial class SettingsManager
         finally
         {
             _ = ReleaseAsync();
+        }
+
+        void VerifyProcess()
+        {
+            // A completed task can win WaitAsync even when the time is already over.
+            if (_time.GetElapsedTime(since) >= CheckTimeout) throw new OperationCanceledException(isOver.Token);
+            if (_manager.IsStopping || !ReferenceEquals(_manager.Plan.Find(service.Id), service) || _manager.GetReadyProcess(service.Id) != process) throw CreateEnded();
         }
 
         JsonRpcException CreateEnded() => new(JsonRpcErrorCodes.WrongState, $"{service.Id} has ended while it checked the values.");

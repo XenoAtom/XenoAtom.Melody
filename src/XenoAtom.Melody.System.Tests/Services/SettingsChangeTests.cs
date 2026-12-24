@@ -421,6 +421,134 @@ public sealed class SettingsChangeTests
         Assert.AreEqual(what == "end" ? 2 : 1, machine.Harness.Launcher.Count(Clock));
     }
 
+    [TestMethod]
+    public async Task ChangeWaitingForAPreview_DoesNotAskTheOldProcess()
+    {
+        await using SettingsMachine machine = new(_folder);
+        ISettings client = await StartAsync(machine);
+        var answer = new TaskCompletionSource<SettingProblem[]>();
+        int asked = 0;
+        machine.Harness.Launcher.Last(Clock).OnCheckSettings = (_, _) =>
+        {
+            asked++;
+            return answer.Task;
+        };
+        string view = (await ReadAsync(client)).View;
+        Task preview = await machine.Harness.RunAsync(_ => machine.Settings.CheckAsync(Clock, [Zone("Oslo")]));
+        Task change = await machine.Harness.RunAsync(_ => machine.Settings.ChangeAsync(new(CreateId(), Clock, view, [Zone("Paris")]), new SettingsCaller("editor"), CancellationToken.None));
+        Assert.IsFalse(change.IsCompleted);
+        await machine.StopAsync();
+        await machine.StartAsync();
+        await machine.Harness.RunAsync(_ => answer.SetResult([]));
+        await RefusedAsync(JsonRpcErrorCodes.WrongState, () => preview);
+        await RefusedAsync(JsonRpcErrorCodes.WrongState, () => change);
+        Assert.AreEqual(1, asked);
+        Assert.IsNull(await machine.Harness.RunAsync(_ => machine.Gate.Busy));
+        await AssertRunsWithOldValuesAsync(machine);
+    }
+
+    [TestMethod]
+    public async Task ACheckThatEndsLate_CannotAcceptAChange()
+    {
+        await using SettingsMachine machine = new(_folder);
+        ISettings client = await StartAsync(machine);
+        machine.Check = (_, _) =>
+        {
+            // Time passes while the loop still handles the answer.
+            machine.Harness.Time.DelayTimers(SettingsManager.CheckTimeout);
+            return [];
+        };
+        await RefusedAsync(JsonRpcErrorCodes.WrongState, () => BeginAsync(client, Zone("Paris")));
+        Assert.IsNull(await machine.Harness.RunAsync(_ => machine.Gate.Busy));
+        Assert.AreEqual((1, Rome), machine.ReadFile());
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ALateTimerDoesNotExtendATrialStart(bool checking)
+    {
+        await using SettingsMachine machine = new(_folder);
+        ISettings client = await StartAsync(machine);
+        machine.Harness.Launcher.Prepare = process =>
+        {
+            machine.Harness.Launcher.Prepare = null;
+            if (checking) process.OnCheckSettings = (_, _) =>
+            {
+                machine.Harness.Time.DelayTimers(SettingsManager.CheckTimeout);
+                return Task.FromResult<SettingProblem[]>([]);
+            };
+            else process.OnStart = () =>
+            {
+                machine.Harness.Time.DelayTimers(SettingsManager.ReadyTimeout);
+                return Task.CompletedTask;
+            };
+        };
+        string id = await BeginAsync(client, Zone("Paris"));
+        await AdvanceUntilEndAsync(machine, client, id);
+        Assert.Contains(checking ? "not checked" : "not ready", await AssertUndoneAsync(machine, client, id));
+        await AssertRunsWithOldValuesAsync(machine);
+    }
+
+    [TestMethod]
+    public async Task ARecoveryWaitingForDisk_ReleasesPendingStarts()
+    {
+        await using SettingsMachine machine = new(_folder);
+        ISettings client = await StartAsync(machine);
+        var prepared = new TaskCompletionSource();
+        machine.Harness.Launcher.OnPrepare = _ => prepared.Task;
+        string id = await BeginAsync(client, Zone("Paris"));
+        await UntilAsync(client, id, "starting");
+        await machine.Harness.AdvanceAsync(SettingsManager.ReadyTimeout);
+        await UntilAsync(client, id, "undoing");
+        Assert.IsNull(await machine.Harness.ConnectAsync(Clock));
+        Task pending = await machine.Harness.RunAsync(static manager => manager.StartAsync(Clock, "test"));
+        await machine.Harness.AdvanceAsync(SettingsManager.ReadyTimeout);
+        await AssertUndoneAsync(machine, client, id);
+        int waiting = machine.Harness.GetWaiting(Clock);
+        await machine.Harness.RunAsync(_ => prepared.SetResult());
+        await AssertRunsWithOldValuesAsync(machine);
+        Assert.AreEqual(0, waiting);
+        Assert.Contains("not ready", await ManagerHarness.GetFailureAsync(pending));
+    }
+
+    [TestMethod]
+    public async Task OnlyTheSavedValuesCountDuringRecovery()
+    {
+        await using SettingsMachine machine = new(_folder, risk: SettingRisk.LosesConnection);
+        ISettings client = await StartAsync(machine);
+        string id = await BeginAsync(client, Zone("Paris"));
+        await UntilAsync(client, id, "watching");
+        await machine.Harness.AdvanceAsync(3);
+        await UntilAsync(client, id, "confirming");
+        var ready = new TaskCompletionSource();
+        machine.Harness.Launcher.Prepare = process => process.OnStart = () => ready.Task;
+        await machine.Harness.AdvanceAsync(57);
+        await UntilAsync(client, id, "undoing");
+        SettingsState state = await ReadAsync(client);
+        ready.SetResult();
+        await AssertUndoneAsync(machine, client, id);
+        Assert.AreEqual("\"Rome\"", state.Values.Single(value => value.Path == "zone").Value);
+    }
+
+    [TestMethod]
+    public async Task NoSaveBeginsAfterShutdown()
+    {
+        await using SettingsMachine machine = new(_folder, image: Rome);
+        ISettings client = machine.OpenEditor();
+        await machine.StartAsync();
+        var answer = new TaskCompletionSource<string?>();
+        machine.FindTrial = () => answer.Task;
+        string id = CreateId();
+        Task change = client.ChangeAsync(new(id, Clock, (await ReadAsync(client)).View, [Zone("Rome")]));
+        await UntilAsync(client, id, "checking");
+        await await machine.Harness.RunAsync(static manager => manager.StopAllAsync([], false, CancellationToken.None));
+        answer.SetResult(null);
+        await RefusedAsync(JsonRpcErrorCodes.WrongState, () => change);
+        Assert.IsNull(machine.ReadFile());
+        Assert.IsNull(await machine.Harness.RunAsync(_ => machine.Gate.Busy));
+    }
+
     /// <summary>A change and everything else that changes the machine exclude each other, in both directions.</summary>
     [TestMethod]
     public async Task OnlyOneChangeAtATime()
@@ -525,6 +653,31 @@ public sealed class SettingsChangeTests
         await UntilAsync(client, id, "watching");
         await machine.Harness.AdvanceAsync(3);
         Assert.AreEqual(hasNewVersion ? 3 : 2, (await machine.EndAsync(client, id)).Revision);
+    }
+
+    [TestMethod]
+    public async Task TheFirstFailedSave_KeepsTheEarlierFileInMemory()
+    {
+        const string service = "melody.display";
+        Directory.CreateDirectory(Path.Combine(_folder, "state"));
+        File.WriteAllText(Path.Combine(_folder, "state", "settings.json"), """{"format":1,"services":{"melody.display":{"way":"copy"}}}""");
+        await using SettingsMachine machine = new(_folder, id: service, members: """ "useGpu": { "description":"Use a GPU.", "type":"boolean", "default":true } """);
+        ISettings client = machine.OpenEditor();
+        const string before = """{"useGpu":false}""";
+        Assert.AreEqual(before, await machine.StartAsync());
+        machine.OnSave = step =>
+        {
+            if (step != SettingsSaveStep.Write) return;
+            Directory.Delete(Path.Combine(machine.Root, service, "earlier"), recursive: true);
+            File.WriteAllText(Path.Combine(machine.Root, service, "main.json"), "{");
+            throw new IOException("I/O error.");
+        };
+        string id = await BeginAsync(client, new SettingEdit("useGpu", SettingEditKind.Reset));
+        await UntilAsync(client, id, "watching");
+        await machine.Harness.AdvanceAsync(3);
+        Assert.AreEqual(SettingsResult.Undone, (await machine.EndAsync(client, id)).Result);
+        Assert.AreEqual((before, false), Describe(machine));
+        Assert.AreEqual(before, (await ReadAsync(client, service)).Overrides);
     }
 
     /// <summary>The disk is slow, and meanwhile the process ends, the client confirms again, or the machine stops. The disk decides which values the next process has.</summary>
@@ -703,6 +856,42 @@ public sealed class SettingsChangeTests
     }
 
     [TestMethod]
+    public async Task ATrialRefusalDoesNotRepeatAnEntry()
+    {
+        await using SettingsMachine machine = new(_folder);
+        ISettings client = await StartAsync(machine);
+        machine.Harness.Launcher.Prepare = process =>
+        {
+            machine.Harness.Launcher.Prepare = null;
+            process.OnCheckSettings = static (_, _) => Task.FromResult<SettingProblem[]>([new($"cards/{Card}/address", "Cannot use 10.0.0.2/8.")]);
+        };
+        string id = await BeginAsync(client, new SettingEdit($"cards/{Card}/address", SettingEditKind.Set, "\"10.0.0.2/8\""));
+        await AdvanceUntilEndAsync(machine, client, id);
+        string error = await AssertUndoneAsync(machine, client, id);
+        Assert.Contains("cards", error);
+        Assert.DoesNotContain(Card, error);
+        Assert.DoesNotContain("10.0.0.2", error);
+    }
+
+    [TestMethod]
+    public async Task AnEntryWithoutLeavesStillNeedsATrial()
+    {
+        const string members = """
+            "items": { "description": "Enabled items.", "type": "object", "default": {},
+              "additionalProperties": { "type": "object", "description": "An item.", "properties": {}, "additionalProperties": false } }
+            """;
+        await using SettingsMachine machine = new(_folder, members: members, risk: SettingRisk.LosesConnection);
+        ISettings client = machine.OpenEditor();
+        await machine.StartAsync();
+        string id = await BeginAsync(client, new SettingEdit("items/key", SettingEditKind.Set, "{}"));
+        await UntilAsync(client, id, "watching");
+        Assert.AreEqual(("""{"items":{"key":{}}}""", true), Describe(machine));
+        await machine.Harness.AdvanceAsync(60);
+        Assert.AreEqual(SettingsResult.Undone, (await machine.EndAsync(client, id)).Result);
+        Assert.IsNull(machine.ReadFile());
+    }
+
+    [TestMethod]
     public async Task ChangeThatTheCommandLineHides_IsRefusedWithARisk()
     {
         await using SettingsMachine machine = new(_folder, commandLine: [new BootSetting(Clock, "zone", "Kernel")], risk: SettingRisk.LosesConnection);
@@ -710,6 +899,34 @@ public sealed class SettingsChangeTests
         await machine.StartAsync();
         await RefusedAsync(SettingsErrorCodes.Hidden, () => BeginAsync(client, Zone("Paris")));
         Assert.IsNull(machine.ReadFile());
+    }
+
+    [TestMethod]
+    [DataRow("melody.network")]
+    [DataRow("melody.devlink")]
+    public async Task AHiddenChangeOfADoor_IsNeverSafe(string service)
+    {
+        await using SettingsMachine machine = new(_folder, commandLine: [new BootSetting(service, $"cards/{Card}/address", "10.0.0.1/8")], id: service);
+        ISettings client = machine.OpenEditor();
+        await machine.StartAsync();
+        SettingEdit edit = new($"cards/{Card}", SettingEditKind.Remove);
+        await RefusedAsync(SettingsErrorCodes.Hidden, () => client.CheckAsync(service, [edit]));
+        JsonRpcException refusal = await RefusedAsync(SettingsErrorCodes.Hidden, () => BeginAsync(client, edit));
+        Assert.Contains("'cards'", refusal.Message);
+        Assert.DoesNotContain(Card, refusal.Message);
+        Assert.IsNull(machine.ReadFile());
+    }
+
+    [TestMethod]
+    public async Task RescueCanResetAHiddenSetting()
+    {
+        await using (SettingsMachine normal = new(_folder)) await StartAsync(normal);
+        await using SettingsMachine machine = new(_folder, risk: SettingRisk.LosesConnection, commandLine: [new BootSetting(Clock, "zone", "Kernel")], mode: SettingsMode.Rescue);
+        ISettings client = machine.OpenEditor();
+        string id = await BeginAsync(client, new SettingEdit("zone", SettingEditKind.Reset));
+        Assert.AreEqual(SettingsResult.Saved, (await machine.EndAsync(client, id)).Result);
+        Assert.AreEqual((2, "{}"), machine.ReadFile());
+        Assert.IsEmpty(machine.Harness.Launcher.Processes);
     }
 
     /// <summary>One of the values can be the reason why the normal system does not start. So none counts, and each can be reset.</summary>

@@ -47,10 +47,19 @@ internal sealed partial class ServiceManager
     {
         using Scope scope = Enter();
         Service found = Find(service);
+        bool hasWaiters = found.Pending is not null;
         found.IsChanging = false;
         found.Pending = null;
         found.Trial = trial;
-        return StartAsync(found, by, CancellationToken.None);
+        return StartAsync(found, by, CancellationToken.None, hasWaiters);
+    }
+
+    /// <summary>Ends pending requests when recovery takes too long. The start itself can still finish, for example after a slow disk answers.</summary>
+    internal void EndWaitForRecovery(string service, Task start, string reason)
+    {
+        using Scope scope = Enter();
+        Service found = Find(service);
+        if (found.WhenReady?.Task == start) RaiseDown(found, reason);
     }
 
     /// <summary>Gets whether the process of a trial is ready, and nothing has asked for its end. On the loop.</summary>

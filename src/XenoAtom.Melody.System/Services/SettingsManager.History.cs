@@ -52,7 +52,9 @@ internal sealed partial class SettingsManager
         // Edits keep what this version of Melody does not know. Here, everything would be replaced.
         if (SettingsLayers.FindUnknownDifference(group.Schema.Root, group.Overrides, version.Values) is { } unknown)
             return new Candidate(group.Overrides, group.Merged, [new SettingProblem(string.Empty, $"The version {version.Revision} has something else for '{unknown}', which this version of Melody does not know. The other copy of the system can bring it back.")]);
-        return CreateCandidate(loaded, group, version.Values);
+        var problems = new List<SettingProblem>();
+        SettingsLayers.CheckChanges(group.Schema, group.Overrides, version.Values, problems);
+        return problems.Count == 0 ? CreateCandidate(loaded, group, version.Values) : new Candidate(group.Overrides, group.Merged, Bound(problems));
     }
 
     private async Task<StoredRevision[]> LoadHistoryAsync(Loaded loaded, Group group)
