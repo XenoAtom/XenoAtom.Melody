@@ -101,53 +101,6 @@ public sealed partial class MelodyToolTests
     }
 
     [TestMethod]
-    public async Task ASetting_IsShown_AndChanged()
-    {
-        await using ToolHome home = await ToolHome.StartAsync();
-        (int exitCode, string output, _) = await ToolHome.RunAsync(["services", "settings", "test.good"]);
-        Assert.AreEqual(0, exitCode);
-        Assert.MatchesRegex(@"^SETTING +VALUE +FROM +DESCRIPTION *\r?\ntext +hello +default +What it says\.\r?\nfixed +1 +command-line ", output);
-        (_, output, _) = await ToolHome.RunAsync(["services", "settings", "test.bad"]);
-        Assert.AreEqual("This service has no setting.", output.Trim());
-
-        (exitCode, output, _) = await ToolHome.RunAsync(["services", "set", "test.good", "text", "good morning"]);
-        Assert.AreEqual(0, exitCode);
-        Assert.StartsWith("text is 'good morning', from: machine.\ntest.good 1.2.3 runs, as process 42.", output);
-        Assert.Contains("It starts with 'good morning'.", output);
-        (exitCode, output, _) = await ToolHome.RunAsync(["services", "set", "test.good", "text", "bad"]);
-        Assert.AreEqual(1, exitCode);
-        Assert.Contains("test.good does not start: The service test.good does not like the text.", output);
-        (_, output, _) = await ToolHome.RunAsync(["services", "set", "test.good", "text", "--reset"]);
-        Assert.StartsWith("text is 'hello', from: default.", output);
-        (_, output, _) = await ToolHome.RunAsync(["services", "set", "test.good", "fixed", "2"]);
-        Assert.Contains("only counts without the kernel parameter melody.set", output);
-        Assert.AreSequenceEqual(["set test.good text=good morning", "set test.good text=bad", "set test.good text=nothing", "set test.good fixed=2"], home.Services.Calls);
-
-        home.Services.Groups["test.good.cards"] =
-        [
-            new("cards/one/address", "10.0.0.1", "image", "The address.", "What this machine sets does not count: This is not an address."),
-            new("", null, "machine", "The cards.", "The file is damaged."),
-        ];
-        (_, output, _) = await ToolHome.RunAsync(["services", "settings", "test.good.cards"]);
-        Assert.MatchesRegex(@"^SETTING +VALUE +FROM +DESCRIPTION *\r?\ncards/one/address +10\.0\.0\.1 +image +The address\.\r?\n\r?\ncards/one/address: What this machine sets does not count: This is not an address\.\r?\n\r?\nAll of them: The file is damaged\.$", output.Trim());
-        (_, output, _) = await ToolHome.RunAsync(["services", "set", "test.good.cards", "cards/one", "--reset"]);
-        Assert.StartsWith("Nothing sets it any more.\ntest.good 1.2.3 runs", output);
-
-        foreach ((string[] arguments, string expected) in ((string[], string)[])
-        [
-            (["test.good", "text"], "It is not clear what to change."),
-            (["test.good", "text", "x", "--reset"], "It is not clear what to change."),
-            (["test.good", "color", "red"], "test.good has no setting 'color'."),
-            (["test.other", "text", "x"], "The image has no service 'test.other'."),
-        ])
-        {
-            (exitCode, _, string error) = await ToolHome.RunAsync(["services", "set", .. arguments]);
-            Assert.AreEqual(1, exitCode);
-            Assert.StartsWith(expected, error);
-        }
-    }
-
-    [TestMethod]
     public async Task ALog_IsFiltered_AndFollowed()
     {
         await using ToolHome home = await ToolHome.StartAsync();
@@ -183,7 +136,7 @@ public sealed partial class MelodyToolTests
     {
         await using ToolHome home = await ToolHome.StartAsync();
         (_, string output, _) = await ToolHome.RunAsync(["contracts"]);
-        Assert.MatchesRegex(@"melody\.services +1\.0 +melody\.system +change-settings, control, power, read-settings", output);
+        Assert.MatchesRegex(@"melody\.services +1\.0 +melody\.system +control, power", output);
         (_, output, _) = await ToolHome.RunAsync(["contracts", "melody.services"]);
         Assert.Contains("\nmelody.services/explain(service: string) -> ServiceExplanation\n", output);
         Assert.Contains("\nmelody.services/watch() -> ServiceStatus[], ServiceStatus[], ...\n", output);

@@ -45,6 +45,9 @@ internal sealed class FakeKernel(TimeProvider time) : INetworkKernel
     /// <summary>Gets or sets what the kernel answers to each change, instead of doing it.</summary>
     public LinuxError Refusal { get; set; }
 
+    /// <summary>Gets the cards that cannot be switched on, by their index, such as one for Wi-Fi without its firmware.</summary>
+    public HashSet<int> DeadCards { get; } = [];
+
     /// <summary>Gets what the service has changed, in the order in which it did it.</summary>
     public string[] Changes
     {
@@ -96,6 +99,14 @@ internal sealed class FakeKernel(TimeProvider time) : INetworkKernel
         if (hasCable) _cables.Add(name);
         else _cables.Remove(name);
         UpdateCable(_links.FindIndex(link => link.Name == name));
+    });
+
+    /// <summary>Switches a card off. It keeps its addresses.</summary>
+    public void SetDown(string name) => Change(() =>
+    {
+        int i = _links.FindIndex(link => link.Name == name);
+        _links[i] = _links[i] with { Flags = _links[i].Flags & ~InterfaceFlags.Up };
+        UpdateCable(i);
     });
 
     /// <summary>What a router message of IPv6 does.</summary>
@@ -163,6 +174,7 @@ internal sealed class FakeKernel(TimeProvider time) : INetworkKernel
 
     public LinuxResult SetUp(int linkIndex) => TryChange($"up {linkIndex}", () =>
     {
+        if (DeadCards.Contains(linkIndex)) return LinuxError.OperationNotPermitted;
         int i = _links.FindIndex(link => link.Index == linkIndex);
         _links[i] = _links[i] with { Flags = _links[i].Flags | InterfaceFlags.Up };
         UpdateCable(i);

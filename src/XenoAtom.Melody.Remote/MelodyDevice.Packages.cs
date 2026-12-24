@@ -152,21 +152,8 @@ public sealed partial class MelodyDevice
         }
         catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.NotFound)
         {
-            if (await HasUpdateAsync(cancellationToken).ConfigureAwait(false)) throw new MelodyDeviceException(exception.Message, $"'melody packages --device {Name}' lists the installed packages.", exception);
+            if (await HasContractAsync(UpdateContract, cancellationToken).ConfigureAwait(false)) throw new MelodyDeviceException(exception.Message, $"'melody packages --device {Name}' lists the installed packages.", exception);
             throw new MelodyDeviceException($"{Name} has no {UpdateContract}, so it can neither install a package nor another image.", $"Its image was built without this service. 'melody contracts --device {Name}' lists what it offers.", exception);
-        }
-    }
-
-    /// <summary>Finds out whether an error comes from the service, or tells that there is none.</summary>
-    private async Task<bool> HasUpdateAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            return (await Open<IServices>().ListContractsAsync(cancellationToken).ConfigureAwait(false)).Any(static contract => contract.Name == UpdateContract);
-        }
-        catch (JsonRpcException)
-        {
-            return true; // The first error tells more.
         }
     }
 }

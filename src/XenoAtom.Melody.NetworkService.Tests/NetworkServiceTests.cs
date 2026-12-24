@@ -14,7 +14,7 @@ using static XenoAtom.Melody.NetworkService.Tests.DhcpServer;
 namespace XenoAtom.Melody.NetworkService.Tests;
 
 [TestClass]
-public sealed class NetworkServiceTests : IDisposable
+public sealed partial class NetworkServiceTests : IDisposable
 {
     // The clock of the machine is years off. Nothing depends on it.
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -402,7 +402,7 @@ public sealed class NetworkServiceTests : IDisposable
         {
             lock (_log) return _log.Exists(static line => line.Contains(Missing));
         });
-        lock (_log) Assert.IsFalse(_log.Exists(static line => line.Contains("10.0.2.50") || line.Contains("52:54:00:12:34:03")), "Who reads the log may not have the right to read the settings.");
+        lock (_log) Assert.IsFalse(_log.Exists(static line => line.Contains("10.0.2.50") || line.Contains("52:54:00:12:34:03")), "The service does not use them.");
 
         // It can still come, for example with a cable of USB.
         _kernel.AddCard(3);
@@ -528,12 +528,13 @@ public sealed class NetworkServiceTests : IDisposable
     /// <summary>Gives the card with this index a fixed address.</summary>
     private static NetworkSettings CreateSettings(int card, string address, string? gateway = null) => new() { Cards = { [$"52:54:00:12:34:{card:x2}"] = new FixedAddress { Address = address, Gateway = gateway } } };
 
-    private Task<TestMachine> StartAsync(NetworkSettings? settings = null, FakeKernel? kernel = null) => TestMachine.StartAsync(
+    private Task<TestMachine> StartAsync(NetworkSettings? settings = null, FakeKernel? kernel = null, bool isTrial = false) => TestMachine.StartAsync(
         new TestMachineOptions
         {
             Time = _time,
             StateDirectory = StateDirectory,
             Settings = settings is null ? [] : [settings],
+            IsTrial = isTrial,
             Output = line =>
             {
                 lock (_log) _log.Add(line);

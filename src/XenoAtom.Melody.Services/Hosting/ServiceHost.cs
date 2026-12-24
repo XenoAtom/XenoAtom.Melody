@@ -20,6 +20,7 @@ internal sealed class ServiceHost : ProcessHost
     private static readonly TimeSpan s_stopTimeout = TimeSpan.FromSeconds(2);
 
     private readonly Dictionary<JsonRpcConnection, Task> _clients = [];
+    private readonly TaskCompletionSource _settingsSaved = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // One for each user that has ever called, and these are only the services and apps of the machine.
     private readonly Dictionary<uint, LoopShare> _shares = [];
@@ -46,6 +47,9 @@ internal sealed class ServiceHost : ProcessHost
 
     internal override string Id => Service.Id;
 
+    /// <summary>Gets a task that ends when the settings of the process are saved.</summary>
+    internal Task SettingsSaved => _settingsSaved.Task;
+
     private protected override bool HasStopped => _stopped is { IsCompletedSuccessfully: true };
 
     public override Task StartAsync(StartInfo info, CancellationToken cancellationToken)
@@ -69,6 +73,12 @@ internal sealed class ServiceHost : ProcessHost
             Platform.Report(Id, LogLevel.Error, $"The check of the settings '{group}' failed with {exception.GetType()}.\n{exception.StackTrace}");
             return Task.FromResult<SettingProblem[]>([new SettingProblem(string.Empty, $"The service cannot check these values: its code failed with {exception.GetType().Name}. The log has more.")]);
         }
+    }
+
+    public override Task KeepSettingsAsync(CancellationToken cancellationToken)
+    {
+        _settingsSaved.TrySetResult();
+        return Task.CompletedTask;
     }
 
     public override async Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken)
@@ -163,6 +173,7 @@ internal sealed class ServiceHost : ProcessHost
     private async Task StartServiceAsync(StartInfo info, CancellationToken cancellationToken)
     {
         Take(info);
+        if (!info.IsTrial) _settingsSaved.TrySetResult();
         try
         {
             if (info.Id != Service.Id) throw new InvalidOperationException($"This program is the service '{Service.Id}', and not '{info.Id}'.");

@@ -4,6 +4,7 @@
 
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
@@ -134,14 +135,16 @@ public sealed partial class MelodyDevice
     private async Task<string?> DescribeLostAddressAsync(ImageFiles image, CancellationToken cancellationToken)
     {
         const string Group = "melody.network";
-        ServiceSetting[] settings;
+        JsonElement settings;
         try
         {
-            settings = await Open<IServices>().ListSettingsAsync(Group, cancellationToken).ConfigureAwait(false);
+            // The contract of this program does not have this method any more.
+            var listSettings = new JsonRpcDynamicMethod("melody.services/listSettings") { IsIdempotent = true };
+            settings = await OpenDynamic("melody.services").CallAsync(listSettings, JsonElement.Parse($$"""{ "service": "{{Group}}" }"""), cancellationToken).ConfigureAwait(false);
         }
-        catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.NotFound)
+        catch (JsonRpcException exception) when (exception.Code is JsonRpcErrorCodes.MethodNotFound or JsonRpcErrorCodes.NotFound)
         {
-            return null; // The machine has no network service.
+            return null; // The machine already has settings with groups, or it has no network service.
         }
         if (Find("address") is not { } address) return null;
 
@@ -163,7 +166,14 @@ public sealed partial class MelodyDevice
         return $"{Name} has the fixed address {address} for its first card. A new image wants to know the card, and uses DHCP until then. To keep the address, build the image with the kernel parameters '{parameters}'. "
             + $"When the PC cannot reach the machine with the new image, the old one comes back.";
 
-        string? Find(string name) => Array.Find(settings, setting => setting.Name == name) is { Value: { Length: > 0 } value } ? value : null;
+        string? Find(string name)
+        {
+            foreach (JsonElement setting in settings.EnumerateArray())
+            {
+                if (setting.GetProperty("name").GetString() == name) return setting.GetProperty("value").GetString() is { Length: > 0 } value ? value : null;
+            }
+            return null;
+        }
     }
 
     /// <summary>Reads what the builder has written. The description stays as it is, because its signature covers each byte.</summary>

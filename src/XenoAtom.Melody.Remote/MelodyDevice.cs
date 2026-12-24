@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Net;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 
@@ -24,6 +25,9 @@ public sealed record MelodyDeviceOptions
 
     /// <summary>Gets where the new address of the machine is remembered when the network has given it another one, or <see langword="null"/> to forget it.</summary>
     public DeviceStore? Store { get; init; }
+
+    /// <summary>Gets how this PC reaches an address that a change of settings gives to the machine. A test has another port for each one.</summary>
+    internal Func<IPAddress, KnownDevice?>? FindAt { get; init; }
 }
 
 /// <summary>
@@ -54,14 +58,16 @@ public sealed partial class MelodyDevice : IAsyncDisposable
     /// <param name="device">The machine.</param>
     /// <param name="key">The key of this PC. The caller disposes it after this object.</param>
     /// <param name="options">The settings, or <see langword="null"/> for the default ones.</param>
-    public MelodyDevice(KnownDevice device, PcKey key, MelodyDeviceOptions? options = null)
+    public MelodyDevice(KnownDevice device, PcKey key, MelodyDeviceOptions? options = null) : this(device, key, options ?? new MelodyDeviceOptions(), FindFinder(device))
     {
-        ArgumentNullException.ThrowIfNull(device);
+    }
+
+    private MelodyDevice(KnownDevice device, PcKey key, MelodyDeviceOptions options, DeviceFinder? finder)
+    {
         ArgumentNullException.ThrowIfNull(key);
         _key = key;
-        _options = options ?? new MelodyDeviceOptions();
-        // A virtual machine has a port of this PC, and QEMU keeps it.
-        _link = new DeviceLink(device, key, _options.GetEnd ?? GetEndOfVm, device.Vm is null ? DeviceFinder.Default : null, _options.Store);
+        _options = options;
+        _link = new DeviceLink(device, key, _options.GetEnd ?? GetEndOfVm, finder, _options.Store);
         _rpcOptions = new JsonRpcOptions { Deadline = _options.Deadline, IsTracingEnabled = false };
     }
 
@@ -166,6 +172,26 @@ public sealed partial class MelodyDevice : IAsyncDisposable
     /// <exception cref="JsonRpcException">The machine does not answer.</exception>
     public Task ReleaseAsync(CancellationToken cancellationToken = default) => Open<IDevlink>().ReleaseAsync(_options.Owner, cancellationToken);
 
+    /// <summary>
+    /// Finds out whether the machine has a contract, after an error with <see cref="JsonRpcErrorCodes.NotFound"/>. This can mean that a service does not know what it was asked for, or that no service offers
+    /// the contract, as on a machine with an older version of Melody.
+    /// </summary>
+    /// <param name="contract">The name of the contract, such as <c>melody.settings</c>.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns><see langword="false"/> if the machine says that it has none. It is <see langword="true"/> when the machine does not answer, because the first error tells more then.</returns>
+    public async Task<bool> HasContractAsync(string contract, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(contract);
+        try
+        {
+            return (await Open<IServices>().ListContractsAsync(cancellationToken).ConfigureAwait(false)).Any(info => info.Name == contract);
+        }
+        catch (JsonRpcException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>Makes an error of a call understandable: what failed, and what to do next.</summary>
     /// <param name="exception">What a call to this machine has thrown.</param>
     /// <returns>The exception for a person or an agent.</returns>
@@ -206,6 +232,13 @@ public sealed partial class MelodyDevice : IAsyncDisposable
         await Task.WhenAll(contracts.Select(static contract => contract.CloseAsync().AsTask())).ConfigureAwait(false);
         _link.Dispose();
         if (_ownsKey) _key.Dispose();
+    }
+
+    /// <summary>Gets what finds a machine in the network. A virtual machine has a port of this PC, and QEMU keeps it.</summary>
+    private static DeviceFinder? FindFinder(KnownDevice device)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        return device.Vm is null ? DeviceFinder.Default : null;
     }
 
     /// <summary>Gives up all connections, because the machine has forgotten them without a word. Otherwise the next call of each contract would fail.</summary>

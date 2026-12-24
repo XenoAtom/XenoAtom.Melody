@@ -119,7 +119,19 @@ public sealed class MelodyClient : IAsyncDisposable
     /// <param name="version">Its major version.</param>
     /// <param name="cancellationToken">Stops to wait for System.</param>
     /// <returns>The connection. It is receiving on the <see cref="ServiceContext.Loop"/>, any thread can send, and a message can have as many descriptors as the kernel allows. The caller disposes it.</returns>
-    public async Task<IJsonRpcTransport> OpenTransportAsync(string contract, int version, CancellationToken cancellationToken = default)
+    public Task<IJsonRpcTransport> OpenTransportAsync(string contract, int version, CancellationToken cancellationToken = default) =>
+        OpenTransportAsync(contract, version, pc: null, cancellationToken);
+
+    /// <summary>
+    /// Opens a contract as <see cref="OpenTransportAsync(string, int, CancellationToken)"/> does, for a paired PC. System believes this only <c>melody.devlink</c>, which has checked the key of the PC. It uses it
+    /// for <c>melody.settings</c>, where a question of one PC needs the answer of another one.
+    /// </summary>
+    /// <param name="contract">The name of the contract, such as <c>melody.settings</c>.</param>
+    /// <param name="version">Its major version.</param>
+    /// <param name="pc">The PC whose calls the service passes on, or <see langword="null"/> when they are its own.</param>
+    /// <param name="cancellationToken">Stops to wait for System.</param>
+    /// <returns>The connection, as the one of <see cref="OpenTransportAsync(string, int, CancellationToken)"/>.</returns>
+    public async Task<IJsonRpcTransport> OpenTransportAsync(string contract, int version, RelayedPc? pc, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(contract);
         (IJsonRpcTransport own, OwnedFd other) = _host.Platform.CreatePair(_host.Loop, UnixSocket.MaxRightsFds);
@@ -127,7 +139,7 @@ public sealed class MelodyClient : IAsyncDisposable
         {
             try
             {
-                await _host.System.OpenAsync(contract, version, other, cancellationToken).ConfigureAwait(false);
+                await (pc is null ? _host.System.OpenAsync(contract, version, other, cancellationToken) : _host.System.OpenForPcAsync(contract, version, pc, other, cancellationToken)).ConfigureAwait(false);
                 return own;
             }
             catch
@@ -136,6 +148,19 @@ public sealed class MelodyClient : IAsyncDisposable
                 throw;
             }
         }
+    }
+
+    /// <summary>
+    /// Tells System that a paired PC has lost its access. System ends what is left of its connections, and nobody can allow what it has asked for any more. System listens only to <c>melody.devlink</c>.
+    /// </summary>
+    /// <param name="key">The key of the PC, as in <see cref="RelayedPc.Key"/>.</param>
+    /// <param name="cancellationToken">Stops to wait for System.</param>
+    /// <returns>A task that ends when System has done it.</returns>
+    /// <exception cref="JsonRpcException">Another service has called it (<see cref="JsonRpcErrorCodes.Denied"/>), or an earlier version of System does not know this.</exception>
+    public Task RemovePcAsync(string key, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        return _host.System.RemovePcAsync(key, cancellationToken);
     }
 
     /// <summary>

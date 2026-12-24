@@ -15,7 +15,8 @@ namespace XenoAtom.Melody.SystemHost;
 /// <param name="system">Connects System with the storage service.</param>
 /// <param name="config">The parameters of the kernel. Only there, a person can allow that data is lost.</param>
 /// <param name="time">The clock.</param>
-internal sealed class SetupRunner(ServiceManager manager, SystemClient system, BootConfig config, TimeProvider time)
+/// <param name="gate">Keeps other writers away from the disk until the last attempt ends.</param>
+internal sealed class SetupRunner(ServiceManager manager, SystemClient system, BootConfig config, TimeProvider time, ChangeGate gate)
 {
     /// <summary>How long the preparation can go on without any progress. A large disk that has a slow sector still makes some.</summary>
     internal static readonly TimeSpan ProgressLimit = TimeSpan.FromMinutes(10);
@@ -42,6 +43,8 @@ internal sealed class SetupRunner(ServiceManager manager, SystemClient system, B
 
     private async Task<string?> RunOnLoopAsync(string disk, CancellationToken cancellationToken)
     {
+        if (gate.Busy is { } busy) return busy;
+        using ChangeGate.Pass pass = gate.Enter($"System is preparing the disk '{disk}'. Wait until it is ready, and try again.", PackagesErrorCodes.Busy);
         DiskInfo? first = null;
         bool erases = false;
         for (int attempt = 1; ; attempt++)

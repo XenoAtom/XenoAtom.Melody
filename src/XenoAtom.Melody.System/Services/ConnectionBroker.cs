@@ -8,6 +8,7 @@ using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Services.Control;
+using XenoAtom.Melody.Services.Devlink;
 
 namespace XenoAtom.Melody.SystemHost;
 
@@ -38,6 +39,10 @@ internal sealed class ConnectionBroker : IDisposable
     /// The manager kills it after the same time.
     /// </summary>
     private static readonly TimeSpan s_stopTimeout = TimeSpan.FromSeconds(5);
+
+    private const int MaxPcNameLength = 64;
+
+    private static readonly string s_settings = JsonRpcContract<ISettings>.Info.Name;
 
     private static readonly Logger Log = LogManager.GetLogger("services");
 
@@ -114,8 +119,9 @@ internal sealed class ConnectionBroker : IDisposable
     /// <param name="contract">The name of the contract. It can be any text.</param>
     /// <param name="major">Its major version. It can be any number.</param>
     /// <param name="end">The end for the provider. The broker owns it.</param>
+    /// <param name="pc">The paired PC for which the client says that it opens the contract, or <see langword="null"/>. See <see cref="BrokerClient.RelaysPcs"/>.</param>
     /// <exception cref="JsonRpcException">The descriptor is not a connection, so nobody can be told over it.</exception>
-    internal void Open(BrokerClient client, string contract, int major, OwnedFd end)
+    internal void Open(BrokerClient client, string contract, int major, OwnedFd end, RelayedPc? pc = null)
     {
         if (!_sockets.IsConnection(end))
         {
@@ -136,6 +142,12 @@ internal sealed class ConnectionBroker : IDisposable
             Refuse(client, end, JsonRpcErrorCodes.Denied, $"{client.Id} may not open this contract. Its class must ask for it, the image must grant it, and a service must offer it.");
         else if (provider is null)
             Refuse(client, end, JsonRpcErrorCodes.NotFound, "No service of this machine offers this contract in this version.");
+        else if (provider == SystemContracts.Provider && contract == s_settings && client.RelaysPcs)
+        {
+            // All PCs come over the same service. Without this, one PC could answer its own question as if it was another one.
+            if (IsValid(pc)) Serve(client, contract, major, caller with { Pc = pc }, end);
+            else Refuse(client, end, JsonRpcErrorCodes.Denied, $"{client.Id} opens this contract for a PC, and has to say for which one.");
+        }
         else if (provider == SystemContracts.Provider)
             Serve(client, contract, major, caller, end);
         else
@@ -162,6 +174,21 @@ internal sealed class ConnectionBroker : IDisposable
         {
             if (owner == client) _ = connection.CloseAsync();
         }
+    }
+
+    /// <summary>Raised when a paired PC has lost its access, with its key. Its connections to System have ended before that.</summary>
+    internal event Action<string>? PcRemoved;
+
+    /// <summary>Ends the connections of a paired PC to System, which knows for whom they are.</summary>
+    /// <param name="client">The service that passes its calls on.</param>
+    /// <param name="key">The key of the PC.</param>
+    internal void RemovePc(BrokerClient client, string key)
+    {
+        foreach ((JsonRpcConnection connection, BrokerClient owner) in _served.ToArray())
+        {
+            if (owner == client && connection.State is ServiceCaller { Pc: { } pc } && pc.Key == key) _ = connection.CloseAsync();
+        }
+        PcRemoved?.Invoke(key);
     }
 
     /// <summary>Gets how many connections wait for a provider.</summary>
@@ -309,6 +336,8 @@ internal sealed class ConnectionBroker : IDisposable
         connection.Client.ConnectionCount--;
         Refuse(connection.Client, connection.End, JsonRpcErrorCodes.Unavailable, reason);
     }
+
+    private static bool IsValid(RelayedPc? pc) => pc is { Key: { } key, Name: { Length: > 0 and <= MaxPcNameLength } name } && PublicKeyHash.IsValid(key) && !name.Any(char.IsControl);
 
     /// <summary>System is the provider.</summary>
     private void Serve(BrokerClient client, string contract, int major, ServiceCaller caller, OwnedFd end)

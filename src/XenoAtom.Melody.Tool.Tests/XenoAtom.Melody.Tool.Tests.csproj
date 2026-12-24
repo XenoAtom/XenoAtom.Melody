@@ -20,7 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="..\XenoAtom.Melody.Remote.Tests\PairedMachine.cs;..\XenoAtom.Melody.Remote.Tests\TestNetwork.cs;..\XenoAtom.Melody.Remote.Tests\FakeSystem.cs;..\XenoAtom.Melody.Remote.Tests\FakeDeploy.cs;..\XenoAtom.Melody.Remote.Tests\FakeUpdate.cs;..\XenoAtom.Melody.Remote.Tests\FakeScreen.cs;..\XenoAtom.Melody.Remote.Tests\FakeStorage.cs" LinkBase="Remote" />
+    <Compile Include="..\XenoAtom.Melody.Remote.Tests\PairedMachine.cs;..\XenoAtom.Melody.Remote.Tests\TestNetwork.cs;..\XenoAtom.Melody.Remote.Tests\FakeSystem.cs;..\XenoAtom.Melody.Remote.Tests\FakeDeploy.cs;..\XenoAtom.Melody.Remote.Tests\FakeUpdate.cs;..\XenoAtom.Melody.Remote.Tests\FakeScreen.cs;..\XenoAtom.Melody.Remote.Tests\FakeSettings.cs;..\XenoAtom.Melody.Remote.Tests\FakeStorage.cs;..\XenoAtom.Melody.Remote.Tests\IEarlierServices.cs" LinkBase="Remote" />
     <Compile Include="..\XenoAtom.Melody.Remote.Tests\MockQmpServer.cs" LinkBase="Remote" />
     <ProjectReference Include="..\XenoAtom.Melody.DevlinkService\XenoAtom.Melody.DevlinkService.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />

@@ -70,7 +70,7 @@ public static class Program
             // The setup mode ends by itself, so nobody could say whether it crashes before that.
             if (target.Disk is null) _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, generationId, () => services.IsConfirmed, services.KillServices, services.Freeze, host.ShutdownToken);
             _ = SystemTestCrash.SendSignalsAsync(bootConfig, generationId, SystemTestCrash.SignalDirectory, services.SendSignal, services.LogUsage, host.ShutdownToken);
-            if (compiler is not null) _ = compiler.CompileChangesAsync(() => services.IsConfirmed, generation => host.RequestShutdown(SystemEnd.Restart, generation), host.ShutdownToken);
+            if (compiler is not null) _ = compiler.CompileChangesAsync(() => services.IsConfirmed, services.StartCompiledGeneration, host.ShutdownToken);
             end = await RunHostAsync(host).ConfigureAwait(false);
         }
         finally

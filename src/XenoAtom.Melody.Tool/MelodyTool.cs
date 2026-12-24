@@ -78,6 +78,7 @@ internal static class MelodyTool
                 Create("reset", "Start it again at once, as its reset button does, and wait until it answers", ResetVmAsync, Options.All),
                 Create("console", "Show what it has written to its console", ShowConsoleAsync, Options.Device | Options.Json, AddFollow)),
             CreateServices(),
+            CreateSettings(),
             Create("deploy", "Run the version of a service or of System that was just built, in place of the one that runs", DeployAsync, Options.All, static (command, values) =>
             {
                 command.Add("system", "Build System with the services of the image, and deploy it. The current folder has to be in the sources of Melody", value => values["system"] = value);
@@ -161,18 +162,59 @@ internal static class MelodyTool
                 AddLog(command, values);
                 AddService(command, values);
             }));
-            command.Add(Create("settings", "Show the settings of a service, and where their values come from", ListSettingsAsync, Options.Device | Options.Json, AddGroup));
-            command.Add(Create("set", "Change a setting on this machine. A service that runs starts again with it", ChangeSettingAsync, Options.All, static (command, values) =>
-            {
-                command.Add("reset", "Go back to the value of the image or of the service", value => values["reset"] = value);
-                AddGroup(command, values);
-                command.Add("<setting>", "The path of the setting, such as servers or cards/52:54:00:12:34:56/address", value => values["setting"] = value);
-                command.Add("<value>?", "The value, in quotes when it has spaces. A list has commas", value => values["value"] = value);
-            }));
             command.Add(Create("start", "Start a service, also one that has failed too often", (run, values) => ChangeServiceAsync(run, values, static (device, service, token) => device.StartServiceAsync(service, token)), Options.All, AddService));
             command.Add(Create("stop", "Stop a service. It starts again when somebody calls it", (run, values) => ChangeServiceAsync(run, values, static (device, service, token) => device.StopServiceAsync(service, token)), Options.All, AddService));
             command.Add(Create("restart", "Stop a service and start it", (run, values) => ChangeServiceAsync(run, values, static (device, service, token) => device.RestartServiceAsync(service, token)), Options.All, AddService));
             return command;
+        }
+
+        Command CreateSettings()
+        {
+            Command command = Create("settings", "Show the groups of settings of all services", static (run, _) => SettingsCommand.ListAsync(run), Options.Device | Options.Json);
+            command.Add("");
+            command.Add("Commands:");
+            command.Add(Create("get", "Show the settings of a group: each value, where it comes from, and what does not count", static (run, values) => SettingsCommand.GetAsync(run, values.Get("group")), Options.Device | Options.Json, AddSettings));
+            command.Add(Create("set", "Change settings on this machine. The service tries the new values first, and the old ones come back when they do not work", static (run, values) =>
+                SettingsCommand.SetAsync(run, values.Get("group"), values.Items, values["reason"]), Options.All, static (command, values) =>
+            {
+                AddReason(command, values);
+                AddSettings(command, values);
+                command.Add("<change>+", "A setting, an equals sign and its value, such as nameServers=10.0.2.3,10.0.2.4 or cards/52:54:00:12:34:56/address=10.0.2.50/24. All changes count together", value => values.Items.Add(value!));
+            }));
+            command.Add(Create("remove", "Remove entries on this machine, also those of the image", static (run, values) =>
+                SettingsCommand.EditAsync(run, values.Get("group"), SettingEditKind.Remove, values.Items, values["reason"]), Options.All, static (command, values) =>
+            {
+                AddReason(command, values);
+                AddSettings(command, values);
+                command.Add("<path>+", "The path of the entry, such as cards/52:54:00:12:34:56", value => values.Items.Add(value!));
+            }));
+            command.Add(Create("reset", "Go back to the values of the image or of the service", static (run, values) =>
+                SettingsCommand.EditAsync(run, values.Get("group"), SettingEditKind.Reset, values.Items, values["reason"]), Options.All, static (command, values) =>
+            {
+                AddReason(command, values);
+                AddSettings(command, values);
+                command.Add("<path>+", "The path of a setting or of an entry, such as nameServers", value => values.Items.Add(value!));
+            }));
+            command.Add(Create("history", "Show the versions of what this machine sets for a group", static (run, values) => SettingsCommand.ShowHistoryAsync(run, values.Get("group")), Options.Device | Options.Json, AddSettings));
+            command.Add(Create("undo", "Bring an earlier version back, as a new change", static (run, values) =>
+                SettingsCommand.UndoAsync(run, values.Get("group"), values["version"] is null ? null : values.GetInt32("version", 0, 0, int.MaxValue), values["reason"]), Options.All, static (command, values) =>
+            {
+                AddReason(command, values);
+                AddSettings(command, values);
+                command.Add("<version>?", "The version, from the history. Without it, the one before the current one", value => values["version"] = value);
+            }));
+            command.Add(Create("proposals", "Show the changes that wait for the answer of a person", static (run, _) => SettingsCommand.ListProposalsAsync(run), Options.Device | Options.Json));
+            command.Add(Create("allow", "Show a change requested by another program or paired PC and ask for approval at a terminal", static (run, values) =>
+                SettingsCommand.AllowAsync(run, values.GetInt32("number", 0, 1, int.MaxValue)), Options.Device | Options.Force, AddNumber));
+            command.Add(Create("refuse", "Refuse a change that somebody asks for", static (run, values) =>
+                SettingsCommand.RefuseAsync(run, values.GetInt32("number", 0, 1, int.MaxValue)), Options.Device, AddNumber));
+            return command;
+
+            static void AddSettings(Command command, Values values) => command.Add("<group>", "The group of settings: the id of the service, such as melody.network, or this id and one more word", value => values["group"] = value);
+
+            static void AddReason(Command command, Values values) => command.Add("reason=", "Tell {WHY}, for the history of the machine", value => values["reason"] = value);
+
+            static void AddNumber(Command command, Values values) => command.Add("<number>", "The number of the question, from the list", value => values["number"] = value);
         }
 
         static Command CreateGroup(string name, string help, params ReadOnlySpan<Command> commands)
@@ -302,22 +344,6 @@ internal static class MelodyTool
         ServiceChange result = await change(device, values.Get("service"), run.CancellationToken);
         run.Write(result, ToolJson.Indented.ServiceChange, ToolText.Format);
         return result.Error is null ? 0 : 1;
-    }
-
-    private static async Task<int> ListSettingsAsync(ToolRun run, Values values)
-    {
-        MelodyDevice device = await run.ConnectAsync();
-        run.Write(await device.Open<IServices>().ListSettingsAsync(values.Get("service"), run.CancellationToken), ToolJson.Indented.ServiceSettingArray, ToolText.Format);
-        return 0;
-    }
-
-    private static async Task<int> ChangeSettingAsync(ToolRun run, Values values)
-    {
-        if (values["value"] is null == values["reset"] is null) throw new MelodyDeviceException("It is not clear what to change.", "Give a value, or '--reset' to go back to the one of the image or of the service.");
-        MelodyDevice device = await run.ConnectAsync();
-        SettingChange result = await device.ChangeSettingAsync(values.Get("service"), values.Get("setting"), values["value"], run.CancellationToken);
-        run.Write(result, ToolJson.Indented.SettingChange, ToolText.Format);
-        return result.Service.Error is null ? 0 : 1;
     }
 
     private static async Task<int> DeployAsync(ToolRun run, Values values)
@@ -564,8 +590,6 @@ internal static class MelodyTool
 
     private static void AddService(Command command, Values values) => command.Add("<service>", "The id of the service, such as melody.log", value => values["service"] = value);
 
-    private static void AddGroup(Command command, Values values) => command.Add("<group>", "The group of settings: the id of the service, such as melody.network, or this id and one more word", value => values["service"] = value);
-
     private static void AddFollow(Command command, Values values) => command.Add("f|follow", "Go on with what is new, until Ctrl+C", value => values["follow"] = value);
 
     private static void AddLog(Command command, Values values)
@@ -589,6 +613,9 @@ internal static class MelodyTool
     private sealed class Values(TextReader input)
     {
         private readonly Dictionary<string, string?> _values = [];
+
+        /// <summary>Gets the values of an argument that can come several times.</summary>
+        public List<string> Items { get; } = [];
 
         /// <summary>Gets the rights that a person accepts, one for each option.</summary>
         public List<string> Accepted { get; } = [];

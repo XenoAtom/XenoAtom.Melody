@@ -61,7 +61,7 @@ public sealed class MelodyVm : IAsyncDisposable
     private readonly QemuRunner _runner;
     private readonly QmpClient _qmp;
     private readonly int _timeoutFactor;
-    private readonly MelodyDevice? _device;
+    private readonly MelodyDevice? _device, _newDevice;
     private readonly ForwardedPort[] _forwardedPorts;
 
     // Ends what waits for the machine, as a power cut does.
@@ -94,7 +94,14 @@ public sealed class MelodyVm : IAsyncDisposable
             known = known with { Vm = VirtualMachine.Create(process, folder) with { Qmp = $"127.0.0.1:{toolControlPort}", Console = runner.Plan.SerialLogPath } };
         }
         new DeviceStore(testFolder.Home).Save(known);
-        _device = new MelodyDevice(known, testFolder.Key, new MelodyDeviceOptions { Deadline = CallTimeout * _timeoutFactor, GetEnd = Console.DescribeEnd });
+        var deviceOptions = new MelodyDeviceOptions { Deadline = CallTimeout * _timeoutFactor, GetEnd = Console.DescribeEnd };
+        if (options.NewAddress is { } newAddress)
+        {
+            var @new = known with { Port = forwardedPorts.Single(port => port.VmAddress == newAddress).PcPort };
+            deviceOptions = deviceOptions with { FindAt = address => address.ToString() == newAddress ? @new : null };
+            _newDevice = new MelodyDevice(@new, testFolder.Key, deviceOptions);
+        }
+        _device = new MelodyDevice(known, testFolder.Key, deviceOptions);
     }
 
     /// <summary>
@@ -102,6 +109,12 @@ public sealed class MelodyVm : IAsyncDisposable
     /// </summary>
     /// <exception cref="InvalidOperationException">The machine has no network.</exception>
     public MelodyDevice Device => _device ?? throw new InvalidOperationException($"This PC does not reach a machine without a network of QEMU.");
+
+    /// <summary>
+    /// Gets the machine at its <see cref="VmOptions.NewAddress"/>. It does not answer there before it has this address.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The options have no such address.</exception>
+    public MelodyDevice NewDevice => _newDevice ?? throw new InvalidOperationException($"The machine needs {nameof(VmOptions)}.{nameof(VmOptions.NewAddress)}.");
 
     /// <summary>
     /// Gets the serial console.
@@ -420,6 +433,7 @@ public sealed class MelodyVm : IAsyncDisposable
             {
                 await TryKeepLastScreenAsync();
                 if (_device is not null) await _device.DisposeAsync();
+                if (_newDevice is not null) await _newDevice.DisposeAsync();
                 await _qmp.DisposeAsync();
                 await Console.DisposeAsync();
             }
@@ -453,8 +467,9 @@ public sealed class MelodyVm : IAsyncDisposable
             var folder = testFolder.NewVmFolder();
             int[] vmPorts = HasQemuNetwork(options) ? [.. options.ForwardedPorts.Union([KnownDevice.DefaultPort])] : [.. options.ForwardedPorts];
             int controlPortCount = 2 + (options.IsVirtualForTools ? 1 : 0) + (options.HasVnc ? 1 : 0); // QMP, the console, QMP for the tools, and VNC
-            var ports = options.FindPorts(controlPortCount + vmPorts.Length);
+            var ports = options.FindPorts(controlPortCount + vmPorts.Length + (options.NewAddress is null ? 0 : 1));
             ForwardedPort[] forwardedPorts = [.. vmPorts.Select((port, index) => new ForwardedPort(ports[controlPortCount + index], port) { VmAddress = options.Address })];
+            if (options.NewAddress is not null) forwardedPorts = [.. forwardedPorts, new ForwardedPort(ports[^1], KnownDevice.DefaultPort) { VmAddress = options.NewAddress }];
             int? toolControlPort = options.IsVirtualForTools ? ports[2] : null;
             int? vncPort = options.HasVnc ? ports[controlPortCount - 1] : null;
             var pairing = testFolder.Pair();

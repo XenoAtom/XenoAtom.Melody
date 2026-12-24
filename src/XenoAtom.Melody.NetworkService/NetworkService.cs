@@ -15,6 +15,10 @@ namespace XenoAtom.Melody.NetworkService;
 /// <summary>
 /// Gives each network card an address, and all services the servers that find names. Its end changes nothing: the addresses and routes are in the kernel, and the next start takes them over.
 /// </summary>
+/// <remarks>
+/// After a change of its settings, it first tries them (<see cref="ServiceContext.SettingsSaved"/>). The file <see cref="TrialFileName"/> says so from before the first change in the kernel until the
+/// network agrees with settings that are saved. While it is there, a start does not trust what it finds: it can come from settings that nobody has saved, also after an end of System.
+/// </remarks>
 [MelodyService("melody.network", Start = ServiceStart.Boot)]
 [UseNetwork(Listen = [68])]
 [UseKernelRight(KernelRight.ManageNetwork)]
@@ -27,6 +31,12 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
 
     /// <summary>The file in <see cref="RunDirectory"/> with the name servers.</summary>
     internal const string ResolverFileName = "resolv.conf";
+
+    /// <summary>The file in <see cref="RunDirectory"/> that is there while the kernel can have something of settings on trial. A new start of the machine has neither.</summary>
+    internal const string TrialFileName = "trial";
+
+    /// <summary>How long settings on trial have until the network agrees with them. System waits a little longer, and would not know the reason.</summary>
+    internal static readonly TimeSpan TrialTimeout = TimeSpan.FromSeconds(6);
 
     private static readonly TimeSpan s_afterError = TimeSpan.FromSeconds(1);
 
@@ -49,7 +59,12 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
     private LeaseFile _leases = null!;
     private ITimer _timer = null!;
     private KernelNetwork _network = KernelNetwork.Empty;
+    private readonly Watched<string?> _difference = new("The network was not changed yet.");
+    private readonly HashSet<PhysicalAddress> _cardsWithAddress = [];
     private bool _isNetworkOld;
+    private bool _isTrial;
+    private bool _hasTrialFile;
+    private bool _isResolverRight;
     private string? _resolver;
 
     /// <summary>Gets the access to the kernel. A test replaces it.</summary>
@@ -64,17 +79,28 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
     // The time since the start of the service. The time of day may jump.
     private TimeSpan Now => time.GetElapsedTime(_origin);
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    private string TrialPath => Path.Combine(RunDirectory, TrialFileName);
+
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
+        // Without the file, a later start could take a trial for the truth. So this comes first, and its failure ends the trial.
+        _isTrial = !context.SettingsSaved.IsCompleted;
+        if (_isTrial) File.WriteAllBytes(TrialPath, []);
+        _hasTrialFile = _isTrial || File.Exists(TrialPath);
         _leases = new LeaseFile(Path.Combine(context.StateDirectory, "leases.json"));
         if (_leases.Load() is { } failure) context.Log.Warn($"The last addresses cannot be read, so the cards may get others: {failure.Message}");
 
         _timer = time.CreateTimer(_ => Update(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _network = Kernel.Read().ThrowIfError("Read the network cards");
+        foreach (RtLink link in _network.Links.Where(link => _network.Addresses.Any(address => address.LinkIndex == link.Index && address.Address.AddressFamily == AddressFamily.InterNetwork))) _cardsWithAddress.Add(link.HardwareAddress);
         Update();
         context.RunInBackground(WatchKernelAsync);
+        if (_isTrial)
+        {
+            await WaitUntilAppliedAsync(cancellationToken);
+            context.RunInBackground(KeepAsync);
+        }
         context.RunInBackground(SetConditionAsync);
-        return Task.CompletedTask;
     }
 
     public Task<NetworkState> GetStateAsync(CancellationToken cancellationToken) => Task.FromResult(_state.Value);
@@ -90,6 +116,33 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
             Update();
             await Task.Delay(s_afterEvent, stopping);
         }
+    }
+
+    /// <summary>Waits until the network is as the settings on trial say.</summary>
+    /// <exception cref="InvalidOperationException">It is not in time.</exception>
+    private async Task WaitUntilAppliedAsync(CancellationToken cancellationToken)
+    {
+        using var isOver = new CancellationTokenSource(TrialTimeout, time);
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(isOver.Token, cancellationToken);
+        try
+        {
+            await foreach (string? difference in _difference.WatchAsync(either.Token))
+            {
+                if (difference is null) return;
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new InvalidOperationException($"After {TrialTimeout.TotalSeconds:0} seconds, the network is not as the new settings say: {_difference.Value}");
+        }
+    }
+
+    /// <summary>Saves what comes from the settings, as soon as they are saved themselves.</summary>
+    private async Task KeepAsync(CancellationToken stopping)
+    {
+        await context.SettingsSaved.WaitAsync(stopping);
+        _isTrial = false;
+        Update();
     }
 
     private async Task SetConditionAsync(CancellationToken stopping)
@@ -128,7 +181,42 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
         }
 
         Publish();
+        _difference.Value = FindDifference(now);
+        if (_difference.Value is null && _hasTrialFile && !_isTrial) DeleteTrialFile();
         Schedule();
+    }
+
+    /// <summary>Finds what is not as the settings say.</summary>
+    /// <returns>The first difference for a person, or <see langword="null"/>.</returns>
+    private string? FindDifference(TimeSpan now)
+    {
+        if (_isNetworkOld) return "The network cards cannot be read.";
+        foreach (ManagedCard card in _cards)
+        {
+            if (card.FindDifference(_network, now) is { } difference) return difference;
+            if (card.SettingProblem is not null) return $"{card.Name}: {card.SettingProblem}";
+
+            // Without this, a change from a fixed address to DHCP would look right on a cable without a server.
+            if (!_isTrial || card.Dhcp is null or { State: DhcpState.Online } || !_cardsWithAddress.Contains(card.HardwareAddress)) continue;
+            if (!card.IsUp) return $"{card.Name} is not switched on.";
+            if (card.IsConnected) return $"{card.Name} had an address, and gets none from a DHCP server.";
+        }
+        return _isResolverRight ? null : "The name servers cannot be written.";
+    }
+
+    private void DeleteTrialFile()
+    {
+        try
+        {
+            File.Delete(TrialPath);
+            _hasTrialFile = false;
+            Report("trial", null);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // The next update tries it again. Until then, a start only trusts the kernel less than it could.
+            Report("trial", $"The file {TrialPath} cannot be deleted: {exception.Message}");
+        }
     }
 
     /// <summary>Creates the cards that are new, and forgets those that are gone.</summary>
@@ -164,7 +252,7 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
     /// <param name="now">The time.</param>
     private void ReportSettings(Dictionary<string, int> addresses, TimeSpan now)
     {
-        // The log has only the cards of the machine: who reads it may not have the right to read the settings.
+        // The log has what the service uses, and it uses nothing of a card that is missing. The number and the cards of the machine tell enough to find the wrong key.
         int missing = settings.Cards.Keys.Count(address => !addresses.ContainsKey(address));
         if (missing == 0) Report("settings", null);
         else if (now >= s_cardGrace) Report("settings", $"Fixed addresses for cards that the machine does not have: {missing}. The cards of the machine: {(addresses.Count == 0 ? "none" : string.Join(", ", addresses.Keys))}.");
@@ -185,11 +273,15 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
         {
             if (!IPv4.TryConvert(address.Address, out IPv4 value)) continue;
             bool isSaved = saved?.Address == value && saved.PrefixLength == address.PrefixLength;
-            if (!isSaved && address.ValidSeconds == RtAddress.Forever) continue;
+            bool isForever = address.ValidSeconds == RtAddress.Forever;
+            if (!isSaved && isForever) continue;
+
+            // After a trial, only an address that was saved is surely one from before, and only one that ends is surely from DHCP.
+            if (_hasTrialFile && (!isSaved || isForever)) continue;
 
             RtRoute? route = _network.Routes.FirstOrDefault(route => route.LinkIndex == link.Index && route.IsDefault && route.Protocol == RtProtocol.Dhcp);
             DhcpLease lease = isSaved ? saved! : new DhcpLease { Address = value, PrefixLength = address.PrefixLength, Gateway = IPv4.TryConvert(route?.Gateway, out IPv4 gateway) ? gateway : null };
-            client.Adopt(address.ValidSeconds == RtAddress.Forever ? lease : lease with
+            client.Adopt(isForever ? lease : lease with
             {
                 Seconds = address.ValidSeconds,
                 RenewalSeconds = address.ValidSeconds / 2,
@@ -260,7 +352,7 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
         string? leaseProblem = null;
         foreach (ManagedCard card in _cards)
         {
-            if (card.Dhcp is { IsConfirmed: true, Lease: { } lease } && _leases.Save(card.HardwareAddress, lease) is { } failure)
+            if (!_isTrial && card.Dhcp is { IsConfirmed: true, Lease: { } lease } && _leases.Save(card.HardwareAddress, lease) is { } failure)
                 leaseProblem ??= $"The address of {card.Name} cannot be saved, so it may get another one after a restart: {failure.Message}";
         }
         Report("leases", leaseProblem);
@@ -269,7 +361,7 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
         IEnumerable<ManagedCard> cards = _cards.Any(static card => card.IsConnected) ? _cards.Where(static card => card.IsConnected) : _cards;
         DhcpLease[] leases = [.. cards.Select(static card => card.Dhcp?.Lease).OfType<DhcpLease>()];
         string[] dnsServers = settings.NameServers.Length > 0 ? settings.NameServers : GetServers(static lease => lease.DnsServers, DhcpLease.MaxDnsServers);
-        WriteResolver(dnsServers);
+        _isResolverRight = WriteResolver(dnsServers);
 
         // After the file, so that who hears that the network is there can use names.
         _state.Value = new NetworkState(
@@ -283,15 +375,16 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
         string[] GetServers(Func<DhcpLease, IPv4[]> get, int count) => [.. leases.SelectMany(get).Distinct().Take(count).Select(static server => server.ToString())];
     }
 
-    private void WriteResolver(string[] servers)
+    /// <returns>Whether the file is right.</returns>
+    private bool WriteResolver(string[] servers)
     {
-        // After a restart without the file of leases, the servers are only known when DHCP has answered. Until then the file of the previous process is right.
-        if (servers.Length == 0 && _cards.Any(static card => card.Dhcp is { IsConfirmed: false, Lease: not null })) return;
+        // After a restart without the file of leases, the servers are only known when DHCP has answered. Until then the file of the previous process is right, unless this was a trial.
+        if (!_hasTrialFile && servers.Length == 0 && _cards.Any(static card => card.Dhcp is { IsConfirmed: false, Lease: not null })) return true;
 
         var content = new StringBuilder("# Written by melody.network. Changes are lost.\n");
         foreach (string server in servers) content.Append("nameserver ").Append(server).Append('\n');
         string resolver = content.ToString();
-        if (resolver == _resolver) return;
+        if (resolver == _resolver) return true;
 
         try
         {
@@ -301,10 +394,12 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
             File.Move(path + ".new", path, overwrite: true);
             _resolver = resolver;
             Report("resolver", null);
+            return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Report("resolver", $"The name servers cannot be written, so the other services find no names: {exception.Message}");
+            return false;
         }
     }
 
@@ -342,8 +437,9 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
         // A card that is missing is only reported after a while.
         if (Now < s_cardGrace && !(next < s_cardGrace) && settings.Cards.Keys.Any(address => !_cards.Exists(card => ManagedCard.Format(card.HardwareAddress) == address))) next = s_cardGrace;
 
-        // The events went with the read that failed, so perhaps no other one comes.
-        if (_isNetworkOld && !(next < Now + s_afterError)) next = Now + s_afterError;
+        // A failed read can lose events. A failed write of an address or of the resolver file causes none.
+        bool needsRetry = _isNetworkOld || (_hasTrialFile && (!_isTrial || _difference.Value is not null));
+        if (needsRetry && !(next < Now + s_afterError)) next = Now + s_afterError;
         if (next is null)
         {
             _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);

@@ -86,7 +86,7 @@ public sealed class PackagePlanTests
     [TestMethod]
     [DataRow(PermissionLevel.Normal, """ "use": { "network": { "listen": [7000] } }""", "listen:7000", "PLAN011: sample.zone 1.0.0 asks for listen:7000 (Sensitive: Other machines can connect to the port 7000), and this image trusts nuget.org/XenoAtom only with Normal.")]
     [DataRow(PermissionLevel.Sensitive, """ "use": { "kernel": ["set-time"] }""", "kernel:set-time", "PLAN011: sample.zone 1.0.0 asks for kernel:set-time (Restricted: Sets the clock of the machine), and this image trusts nuget.org/XenoAtom only with Sensitive.")]
-    [DataRow(PermissionLevel.Restricted, """ "use": { "allContracts": true }""", "*", "PLAN011: sample.zone 1.0.0 asks for * (Development: Can call every method of every service), and this image trusts nuget.org/XenoAtom only with Restricted.")]
+    [DataRow(PermissionLevel.Restricted, """ "use": { "contracts": [{ "contract": "melody.deploy", "version": "1.0", "permissions": ["deploy"] }] }""", "melody.deploy/deploy", "PLAN011: sample.zone 1.0.0 asks for melody.deploy/deploy (Development: Calls the methods of melody.system that need the permission 'deploy'), and this image trusts nuget.org/XenoAtom only with Restricted.")]
     public void RightAboveTheTrustOfTheOwner_LeavesThePackageOut(PermissionLevel trust, string content, string right, string expected)
     {
         // Also when a person has accepted it, and also in a development image.
@@ -103,8 +103,8 @@ public sealed class PackagePlanTests
         Assert.AreEqual("PLAN011: sample.zone 1.0.0 comes from the paired PC, and the machine has started with melody.strict=1, so it trusts what a release image does.",
             PackagePlan.Create(CreateImage(isDevelopment: true), Set(Add("sample.zone", source: PackageSource.Pc)), Read, isStrict: true, assumeAccepted: null).LeftOut.Single().Reason);
 
-        // The PC of a development image can give a package everything, as it can deploy anything.
-        PackageEntry all = Add("sample.zone", """ "use": { "allContracts": true, "kernel": ["set-time"] }""", source: PackageSource.Pc, accepted: ["*", "kernel:set-time"]);
+        // The PC of a development image can give a package the rights of a developer.
+        PackageEntry all = Add("sample.zone", """ "use": { "contracts": [{ "contract": "melody.deploy", "version": "1.0", "permissions": ["deploy"] }], "kernel": ["set-time"] }""", source: PackageSource.Pc, accepted: ["melody.deploy/deploy", "kernel:set-time"]);
         PackagePlan plan = Create(CreateImage(isDevelopment: true), all);
         Assert.IsEmpty(plan.LeftOut);
         Assert.AreEqual(PackageSource.Pc, plan.Installed.Policy.Find("sample.zone")!.Signer);
@@ -215,6 +215,28 @@ public sealed class PackagePlanTests
         PackageEntry zone = Add("sample.zone", """ "use": { "contracts": [{ "contract": "melody.packages", "version": "1.0", "permissions": ["apply"] }] }""", accepted: ["melody.packages/apply"]);
         StringAssert.StartsWith(Create(CreateImage(), zone).LeftOut.Single().Reason, "PLAN012: sample.zone 1.0.0 asks for melody.packages, which System gives to melody.update alone");
     }
+
+    /// <summary>Whoever may change settings also answers for a person when another program asks.</summary>
+    [TestMethod]
+    [DataRow(""" "use": { "contracts": [{ "contract": "melody.settings", "version": "1.0", "permissions": ["read", "change"] }] }""", "melody.settings/change", DisplayName = "Directly")]
+    [DataRow(""" "use": { "allContracts": true }""", "all contracts, and so for melody.settings/change", DisplayName = "Through all contracts")]
+    public void PackageThatAsksToChangeSettings_IsLeftOut(string use, string asked)
+    {
+        PackageEntry zone = Add("sample.zone", use, accepted: ["melody.settings", "melody.settings/read", "melody.settings/change", "*"]);
+        StringAssert.StartsWith(Create(CreateImage(), zone).LeftOut.Single().Reason, $"PLAN012: sample.zone 1.0.0 asks for {asked}, which no package gets: it could answer for a person.");
+    }
+
+    [TestMethod]
+    public void PackageThatAsksAPersonForAChange_IsPossible()
+    {
+        const string Use = """ "use": { "contracts": [{ "contract": "melody.settings", "version": "1.0", "permissions": ["read", "propose"] }] }""";
+        StringAssert.Contains(Create(CreateImage(), Add("sample.zone", Use)).LeftOut.Single().Reason, "melody.settings/propose");
+        Assert.IsEmpty(Create(CreateImage(), Add("sample.zone", Use, accepted: ["melody.settings/read", "melody.settings/propose"])).LeftOut);
+    }
+
+    [TestMethod]
+    public void PackageWithTheNameOfTheSettingsPage_IsLeftOut() =>
+        StringAssert.StartsWith(Create(CreateImage(), Add("melody.settings-page", accepted: ["provide:melody.settings-page"])).LeftOut.Single().Reason, "PLAN012: No package can be melody.settings-page: it answers for a person");
 
     [TestMethod]
     public void PackageThatOffersAContractOfTheImageInAnotherWay_IsLeftOut()

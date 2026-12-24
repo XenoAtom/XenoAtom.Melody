@@ -13,7 +13,7 @@ namespace XenoAtom.Melody.DevlinkService;
 
 /// <summary>
 /// Lets the paired PCs in: each one can open every contract of the machine, send files, and connect with the process of a service. The server and the copies of messages run on the thread pool. They use this
-/// service only through objects that every thread can use: <see cref="FileStore"/>, <see cref="MelodyClient.OpenTransportAsync"/>, and a client of <see cref="IDeploy"/>.
+/// service only through objects that every thread can use: <see cref="FileStore"/>, <see cref="MelodyClient.OpenTransportAsync(string, int, RelayedPc, CancellationToken)"/>, and a client of <see cref="IDeploy"/>.
 /// </summary>
 [MelodyService("melody.devlink", Start = ServiceStart.Boot)]
 [UseStateDirectory]
@@ -100,12 +100,25 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy, IN
         if (GetPcs().Add(name, key)) context.Log.Info($"The PC '{name}' gets in now. Its key begins with {key[..12]}.");
     }, cancellationToken);
 
-    public Task RemovePcAsync(string name, CancellationToken cancellationToken) => Task.Run(() =>
+    public async Task RemovePcAsync(string name, CancellationToken cancellationToken)
     {
-        string key = GetPcs().Remove(name);
-        _sessions.Abort(key);
-        context.Log.Info($"The PC '{name}' does not get in any more. Its key begins with {key[..12]}.");
-    }, cancellationToken);
+        string key = await Task.Run(() =>
+        {
+            string key = GetPcs().Remove(name);
+            _sessions.Abort(key);
+            context.Log.Info($"The PC '{name}' does not get in any more. Its key begins with {key[..12]}.");
+            return key;
+        }, cancellationToken);
+        try
+        {
+            // The PC is out already, so this does not end with the one who has asked for it.
+            await context.Melody.RemovePcAsync(key, context.Stopping);
+        }
+        catch (JsonRpcException exception)
+        {
+            context.Log.Warn($"System does not take back what the PC '{name}' has asked for: {exception.Message}");
+        }
+    }
 
     /// <summary>Opens a tunnel. The server calls it on the thread pool.</summary>
     private async Task<Socket> OpenTunnelAsync(TunnelRequest request, CancellationToken cancellationToken)

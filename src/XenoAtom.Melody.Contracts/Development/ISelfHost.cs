@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text.Json.Serialization;
+using XenoAtom.JsonRpc;
 
 namespace XenoAtom.Melody.Contracts;
 
@@ -24,7 +25,10 @@ public interface ISelfHost
     [Deadline(120)]
     Task WriteFilesAsync(DeployedFile[] files, CancellationToken cancellationToken = default);
 
-    /// <summary>Compiles the system. When that works, the machine continues with the new generation.</summary>
+    /// <summary>
+    /// Compiles the system. When that works, the machine continues with the new generation. The call fails with <see cref="JsonRpcErrorCodes.WrongState"/> when the new generation cannot start yet,
+    /// because System changes something else.
+    /// </summary>
     /// <param name="cancellationToken">Cancels the build.</param>
     /// <returns>What happened.</returns>
     [RequiresPermission("change", PermissionLevel.Development)]

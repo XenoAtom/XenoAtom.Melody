@@ -44,11 +44,35 @@ public sealed class ServiceControlTests
         await machine.UntilAsync(() => caller is not null);
         Assert.AreEqual(("a", 950u), (caller!.Component, caller.User));
 
+        caller = null;
+        using (OwnedFd end = machine.CreateEnd()) await system.OpenForPcAsync("b", 1, new RelayedPc(new string('a', 64), "desk"), end, default);
+        await machine.UntilAsync(() => caller is not null);
+        Assert.AreEqual(("a", 950u), (caller!.Component, caller.User));
+        Assert.IsNull(caller.Pc);
+
         using (OwnedFd file = machine.Sockets.CreateOther()) await system.KeepAsync("data", file, default);
         NamedDescriptor kept = (await machine.RunAsync(() => machine.Kept.Get("a"))).Single();
         Assert.AreEqual("data", kept.Name);
         Assert.IsFalse(kept.Descriptor.IsClosed);
         Assert.IsFalse(machine.Control.Disconnected.IsCompleted);
+    }
+
+    /// <summary>Another service could end the questions of a PC otherwise, or its connections.</summary>
+    [TestMethod]
+    public async Task OnlyTheServiceOfThePcs_CanRemoveOne()
+    {
+        string key = new('a', 64);
+        foreach ((BrokerClient client, bool isBelieved) in new[] { (new BrokerClient("a", 950, null), false), (new BrokerClient("melody.devlink", 950, []), false), (new BrokerClient("melody.devlink", 950, null), true) })
+        {
+            await using var machine = new Machine(isReal: false, client);
+            string? removed = null;
+            machine.Broker.PcRemoved += pc => removed = pc;
+            IMelodySystem system = machine.StartProcess();
+            if (isBelieved) await system.RemovePcAsync(key, default);
+            else Assert.AreEqual(JsonRpcErrorCodes.Denied, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => system.RemovePcAsync(key, default))).Code);
+            Assert.AreEqual(isBelieved ? key : null, removed);
+            Assert.IsFalse(machine.Control.Disconnected.IsCompleted);
+        }
     }
 
     [TestMethod]
@@ -274,8 +298,9 @@ public sealed class ServiceControlTests
         private readonly List<IJsonRpcTransport> _clients = [];
         private JsonRpcConnection? _process;
 
-        internal Machine(bool isReal)
+        internal Machine(bool isReal, BrokerClient? client = null)
         {
+            Client = client ?? new("a", 950, [new ContractRight("b", 1, [])]);
             Sockets = TestSockets.Create(isReal);
             _processLoop = ServiceLoop.Start("process");
             ServiceEntry[] services = [ManagerHarness.Service("a", uses: ["b"], sets: ["network"]), ManagerHarness.Service("b", sets: ["synced"]), ManagerHarness.Service("c", waitFor: ["network"])];
@@ -294,7 +319,7 @@ public sealed class ServiceControlTests
 
         internal ServiceControl Control { get; }
 
-        internal BrokerClient Client { get; } = new("a", 950, [new ContractRight("b", 1, [])]);
+        internal BrokerClient Client { get; }
 
         internal ConnectionBroker Broker => _broker;
 
@@ -385,6 +410,8 @@ public sealed class ServiceControlTests
         public Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task KeepSettingsAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
         public Task SetLogLevelAsync(string logger, string level, CancellationToken cancellationToken) => throw new NotSupportedException();
 

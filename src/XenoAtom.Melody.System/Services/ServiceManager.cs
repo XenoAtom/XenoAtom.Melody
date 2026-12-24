@@ -217,23 +217,6 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     }
 
     /// <summary>
-    /// Starts a service again after something has changed that a process only gets at its start, and waits until it is ready. A service that has failed starts too, because this can have been the
-    /// reason. One that nobody needs does not start, and one that waits for a condition gets the change anyway. On the loop.
-    /// </summary>
-    /// <param name="service">The id of the service.</param>
-    /// <param name="by">Who has changed it.</param>
-    /// <param name="cancellationToken">Stops to wait. The service still starts again.</param>
-    /// <returns>A task that ends as the one of <see cref="RestartAsync"/>, or at once.</returns>
-    /// <exception cref="JsonRpcException">The image has no such service (<see cref="JsonRpcErrorCodes.NotFound"/>).</exception>
-    internal Task RenewAsync(string service, string by, CancellationToken cancellationToken = default)
-    {
-        using Scope scope = Enter();
-        Service found = Find(service);
-        bool isStopped = found.State is ServiceState.Stopped or ServiceState.Waiting || (found.State == ServiceState.Stopping && found.Instance!.IsStopWanted && found.Pending is null);
-        return isStopped ? Task.CompletedTask : RestartAsync(service, by, cancellationToken);
-    }
-
-    /// <summary>
     /// Gets the process of a service that is ready, to give it a connection. A client whose service has none calls <see cref="Request(string, string, string)"/> and waits for
     /// <see cref="Ready"/> or <see cref="Down"/>, unless this gives a reason. On the loop.
     /// </summary>
@@ -319,10 +302,15 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         await Loop.Ended.ConfigureAwait(false);
     }
 
-    private Task StartAsync(Service service, string by, CancellationToken cancellationToken)
+    private Task StartAsync(Service service, string by, CancellationToken cancellationToken, bool hasWaiters = false)
     {
         if (service.State == ServiceState.Ready) return Task.CompletedTask;
-        if (Request(service, StartReason.Hand, by) is { } refusal) return Task.FromException(CreateNotStarted(refusal));
+        if (Request(service, StartReason.Hand, by) is { } refusal)
+        {
+            // A replacement may already have clients waiting for it. No launch will tell them about this refusal.
+            if (hasWaiters) RaiseDown(service, refusal);
+            return Task.FromException(CreateNotStarted(refusal));
+        }
         return (service.WhenReady ??= CreateCompletion()).Task.WaitAsync(cancellationToken);
     }
 
@@ -426,7 +414,7 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     {
         if (IsTrue(condition)) return null;
         if (!_setters.TryGetValue(condition, out Service? setter)) return $"It waits for the condition '{condition}', which no service sets.";
-        string? reason = setter is { State: ServiceState.Stopped, Pending: null } ? StoppedReason : FindObstacle(setter, path);
+        string? reason = setter is { State: ServiceState.Stopped, Pending: null, IsChanging: false } ? StoppedReason : FindObstacle(setter, path);
         return reason is null ? null : DescribeWait(condition, setter, reason);
     }
 
@@ -572,8 +560,11 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         /// <summary>The start that follows the end of the process, or <see cref="ChangePlan"/>.</summary>
         internal (string Reason, string By)? Pending;
 
-        /// <summary>It does not start before <see cref="ChangePlan"/>.</summary>
+        /// <summary>It does not start before <see cref="ChangePlan"/> or <see cref="StartChangedAsync"/>.</summary>
         internal bool IsChanging;
+
+        /// <summary>The settings that the next process tries, or <see langword="null"/> for the saved ones.</summary>
+        internal ServiceTrial? Trial;
 
         internal string? Reason;
         internal string? RequestedBy;

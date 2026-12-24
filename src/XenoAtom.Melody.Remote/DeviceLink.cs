@@ -91,6 +91,9 @@ internal sealed class DeviceLink : IDisposable
     /// <summary>Gets the machine, with the address where it was reached last.</summary>
     internal KnownDevice Device => _device;
 
+    /// <summary>Gets whether it finds the machine when it has another address now.</summary>
+    internal bool CanFind => _search is not null;
+
     /// <summary>Gets the only version of TLS. A test on macOS changes it, because .NET has no server for TLS 1.3 there.</summary>
     internal static SslProtocols Protocol { get; set; } = SslProtocols.Tls13;
 
@@ -223,6 +226,14 @@ internal sealed class DeviceLink : IDisposable
         return null;
     }
 
+    /// <summary>Goes on with another address, and remembers it.</summary>
+    /// <param name="device">The machine, with the address where it was reached.</param>
+    internal void Move(KnownDevice device)
+    {
+        _device = device;
+        _store?.Move(device);
+    }
+
     private SocketsHttpHandler CreateHandler(Attempt attempt) => new()
     {
         ConnectCallback = async (_, cancellationToken) => await ConnectAsync(attempt, cancellationToken).ConfigureAwait(false),
@@ -274,11 +285,7 @@ internal sealed class DeviceLink : IDisposable
                     if (connection.IsCompletedSuccessfully)
                     {
                         _search.Reset();
-                        if (reached != device)
-                        {
-                            _device = reached;
-                            _store?.Move(reached);
-                        }
+                        if (reached != device) Move(reached);
                         return await connection.ConfigureAwait(false);
                     }
                     await ((Task)connection).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);

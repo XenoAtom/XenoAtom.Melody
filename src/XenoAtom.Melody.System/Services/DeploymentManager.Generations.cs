@@ -59,7 +59,7 @@ internal sealed partial class DeploymentManager
             return;
         }
 
-        _running = deployment;
+        Enter(deployment, DeployErrorCodes.Busy);
         if (hasFailed)
         {
             string error = generation.Error ?? $"The generation '{generation.Id}' has crashed, or was not ready in time.";

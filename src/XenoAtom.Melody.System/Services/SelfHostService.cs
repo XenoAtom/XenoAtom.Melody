@@ -15,8 +15,9 @@ namespace XenoAtom.Melody.SystemHost;
 /// <summary>Offers <c>melody.selfhost</c>: the paired PC changes the sources on the machine and has them compiled. It runs on the loop of <see cref="ServiceManager"/>, and everything slow on other threads.</summary>
 /// <param name="compiler">Has the sources and compiles them.</param>
 /// <param name="open">Opens a file that the PC has sent.</param>
+/// <param name="gate">Lets one change run at a time.</param>
 /// <param name="start">Starts a generation in the place of this System. The second argument is who asks for it. It must not wait.</param>
-internal sealed class SelfHostService(SystemCompiler compiler, OpenDeployedFile open, Action<string, string> start) : ISelfHost
+internal sealed class SelfHostService(SystemCompiler compiler, OpenDeployedFile open, ChangeGate gate, Action<string, string> start) : ISelfHost
 {
     private static readonly Logger Log = LogManager.GetLogger("build");
 
@@ -58,7 +59,11 @@ internal sealed class SelfHostService(SystemCompiler compiler, OpenDeployedFile 
     {
         string by = ServiceCaller.Current.Component;
         RebuildResult result = await compiler.CompileAsync(cancellationToken);
-        if (result is { Succeeded: true, Generation: { } generation } && generation != compiler.GenerationId) start(generation, by);
+        if (result is not { Succeeded: true, Generation: { } generation } || generation == compiler.GenerationId) return result;
+
+        // The build takes long and changes nothing that runs, so another change can have begun meanwhile. The restart would cut it.
+        if (gate.Busy is { } busy) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The generation '{generation}' is compiled, and does not start yet. {busy}");
+        start(generation, by);
         return result;
     }
 

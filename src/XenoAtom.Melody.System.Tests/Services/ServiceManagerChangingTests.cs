@@ -108,6 +108,33 @@ public sealed class ServiceManagerChangingTests
         Assert.AreEqual((ServiceState.Ready, 0), (await harness.GetStateAsync("time"), harness.GetWaiting("time")));
     }
 
+    /// <summary>System ends when a required service cannot start. A deployment replaces the service that this one waits for, and starts it a moment later.</summary>
+    [TestMethod]
+    public async Task RequiredServiceThatWaitsForTheChangedOne_HasNotFailed()
+    {
+        await using var harness = new ManagerHarness(new BootPlan
+        {
+            DefaultTarget = "test",
+            Targets = new() { ["test"] = new PlannedTarget { Services = ["network", "time"], Required = ["time"] } },
+            Services = [Service("network", sets: ["online"]), Service("time", waitFor: ["online"])],
+        }, new FixedRandom(0.5));
+        string? failure = null;
+        await harness.RunAsync(manager =>
+        {
+            manager.StartTarget("test");
+            manager.Changed += () => failure ??= manager.GetTargetStatus().Reason;
+        });
+        Assert.AreEqual((ServiceState.Ready, ServiceState.Waiting), (await harness.GetStateAsync("network"), await harness.GetStateAsync("time")));
+
+        await StopToChangeAsync(harness, "network");
+        await ChangeAsync(harness, Service("network", sets: ["online"]));
+        Assert.IsNull(failure);
+        Assert.AreEqual(ServiceState.Ready, await harness.GetStateAsync("network"), "Somebody still waits for it.");
+        await harness.RunAsync(static manager => manager.SetCondition("online", true, "network"));
+        Assert.AreEqual(ServiceState.Ready, await harness.GetStateAsync("time"));
+        Assert.IsNull(failure);
+    }
+
     [TestMethod]
     public async Task ServicesComeAndGo()
     {

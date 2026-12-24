@@ -93,11 +93,30 @@ public sealed class SessionListTests
         // It cannot lock itself out by mistake. Another PC can, and that ends its connections at once.
         Assert.Contains("is this PC", (await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.RemovePcAsync("laptop"))).Message);
         await using SslStream open = await ConnectAsync(machine, laptop);
+        Assert.IsEmpty(machine.Machine.RemovedPcs);
         await machine.Device.RemovePcAsync("laptop");
+        Assert.AreEqual(laptop.Hash, machine.Machine.RemovedPcs.Single(), "System ends its questions too.");
         await Assert.ThrowsAsync<IOException>(() => ReadToEndAsync(open).WaitAsync(s_timeout));
         Assert.AreEqual(JsonRpcErrorCodes.Denied, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.Open<IEcho>().EchoAsync("and now?"))).Code);
         Assert.AreSequenceEqual([pcs[0]], await machine.Device.Open<IDevlink>().ListPcsAsync());
         Assert.AreEqual("still here", await machine.Device.Open<IEcho>().EchoAsync("still here"));
+    }
+
+    [TestMethod]
+    public async Task EachPc_OpensContractsInItsOwnName()
+    {
+        var echo = new Echo();
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: echo);
+        await machine.Device.Open<IEcho>().EchoAsync("one");
+        Assert.AreEqual(new RelayedPc(machine.Key.Hash, Environment.MachineName), echo.Pc);
+
+        using PcKey laptop = PcKey.LoadOrCreate(Path.Combine(machine.Folder, "laptop"));
+        await machine.Device.AddPcAsync("laptop", laptop.Hash);
+        await using var device = new MelodyDevice(machine.Known, laptop);
+        await device.Open<IEcho>().EchoAsync("two");
+        Assert.AreEqual(new RelayedPc(laptop.Hash, "laptop"), echo.Pc);
+        await machine.Device.Open<IEcho>().EchoAsync("three");
+        Assert.AreEqual(machine.Key.Hash, echo.Pc!.Key);
     }
 
     private static async Task ReadToEndAsync(SslStream stream)

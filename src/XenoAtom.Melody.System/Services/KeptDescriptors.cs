@@ -13,7 +13,7 @@ using XenoAtom.Melody.Services.Control;
 namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>
-/// The descriptors that a service keeps over a crash, with <see cref="IMelodySystem.KeepAsync"/>. Its next process gets them again, also when it is another version. After a stop, or when it is not started again, they are closed.
+/// The descriptors that a service keeps over a crash, with <see cref="IMelodySystem.KeepAsync"/>. Its next process gets them again, also when it is another version or has other settings. After a stop, or when it is not started again, they are closed.
 /// </summary>
 /// <remarks>Everything runs on the loop of the manager.</remarks>
 /// <param name="canOutliveDevelopment">Tells which descriptors of a process for development a normal one can get too. By default, <see cref="IsDeviceOrMemory"/>.</param>
@@ -96,18 +96,19 @@ internal sealed class KeptDescriptors(Func<OwnedFd, bool>? canOutliveDevelopment
 
     /// <summary>Closes from now on what no process will get any more.</summary>
     /// <param name="manager">The services.</param>
-    /// <param name="deployments">What replaces them, or <see langword="null"/>. It has to follow the manager already.</param>
-    internal void Follow(ServiceManager manager, DeploymentManager? deployments)
+    /// <param name="gate">Opens at the end of each change that replaces a service.</param>
+    /// <param name="isReplaced">Tells whether a change stops a service only for a moment. What changes services has to follow the manager already.</param>
+    internal void Follow(ServiceManager manager, ChangeGate gate, Func<string, bool> isReplaced)
     {
         manager.Changed += Update;
-        if (deployments is not null) deployments.Ended += Update;
+        gate.Opened += Update;
 
-        void Update() => CloseUnused(manager.List(), service => deployments?.IsReplacing(service) == true);
+        void Update() => CloseUnused(manager.List(), isReplaced);
     }
 
     /// <summary>Closes what the services keep that are gone, or that do not run and will not start by themselves.</summary>
     /// <param name="services">The state of all services.</param>
-    /// <param name="isReplaced">Tells whether another version of a service comes, or the one from before.</param>
+    /// <param name="isReplaced">Tells whether another version of a service comes, or the one from before, or the same one with other settings.</param>
     internal void CloseUnused(ServiceStatus[] services, Func<string, bool> isReplaced)
     {
         foreach ((string id, SortedList<string, Kept> kept) in _services)

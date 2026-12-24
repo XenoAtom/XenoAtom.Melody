@@ -57,7 +57,7 @@ internal sealed class DevlinkServer
     private readonly PairedPcs _pcs;
     private readonly SessionList _sessions;
     private readonly ScreenPictures _pictures;
-    private readonly Func<string, int, CancellationToken, Task<IJsonRpcTransport>> _open;
+    private readonly Func<string, int, RelayedPc?, CancellationToken, Task<IJsonRpcTransport>> _open;
     private readonly Logger _log;
     private readonly RefusalLog _refusals;
     private readonly CancellationTokenSource _stopping = new();
@@ -71,16 +71,16 @@ internal sealed class DevlinkServer
     /// <param name="files">Stores the files.</param>
     /// <param name="pcs">Tells which PCs get in.</param>
     /// <param name="sessions">Learns which of them are connected.</param>
-    /// <param name="open">Opens a contract by its name and its major version.</param>
+    /// <param name="open">Opens a contract by its name and its major version, for a PC or for the service itself.</param>
     /// <param name="tunnels">Connects the PC with the process of a service.</param>
     /// <param name="log">The log of the service.</param>
-    internal DevlinkServer(DevlinkSettings settings, FileStore files, PairedPcs pcs, SessionList sessions, Func<string, int, CancellationToken, Task<IJsonRpcTransport>> open, TunnelServer tunnels, Logger log)
+    internal DevlinkServer(DevlinkSettings settings, FileStore files, PairedPcs pcs, SessionList sessions, Func<string, int, RelayedPc?, CancellationToken, Task<IJsonRpcTransport>> open, TunnelServer tunnels, Logger log)
     {
         _settings = settings;
         _files = files;
         _pcs = pcs;
         _sessions = sessions;
-        _pictures = new ScreenPictures(open);
+        _pictures = new ScreenPictures((contract, version, cancellationToken) => open(contract, version, null, cancellationToken));
         _open = open;
         Tunnels = tunnels;
         _log = log;
@@ -227,7 +227,8 @@ internal sealed class DevlinkServer
                 return;
             }
 
-            IJsonRpcTransport service = await _open(contract, version, context.RequestAborted).ConfigureAwait(false);
+            RelayedPc pc = SessionList.GetPc(context.Features.GetRequiredFeature<IConnectionItemsFeature>().Items);
+            IJsonRpcTransport service = await _open(contract, version, pc, context.RequestAborted).ConfigureAwait(false);
             await using (service.ConfigureAwait(false))
             {
                 using WebSocket webSocket = await AcceptAsync(context).ConfigureAwait(false);

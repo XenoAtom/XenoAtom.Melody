@@ -74,7 +74,7 @@ public sealed partial class MelodyDevice
 
     /// <summary>
     /// Calls a method of any contract, also of one that this program does not know. The methods with which a disk is erased or gets a system are refused, because whoever calls a method by its name is an
-    /// agent or a script.
+    /// agent or a script. Settings can only be read: <see cref="ChangeSettingsAsync"/> follows a change to its end, and a single call does not.
     /// </summary>
     /// <param name="method">The full name, such as <c>melody.time/setTime</c>. It has the major version when this is not 1: <c>sample.clock.v2/setTime</c>.</param>
     /// <param name="parameters">An object with the parameters by their name, an array, or <see langword="null"/>.</param>
@@ -82,7 +82,7 @@ public sealed partial class MelodyDevice
     /// <param name="maxTime">How long a stream is read at most.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>The answer.</returns>
-    /// <exception cref="MelodyDeviceException">The contract has no such method, the name is wrong, or only a person can order this with <c>melody setup</c>. Nothing was sent then.</exception>
+    /// <exception cref="MelodyDeviceException">The contract has no such method, the name is wrong, or only a person can order this with <c>melody setup</c>, or it changes settings. Nothing was sent then.</exception>
     /// <exception cref="JsonRpcException">The call has failed.</exception>
     public async Task<ContractAnswer> CallAsync(string method, JsonElement? parameters, int maxValues, TimeSpan maxTime, CancellationToken cancellationToken = default)
     {
@@ -91,6 +91,11 @@ public sealed partial class MelodyDevice
         {
             throw new MelodyDeviceException($"Only a person can erase a disk or install the system on one, so '{method}' cannot be called by its name.",
                 $"Ask the person who has the machine to run 'melody setup --device {Name}' at a terminal. It shows the disks, and asks for the name of the one to erase.");
+        }
+        if (ChangesSettings(method))
+        {
+            throw new MelodyDeviceException($"Settings can only be read by the name of a method, and '{method}' does not read them. A change has to be followed to its end, or it goes back by itself.",
+                "Use 'melody settings set' or 'melody settings undo'.");
         }
         (string contract, int version) = ParseMethodName(method);
         ContractDescription description = await DescribeAsync(contract, version, cancellationToken).ConfigureAwait(false);
@@ -157,10 +162,27 @@ public sealed partial class MelodyDevice
     /// </summary>
     internal static bool IsForPersons(string method)
     {
-        string letters = string.Concat(method.Where(char.IsAsciiLetter)).ToLowerInvariant();
+        string letters = GetLetters(method);
         return (letters.Contains("melodystorage", StringComparison.Ordinal) && letters.Contains("preparedisk", StringComparison.Ordinal))
             || ((letters.Contains("melodyupdate", StringComparison.Ordinal) || letters.Contains("melodypackages", StringComparison.Ordinal)) && letters.Contains("installtodisk", StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// Finds out whether a method changes settings, asks for a change or answers such a question: every method of <c>melody.settings</c> that is not known to read, and the setter of older machines.
+    /// Recognize the contract as in <see cref="IsForPersons"/>. Only the exact names of the methods that read are allowed.
+    /// </summary>
+    internal static bool ChangesSettings(string method)
+    {
+        int slash = method.IndexOf('/');
+        if (slash < 0) return false;
+        string contract = GetLetters(method[..slash]), name = method[(slash + 1)..];
+
+        // The last letter is the one of a version, as in melody.settings.v2.
+        if (contract is "melodyservices" or "melodyservicesv") return GetLetters(name).Contains("changesetting", StringComparison.Ordinal);
+        return contract is "melodysettings" or "melodysettingsv" && name is not ("list" or "describe" or "search" or "watch" or "getHistory" or "check" or "watchProposals" or "getProposal" or "watchChange");
+    }
+
+    private static string GetLetters(string text) => string.Concat(text.Where(char.IsAsciiLetter)).ToLowerInvariant();
 
     /// <summary>Gets the contract of a method: <c>sample.clock.v2/setTime</c> belongs to <c>sample.clock</c> 2.</summary>
     internal static (string Contract, int Version) ParseMethodName(string method)

@@ -207,6 +207,28 @@ public sealed class SettingsTests
     }
 
     [TestMethod]
+    public async Task SettingsOnTrial_AreSavedLater()
+    {
+        var saved = new List<Task>();
+        var options = new TestMachineOptions { IsTrial = true };
+        await using TestMachine machine = await TestMachine.StartAsync<ProbeService>(options, context =>
+        {
+            saved.Add(context.SettingsSaved);
+            return new ProbeService(context.GetSettings<ProbeCards>(), context.GetSettings<ProbeSettings>());
+        });
+        Assert.IsFalse(saved[0].IsCompleted);
+        await machine.SaveSettingsAsync();
+        await saved[0].WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Each later process has settings that are saved, whether these or the ones from before.
+        await machine.RestartAsync();
+        Assert.IsTrue(saved[1].IsCompletedSuccessfully);
+        await machine.StopAsync();
+        InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(machine.SaveSettingsAsync);
+        Assert.AreEqual("The service 'sample.probe' has stopped, so its settings cannot be saved.", exception.Message);
+    }
+
+    [TestMethod]
     public async Task App_HasNoSettings()
     {
         await using TestMachine machine = await TestMachine.StartAsync();

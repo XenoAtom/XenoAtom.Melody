@@ -21,6 +21,8 @@ internal sealed class SessionList(TimeProvider time)
 
     private const int MaxNameLength = 64;
 
+    private static readonly object s_key = new();
+
     private readonly Lock _gate = new();
     private readonly List<Pc> _pcs = [];
     private readonly Watched<DevlinkSession[]> _sessions = new([]);
@@ -45,7 +47,9 @@ internal sealed class SessionList(TimeProvider time)
     {
         X509Certificate2 certificate = connection.Features.GetRequiredFeature<ITlsConnectionFeature>().ClientCertificate!;
         string key = PublicKeyHash.Compute(certificate);
-        Pc pc = Add(key, pcs.Find(key)?.Name ?? GetName(certificate), connection);
+        string name = pcs.Find(key)?.Name ?? GetName(certificate);
+        connection.Items[s_key] = new RelayedPc(key, name);
+        Pc pc = Add(key, name, connection);
         try
         {
             // The PC can have been removed since its key was checked. Whoever does it afterwards finds this connection in the list.
@@ -56,6 +60,10 @@ internal sealed class SessionList(TimeProvider time)
             Remove(pc, connection);
         }
     };
+
+    /// <summary>Gets the PC at the other end of a connection. It has proven its key.</summary>
+    /// <param name="items">The <see cref="ConnectionContext.Items"/> of the connection.</param>
+    internal static RelayedPc GetPc(IDictionary<object, object?> items) => (RelayedPc)items[s_key]!;
 
     /// <summary>Ends all connections of a PC that is no longer in <see cref="PairedPcs"/>.</summary>
     /// <param name="key">The <see cref="PublicKeyHash"/> of the PC.</param>

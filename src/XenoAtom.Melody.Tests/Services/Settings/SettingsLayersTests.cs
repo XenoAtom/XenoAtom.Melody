@@ -130,7 +130,6 @@ public sealed class SettingsLayersTests
             isQuiet=false default
             label="img" image
             """.ReplaceLineEndings("\n"), Shorten(string.Join('\n', values.Select(static value => $"{value.Path}={value.Value?.ToJsonString() ?? "null"} {value.Source}"))));
-        Assert.AreEqual("The router.", values[2].Description);
     }
 
     /// <summary>A value that is the same as the default, one that was reset, and an entry that was removed are three things.</summary>
@@ -273,5 +272,60 @@ public sealed class SettingsLayersTests
         Assert.AreEqual("{}", Apply("""{"cards":5}""", new SettingEdit("cards", Reset)));
         Assert.AreEqual("cards/#1/address: The stored entry is not an object. Reset it first.", Apply("""{"cards":{"#1":5}}""", Set("cards/#1/address", "\"10.0.0.7/8\"")));
         Assert.AreEqual("cards/#1/routes/a/metric: The stored entry has another value there. Reset it first.", Apply("""{"cards":{"#1":{"routes":5}}}""", Set("cards/#1/routes/a/metric", "1")));
+    }
+
+    /// <summary>The history and the questions name what a change really changes.</summary>
+    [TestMethod]
+    [DataRow("{}", "{}", "")]
+    [DataRow("""{"level":"High"}""", """{"level":"High"}""", "")]
+    [DataRow("""{"level":"High","retries":2}""", """{"retries":3}""", "level|retries")]
+    [DataRow("""{"nameServers":["10.0.0.1"]}""", """{"nameServers":["10.0.0.1","10.0.0.2"]}""", "nameServers")]
+    [DataRow("""{"cards":{"#1":{"address":"10.0.0.1/8"},"#2":null}}""", """{"cards":{"#1":{"address":"10.0.0.2/8"},"#2":null}}""", "cards/#1")]
+    [DataRow("""{"cards":{"#1":null}}""", """{}""", "cards/#1")]
+    [DataRow("{}", """{"cards":{}}""", "cards")]
+    [DataRow("""{"cards":{"52-54-00-00-00-01":null}}""", """{"cards":{"#1":null}}""", "cards/#1")]
+    [DataRow("""{"new":{"a":1},"cards":5}""", """{"new":{"a":2},"cards":{"#1":null}}""", "new|cards")]
+    public void WhatIsDifferent(string before, string after, string expected) =>
+        Assert.AreEqual(expected, Shorten(string.Join('|', SettingsLayers.FindChanged(TestSchemas.Network, TestSchemas.Object(Expand(before)), TestSchemas.Object(Expand(after))).Select(static path => string.Join('/', path)))));
+
+    /// <summary>A person sees a setting, or an entry as a whole: what counts with its source, and what one source has stored.</summary>
+    [TestMethod]
+    [DataRow("isQuiet", "false", "default", null)]
+    [DataRow("level", "\"High\"", "machine", "\"High\"")]
+    [DataRow("cards/#1", """{"address":"10.0.0.1/8"}""", "image", null)]
+    [DataRow("cards/#2", null, null, "null")]
+    [DataRow("cards/#3", null, null, null)]
+    [DataRow("cards", """{"#1":{"address":"10.0.0.1/8"}}""", "image", """{"#2":null}""")]
+    [DataRow("nothing", null, null, null)]
+    public void WhatAPersonSees(string target, string? value, string? source, string? stored)
+    {
+        string[] names = Expand(target).Split('/');
+        JsonObject image = TestSchemas.Object(Expand("""{"level":"Low","cards":{"#1":{"address":"10.0.0.1/8"},"#2":{"address":"10.0.0.2/8"}}}""")), machine = TestSchemas.Object(Expand("""{"level":"High","cards":{"#2":null}}"""));
+        LayeredValue? found = SettingsLayers.FindValue(TestSchemas.Network, names, new SettingsLayer("image", image), new SettingsLayer("machine", machine));
+        Assert.AreEqual((value, source), (found is null ? null : Shorten(found.Value!.ToJsonString()), found?.Source));
+        if (found is not null) Assert.AreEqual(Expand(target), found.Path);
+
+        Assert.AreEqual(stored, SettingsLayers.FindText(TestSchemas.Network, machine, names) is { } text ? Shorten(text) : null);
+    }
+
+    [TestMethod]
+    public void StoredEntry_IsFoundWithAnotherSpellingOfItsKey() =>
+        Assert.AreEqual("null", SettingsLayers.FindText(TestSchemas.Network, TestSchemas.Object("""{"cards":{"52-54-00-00-00-01":null}}"""), ["cards", "52:54:00:00:00:01"]));
+
+    /// <summary>The way back to an earlier version replaces everything, also what only the other copy of the system knows.</summary>
+    [TestMethod]
+    [DataRow("{}", "{}", null)]
+    [DataRow("""{"level":"High","new":{"a":1}}""", """{"cards":{"#1":null},"new":{"a":1}}""", null)]
+    [DataRow("""{"new":1}""", "{}", "new")]
+    [DataRow("{}", """{"new":null}""", "new")]
+    [DataRow("""{"new":1}""", """{"new":2}""", "new")]
+    [DataRow("""{"cards":{"#1":{"address":"10.0.0.1/8","mtu":9000}}}""", """{"cards":{"#1":{"address":"10.0.0.2/8","mtu":9000}}}""", null)]
+    [DataRow("""{"cards":{"#1":{"address":"10.0.0.1/8","mtu":9000}}}""", """{"cards":{"#1":null}}""", "mtu")]
+    [DataRow("""{"cards":{"#1":{"address":"10.0.0.1/8"}}}""", """{"cards":{"#1":{"address":"10.0.0.1/8"},"#2":{"address":"10.0.0.1/8","mtu":9000}}}""", "mtu")]
+    [DataRow("""{"cards":{"#1":{"address":"10.0.0.1/8","routes":{"a":{"metric":1,"via":"b"}}}}}""", """{"cards":5}""", "via")]
+    public void WhatOnlyTheOtherCopyKnows(string before, string after, string? expected)
+    {
+        Assert.AreEqual(expected, SettingsLayers.FindUnknownDifference(TestSchemas.Network.Root, TestSchemas.Object(Expand(before)), TestSchemas.Object(Expand(after))));
+        Assert.AreEqual(expected, SettingsLayers.FindUnknownDifference(TestSchemas.Network.Root, TestSchemas.Object(Expand(after)), TestSchemas.Object(Expand(before))));
     }
 }

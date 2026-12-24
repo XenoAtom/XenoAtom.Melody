@@ -240,7 +240,8 @@ string status = await again.Console.RunAsync("status");
 | :--- | :--- |
 | `device_list`, `device_status`, `device_claim`, `device_release`, `device_power`, `device_console` | The machines that this PC knows, and who changes something on them. `device_console` also works when a VM does not answer |
 | `hardware_list` | The cards and the USB devices, and why one does not work |
-| `service_list`, `service_why`, `service_log`, `service_restart`, `service_settings`, `service_set`, `service_deploy`, `service_undeploy` | The services, and new versions of them and of System |
+| `service_list`, `service_why`, `service_log`, `service_restart`, `service_deploy`, `service_undeploy` | The services, and new versions of them and of System |
+| `settings_search`, `settings_get`, `settings_change`, `settings_undo`, `settings_confirm` | The [settings](../02-services/09-settings.md) of the services. A change goes back when it does not work. When it needs the answer of a person first, the error names the command that asks for it |
 | `package_list`, `package_install`, `package_remove`, `package_undo` | The [installed packages](../02-services/05-packages-and-updates.md). An agent gets the rights that a package asks for as an error, so that a person sees them first |
 | `image_deploy`, `image_rollback` | A [new image](../02-services/05-packages-and-updates.md#a-new-image) for the whole system, and the way back. Both restart the machine |
 | `contract_list`, `contract_describe`, `contract_call` | Any contract of a machine, so a new service needs no new tool |

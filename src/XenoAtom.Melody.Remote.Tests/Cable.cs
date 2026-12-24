@@ -28,6 +28,9 @@ internal sealed class Cable : IAsyncDisposable
     /// <summary>Gets the port for the PC.</summary>
     internal int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
+    /// <summary>Gets or sets whether nothing passes any more, as when no computer has the address. Both sides see no end of their connections.</summary>
+    internal bool IsSilent { get; set; }
+
     /// <summary>Ends all connections on the side of the machine, and none on the side of the PC.</summary>
     internal void ResetMachine() => Interlocked.Exchange(ref _untilReset, new CancellationTokenSource()).Cancel();
 
@@ -73,11 +76,12 @@ internal sealed class Cable : IAsyncDisposable
         }
     }
 
-    private static async Task CopyAsync(Socket from, Socket to, CancellationToken cancellationToken)
+    private async Task CopyAsync(Socket from, Socket to, CancellationToken cancellationToken)
     {
         byte[] buffer = new byte[16 * 1024];
         while (await from.ReceiveAsync(buffer, cancellationToken) is > 0 and int count)
         {
+            if (IsSilent) await Task.Delay(Timeout.Infinite, cancellationToken);
             for (int sent = 0; sent < count;) sent += await to.SendAsync(buffer.AsMemory(sent, count - sent), cancellationToken);
         }
     }

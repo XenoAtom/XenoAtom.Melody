@@ -142,7 +142,7 @@ public sealed class KeptDescriptorsTests
         var starts = new List<string>();
         await machine.Harness.RunAsync(manager =>
         {
-            _kept.Follow(manager, machine.Deployments);
+            _kept.Follow(manager, machine.Gate, machine.Deployments.IsReplacing);
             _kept.Keep(DeploymentMachine.Clock, [], "card", Create());
             _kept.Keep(DeploymentMachine.Network, [], "card", Create());
         });

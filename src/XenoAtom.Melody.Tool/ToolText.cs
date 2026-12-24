@@ -139,19 +139,6 @@ internal static partial class ToolText
         return Clean(text);
     }
 
-    public static string Format(ServiceSetting[] settings) => settings.Length == 0
-        ? "This service has no setting."
-        : Clean(FormatTable(["SETTING", "VALUE", "FROM", "DESCRIPTION"], settings.Where(static setting => setting.Name.Length > 0).Select(static setting => new[] { setting.Name, setting.Value ?? "", setting.Value is null ? "" : setting.Source, setting.Description }))
-            + string.Concat(settings.Where(static setting => setting.Problem is not null).Select(static setting => $"\n\n{(setting.Name.Length > 0 ? setting.Name : "All of them")}: {setting.Problem}")));
-
-    public static string Format(SettingChange change)
-    {
-        string text = change.Settings.Length == 0 ? "Nothing sets it any more." : string.Join('\n', change.Settings.Select(static setting =>
-            $"{(setting.Value is null ? $"{setting.Name} has no value." : $"{setting.Name} is '{setting.Value}', from: {setting.Source}.")}{(setting.Problem is null ? string.Empty : $" {setting.Problem}")}"));
-        if (Array.Exists(change.Settings, static setting => setting.Source == "command-line")) text += " A value of this machine only counts without the kernel parameter melody.set.";
-        return $"{Clean(text)}\n{Format(change.Service)}";
-    }
-
     public static string Format(LogEntry[] entries) => string.Join('\n', entries.Select(Format));
 
     public static string Format(LogEntry entry)
@@ -307,10 +294,11 @@ internal static partial class ToolText
     private static IEnumerable<string> GetProblems(DeviceStatus device) =>
         [.. device.Problem is { } problem ? [problem] : (string[])[], .. (device.ServicesNotWorking ?? []).Select(service => $"{device.Name}: {service.Id} does not run ({service.State}). See 'melody services why {service.Id} --device {device.Name}'.")];
 
-    private static string FormatTable(string[] header, IEnumerable<string[]> rows)
+    private static string FormatTable(string[] header, IEnumerable<string[]> rows, int maxPadding = int.MaxValue)
     {
-        string[][] all = [header, .. rows.Select(static row => row.Select(static cell => cell.ReplaceLineEndings(" ")).ToArray())];
-        int[] widths = [.. header.Select((_, column) => all.Max(row => row[column].Length))];
+        // An unfinished terminal sequence in a cell must not hide another row.
+        string[][] all = [header, .. rows.Select(static row => row.Select(static cell => Clean(cell.ReplaceLineEndings(" "))).ToArray())];
+        int[] widths = [.. header.Select((_, column) => Math.Min(maxPadding, all.Max(row => row[column].Length)))];
         return string.Join('\n', all.Select(row => string.Join("  ", row.Select((cell, column) => cell.PadRight(widths[column]))).TrimEnd()));
     }
 

@@ -87,6 +87,20 @@ internal sealed class ServiceControl : IMelodySystem, IDisposable
         return Task.CompletedTask;
     }
 
+    Task IMelodySystem.OpenForPcAsync(string contract, int version, RelayedPc pc, OwnedFd connection, CancellationToken cancellationToken)
+    {
+        if (_isDisposed) connection.Dispose();
+        else _broker.Open(_client, contract, version, connection, pc);
+        return Task.CompletedTask;
+    }
+
+    Task IMelodySystem.RemovePcAsync(string key, CancellationToken cancellationToken)
+    {
+        if (!_client.RelaysPcs) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"{_client.Id} does not pass the calls of the paired PCs on.");
+        if (!_isDisposed) _broker.RemovePc(_client, key);
+        return Task.CompletedTask;
+    }
+
     Task IMelodySystem.SetConditionAsync(string name, bool value, CancellationToken cancellationToken)
     {
         if (!_isDisposed) _manager.SetCondition(name, value, _client.Id);

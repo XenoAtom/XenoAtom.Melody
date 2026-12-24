@@ -41,7 +41,8 @@ internal sealed record SavedSettings(StoredRevision Revision, string? Notice);
 /// <param name="By">The service that asks System, such as <c>melody.devlink</c>.</param>
 /// <param name="For">For whom it asks, such as the name of a PC, or <see langword="null"/>.</param>
 /// <param name="Reason">The reason in the words of who asks, or <see langword="null"/>.</param>
-internal sealed record SettingsAuthor(string By, string? For = null, string? Reason = null);
+/// <param name="AllowedBy">Who has allowed it for a person, or <see langword="null"/> when nobody was asked.</param>
+internal sealed record SettingsAuthor(string By, string? For = null, string? Reason = null, string? AllowedBy = null);
 
 /// <summary>The steps of <see cref="SettingsStore.Save"/>, so that a test can let each of them fail.</summary>
 internal enum SettingsSaveStep
@@ -118,6 +119,30 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
         }
     }
 
+    /// <summary>Reads the version that counts and the earlier ones that can still be used.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="owner">Who vouches for the service, see <see cref="ServiceRule.Signer"/>.</param>
+    /// <returns>The versions, the latest one first. There are none when nothing was ever saved, or when no version can be used.</returns>
+    /// <exception cref="ArgumentException">The group cannot belong to the service.</exception>
+    /// <exception cref="IOException">The files cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">The files cannot be read.</exception>
+    /// <exception cref="LinuxException">The files cannot be read.</exception>
+    internal StoredRevision[] LoadHistory(string service, string group, string owner)
+    {
+        string name = GetFileName(service, group);
+        if (!Directory.Exists(Path.Combine(root, service))) return [];
+        using var all = new SecureDirectory(root);
+        using SecureDirectory folder = all.OpenDirectory(service);
+        if (Read(folder, name, service, group, owner).Current is not { } current) return [];
+        if (!Directory.Exists(Path.Combine(folder.AccessPath, EarlierFolder))) return [current];
+
+        // A save that has failed can have left a copy of the version that counts.
+        using SecureDirectory earlier = folder.OpenDirectory(EarlierFolder);
+        IEnumerable<(int Number, string File)> versions = FindEarlier(earlier, name).Where(version => version.Number < current.Revision).OrderByDescending(static version => version.Number);
+        return [current, .. versions.Select(version => TryReadEarlier(earlier, version, service, group, owner)).OfType<StoredRevision>().Take(MaxEarlier)];
+    }
+
     /// <summary>
     /// Saves a new version of what this machine sets for a group. First the old version goes to the earlier ones, then the new one replaces it. After a power cut, the file has one of both.
     /// </summary>
@@ -155,20 +180,9 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
         expected?.VerifyCurrent(found.Current, found.Problem);
         int highest = FindEarlier(earlier, name).Select(static version => version.Number).Append(found.FileRevision).Max();
         if (highest >= StoredRevision.MaxRevision) throw new InvalidDataException("The next revision would have a number that System cannot read.");
-        var revision = new StoredRevision
-        {
-            Revision = highest + 1,
-            Time = time.GetUtcNow(),
-            By = author.By,
-            For = author.For,
-            Reason = author.Reason,
-            Service = service,
-            Group = group,
-            Owner = owner,
-            Values = values,
-        };
+        StoredRevision revision = Create(service, group, owner, values, author, highest + 1, time.GetUtcNow());
         byte[] content = revision.ToJson();
-        if (content.Length > MaxLength) throw new InvalidDataException($"The settings of this machine for {group} would have {content.Length} bytes, and at most {MaxLength} are possible.");
+        if (DescribeSize(group, content) is { } tooLarge) throw new InvalidDataException(tooLarge);
 
         onStep?.Invoke(SettingsSaveStep.Archive);
         string file = name + ".json";
@@ -186,7 +200,7 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
                 folder.Flush();
                 break;
             case FileState.Missing when highest == 0:
-                earlier.WriteAtomically($"{name}.0.json", (revision with { Revision = 0, By = SystemContracts.Provider, For = null, Reason = null, Values = initial }).ToJson(), isPrivate: true);
+                earlier.WriteAtomically($"{name}.0.json", (revision with { Revision = 0, By = SystemContracts.Provider, For = null, Reason = null, AllowedBy = null, Values = initial }).ToJson(), isPrivate: true);
                 break;
         }
 
@@ -194,6 +208,33 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
         Prune(folder, earlier, name);
         return new SavedSettings(revision, notice);
     }
+
+    /// <summary>Tells why a version would be too large for its file, before anybody tries its values.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="owner">Who vouches for the service.</param>
+    /// <param name="values">All that this machine would set.</param>
+    /// <param name="author">Who would change it.</param>
+    /// <returns>The reason, or <see langword="null"/> when it fits.</returns>
+    internal static string? FindSizeProblem(string service, string group, string owner, JsonObject values, SettingsAuthor author) =>
+        DescribeSize(group, Create(service, group, owner, values, author, StoredRevision.MaxRevision, DateTimeOffset.MaxValue).ToJson());
+
+    private static string? DescribeSize(string group, byte[] content) =>
+        content.Length <= MaxLength ? null : $"The settings of this machine for {group} would have {content.Length} bytes, and at most {MaxLength} are possible.";
+
+    private static StoredRevision Create(string service, string group, string owner, JsonObject values, SettingsAuthor author, int number, DateTimeOffset time) => new()
+    {
+        Revision = number,
+        Time = time,
+        By = author.By,
+        For = author.For,
+        Reason = author.Reason,
+        AllowedBy = author.AllowedBy,
+        Service = service,
+        Group = group,
+        Owner = owner,
+        Values = values,
+    };
 
     /// <summary>Deletes all groups of a service, with their earlier versions.</summary>
     /// <param name="service">The id of the service.</param>
@@ -446,6 +487,9 @@ internal sealed record StoredRevision
 
     /// <summary>Gets the reason in the words of who has asked.</summary>
     public string? Reason { get; init; }
+
+    /// <summary>Gets who has allowed it for a person, or <see langword="null"/> when nobody was asked.</summary>
+    public string? AllowedBy { get; init; }
 
     /// <summary>Gets the service that owns the group.</summary>
     public required string Service { get; init; }

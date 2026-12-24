@@ -7,7 +7,7 @@ using XenoAtom.Melody.Contracts;
 
 namespace XenoAtom.Melody.Probe;
 
-/// <summary>Does what a bad service does, for the tests of the limits. The image grants nothing to it, except that it can show something.</summary>
+/// <summary>Does what a bad service does, for the tests of the limits. The image lets it only show something, and ask a person for other settings.</summary>
 [MelodyContract("test.probe", 1, Json = typeof(ProbeJson))]
 public interface IProbe
 {
@@ -15,7 +15,7 @@ public interface IProbe
     [Idempotent]
     Task<ProbeProcess> GetProcessAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Tells which build of the service answers.</summary>
+    /// <summary>Tells which build of the service answers, and with which settings.</summary>
     [Idempotent]
     Task<ProbeVersion> GetVersionAsync(CancellationToken cancellationToken = default);
 
@@ -25,6 +25,13 @@ public interface IProbe
     /// <param name="cancellationToken">Ends the call.</param>
     /// <returns><c>allowed</c>, or <c>refused: </c> with the reason.</returns>
     Task<string> TryAsync(string action, string argument = "", CancellationToken cancellationToken = default);
+
+    /// <summary>Asks a person to allow a change of settings, and follows it to its end.</summary>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="edit">The change.</param>
+    /// <param name="cancellationToken">Ends the stream. The question stays.</param>
+    /// <returns>What the probe learns, from the question to the end of the change.</returns>
+    IAsyncEnumerable<SettingsChange> AskAsync(string group, SettingEdit edit, CancellationToken cancellationToken = default);
 
     /// <summary>Does something that ends the process, or hangs it. There is no answer.</summary>
     /// <param name="how">What to do. See <c>ProbeService</c>.</param>
@@ -74,7 +81,8 @@ public sealed record ProbeProcess(int ProcessId, string Status, string[] Descrip
 /// <summary>A build of the service.</summary>
 /// <param name="Text">A text in the assembly of the service.</param>
 /// <param name="SharedModule">The id of the build of <c>XenoAtom.Melody.Services.dll</c> that .NET has loaded. The shared framework has this assembly too.</param>
-public sealed record ProbeVersion(string Text, Guid SharedModule);
+/// <param name="Label">The setting <c>label</c>, as this process has it.</param>
+public sealed record ProbeVersion(string Text, Guid SharedModule, string? Label);
 
 /// <summary>The JSON of <see cref="IProbe"/> and of the probe with grants.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
@@ -85,4 +93,6 @@ public sealed record ProbeVersion(string Text, Guid SharedModule);
 [JsonSerializable(typeof(CursorShape))]
 [JsonSerializable(typeof(CursorImage))]
 [JsonSerializable(typeof(ProbePicture))]
+[JsonSerializable(typeof(SettingEdit))]
+[JsonSerializable(typeof(SettingsChange))]
 public sealed partial class ProbeJson : JsonSerializerContext;

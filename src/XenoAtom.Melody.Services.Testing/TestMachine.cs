@@ -48,10 +48,12 @@ public sealed class TestMachine : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly List<ContractConnection> _clients = [];
     private readonly List<TestApp> _apps = [];
+    private readonly List<string> _removedPcs = [];
     private readonly HashSet<string> _conditions = [];
     private readonly List<Waiter> _waiters = [];
     private readonly Dictionary<string, OwnedFd> _kept = [];
     private TestProcess _process;
+    private bool _isTrial;
     private bool _isDisposed;
 
     private TestMachine(MelodyServiceInfo service, TestMachineOptions options, Func<ServiceContext, object>? create)
@@ -59,6 +61,7 @@ public sealed class TestMachine : IAsyncDisposable
         _service = service;
         _options = options;
         _create = create;
+        _isTrial = options.IsTrial;
         foreach (object provided in options.Provide) AddProvided(provided);
         AddSettings();
         _output = new TestOutput(options.Output);
@@ -90,6 +93,15 @@ public sealed class TestMachine : IAsyncDisposable
         get
         {
             lock (_gate) return [.. _apps];
+        }
+    }
+
+    /// <summary>Gets the keys of the PCs that have lost their access, as the service has told it.</summary>
+    internal string[] RemovedPcs
+    {
+        get
+        {
+            lock (_gate) return [.. _removedPcs];
         }
     }
 
@@ -290,6 +302,26 @@ public sealed class TestMachine : IAsyncDisposable
         await StartProcessAsync(next).ConfigureAwait(false);
     }
 
+    /// <summary>Tells the service that the settings which it tries are saved, see <see cref="TestMachineOptions.IsTrial"/>.</summary>
+    /// <returns>A task that ends when the service knows it.</returns>
+    /// <exception cref="InvalidOperationException">The service has ended.</exception>
+    public async Task SaveSettingsAsync()
+    {
+        TestProcess process;
+        lock (_gate) process = _process;
+        try
+        {
+            await process.Contract.KeepSettingsAsync(CancellationToken.None).ConfigureAwait(false);
+
+            // The first message has no answer. The process reads them in order.
+            await process.Contract.PingAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (JsonRpcException) when (process.Ended.IsCompleted)
+        {
+            throw CreateEnded(process, "so its settings cannot be saved");
+        }
+    }
+
     /// <summary>Tells the apps to stop, and stops the service as a machine does.</summary>
     /// <returns>A task that ends when the service has stopped.</returns>
     /// <exception cref="InvalidOperationException">The service failed while it stopped.</exception>
@@ -354,8 +386,13 @@ public sealed class TestMachine : IAsyncDisposable
     private Task StartProcessAsync(TestProcess process)
     {
         NamedDescriptor[] descriptors;
-        lock (_gate) descriptors = [.. _kept.Select(static kept => new NamedDescriptor(kept.Key, kept.Value))];
-        return process.StartAsync(new StartInfo(_service.Id, _options.Version, _options.IsDevelopment, _stateDirectory, [.. _provided.Keys], descriptors) { Settings = _settings, ImageTime = _options.ImageTime });
+        bool isTrial;
+        lock (_gate)
+        {
+            descriptors = [.. _kept.Select(static kept => new NamedDescriptor(kept.Key, kept.Value))];
+            (isTrial, _isTrial) = (_isTrial, false);
+        }
+        return process.StartAsync(new StartInfo(_service.Id, _options.Version, _options.IsDevelopment, _stateDirectory, [.. _provided.Keys], descriptors) { Settings = _settings, IsTrial = isTrial, ImageTime = _options.ImageTime });
     }
 
     /// <summary>Gives the service the connection of a client, as System does.</summary>
@@ -525,6 +562,15 @@ public sealed class TestMachine : IAsyncDisposable
         public Task OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken) =>
             machine.ServeAsync(contract, version, new ServiceCaller(machine._service.Id, 900, []), connection);
 
+        public Task OpenForPcAsync(string contract, int version, RelayedPc pc, OwnedFd connection, CancellationToken cancellationToken) =>
+            machine.ServeAsync(contract, version, new ServiceCaller(machine._service.Id, 900, []) { Pc = pc }, connection);
+
+        public Task RemovePcAsync(string key, CancellationToken cancellationToken)
+        {
+            lock (machine._gate) machine._removedPcs.Add(key);
+            return Task.CompletedTask;
+        }
+
         public Task SetConditionAsync(string name, bool value, CancellationToken cancellationToken)
         {
             machine.SetCondition(name, value);
@@ -556,6 +602,10 @@ public sealed class TestMachine : IAsyncDisposable
                 using (connection) await machine.AcceptAsync(own, caller, connection);
             }
         }
+
+        public Task OpenForPcAsync(string contract, int version, RelayedPc pc, OwnedFd connection, CancellationToken cancellationToken) => OpenAsync(contract, version, connection, cancellationToken);
+
+        public Task RemovePcAsync(string key, CancellationToken cancellationToken) => throw new JsonRpcException(JsonRpcErrorCodes.Denied, "An app has no paired PCs.");
 
         public Task SetConditionAsync(string name, bool value, CancellationToken cancellationToken) => throw new JsonRpcException(JsonRpcErrorCodes.Denied, "An app sets no condition.");
 

@@ -209,8 +209,6 @@ public static class SystemContracts
             Permissions = new(StringComparer.Ordinal)
             {
                 ["control"] = PermissionLevel.Restricted,
-                ["read-settings"] = PermissionLevel.Sensitive,
-                ["change-settings"] = PermissionLevel.Restricted,
                 ["power"] = PermissionLevel.Restricted,
             },
         },
@@ -220,6 +218,18 @@ public static class SystemContracts
             Version = new(1, 0),
             Hash = string.Empty,
             Permissions = new(StringComparer.Ordinal) { ["apply"] = PermissionLevel.Restricted },
+        },
+        new()
+        {
+            Contract = "melody.settings",
+            Version = new(1, 0),
+            Hash = string.Empty,
+            Permissions = new(StringComparer.Ordinal)
+            {
+                ["read"] = PermissionLevel.Sensitive,
+                ["change"] = PermissionLevel.Restricted,
+                ["propose"] = PermissionLevel.Sensitive,
+            },
         },
     ];
 

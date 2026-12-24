@@ -15,6 +15,7 @@ internal sealed class ServicesService : IServices
     private readonly ServiceManager _manager;
     private readonly ConnectionBroker _broker;
     private readonly SettingsManager _settings;
+    private readonly ChangeGate _gate;
     private readonly Func<string?, string> _findGeneration;
     private readonly bool _isNormal;
     private readonly Action<SystemMessage, string> _end;
@@ -24,14 +25,16 @@ internal sealed class ServicesService : IServices
     /// <param name="manager">Knows and starts the services.</param>
     /// <param name="broker">Knows how many connections wait.</param>
     /// <param name="settings">Knows and saves the settings of the services.</param>
+    /// <param name="gate">Lets one change run at a time.</param>
     /// <param name="findGeneration">Finds a generation, as <see cref="FindGeneration"/>. It reads the disk, so it is not called on the loop.</param>
     /// <param name="isNormal">Whether this is the normal system, and not the setup or the rescue mode.</param>
     /// <param name="end">Stops everything, and then sends the first argument to PID 1. The second one is who asks for it. It must not wait.</param>
-    internal ServicesService(ServiceManager manager, ConnectionBroker broker, SettingsManager settings, Func<string?, string> findGeneration, bool isNormal, Action<SystemMessage, string> end)
+    internal ServicesService(ServiceManager manager, ConnectionBroker broker, SettingsManager settings, ChangeGate gate, Func<string?, string> findGeneration, bool isNormal, Action<SystemMessage, string> end)
     {
         _manager = manager;
         _broker = broker;
         _settings = settings;
+        _gate = gate;
         _findGeneration = findGeneration;
         _isNormal = isNormal;
         _end = end;
@@ -56,20 +59,22 @@ internal sealed class ServicesService : IServices
 
     public Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken) => Task.FromResult(_broker.ListContracts());
 
-    public Task StartAsync(string service, CancellationToken cancellationToken) => _manager.StartAsync(service, ServiceCaller.Current.Component, cancellationToken);
-
-    public Task StopAsync(string service, CancellationToken cancellationToken) => _manager.StopAsync(service, cancellationToken);
-
-    public Task RestartAsync(string service, CancellationToken cancellationToken) => _manager.RestartAsync(service, ServiceCaller.Current.Component, cancellationToken);
-
-    public Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken) => _settings.ListAsync(service);
-
-    public async Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken)
+    public Task StartAsync(string service, CancellationToken cancellationToken)
     {
-        string by = ServiceCaller.Current.Component;
-        if (await _settings.ChangeAsync(service, name, value, new SettingsAuthor(by), cancellationToken) is not { } changed) return;
-        await _manager.RenewAsync(changed, by, cancellationToken);
-        _settings.ThrowIfRefused(service, name, changed);
+        _settings.ThrowIfReplacing(service);
+        return _manager.StartAsync(service, ServiceCaller.Current.Component, cancellationToken);
+    }
+
+    public Task StopAsync(string service, CancellationToken cancellationToken)
+    {
+        _settings.ThrowIfReplacing(service);
+        return _manager.StopAsync(service, cancellationToken);
+    }
+
+    public Task RestartAsync(string service, CancellationToken cancellationToken)
+    {
+        _settings.ThrowIfReplacing(service);
+        return _manager.RestartAsync(service, ServiceCaller.Current.Component, cancellationToken);
     }
 
     public Task PowerOffAsync(CancellationToken cancellationToken)
@@ -87,6 +92,9 @@ internal sealed class ServicesService : IServices
     public async Task StartGenerationAsync(string? generation, CancellationToken cancellationToken)
     {
         string by = ServiceCaller.Current.Component;
+
+        // The restart would cut another change.
+        using ChangeGate.Pass pass = _gate.Enter($"Another generation of System starts, because {by} has asked for it. Wait until it runs, and try again.", ServicesErrorCodes.Busy);
 
         // The normal system may have failed only because of something that is repaired now, so PID 1 chooses again as at the start of the machine.
         // A disk that hangs must not stop the loop: PID 1 would take System for one that hangs itself.

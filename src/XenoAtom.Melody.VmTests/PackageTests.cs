@@ -162,6 +162,10 @@ public sealed partial class PackageTests : VmTest
         ModuleFramework framework = await TestPackages.GetFrameworkAsync(vm.Device);
         await InstallAsync(vm, TestPackages.Create(newer, "1.1.0", framework, WithState));
 
+        // As long as the image has a probe too, the settings belong to the image.
+        SettingsOutcome setting = await vm.Device.ChangeSettingsAsync(Probe, (await vm.Device.GetSettingsAsync(Probe)).View, [new("label", SettingEditKind.Set, "\"of the image\"")]);
+        Assert.AreEqual(SettingsResult.Saved, setting.Change?.Result, setting.Change?.Error);
+
         // The new image has neither the probes nor the clock that this one uses.
         await InstallAsync(vm, TestPackages.Create(granted, "1.1.0", framework));
         await WaitForVersionAsync(probe, Newer);
@@ -176,6 +180,11 @@ public sealed partial class PackageTests : VmTest
         int user = GetUser(await probe.GetProcessAsync());
         Assert.IsGreaterThan(999_999, user);
         Assert.AreEqual("allowed", await probe.TryAsync("read", State));
+
+        // Now they would belong to the source of the package, and it never sees those of another owner.
+        SettingsState settings = await vm.Device.GetSettingsAsync(Probe);
+        Assert.AreEqual((0, "{}"), (settings.Revision, settings.Overrides));
+        Assert.IsNull((await probe.GetVersionAsync()).Label);
         string moved = $"The data of {Probe} belonged to the user 992.";
         await RetryAsync("the line of System about the data", _ => Task.FromResult((vm.Console.Text.Contains(moved, StringComparison.Ordinal), true)));
         TestContext.WriteLine(vm.Console.Text.Split('\n').First(line => line.Contains(moved, StringComparison.Ordinal)));

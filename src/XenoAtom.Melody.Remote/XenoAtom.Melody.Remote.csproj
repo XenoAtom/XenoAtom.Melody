@@ -19,6 +19,7 @@
     <InternalsVisibleTo Include="XenoAtom.Melody.Builder" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Remote.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Tool.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.VmTests" />
     <ProjectReference Include="..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
   </ItemGroup>

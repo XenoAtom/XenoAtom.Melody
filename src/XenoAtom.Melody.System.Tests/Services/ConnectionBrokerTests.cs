@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Linux;
@@ -76,6 +77,19 @@ public sealed class ConnectionBrokerTests
         await using var machine = new Machine(isReal);
         Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.devlink", 0, null), "melody.nothing", 1)).Code);
         Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.devlink", 0, null), Log, 2)).Code);
+    }
+
+    /// <summary>Whoever offers a contract to the PCs sees <c>melody.devlink</c>. Only System knows more.</summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ProviderDoesNotLearnThePc(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        ILog log = machine.Connect(new BrokerClient("melody.devlink", 908, null), Log, 1, pc: new RelayedPc(new string('a', 64), "desk")).GetClient<ILog>();
+        await ReadAsync(log.ListBootsAsync()).WaitAsync(ManagerHarness.Timeout);
+        Assert.AreEqual("melody.devlink", machine.Caller!.Component);
+        Assert.IsNull(machine.Caller.Pc);
     }
 
     /// <summary>System serves its own contracts on the loop that also starts and watches the services.</summary>
@@ -497,9 +511,9 @@ public sealed class ConnectionBrokerTests
         IServices services = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, [])));
         Assert.AreEqual(Log, (await services.ListAsync()).Single().Id);
         ContractInfo[] contracts = await services.ListContractsAsync();
-        CollectionAssert.AreEqual(new[] { $"{Log} {Log}", "melody.services melody.system" }, contracts.Select(static contract => $"{contract.Name} {contract.Provider}").ToArray());
+        CollectionAssert.AreEqual(new[] { $"{Log} {Log}", "melody.services melody.system", "melody.settings melody.system" }, contracts.Select(static contract => $"{contract.Name} {contract.Provider}").ToArray());
         Assert.AreEqual("1.0", contracts[1].Version);
-        CollectionAssert.AreEqual(new[] { "change-settings", "control", "power", "read-settings" }, contracts[1].Permissions);
+        CollectionAssert.AreEqual(new[] { "control", "power" }, contracts[1].Permissions);
 
         // Everybody can look, but not change anything.
         foreach (Func<Task> call in new Func<Task>[] { () => services.StartAsync(Log), () => services.StopAsync(Log), () => services.RestartAsync(Log), () => services.PowerOffAsync(), () => services.RebootAsync(), () => services.StartGenerationAsync(null) })
@@ -594,6 +608,27 @@ public sealed class ConnectionBrokerTests
     }
 
     [TestMethod]
+    public async Task StartOfAGeneration_AndAnotherChange_ExcludeEachOther()
+    {
+        await using var machine = new Machine(isReal: false);
+        Directory.CreateDirectory(machine.Generations.GetGenerationDirectory("added"));
+        IServices power = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["power"])));
+        ChangeGate.Pass other = await machine.Harness.RunAsync(_ => machine.Gate.Enter("The settings of sample.log change.", 1));
+        JsonRpcException refused = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => power.StartGenerationAsync("added"));
+        Assert.AreEqual((ServicesErrorCodes.Busy, "The settings of sample.log change."), (refused.Code, refused.Message));
+        Assert.IsEmpty(machine.Ended);
+        await power.RebootAsync();
+        CollectionAssert.AreEqual(new[] { "reboot by a.client" }, machine.Ended, "The end of the machine does not wait for anything.");
+
+        await machine.Harness.RunAsync(_ => other.Dispose());
+        string? busy = null;
+        machine.BeforeSearch = () => busy = machine.Gate.Busy;
+        await power.StartGenerationAsync("added");
+        Assert.AreEqual("Another generation of System starts, because a.client has asked for it. Wait until it runs, and try again.", busy);
+        Assert.HasCount(2, machine.Ended);
+    }
+
+    [TestMethod]
     public async Task RescueMode_GoesBackToTheNormalSystem()
     {
         await using var machine = new Machine(isReal: false, isNormal: false);
@@ -606,88 +641,56 @@ public sealed class ConnectionBrokerTests
         CollectionAssert.AreEqual(new[] { "restart by a.client", "restart by a.client", "restart added by a.client" }, machine.Ended);
     }
 
-    /// <summary>The dashboard has <c>control</c>, to start the demo.</summary>
+    /// <summary>The dashboard has <c>control</c>, to start the demo. That gives it no way to the settings.</summary>
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task Settings_HavePermissionsOfTheirOwn(bool isReal)
     {
         await using var machine = new Machine(isReal);
-        foreach (string[] permissions in new string[][] { [], ["control"], ["power"], ["control", "power"] })
+        // The connections below have different subsets of the rights of the client in the running plan.
+        await machine.Harness.RunAsync(manager =>
         {
-            IServices other = Open(permissions);
-            await AssertDeniedAsync("read-settings", () => other.ListSettingsAsync(Log));
-            await AssertDeniedAsync("change-settings", () => other.ChangeSettingAsync(Log, "level", "warn"));
-            await AssertDeniedAsync("change-settings", () => other.ChangeSettingAsync(Log, "level", null));
-        }
-
-        // Each of the two gives nothing else, and the refused calls have changed nothing.
-        IServices read = Open("read-settings"), change = Open("change-settings");
-        Assert.AreEqual("default", (await read.ListSettingsAsync(Log)).Single().Source);
-        await AssertDeniedAsync("change-settings", () => read.ChangeSettingAsync(Log, "level", "warn"));
-        await AssertDeniedAsync("read-settings", () => change.ListSettingsAsync(Log));
-        await change.ChangeSettingAsync(Log, "level", "warn");
-        Assert.AreEqual("warn", (await read.ListSettingsAsync(Log)).Single().Value);
-        foreach (IServices services in new[] { read, change })
-        {
-            await AssertDeniedAsync("control", () => services.StartAsync(Log));
-            await AssertDeniedAsync("power", () => services.RebootAsync());
-        }
+            ServiceEntry client = ManagerHarness.Service("a.client");
+            var use = new ServiceRequests { Contracts = [new ContractRequest { Contract = "melody.settings", Version = new(1, 0), Permissions = ["read", "change"] }] };
+            client = client with { Manifest = client.Manifest with { Use = use } };
+            var rule = new ServiceRule { Id = client.Id, Uid = 950, Contracts = ["melody.settings/read", "melody.settings/change"] };
+            manager.ChangePlan(manager.Plan with { Services = [.. manager.Plan.Services, client] }, manager.Policy with { Rules = [.. manager.Policy.Rules, rule] });
+        });
+        ISettings none = Open([]), read = Open(["read"]), change = Open(["change"]), both = Open(["read", "change"]);
+        var request = new SettingsRequest(SettingsMachine.CreateId(), Log, (await SettingsMachine.ReadAsync(read, Log)).View, [new SettingEdit("level", SettingEditKind.Set, "\"warn\"")]);
+        await AssertDeniedAsync(() => SettingsMachine.ReadAsync(none, Log));
+        await AssertDeniedAsync(() => SettingsMachine.ReadAsync(change, Log));
+        foreach (ISettings client in new[] { none, read, change }) await AssertDeniedAsync(() => client.ChangeAsync(request));
+        await AssertDeniedAsync(() => machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, []), new ContractRight("melody.settings", 1, ["read", "change"]))).StartAsync(Log));
+        Assert.AreEqual(JsonRpcErrorCodes.Denied, (await machine.GetEndAsync(CreateClient(new ContractRight("melody.services", 1, ["control", "power"])), "melody.settings", 1)).Code);
         Assert.IsEmpty(machine.Harness.Launcher.Processes);
-        Assert.IsEmpty(machine.Ended);
 
-        IServices Open(params string[] permissions) => machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, permissions)));
+        await machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["control"]))).StartAsync(Log);
+        Assert.IsEmpty(await both.ChangeAsync(request));
+        await SettingsMachine.UntilAsync(both, request.Id, "watching");
+        await machine.Harness.AdvanceAsync(3);
+        Assert.AreEqual(SettingsResult.Saved, (await SettingsMachine.UntilAsync(both, request.Id)).Result);
+        Assert.AreEqual(new SettingValue("level", "\"warn\"", "machine"), (await SettingsMachine.ReadAsync(read, Log)).Values.Single());
+        Assert.AreEqual("""{"level":"warn"}""", machine.Harness.Launcher.Last(Log).StartSettings![Log]);
 
-        static async Task AssertDeniedAsync(string permission, Func<Task> call)
-        {
-            JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(call);
-            Assert.AreEqual((JsonRpcErrorCodes.Denied, $"melody.services/{permission}"), (exception.Code, exception.Permission));
-        }
+        ISettings Open(string[] permissions) => machine.Open<ISettings>(CreateClient(new ContractRight("melody.settings", 1, permissions)));
+
+        static async Task AssertDeniedAsync(Func<Task> call) => Assert.AreEqual(JsonRpcErrorCodes.Denied, (await Assert.ThrowsExactlyAsync<JsonRpcException>(call)).Code);
     }
 
+    /// <summary>A program from before there was <c>melody.settings</c> hears that its way is gone, and changes nothing.</summary>
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task ChangedSetting_StartsTheServiceAgain(bool isReal)
+    [DataRow("listSettings", """{"service":"melody.log"}""")]
+    [DataRow("changeSetting", """{"service":"melody.log","name":"level","value":"warn"}""")]
+    public async Task EarlierMethodsForSettings_AreGone(string method, string parameters)
     {
-        await using var machine = new Machine(isReal);
-        FakeLauncher launcher = machine.Harness.Launcher;
-        IServices services = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["change-settings", "control", "read-settings"])));
-        Assert.AreEqual(new ServiceSetting("level", "info", "default", "What is stored."), (await services.ListSettingsAsync(Log)).Single());
-
-        // A service that nobody needs does not start for this.
-        await services.ChangeSettingAsync(Log, "level", "warn");
-        Assert.AreEqual(new ServiceSetting("level", "warn", "machine", "What is stored."), (await services.ListSettingsAsync(Log)).Single());
-        Assert.IsEmpty(launcher.Processes);
-
-        await services.StartAsync(Log);
-        await services.ChangeSettingAsync(Log, "level", "warn");
-        Assert.HasCount(1, launcher.Processes);
-        await services.ChangeSettingAsync(Log, "level", null);
-        Assert.HasCount(2, launcher.Processes);
-
-        // The caller hears that the service does not like the value, and can correct it at once.
-        launcher.Prepare = static process => process.OnStart = static () => FakeProcess.Fail("There is no such level.");
-        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => services.ChangeSettingAsync(Log, "level", "nonsense"));
-        Assert.AreEqual(ServicesErrorCodes.StartFailed, exception.Code);
-        Assert.AreEqual("There is no such level.", exception.Message);
-        Assert.AreEqual("nonsense", (await services.ListSettingsAsync(Log)).Single().Value);
-        launcher.Prepare = null;
-        await machine.Harness.ProcessAsync(Log, static process => process.End(exitCode: 1));
-        await services.ChangeSettingAsync(Log, "level", "debug");
-        Assert.AreEqual(ServiceState.Ready, (await services.ListAsync()).Single().State);
-
-        // One that knows its values refuses them before it starts. It runs with the value below, and the caller hears that too.
-        launcher.Prepare = static process => process.OnCheckSettings = static (_, values) => Task.FromResult<SettingProblem[]>(values.Contains("loud") ? [new SettingProblem("level", "There is no such level.")] : []);
-        exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => services.ChangeSettingAsync(Log, "level", "loud"));
-        Assert.AreEqual((ServicesErrorCodes.StartFailed, "The value is saved, but it does not count, because melody.log refuses it: level: There is no such level."), (exception.Code, exception.Message));
-        Assert.AreEqual(ServiceState.Ready, (await services.ListAsync()).Single().State);
-        Assert.AreEqual(new ServiceSetting("level", "info", "default", "What is stored.", "What this machine sets does not count: There is no such level."), (await services.ListSettingsAsync(Log)).Single());
-        JsonRpcException repeated = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => services.ChangeSettingAsync(Log, "level", "loud"));
-        Assert.AreEqual((exception.Code, exception.Message), (repeated.Code, repeated.Message));
-        await services.ChangeSettingAsync(Log, "level", "warn");
-        Assert.AreEqual(new ServiceSetting("level", "warn", "machine", "What is stored."), (await services.ListSettingsAsync(Log)).Single());
-        await services.StopAsync(Log);
+        await using var machine = new Machine(isReal: false);
+        BrokerClient client = CreateClient(new ContractRight("melody.services", 1, ["control", "power"]), new ContractRight("melody.settings", 1, ["read"]));
+        var services = new JsonRpcDynamicClient(machine.Connect(client, "melody.services", 1));
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => services.CallAsync(new JsonRpcDynamicMethod($"melody.services/{method}"), JsonElement.Parse(parameters), CancellationToken.None));
+        Assert.AreEqual(JsonRpcErrorCodes.MethodNotFound, exception.Code);
+        Assert.AreEqual(new SettingValue("level", "\"info\"", "default"), (await SettingsMachine.ReadAsync(machine.Open<ISettings>(client), Log)).Values.Single());
     }
 
     [TestMethod]
@@ -746,16 +749,18 @@ public sealed class ConnectionBrokerTests
             };
             Harness = new ManagerHarness(log);
             _broker = new ConnectionBroker(Harness.Manager, Sockets, Harness.Time);
-            var settings = new SettingsManager(() => Harness.Manager.Plan, static _ => new SettingsOwner("image", IsTemporary: false), [], new SettingsStore(Path.Combine(_folder, "state", "settings"), Harness.Time), Path.Combine(_folder, "state", "settings.json"), Harness.Time);
+            Gate = new ChangeGate(Harness.Manager.Loop);
+            var settings = new SettingsManager(Harness.Manager, Gate, static _ => new SettingsOwner("image", IsTemporary: false), [], new SettingsStore(Path.Combine(_folder, "state", "settings"), Harness.Time), Path.Combine(_folder, "state", "settings.json"), Harness.Time);
             Harness.Manager.GetSettings = settings.GetForStartAsync;
             Serve = (connection, _, _) => connection.Serve<ILog>(this);
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {
-                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, id => { BeforeSearch(); return ServicesService.FindGeneration(Generations, id); }, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}"))
+                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, Gate, id => { BeforeSearch(); return ServicesService.FindGeneration(Generations, id); }, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}"))
                 {
                     FindLeftOut = id => LeftOut.GetValueOrDefault(id),
                 });
+                _broker.Provide<ISettings>(settings);
                 return Task.CompletedTask;
             }).GetAwaiter().GetResult();
         }
@@ -765,6 +770,8 @@ public sealed class ConnectionBrokerTests
         internal ManagerHarness Harness { get; }
 
         internal ConnectionBroker Broker => _broker;
+
+        internal ChangeGate Gate { get; }
 
         internal ServiceCaller? Caller { get; private set; }
 
@@ -785,13 +792,13 @@ public sealed class ConnectionBrokerTests
         /// <summary>Gets or sets what happens before the generations are read from the disk.</summary>
         internal Action BeforeSearch { get; set; } = static () => { };
 
-        internal JsonRpcConnection Connect(BrokerClient client, string contract, int version, int maxAttachments = 0)
+        internal JsonRpcConnection Connect(BrokerClient client, string contract, int version, int maxAttachments = 0, RelayedPc? pc = null)
         {
             (IJsonRpcTransport own, OwnedFd end) = Sockets.CreatePair(_clients, maxAttachments);
             var connection = new JsonRpcConnection(own);
             lock (_connections) _connections.Add(connection);
             connection.Start();
-            Harness.Manager.Loop.Post(_ => _broker.Open(client, contract, version, end), null);
+            Harness.Manager.Loop.Post(_ => _broker.Open(client, contract, version, end, pc), null);
             return connection;
         }
 

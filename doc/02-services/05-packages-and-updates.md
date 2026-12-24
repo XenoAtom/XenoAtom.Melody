@@ -165,7 +165,7 @@ A package asks for its rights in `service.json`, as every service does. Each rig
 | `Normal` | Contracts (`melody.time`), the network without listening (`network`), a state directory (`state`), the limits of the first column below | Granted |
 | `Sensitive` | Permissions of this level (`melody.log/read`), the device class `gpu` (`gpu:write`), a port from 1024 (`listen:7000`), the limits of the second column | The person who installs must accept it |
 | `Restricted` | Permissions of this level, and those that their provider does not know. Kernel rights (`kernel:set-time`), all other devices (`input`, `input:write`, `disks`, `display:write`), ports below 1024, programs of the image (`program:mke2fs`), higher limits. The place of a service of the image (`replace:melody.time`), and any other name of the system for the package or a contract (`provide:melody.zone`). | Also accepted, and only for an owner trusted with this level |
-| `Development` | Permissions of this level, and all contracts (`*`) | Only in a development image |
+| `Development` | Permissions of this level (`melody.deploy/deploy`) | Only in a development image |
 
 | Limit | `Normal` up to | `Sensitive` up to |
 | :--- | ---: | ---: |
@@ -177,7 +177,8 @@ A package asks for its rights in `service.json`, as every service does. Each rig
 - Only the provider of a contract knows the level of its permissions, so System computes the rights of a package, and `melody.update` shows them.
 - An accepted limit includes each lower one, and `input:write` includes `input`.
 - What was accepted for the installed version still counts for a new version from the same source. A new version that asks for more asks again.
-- An owner cannot get more than the image trusts them with, also in a development image. There, a package from the paired PC can have everything, and so a signed package that asks for more than its owner may is installed as one from the PC, unless the machine has started with `melody.strict=1`.
+- An owner cannot get more than the image trusts them with, also in a development image. There, a package from the paired PC can have the rights of a developer, and so a signed package that asks for more than its owner may is installed as one from the PC, unless the machine has started with `melody.strict=1`.
+- **No package gets `melody.settings/change`**, neither by itself nor with all contracts (`*`). A program with this permission can also answer for a person when another one asks for a change of the settings. A package asks with `melody.settings/propose`.
 - A package is an installed version, as a service of the image is, and not one from the PC, also while its set is tried: it starts without [Hot Reload and diagnostics](07-hot-reload-and-profilers.md), and the end of `dotnet run` or `dotnet watch` does not take it away. Only a paired PC can start it again with diagnostics, for one start.
 
 ## If a Package Takes melody.update Over

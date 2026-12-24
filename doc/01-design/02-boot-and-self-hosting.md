@@ -298,7 +298,7 @@ They count until a system works. An orderly end of the rescue mode also erases t
 | `melody.report_sec=N` | How long a PC has time to connect before a machine that runs from a stick writes its [report](#a-stick-for-a-real-machine) (60 seconds by default) |
 | `melody.target=<name>` | The [target](../02-services/02-service-manager.md#targets) whose services start, instead of the default one of the image |
 | `melody.name=<name>` | The name of the machine, which its DHCP server shows: up to 63 letters, digits and hyphens (`melody` by default). System gives it to the kernel before the first service starts |
-| `melody.set=<group>:<path>=<value>` | The value of a [setting](../02-services/02-service-manager.md#settings) of a service, once for each setting, such as `melody.set=melody.time:servers=10.0.2.2:1123` |
+| `melody.set=<group>:<path>=<value>` | The value of a [setting](../02-services/09-settings.md) of a service, once for each setting, such as `melody.set=melody.time:servers=10.0.2.2:1123` |
 | `melody.strict=1` | A development image treats [packages](../02-services/05-packages-and-updates.md#who-may-install-what) as a release image does: it runs none from the paired PC |
 | `melody.max_attempts=N` | How often this boot starts a generation that fails, 1 to 10 (3 by default). The [failures in a row](#generations-and-recovery) are counted across boots, the limit is not stored |
 | `melody.recovery=1` | Start the [rescue mode](#setup-and-rescue-mode) once per boot instead of the normal system |

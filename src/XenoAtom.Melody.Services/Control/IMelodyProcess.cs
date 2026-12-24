@@ -26,6 +26,12 @@ public interface IMelodyProcess
     [Deadline(5)]
     Task<SettingProblem[]> CheckSettingsAsync(string group, string values, CancellationToken cancellationToken);
 
+    /// <summary>Tells a process that tries settings (<see cref="StartInfo.IsTrial"/>) that they are saved now. It goes on with them.</summary>
+    /// <param name="cancellationToken">Not used, because there is no answer.</param>
+    /// <returns>A task that ends when the message is sent.</returns>
+    [OneWay]
+    Task KeepSettingsAsync(CancellationToken cancellationToken);
+
     /// <summary>Gives the service the connection of a client, whose first calls can already be in it. Only after the start.</summary>
     /// <param name="contract">The contract that the client calls.</param>
     /// <param name="version">Its major version.</param>

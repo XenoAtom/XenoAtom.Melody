@@ -24,6 +24,12 @@ internal sealed class BrokerClient(string id, uint user, ContractRight[]? contra
     /// <summary>Gets whether it is System, which gives a provider what it needs before the other clients reach it. See <see cref="ConnectionBroker.HoldClients"/>.</summary>
     internal bool PreparesProviders { get; init; }
 
+    /// <summary>
+    /// Gets whether it passes the calls of the paired PCs on, and knows the key of each one. For a contract where it matters who calls, only the PC counts then, because all of them come over this client.
+    /// What another client says about a PC does not count.
+    /// </summary>
+    internal bool RelaysPcs => contracts is null && id == "melody.devlink";
+
     /// <summary>Gets or sets how many connections it has. Only for <see cref="ConnectionBroker"/>.</summary>
     internal int ConnectionCount { get; set; }
 

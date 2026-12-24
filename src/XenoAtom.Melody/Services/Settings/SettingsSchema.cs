@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -66,8 +67,7 @@ internal sealed class SettingsSchema
             var risk = SettingRisk.None;
             if (keywords.Find("x-risk") is not null) risk = keywords.GetEnum<SettingRisk>("x-risk");
 
-            // Without these features, the setting would only look as if it were safe or live.
-            if (risk == SettingRisk.WeakensSecurity) throw keywords.Fail($"has the risk {risk}, which this version of Melody does not support yet");
+            // Without this feature, the setting would only look as if it were live.
             if (keywords.Find("x-live") is not null) throw keywords.Fail("is live, which this version of Melody does not support yet");
             return new SettingsSchema(name, risk, ReadRecord(keywords, string.Empty, level: 1));
         }
@@ -79,11 +79,16 @@ internal sealed class SettingsSchema
     }
 
     /// <summary>Gets the size of JSON without white space.</summary>
-    internal static int GetSize(JsonElement element)
+    internal static int GetSize(JsonElement element) => WriteBytes(element).Length;
+
+    /// <summary>Writes a schema without white space, so it has at most <see cref="MaxBytes"/>.</summary>
+    internal static string Write(JsonElement schema) => Encoding.UTF8.GetString(WriteBytes(schema));
+
+    private static byte[] WriteBytes(JsonElement element)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream)) element.WriteTo(writer);
-        return (int)stream.Length;
+        return stream.ToArray();
     }
 
     /// <param name="keywords">The keywords of the record.</param>

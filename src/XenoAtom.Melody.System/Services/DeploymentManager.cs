@@ -41,17 +41,21 @@ internal sealed partial class DeploymentManager : IDeploy
     /// <summary>The time for the log and for the crash reports. Without them, the result of the deployment still counts.</summary>
     private static readonly TimeSpan s_questionTimeout = TimeSpan.FromSeconds(3);
 
-    /// <summary>The answer to a removal passes the service that it stops, when this is one of <see cref="s_doors"/>. This is the time for it.</summary>
+    /// <summary>The answer to a removal or to a change of settings passes the service that it stops, when this is one of <see cref="s_doors"/>. This is the time for it.</summary>
     internal static readonly TimeSpan AnswerTime = TimeSpan.FromMilliseconds(200);
 
     /// <summary>Without one of these services, no PC reaches the machine.</summary>
     private static readonly string[] s_doors = ["melody.network", "melody.devlink"];
+
+    /// <summary>Gets whether no PC reaches the machine without a service. So a PC has to confirm each change of it.</summary>
+    internal static bool IsDoor(string service) => s_doors.Contains(service);
 
     private static readonly Logger Log = LogManager.GetLogger("deploy");
 
     private readonly ServiceManager _manager;
     private readonly DeploymentStorage _storage;
     private readonly IDeploymentMachine _machine;
+    private readonly ChangeGate _gate;
     private readonly TimeProvider _time;
     // The image with the installed packages.
     private DeploymentPlan _installed;
@@ -62,21 +66,25 @@ internal sealed partial class DeploymentManager : IDeploy
     /// <summary>The number of the deployment that has brought the version of each deployed service. It counts only while <see cref="IsDeployed(string)"/> is true.</summary>
     private readonly Dictionary<string, int> _versions = new(StringComparer.Ordinal);
 
+    // The deployment that has the gate, with its pass.
     private Deployment? _running;
+    private ChangeGate.Pass? _pass;
 
     /// <summary>Creates the object. On the loop, or before the loop has something to do.</summary>
     /// <param name="manager">The services. Its plan has to be the one of the image with the installed packages.</param>
     /// <param name="storage">The files.</param>
     /// <param name="machine">The rest of the machine.</param>
+    /// <param name="gate">Lets one change run at a time.</param>
     /// <param name="generation">The generation of this System.</param>
     /// <param name="recordFolder">The folder of <see cref="DeploymentRecord"/>, <c>/run/melody</c>.</param>
     /// <param name="time">The clock. Its timestamps count from the start of the kernel, as those of the manager.</param>
     /// <param name="packages">The installed packages, whose plan the manager has, or <see langword="null"/> when it has the plan of the image alone.</param>
-    internal DeploymentManager(ServiceManager manager, DeploymentStorage storage, IDeploymentMachine machine, string generation, string recordFolder, TimeProvider time, PackagePlan? packages = null)
+    internal DeploymentManager(ServiceManager manager, DeploymentStorage storage, IDeploymentMachine machine, ChangeGate gate, string generation, string recordFolder, TimeProvider time, PackagePlan? packages = null)
     {
         _manager = manager;
         _storage = storage;
         _machine = machine;
+        _gate = gate;
         _generation = generation;
         _recordFolder = recordFolder;
         _time = time == TimeProvider.System ? manager.Loop.Time : time;
@@ -87,10 +95,8 @@ internal sealed partial class DeploymentManager : IDeploy
         manager.Ready += OnReady;
         manager.Down += OnDown;
         manager.Changed += OnChanged;
+        gate.Opened += CheckDoors;
     }
-
-    /// <summary>Is raised on the loop when a deployment has its result, and what it has changed stays.</summary>
-    internal event Action? Ended;
 
     /// <summary>Gets why nothing can be deployed, or <see langword="null"/>. What was deployed before is still known then.</summary>
     internal string? Refusal { get; init; }
@@ -108,7 +114,7 @@ internal sealed partial class DeploymentManager : IDeploy
         // A request that is wrong ends nothing. The size of the others counts afterwards, because a version that is watched keeps the one before.
         if ((DeploymentCheck.FindProblem(request, 0) ?? FindDoorProblem(request)) is { } mistake) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, mistake);
         await EndWatchAsync(request);
-        ThrowIfBusy();
+        _gate.ThrowIfBusy(DeployErrorCodes.Busy);
         if (DeploymentCheck.FindProblem(request, _storage.GetServicesSize(GetUsedFolders())) is { } problem) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, problem);
         if (request.Kind == DeploymentKind.Generation && request.Id == _generation) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The generation '{_generation}' runs already, so there is nothing to deploy.");
         Deployment deployment = Begin(request.Kind, request.Id, request.Owner);
@@ -120,7 +126,7 @@ internal sealed partial class DeploymentManager : IDeploy
     /// <inheritdoc />
     public Task<int> RemoveAsync(string service, CancellationToken cancellationToken = default)
     {
-        ThrowIfBusy();
+        _gate.ThrowIfBusy(DeployErrorCodes.Busy);
         ThrowIfNotDeployed(service);
         Deployment deployment = Begin(DeploymentKind.Service, service, ServiceCaller.Current.Component);
         _ = RunAsync(deployment, async () =>
@@ -183,11 +189,20 @@ internal sealed partial class DeploymentManager : IDeploy
     private Deployment Begin(DeploymentKind kind, string target, string owner)
     {
         var deployment = new Deployment(_record.LastNumber + 1, kind, target, owner);
+        Enter(deployment, DeployErrorCodes.Busy);
         TryWriteRecord(_record with { LastNumber = deployment.Number });
         Log.Info($"Deployment {deployment.Number} of {target} by {owner} begins.");
         KeepDeployed(target);
         Add(deployment);
-        return _running = deployment;
+        return deployment;
+    }
+
+    /// <summary>Takes the gate for a deployment. <see cref="RunAsync"/> gives it back.</summary>
+    private void Enter(Deployment deployment, int busyCode)
+    {
+        _pass = _gate.Enter($"{deployment.Title} by {deployment.Owner} runs. Wait until it has ended, which takes a minute at most, and try again.", busyCode);
+        _running = deployment;
+        deployment.IsFinishing = false;
     }
 
     private void Add(Deployment deployment)
@@ -200,6 +215,29 @@ internal sealed partial class DeploymentManager : IDeploy
     /// <param name="deployment">The deployment, which is <see cref="_running"/>.</param>
     /// <param name="work">The work. Its result is why the deployment is undone, or <see langword="null"/>.</param>
     private async Task RunAsync(Deployment deployment, Func<Task<string?>> work)
+    {
+        DeploymentState result;
+        try
+        {
+            result = await RunUnderGateAsync(deployment, work);
+        }
+        catch (Exception exception)
+        {
+            Log.Error(exception, $"{deployment.Title} could not finish.");
+            result = deployment.State.Value with { Result = DeploymentResult.Undone, NeedsConfirmation = false, Error = "System could not finish the deployment. Check which version runs." };
+        }
+        finally
+        {
+            // Whoever sees the result can begin the next change.
+            _running = null;
+            _pass!.Dispose();
+            _pass = null;
+        }
+        deployment.State.Value = result;
+        deployment.Finished.TrySetResult();
+    }
+
+    private async Task<DeploymentState> RunUnderGateAsync(Deployment deployment, Func<Task<string?>> work)
     {
         string? error;
         try
@@ -218,14 +256,24 @@ internal sealed partial class DeploymentManager : IDeploy
             error = $"System has failed: {exception.Message}";
         }
 
+        // The decision is final. A door that fails from here on needs a new recovery when the gate opens.
+        deployment.IsFinishing = true;
         deployment.IsGoingBack |= error is not null;
-        if (deployment.Kind == DeploymentKind.Service) await _storage.CleanServicesAsync(GetUsedFolders());
+        try
+        {
+            if (deployment.Kind == DeploymentKind.Service) await _storage.CleanServicesAsync(GetUsedFolders());
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // The next deployment tries it again.
+            Log.Warn($"What is left of earlier versions cannot be deleted: {exception.Message}");
+        }
         LogEntry[] messages = [];
         string? crashReport = null;
         if (deployment.Since is { } since)
         {
             string component = deployment.Component ?? (deployment.Kind == DeploymentKind.Service ? deployment.Target : SystemContracts.Provider);
-            messages = GetLatest(await AskAsync(token => _machine.GetMessagesAsync(component, since, token), []), deployment);
+            messages = await AskAsync(async token => GetLatest(await _machine.GetMessagesAsync(component, since, token), deployment), []);
             if (error is not null) crashReport = await AskAsync(token => _machine.FindCrashReportAsync(component, since, token), null);
         }
 
@@ -233,13 +281,8 @@ internal sealed partial class DeploymentManager : IDeploy
         else Log.Warn($"{deployment.Title} is undone: {error}");
         if (error?.Length > MaxErrorLength) error = $"{error.AsSpan(0, MaxErrorLength)}…";
 
-        // First these, because whoever sees the result can begin the next one.
         if (error is null && deployment is { Kind: DeploymentKind.Service, Set: null }) _versions[deployment.Target] = deployment.Number;
-        _running = null;
-        deployment.State.Value = deployment.State.Value with { Result = error is null ? DeploymentResult.Done : DeploymentResult.Undone, NeedsConfirmation = false, Error = error, Messages = messages, CrashReport = crashReport };
-        deployment.Finished.TrySetResult();
-        CheckDoors();
-        Ended?.Invoke();
+        return deployment.State.Value with { Result = error is null ? DeploymentResult.Done : DeploymentResult.Undone, NeedsConfirmation = false, Error = error, Messages = messages, CrashReport = crashReport };
     }
 
     private async Task<T> AskAsync<T>(Func<CancellationToken, Task<T>> ask, T none)
@@ -262,14 +305,6 @@ internal sealed partial class DeploymentManager : IDeploy
         int bytes = 0;
         LogEntry[] own = Array.FindAll(messages, message => message.Uptime >= deployment.Since && !(message.Uptime > deployment.Until));
         return [.. own.Reverse().TakeWhile(message => (bytes += JsonSerializer.SerializeToUtf8Bytes(message, LogJson.Default.LogEntry).Length) <= MaxMessageBytes).Reverse()];
-    }
-
-    /// <summary>Gets what changes the services now, and what to do, or <see langword="null"/>. On the loop.</summary>
-    internal string? Busy => _running is { } running ? $"{running.Title} by {running.Owner} runs. Wait until it has ended, which takes a minute at most, and try again." : null;
-
-    private void ThrowIfBusy()
-    {
-        if (Busy is { } busy) throw new JsonRpcException(DeployErrorCodes.Busy, busy);
     }
 
     private Deployment Find(int number) => _deployments.Find(deployment => deployment.Number == number)
@@ -351,6 +386,9 @@ internal sealed partial class DeploymentManager : IDeploy
 
         /// <summary>It is too late for a confirmation.</summary>
         internal bool IsGoingBack;
+
+        /// <summary>The deployment only cleans up and collects its messages. It no longer watches the service.</summary>
+        internal bool IsFinishing;
 
         internal bool IsReady => ReadyAt is not null;
     }

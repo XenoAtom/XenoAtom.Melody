@@ -21,28 +21,6 @@ public sealed class ServicesTests
 
     public required TestContext TestContext { get; init; }
 
-    /// <summary>The group can have another name than its service, and a path can be gone after the change.</summary>
-    [TestMethod]
-    public async Task ASetting_OfAnEntry_IsChanged_AndGone()
-    {
-        const string Group = "test.good.cards";
-        await using PairedMachine machine = await PairedMachine.StartAsync(provide: [_services]);
-        _services.Groups[Group] = [new("zone", "UTC", "default", "The time zone.")];
-
-        SettingChange change = await machine.Device.ChangeSettingAsync(Group, "cards/52:54:00:AB:CD:EF/address", "10.0.0.2/8");
-        Assert.AreEqual("test.good", change.Service.Status.Id);
-        Assert.AreEqual(("cards/52:54:00:ab:cd:ef/address", "10.0.0.2/8"), (change.Settings.Single().Name, change.Settings.Single().Value));
-        change = await machine.Device.ChangeSettingAsync(Group, "cards/52-54-00-AB-CD-EF/gateway", "10.0.0.1");
-        Assert.AreEqual(("cards/52:54:00:ab:cd:ef/gateway", "10.0.0.1"), (change.Settings.Single().Name, change.Settings.Single().Value));
-        change = await machine.Device.ChangeSettingAsync(Group, "zone", "CET");
-        Assert.AreEqual("CET", change.Settings.Single().Value);
-
-        change = await machine.Device.ChangeSettingAsync(Group, "cards/52:54:00:ab:cd:ef", null);
-        Assert.IsEmpty(change.Settings);
-        Assert.IsNull(change.Service.Error);
-        Assert.AreEqual("zone", (await machine.Device.Open<IServices>().ListSettingsAsync(Group)).Single().Name);
-    }
-
     [TestMethod]
     public async Task AChange_ComesWithTheMessagesThatItCaused()
     {
@@ -324,6 +302,45 @@ public sealed class ServicesTests
     [DataRow("melody.update/installPackage", false)]
     [DataRow("sample.storage/prepareDisk", false)]
     public void AMethodThatErasesADisk_IsForPersons(string method, bool expected) => Assert.AreEqual(expected, MelodyDevice.IsForPersons(method));
+
+    /// <summary>What reads settings is known, so a method that a later machine adds is refused too.</summary>
+    [TestMethod]
+    [DataRow("melody.settings/change", true)]
+    [DataRow("melody.settings/undo", true)]
+    [DataRow("melody.settings/propose", true)]
+    [DataRow("melody.settings/proposeUndo", true)]
+    [DataRow("melody.settings/allow", true)]
+    [DataRow("melody.settings/refuse", true)]
+    [DataRow("melody.settings/confirm", true)]
+    [DataRow("melody.settings/later", true)]
+    [DataRow("melody.settings/watch2", true)]
+    [DataRow("melody.settings/get_History", true)]
+    [DataRow("melody.settings/check!", true)]
+    [DataRow("melody.settings.v2/change", true)]
+    [DataRow(" Melody_Settings // CHANGE ", true)]
+    [DataRow("melody.services/changeSetting", true)]
+    [DataRow("melody.services.v2/ChangeSettingAsync", true)]
+    [DataRow("melody.settings/list", false)]
+    [DataRow("melody.settings/describe", false)]
+    [DataRow("melody.settings/search", false)]
+    [DataRow("melody.settings/watch", false)]
+    [DataRow("melody.settings/getHistory", false)]
+    [DataRow("melody.settings/check", false)]
+    [DataRow("melody.settings/watchProposals", false)]
+    [DataRow("melody.settings/getProposal", false)]
+    [DataRow("melody.settings/watchChange", false)]
+    [DataRow("melody.services/restart", false)]
+    [DataRow("sample.settings/change", false)]
+    [DataRow("melody.settings", false)]
+    public void AMethodThatChangesSettings_IsNotCalledByItsName(string method, bool expected) => Assert.AreEqual(expected, MelodyDevice.ChangesSettings(method));
+
+    /// <summary>A new method of the contract has to be sorted here: does it only read, or not?</summary>
+    [TestMethod]
+    public void EachMethodOfTheSettings_IsKnown()
+    {
+        string[] refused = [.. JsonRpcContract<ISettings>.Info.Methods.Select(static method => method.Name).Where(MelodyDevice.ChangesSettings).Select(static name => name[(name.IndexOf('/') + 1)..]).Order(StringComparer.Ordinal)];
+        Assert.AreSequenceEqual(["allow", "change", "confirm", "propose", "proposeUndo", "refuse", "undo"], refused);
+    }
 
     [TestMethod]
     [DataRow("melody.storage/prepareDisk")]

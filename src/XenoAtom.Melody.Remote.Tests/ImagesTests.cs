@@ -73,8 +73,9 @@ public sealed class ImagesTests
     [Timeout(20_000)]
     public async Task AnImage_ThatLosesAFixedAddress_IsAWarningBefore(string? address, string? gateway, string commandLine, string? expected)
     {
-        var services = new FakeServices(new FakeLog());
-        if (address is not null) services.Groups["melody.network"] = [new("address", address, "machine", "The address."), new("gateway", gateway, "machine", "The router."), new("dns", "", "default", "The servers.")];
+        // A machine with groups does not know the old method any more.
+        object services = address is null ? new FakeServices(new FakeLog())
+            : new EarlierServices { Settings = [new("address", address, "machine", "The address."), new("gateway", gateway, "machine", "The router."), new("dns", "", "default", "The servers.")] };
         await using PairedMachine machine = await StartAsync(services, new TwoCards());
         var warnings = new List<(string Step, string Text)>();
         await machine.Device.InstallImageAsync(FakeUpdate.CreateImage(machine.Folder, commandLine), progress =>

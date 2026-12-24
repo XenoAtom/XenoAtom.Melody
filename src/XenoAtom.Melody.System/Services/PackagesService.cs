@@ -26,6 +26,7 @@ internal sealed class PackagesService : IPackages
     private const int MaxPathLength = 128;
 
     private readonly DeploymentManager _deployments;
+    private readonly ChangeGate _gate;
     private readonly DeploymentPlan _image;
     private readonly IPackagesMachine _machine;
     private readonly string? _refusal;
@@ -33,20 +34,21 @@ internal sealed class PackagesService : IPackages
     private readonly string? _testStop;
     private readonly Func<string, Task<bool>> _deleteSettings;
     private readonly TaskCompletionSource _trialConfirmed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private string? _busy;
     private bool _hasOrderedTrial;
 
     /// <summary>Creates the service.</summary>
     /// <param name="deployments">Applies a set.</param>
+    /// <param name="gate">Lets one change run at a time.</param>
     /// <param name="image">The plan and the policy of the image, without packages.</param>
     /// <param name="machine">The disk and the firmware.</param>
     /// <param name="refusal">Why no package runs in this mode, or <see langword="null"/> in the normal system.</param>
     /// <param name="isStrict">Whether the paired PC is refused, as in a release image: the boot option <c>melody.strict=1</c>.</param>
     /// <param name="testStop">See <see cref="PackagesInfo.TestStop"/>.</param>
     /// <param name="deleteSettings">Deletes what this machine sets for a service that is gone. See <see cref="SettingsManager.DeleteAsync"/>.</param>
-    internal PackagesService(DeploymentManager deployments, DeploymentPlan image, IPackagesMachine machine, string? refusal, bool isStrict, string? testStop, Func<string, Task<bool>> deleteSettings)
+    internal PackagesService(DeploymentManager deployments, ChangeGate gate, DeploymentPlan image, IPackagesMachine machine, string? refusal, bool isStrict, string? testStop, Func<string, Task<bool>> deleteSettings)
     {
         _deployments = deployments;
+        _gate = gate;
         _image = image;
         _machine = machine;
         _refusal = refusal ?? (machine.IsStored ? null : "The machine runs without its disk, so the packages are not there. Repair or prepare the disk in the rescue mode.");
@@ -63,6 +65,31 @@ internal sealed class PackagesService : IPackages
     /// back to the other copy by itself. From any thread.
     /// </summary>
     internal Task CanBeReady => _trialConfirmed.Task;
+
+    /// <summary>Gets or sets what tells whether PID 1 knows that this generation and copy of the system work.</summary>
+    internal Func<bool> IsConfirmed { get; init; } = static () => true;
+
+    /// <summary>
+    /// Tells why nobody may change now what other versions of the system or of a service read too, such as the settings: the version that runs is only tried, and the one from before can come back. Whoever asks has the
+    /// gate, so nothing else begins a trial.
+    /// </summary>
+    /// <returns>The reason and what to do, or <see langword="null"/>.</returns>
+    internal async Task<string?> FindTrialAsync()
+    {
+        if (_machine.IsOnTrial && !IsConfirmed())
+            return "This version of System is only tried, and the one from before can come back. Wait until it is confirmed, which takes a minute at most, and try again.";
+        if (_refusal is not null) return null;
+        try
+        {
+            int current = await Task.Run(_machine.ReadCurrentSet);
+            int running = _deployments.Packages.Set.Number;
+            return current == running ? null : $"The set {running} of installed packages is only tried, and the set {current} can come back. Wait until {PackageLayout.UpdateService} has ended its change, and try again.";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or LinuxException)
+        {
+            return $"It is not known whether the installed packages that run are only tried: {exception.Message}";
+        }
+    }
 
     /// <inheritdoc />
     public Task<PackagesInfo> GetInfoAsync(CancellationToken cancellationToken = default) =>
@@ -109,7 +136,7 @@ internal sealed class PackagesService : IPackages
 
         // Outside of the normal system, the packages are not known. And a set that is tried can have this package, before it runs for good.
         if (_refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, _refusal);
-        if (_deployments.Busy is { } running) throw new JsonRpcException(PackagesErrorCodes.Busy, running);
+        using ChangeGate.Pass pass = Enter($"The data of the removed package {package} is deleted.");
 
         // The data of a service that is there belongs to it, also when the user is another one: also of one that the PC has deployed.
         if (_image.Plan.Find(package) is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} is a service of the image, so its data stays.");
@@ -148,11 +175,12 @@ internal sealed class PackagesService : IPackages
     {
         // The descriptors belong to this call until the machine takes them, also when another argument is missing.
         SystemImageInfo image;
+        ChangeGate.Pass pass;
         try
         {
             if (imageJson is null || os is null || kernel is null || initramfs is null) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "An image needs its image.json and its three files.");
             image = Check(imageJson, signature);
-            ThrowIfBusy();
+            pass = Enter($"The copy of the system is written with the image {image.Version} ({image.Generation}).");
         }
         catch
         {
@@ -163,11 +191,10 @@ internal sealed class PackagesService : IPackages
         }
 
         var texts = new CopyTexts(
-            Busy: $"The copy of the system is written with the image {image.Version} ({image.Generation}).",
             Begin: $"The other copy of the system is written with the image {image.Version} ({image.Generation}).",
             DoesNotFit: "The image does not fit this machine",
             Failed: "The other copy of the system was not written completely, so it cannot start");
-        await foreach (CopyProgress value in CopyAsync(texts, JsonRpcErrorCodes.InvalidParams, async (onStep, stop) =>
+        await foreach (CopyProgress value in CopyAsync(pass, texts, JsonRpcErrorCodes.InvalidParams, async (onStep, stop) =>
         {
             await _machine.WriteOtherAsync(image, os, kernel, initramfs, onStep, stop);
             return null;
@@ -178,23 +205,22 @@ internal sealed class PackagesService : IPackages
     public async IAsyncEnumerable<CopyProgress> InstallToDiskAsync(string disk, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (disk is not { Length: > 0 and <= MaxPathLength } || disk.Any(char.IsControl)) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "'disk' has to be the path of a disk, such as /dev/nvme0n1.");
-        ThrowIfBusy();
+        ChangeGate.Pass pass = Enter($"The system is installed on {disk}.");
         var texts = new CopyTexts(
-            Busy: $"The system is installed on {disk}.",
             Begin: $"The system that runs is installed on {disk}.",
             DoesNotFit: $"The system cannot be installed on {disk}",
             Failed: $"The system was not installed completely on {disk}, so the disk does not start");
-        await foreach (CopyProgress value in CopyAsync(texts, JsonRpcErrorCodes.WrongState, (onStep, stop) => _machine.InstallToDiskAsync(disk, onStep, stop), cancellationToken)) yield return value;
+        await foreach (CopyProgress value in CopyAsync(pass, texts, JsonRpcErrorCodes.WrongState, (onStep, stop) => _machine.InstallToDiskAsync(disk, onStep, stop), cancellationToken)) yield return value;
     }
 
     /// <summary>Writes a copy of the system, as the only one that does, and gives its progress. An exception of the machine becomes an error that says whether something has changed.</summary>
+    /// <param name="pass">The right to write it, which ends with this call.</param>
     /// <param name="texts">What people read.</param>
     /// <param name="doesNotFit">The code of the error when the system does not fit, and nothing has changed.</param>
     /// <param name="copy">Writes the copy. Its result is a warning, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">Ends the stream, and stops to write.</param>
-    private async IAsyncEnumerable<CopyProgress> CopyAsync(CopyTexts texts, int doesNotFit, Func<Func<SystemCopyStep, Task>, CancellationToken, Task<string?>> copy, [EnumeratorCancellation] CancellationToken cancellationToken)
+    private async IAsyncEnumerable<CopyProgress> CopyAsync(ChangeGate.Pass pass, CopyTexts texts, int doesNotFit, Func<Func<SystemCopyStep, Task>, CancellationToken, Task<string?>> copy, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        _busy = texts.Busy;
         Channel<CopyProgress> progress = Channel.CreateUnbounded<CopyProgress>(new UnboundedChannelOptions { SingleReader = true });
         progress.Writer.TryWrite(new CopyProgress(UpdateSteps.Checking, 0));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -246,18 +272,17 @@ internal sealed class PackagesService : IPackages
             }
             finally
             {
-                _busy = null;
+                pass.Dispose();
                 progress.Writer.TryComplete();
             }
         }
     }
 
     /// <summary>What people read about a copy of the system.</summary>
-    /// <param name="Busy">What the next caller is told while it is written.</param>
     /// <param name="Begin">The line in the log at its beginning.</param>
     /// <param name="DoesNotFit">The begin of the error when nothing has changed.</param>
     /// <param name="Failed">The begin of the error when it was not written completely.</param>
-    private sealed record CopyTexts(string Busy, string Begin, string DoesNotFit, string Failed);
+    private sealed record CopyTexts(string Begin, string DoesNotFit, string Failed);
 
     /// <summary>Checks the signature before anything else of the image is read, because melody.update could have been taken over. Then it reads the description.</summary>
     private SystemImageInfo Check(string imageJson, string? signature)
@@ -278,12 +303,8 @@ internal sealed class PackagesService : IPackages
     /// <inheritdoc />
     public async Task TryOtherCopyAsync(bool waitForPc, CancellationToken cancellationToken = default)
     {
-        ThrowIfBusy();
-        // A change of the services ends with its check or its undo, which the restart would cut.
-        if (_deployments.Busy is { } running) throw new JsonRpcException(PackagesErrorCodes.Busy, running);
-
-        // Nothing writes the other copy while its trial is ordered, nor after: the machine restarts.
-        _busy = "The machine restarts to try the other copy of the system.";
+        // Nothing changes while the trial is ordered, nor after: the machine restarts. A change that runs ends first, because the restart would cut its check or its undo.
+        ChangeGate.Pass pass = Enter("The machine restarts to try the other copy of the system.");
         bool isOrdered = false;
         try
         {
@@ -296,7 +317,7 @@ internal sealed class PackagesService : IPackages
         }
         finally
         {
-            if (!isOrdered) _busy = null;
+            if (!isOrdered) pass.Dispose();
         }
         _hasOrderedTrial = true;
         Log.Info($"The machine restarts to try the other copy of the system{(waitForPc ? ", which waits for the PC" : string.Empty)}.");
@@ -310,10 +331,7 @@ internal sealed class PackagesService : IPackages
         return Task.CompletedTask;
     }
 
-    private void ThrowIfBusy()
-    {
-        if (_busy is { } busy) throw new JsonRpcException(PackagesErrorCodes.Busy, $"{busy} Wait until it has ended, and try again.");
-    }
+    private ChangeGate.Pass Enter(string text) => _gate.Enter($"{text} Wait until it has ended, and try again.", PackagesErrorCodes.Busy);
 
     /// <summary>Computes the plan of a set. The files are read on another thread.</summary>
     private async Task<PackagePlan> CreateAsync(PackageSet set, string? assumeAccepted)

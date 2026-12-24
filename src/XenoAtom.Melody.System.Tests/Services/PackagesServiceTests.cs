@@ -28,6 +28,9 @@ public sealed class PackagesServiceTests
     private readonly DeploymentFolders _folders = new();
     private readonly FakePackagesMachine _machine = new();
     private readonly List<string> _deletedSettings = [];
+    private bool _isConfirmed;
+
+    private Func<Task<bool>> OnDeleteSettings { get; set; } = static () => Task.FromResult(true);
 
     [TestCleanup]
     public void Cleanup() => _folders.Dispose();
@@ -395,6 +398,82 @@ public sealed class PackagesServiceTests
     }
 
     [TestMethod]
+    public async Task AnotherChange_ExcludesEveryChangeOfThePackagesAndCopies()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        PackagesService service = Create(machine);
+        IPackages packages = await ConnectAsync(machine, service);
+        ChangeGate.Pass other = await machine.Harness.RunAsync(_ => machine.Gate.Enter("The settings of sample.log change.", 1));
+        const string Busy = "The settings of sample.log change.";
+
+        await AssertFailsAsync(PackagesErrorCodes.Busy, Busy, () => ApplyAsync(packages, Set(2, Package(Zone))));
+        await AssertFailsAsync(PackagesErrorCodes.Busy, Busy, () => packages.DeleteStateAsync("sample.gone", PackageEntry.FirstUser));
+        var files = new Files();
+        await AssertFailsAsync(PackagesErrorCodes.Busy, Busy, () => WriteAsync(machine, service, s_image, null, files));
+        Assert.AreEqual(3, files.Closed);
+        await AssertFailsAsync(PackagesErrorCodes.Busy, Busy, () => RunAsync(machine, async () =>
+        {
+            await foreach (CopyProgress _ in service.InstallToDiskAsync("/dev/sdb"))
+            {
+            }
+        }));
+        await AssertFailsAsync(PackagesErrorCodes.Busy, Busy, () => packages.TryOtherCopyAsync(true));
+        Assert.AreEqual((0, 0, 0), (_machine.Deleted.Count, _machine.Writes, _machine.RebootCount));
+
+        await machine.Harness.RunAsync(_ => other.Dispose());
+        await ApplyAsync(packages, Set(2, Package(Zone)), machine);
+    }
+
+    [TestMethod]
+    public async Task DeletionOfData_ExcludesADeployment_AndEndsAlsoWhenItFails()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        IPackages packages = await ConnectAsync(machine, Create(machine));
+        var begun = new TaskCompletionSource();
+        var end = new TaskCompletionSource<bool>();
+        OnDeleteSettings = () =>
+        {
+            begun.SetResult();
+            return end.Task;
+        };
+        Task deletion = packages.DeleteStateAsync("sample.gone", PackageEntry.FirstUser);
+        await begun.Task.WaitAsync(DeploymentMachine.Timeout);
+        await AssertFailsAsync(DeployErrorCodes.Busy, "The data of the removed package sample.gone is deleted. Wait until it has ended, and try again.", () => machine.Developer.StartAsync(machine.CreateRequest("sample.gone")));
+
+        end.SetException(new IOException("The disk is gone."));
+        await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "The data of sample.gone cannot be deleted: The disk is gone.", () => deletion);
+        await machine.DeployAsync("sample.gone");
+    }
+
+    [TestMethod]
+    public async Task Trial_ProtectsWhatTheVersionBeforeReadsToo()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        PackagesService service = Create(machine);
+        IPackages packages = await ConnectAsync(machine, service);
+        Assert.IsNull(await FindTrialAsync());
+
+        // Until PID 1 knows that this System works.
+        _machine.IsOnTrial = true;
+        StringAssert.StartsWith(await FindTrialAsync(), "This version of System is only tried, and the one from before can come back.");
+        _isConfirmed = true;
+        Assert.IsNull(await FindTrialAsync());
+
+        // melody.update names the set after it has run, or brings the one before.
+        await ApplyAsync(packages, Set(2, Package(Zone)), machine);
+        StringAssert.StartsWith(await FindTrialAsync(), "The set 2 of installed packages is only tried, and the set 0 can come back.");
+        _machine.OnReadCurrentSet = static () => 2;
+        Assert.IsNull(await FindTrialAsync());
+        _machine.OnReadCurrentSet = static () => throw new InvalidDataException("The file is damaged.");
+        Assert.AreEqual("It is not known whether the installed packages that run are only tried: The file is damaged.", await FindTrialAsync());
+
+        // No package runs outside of the normal system.
+        Assert.IsNull(await RunAsync(machine, () => Create(machine, refusal: "In the rescue mode, only the services of the image run.").FindTrialAsync()));
+
+        Task<string?> FindTrialAsync() => RunAsync(machine, service.FindTrialAsync);
+    }
+
+    [TestMethod]
     public async Task CopyOnTrialThatWaitsForThePc_IsReadyAfterItsConfirmation()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
@@ -432,11 +511,14 @@ public sealed class PackagesServiceTests
     }
 
     private PackagesService Create(DeploymentMachine machine, string? refusal = null, DeploymentPlan? image = null, bool isStrict = false, string? testStop = null) =>
-        new(machine.Deployments, image ?? machine.Image, _machine, refusal, isStrict, testStop, package =>
+        new(machine.Deployments, machine.Gate, image ?? machine.Image, _machine, refusal, isStrict, testStop, package =>
         {
             _deletedSettings.Add(package);
-            return Task.FromResult(true);
-        });
+            return OnDeleteSettings();
+        })
+        {
+            IsConfirmed = () => _isConfirmed,
+        };
 
     /// <summary>Offers the service, once for a machine, and connects melody.update with it.</summary>
     private static async Task<IPackages> ConnectAsync(DeploymentMachine machine, PackagesService service)
@@ -529,6 +611,12 @@ public sealed class PackagesServiceTests
         public bool IsStored { get; set; } = true;
 
         public SystemTrial? WaitingTrial { get; set; }
+
+        public bool IsOnTrial { get; set; }
+
+        internal Func<int> OnReadCurrentSet { get; set; } = static () => 0;
+
+        public int ReadCurrentSet() => OnReadCurrentSet();
 
         internal Dictionary<(string Id, string Version), ServiceManifest> Files { get; } = [];
 

@@ -2,7 +2,10 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Linux.FileSystem;
@@ -11,11 +14,11 @@ using XenoAtom.Melody.Probe;
 
 namespace XenoAtom.Melody.ProbeService;
 
-/// <summary>The probe without grants, except for the display.</summary>
+/// <summary>The probe without grants, except to show something and to ask a person for other settings.</summary>
 [MelodyService("test.probe")]
 [ServiceLimits(MemoryMiB = 128)]
 #pragma warning disable CS9113 // The library for surfaces opens the display. The SDK looks for the contracts of a service in its constructor.
-internal sealed class ProbeService(ServiceContext context, IDisplay display) : IProbe, IServiceStart
+internal sealed class ProbeService(ProbeSettings settings, ServiceContext context, IDisplay display, ISettings allSettings) : IProbe, IServiceStart
 #pragma warning restore CS9113
 {
     // A test writes another text of the same length into a copy of the assembly. So it has another version without a build.
@@ -23,13 +26,34 @@ internal sealed class ProbeService(ServiceContext context, IDisplay display) : I
 
     private ProbeSurface? _surface;
 
-    public Task StartAsync(CancellationToken cancellationToken) => s_version.Contains("wrong", StringComparison.Ordinal) ? throw new InvalidOperationException("This version of the probe never starts.") : Task.CompletedTask;
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        if (s_version.Contains("wrong", StringComparison.Ordinal)) throw new InvalidOperationException("This version of the probe never starts.");
+        if (settings.End == ProbeEnd.AtStart) throw new InvalidOperationException("The probe never starts with these settings.");
+        if (settings.End == ProbeEnd.WhenReady) context.RunInBackground(EndSoonAsync);
+        return Task.CompletedTask;
+
+        static async Task EndSoonAsync(CancellationToken stopping)
+        {
+            await Task.Delay(1000, stopping);
+            throw new InvalidOperationException("The probe ends with these settings.");
+        }
+    }
 
     public Task<ProbeProcess> GetProcessAsync(CancellationToken cancellationToken) => Task.FromResult(ProbeActions.GetProcess());
 
-    public Task<ProbeVersion> GetVersionAsync(CancellationToken cancellationToken) => Task.FromResult(new ProbeVersion(s_version, typeof(MelodyHost).Module.ModuleVersionId));
+    public Task<ProbeVersion> GetVersionAsync(CancellationToken cancellationToken) => Task.FromResult(new ProbeVersion(s_version, typeof(MelodyHost).Module.ModuleVersionId, settings.Label));
 
     public Task<string> TryAsync(string action, string argument, CancellationToken cancellationToken) => ProbeActions.TryAsync(context, action, argument, cancellationToken);
+
+    public async IAsyncEnumerable<SettingsChange> AskAsync(string group, SettingEdit edit, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        SettingsState state = await allSettings.WatchAsync(group, cancellationToken).FirstAsync(cancellationToken);
+        string id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        SettingProblem[] problems = await allSettings.ProposeAsync(new SettingsRequest(id, group, state.View, [edit], "The probe asks."), cancellationToken);
+        if (problems.Length > 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, problems[0].Text);
+        await foreach (SettingsChange change in allSettings.WatchChangeAsync(id, cancellationToken)) yield return change;
+    }
 
     public Task FailAsync(string how, CancellationToken cancellationToken)
     {

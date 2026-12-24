@@ -38,6 +38,7 @@ internal sealed class SystemServices
     private readonly KeptDescriptors _kept = new();
     private readonly SystemReporter _reporter;
     // Changes what runs: the installed packages, and in a development image the paired PC.
+    private readonly ChangeGate _gate;
     private readonly DeploymentManager _deployments;
     private readonly PackagesService _packages;
     private readonly SelfHostService? _selfHost;
@@ -64,6 +65,7 @@ internal sealed class SystemServices
         bool isStored = !IsInMemory();
         PackagePlan packages = ReadPackages(image, target, isStored, config.IsStrict);
         _manager = new ServiceManager(packages.Installed.Plan, packages.Installed.Policy, launcher, time, Random.Shared);
+        _gate = new ChangeGate(_manager.Loop);
         _broker = new ConnectionBroker(_manager, sockets, time);
         _logs = new ServiceLogs(plan, _manager, _broker, sockets, time);
         _system = new SystemClient(_manager, _broker, sockets, time);
@@ -73,12 +75,20 @@ internal sealed class SystemServices
         // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
         var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
         var machine = new LinuxDeploymentMachine(_system, message => End(message, SystemContracts.Provider));
-        _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time, packages) { Refusal = DescribeRefusal(target) };
-        _settings = new SettingsManager(() => _manager.Plan, _deployments.FindSettingsOwner, config.Settings, new SettingsStore(SettingsStore.Folder, time), EarlierSettings.FilePath, _manager.Loop.Time);
+        _deployments = new DeploymentManager(_manager, storage, machine, _gate, settings.GenerationId, DeploymentRecord.Folder, time, packages) { Refusal = DescribeRefusal(target) };
+        _settings = new SettingsManager(_manager, _gate, _deployments.FindSettingsOwner, config.Settings, new SettingsStore(SettingsStore.Folder, time), EarlierSettings.FilePath, _manager.Loop.Time)
+        {
+            FindTrial = () => _packages!.FindTrialAsync(),
+            Mode = target.Disk is not null || !isStored ? SettingsMode.InMemory : target.IsNormal ? SettingsMode.Normal : SettingsMode.Rescue,
+        };
         _manager.GetSettings = _settings.GetForStartAsync;
-        if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
-        _packages = new PackagesService(_deployments, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),
-            DescribePackagesRefusal(target, plan), config.IsStrict, SystemTestCrash.FindPackageStep(config, settings.GenerationId), _settings.DeleteAsync);
+        _broker.PcRemoved += _settings.ExpireQuestionsOf;
+        if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, _gate, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
+        _packages = new PackagesService(_deployments, _gate, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),
+            DescribePackagesRefusal(target, plan), config.IsStrict, SystemTestCrash.FindPackageStep(config, settings.GenerationId), _settings.DeleteAsync)
+        {
+            IsConfirmed = () => IsConfirmed,
+        };
 
         // The setup mode has no network, and what it does is on the screen.
         if (plan.Find(MachineReport.DevlinkService) is not null && config.Copy is { } copy && target.Disk is null)
@@ -195,7 +205,18 @@ internal sealed class SystemServices
 
     /// <summary>Creates what prepares the disk of the machine.</summary>
     /// <param name="config">The parameters of the kernel.</param>
-    internal SetupRunner CreateSetup(BootConfig config) => new(_manager, _system, config, TimeProvider.System);
+    internal SetupRunner CreateSetup(BootConfig config) => new(_manager, _system, config, TimeProvider.System, _gate);
+
+    /// <summary>Starts a generation that the machine has compiled by itself, after the change that runs. From any thread.</summary>
+    internal void StartCompiledGeneration(string generation) => _manager.Loop.Post(_ =>
+    {
+        if (_gate.Busy is not null) Log.Info($"The generation '{generation}' is compiled. It starts when nothing else changes the machine.");
+        _gate.WhenOpen(() =>
+        {
+            _gate.BeginEnd();
+            _end(SystemEnd.Restart, generation);
+        });
+    }, null);
 
     /// <summary>Gets whether PID 1 knows that the generation works.</summary>
     internal bool IsConfirmed => _reporter.IsReadySent;
@@ -207,7 +228,7 @@ internal sealed class SystemServices
     }, _manager);
 
     /// <summary>Sends a signal to the process of a service, to test what happens when it dies or hangs.</summary>
-    /// <param name="service">The id of the service.</param>
+    /// <param name="service">The id of the service, or <c>melody.system</c> for this process.</param>
     /// <param name="signal">The number of the signal.</param>
     internal void SendSignal(string service, int signal) => _manager.Loop.Post(_ =>
     {
@@ -228,7 +249,7 @@ internal sealed class SystemServices
     /// <param name="service">The id of the service, or <c>melody.system</c> for this process.</param>
     internal void LogUsage(string service) => _manager.Loop.Post(_ =>
     {
-        int? processId = service == "melody.system" ? Environment.ProcessId : FindProcess(service);
+        int? processId = FindProcess(service);
         try
         {
             Log.Info(processId is { } id ? $"{service} has used: {ProcessUsage.Read(id).ToString()}." : $"{service} does not run, so it uses nothing.");
@@ -239,7 +260,7 @@ internal sealed class SystemServices
         }
     }, null);
 
-    private int? FindProcess(string service) => Array.Find(_manager.List(), status => status.Id == service)?.ProcessId;
+    private int? FindProcess(string service) => service == "melody.system" ? Environment.ProcessId : Array.Find(_manager.List(), status => status.Id == service)?.ProcessId;
 
     /// <summary>Blocks the loop for ever, to test that PID 1 notices it.</summary>
     internal void Freeze() => _manager.Loop.Post(static _ => Thread.Sleep(Timeout.Infinite), null);
@@ -250,6 +271,7 @@ internal sealed class SystemServices
     /// <param name="end">Why System ends. When the boot goes on, the log service does too until this process has ended, and does not write that the boot has ended.</param>
     internal Task StopAsync(SystemEnd end) => _manager.Loop.InvokeAsync(async () =>
     {
+        _gate.BeginEnd();
         _reporter.BeginEnd(end);
 
         // Somebody has seen that the machine does not start, so its next start is a new attempt. Without the disk, the panics would be lost.
@@ -275,18 +297,19 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string? target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, End)
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _gate, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, End)
         {
             FindLeftOut = id => Array.Find(_deployments.Packages.LeftOut, package => package.Id == id)?.Reason,
         });
         _broker.Provide<IPackages>(_packages);
+        _broker.Provide<ISettings>(_settings);
         if (_manager.Plan.IsDevelopment)
         {
             _broker.Provide<IDeploy>(_deployments);
             Log.Info("This is a development image: the paired PC can replace System and each service.");
         }
         if (_selfHost is not null) _broker.Provide<ISelfHost>(_selfHost);
-        _kept.Follow(_manager, _deployments);
+        _kept.Follow(_manager, _gate, service => _deployments.IsReplacing(service) || _settings.IsReplacing(service));
         _denials = LandlockDenialWatch.Start(_manager.Loop);
         if (target is not null) _manager.StartTarget(target);
         _deployments.Start();
@@ -300,6 +323,8 @@ internal sealed class SystemServices
     /// <param name="by">Who asks for it.</param>
     private void End(SystemMessage message, string by)
     {
+        // The request runs on another thread. Until it arrives, the loop can still receive calls.
+        _gate.BeginEnd();
         Log.Info($"{by} has asked for: {message.ToString()}.");
         _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff }, message.Generation);
     }

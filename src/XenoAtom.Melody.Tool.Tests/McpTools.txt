@@ -2,7 +2,7 @@ boot_trace (reads)
   Shows how the services have started: when, why, and how long it took, in microseconds since the start of the kernel.
   - device?: string. The name of the machine. Leave it out when only one runs.
 contract_call (changes)
-  Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile. Only a person can erase a disk or install the system on one, with 'melody setup' at a terminal: such a method is refused.
+  Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile. Only a person can erase a disk or install the system on one, with 'melody setup' at a terminal: such a method is refused. Settings can only be read here: settings_change follows a change to its end, and a single call does not.
   - method: string. The contract and the method, such as melody.services/explain.
   - parameters?: any. An object with the parameters by their name, such as {"service": "melody.log"}.
   - count?: integer = 10. How many values of a stream at most.
@@ -113,16 +113,6 @@ service_restart (changes)
   - service: string. The id of the service, such as melody.log.
   - action?: restart | start | stop = restart. What to do.
   - device?: string. The name of the machine. Leave it out when only one runs.
-service_set (changes)
-  Changes a setting of a service on this machine, also for the next boots. A service that runs starts again with it. It gives what is at this path after it, and the service, with the messages that this has caused.
-  - service: string. The name of a group of settings: the id of the service, such as melody.network, or this id and one more word.
-  - setting: string. The path of the setting, as service_settings shows it, such as servers or cards/52:54:00:12:34:56/address.
-  - value?: string. The value as a text. A list has commas. Leave it out to go back to the value of the image or of the service.
-  - device?: string. The name of the machine. Leave it out when only one runs.
-service_settings (reads)
-  Shows the settings of a service: their values, what they do, and where each value comes from. The later one of these wins: default, image, machine, command-line. A 'problem' tells why something that was set does not count.
-  - service: string. The name of a group of settings: the id of the service, such as melody.network, or this id and one more word.
-  - device?: string. The name of the machine. Leave it out when only one runs.
 service_trace (changes)
   Finds the functions in which a service spends its time. It records the service for some seconds with the program dotnet-trace of this PC, and gives the 20 functions with the most time and the path of the trace on this PC, which stays there until you delete it. 'exclusive' is the time in the function itself, 'inclusive' also has what it has called, both in percent of the time of all threads. A thread that waits counts too, so a service that has nothing to do shows functions that wait: let it work meanwhile. When dotnet-trace is missing, the answer has the command that installs it.
   - service: string. The id of the service, such as melody.log.
@@ -136,4 +126,31 @@ service_undeploy (changes)
 service_why (reads)
   Tells why a service runs or does not run: who has asked for it, what it waits for, why it has failed, when it starts again, its last messages and its latest crash. Begin here when a service does not work. In the state 'Failed' it has failed too often, and only service_restart or a new version starts it again. The 'reason' is 'boot' when the machine needs it, 'demand' when somebody called it, and 'hand' when somebody started or deployed it.
   - service: string. The id of the service, such as melody.log.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+settings_change (changes)
+  Changes settings of a group on this machine, also for the next boots. All edits count together. The service tries the new values first, and the old ones come back when it does not work with them, or when this PC does not reach the machine any more. In 'change', the 'result' is 'saved' or 'undone', with the reason in 'error'. When it is 'running' with 'needsConfirmation', only a person can tell whether the screen still works: ask, and then call settings_confirm with the 'id' within 'secondsLeft'. Without it, the old values come back.
+  - group: string. The name of a group of settings: the id of the service, such as melody.network, or this id and one more word.
+  - view: string. The 'view' from settings_get. When something has changed since then, the change is refused: read the group again.
+  - edits: array. The edits, such as [{"path": "nameServers", "value": ["10.0.2.3"]}]. With 'kind', an edit can also 'remove' an entry, also one of the image, or 'reset' a setting to the image or the default.
+  - reason?: string. Why, in one line, for the history of the machine.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+settings_confirm (changes)
+  Keeps a change of settings that waits for a person. Only call it when a person has told you, after this change, that the screen of the machine still shows what it should. No picture and no other tool can tell that. Otherwise do nothing: the old values come back by themselves.
+  - group: string. The name of a group of settings: the id of the service, such as melody.network, or this id and one more word.
+  - id: string. The 'id' from settings_change or settings_undo.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+settings_get (reads)
+  Shows a group of settings: in 'schema' the type, the limits, the default and the description of each one, and in 'state' the values that count. The later one of these sources wins: default, image, machine, command-line. 'problems' tells what was set and does not count. A change needs the 'view' of the state.
+  - group: string. The name of a group of settings: the id of the service, such as melody.network, or this id and one more word.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+settings_search (reads)
+  Finds settings of the machine by words of their name or description. Without words, it lists the groups of settings, with what a wrong value can break: the 'risk'. settings_get shows the values of a group.
+  - words?: string. The words, such as 'name server'. A setting has to have all of them.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+settings_undo (changes)
+  Brings all that this machine has set for a group in an earlier version back. It works and answers as settings_change. contract_call with melody.settings/getHistory shows the versions.
+  - group: string. The name of a group of settings: the id of the service, such as melody.network, or this id and one more word.
+  - view: string. The 'view' from settings_get.
+  - version?: integer. The 'revision' of the earlier version. Leave it out for the one before the current one.
+  - reason?: string. Why, in one line, for the history of the machine.
   - device?: string. The name of the machine. Leave it out when only one runs.

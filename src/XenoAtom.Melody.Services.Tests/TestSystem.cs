@@ -72,6 +72,8 @@ internal class TestSystem : IMelodySystem, IAsyncDisposable
         using (connection) await Process.AcceptAsync(contract, version, new ServiceCaller("sample.app", user, ["test.counter/reset"]), connection, default);
     }
 
+    public Task OpenForPcAsync(string contract, int version, RelayedPc pc, OwnedFd connection, CancellationToken cancellationToken) => OpenAsync(contract, version, connection, cancellationToken);
+
     public async Task OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken)
     {
         (Action<JsonRpcConnection> serve, int maxAttachments) = _provided[contract];
@@ -85,6 +87,8 @@ internal class TestSystem : IMelodySystem, IAsyncDisposable
         serve(service);
         service.Start();
     }
+
+    public Task RemovePcAsync(string key, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task SetConditionAsync(string name, bool value, CancellationToken cancellationToken)
     {

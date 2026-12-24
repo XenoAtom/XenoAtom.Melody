@@ -34,6 +34,12 @@ internal sealed record PackagePlan(BootPlan Image, DeploymentPlan Installed, Pac
     /// </summary>
     internal static readonly string[] Irreplaceable = [PackageLayout.UpdateService, "melody.network", "melody.devlink"];
 
+    /// <summary>The app that asks a person whether a change of settings is allowed. Its answers count, so only an image brings it.</summary>
+    internal const string SettingsPage = "melody.settings-page";
+
+    /// <summary>The contract with the settings, and the permission to change them. Whoever has it can also answer for a person.</summary>
+    private const string SettingsContract = "melody.settings", ChangePermission = "change";
+
     /// <summary>The contract that changes the set. System gives it to <c>melody.update</c> alone.</summary>
     internal const string PackagesContract = "melody.packages";
 
@@ -121,14 +127,21 @@ internal sealed record PackagePlan(BootPlan Image, DeploymentPlan Installed, Pac
     /// <exception cref="LinuxException">A part of a path is a link, or cannot be opened.</exception>
     internal static PackageSet ReadCurrentSet(string root)
     {
-        string current = Path.Combine(root, PackageLayout.CurrentFile);
-        if (!File.Exists(current)) return PackageSet.Empty;
-        string text = Encoding.UTF8.GetString(Read(current, 32));
-        if (PackageLayout.ParseCurrent(text) is not { } number || number < 0) throw new InvalidDataException($"'{current}' does not have the number of a set.");
+        int number = ReadCurrentNumber(root);
         if (number == 0) return PackageSet.Empty;
         string path = Path.Combine(root, PackageLayout.GetSetPath(number));
         PackageSet set = PackageSet.Parse(Read(path, PackageSet.MaxLength));
         return set.Number == number ? set : throw new InvalidDataException($"'{path}' has the set {set.Number}.");
+    }
+
+    /// <summary>Reads only the number of the set that <see cref="ReadCurrentSet"/> reads. It is 0 when nothing was installed.</summary>
+    /// <inheritdoc cref="ReadCurrentSet" path="/param|/exception"/>
+    internal static int ReadCurrentNumber(string root)
+    {
+        string current = Path.Combine(root, PackageLayout.CurrentFile);
+        if (!File.Exists(current)) return 0;
+        string text = Encoding.UTF8.GetString(Read(current, 32));
+        return PackageLayout.ParseCurrent(text) is { } number and >= 0 ? number : throw new InvalidDataException($"'{current}' does not have the number of a set.");
     }
 
     // At most a length, and nothing that a link points to.
@@ -189,6 +202,9 @@ internal sealed record PackagePlan(BootPlan Image, DeploymentPlan Installed, Pac
 
         if (Array.Exists(files.Manifest.Use.Contracts, static request => request.Contract == PackagesContract))
             return Error(PlanError.WrongPackage, $"{entry.Id} {entry.Version} asks for {PackagesContract}, which System gives to {PackageLayout.UpdateService} alone: it would install packages without their checks.");
+        if (files.Manifest.Use.AllContracts || Array.Exists(files.Manifest.Use.Contracts, static request => request.Contract == SettingsContract && request.Permissions.Contains(ChangePermission)))
+            return Error(PlanError.WrongPackage, $"{entry.Id} {entry.Version} asks for {(files.Manifest.Use.AllContracts ? "all contracts, and so for " : string.Empty)}{SettingsContract}/{ChangePermission}, which no package gets: it could answer for a person. It can ask for {SettingsContract}/propose, and then a person decides.");
+        if (entry.Id == SettingsPage) return Error(PlanError.WrongPackage, $"No package can be {entry.Id}: it answers for a person whether a change of settings is allowed. Only an image brings it.");
 
         int uid = entry.User;
         ServiceEntry? replaced = image.Plan.Find(entry.Id);

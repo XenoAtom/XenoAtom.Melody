@@ -23,6 +23,7 @@ internal static class MelodyMcpServer
         - To keep a service: package_install installs it for good. A package that asks for more than usual is refused with the list of its rights. Show them to the person you work for, and only accept what they accept. package_undo takes the last change back.
         - To change PID 1, the kernel or everything at once: build an image with the builder, and give its output folder to image_deploy. It restarts the machine.
         - When a service is slow or uses much of the processor, service_trace tells which functions take the time.
+        - To change a setting: settings_search finds it, settings_get tells what it can be and gives the 'view', and settings_change needs this view. A change that does not work goes back by itself.
         - To use a service: contract_list, contract_describe, then contract_call.
         - To use an app: screen_capture shows the screen, and screen_type, screen_key and screen_pointer do what a person does. With 'quiet', the next picture waits until the app has drawn.
         - A tool that changes something claims the machine for 10 minutes, so that two agents do not disturb each other. Call device_release when you are done.

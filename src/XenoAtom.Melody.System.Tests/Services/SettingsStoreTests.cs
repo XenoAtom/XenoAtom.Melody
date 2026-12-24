@@ -404,6 +404,34 @@ public sealed class SettingsStoreTests
         AssertValues("""{"zone":"x"}""", store.Load("sample.zone", "sample.zone", Image));
     }
 
+    [TestMethod]
+    public void History_HasTheVersionsThatCanBeUsed()
+    {
+        SettingsStore store = CreateStore();
+        Assert.IsEmpty(store.LoadHistory(Clock, Clock, Image));
+        for (int i = 1; i <= 13; i++) Save(store, $"value {i}");
+        Assert.AreEqual("13 12 11 10 9 8 7 6 5 4 3", Describe(Image));
+        Assert.IsEmpty(store.LoadHistory(Clock, Display, Image));
+        Assert.IsEmpty(store.LoadHistory(Clock, Clock, Owner));
+
+        // The save that fails has already put the version that counts among the earlier ones.
+        FailSave(store, SettingsSaveStep.Write);
+        Assert.IsTrue(File.Exists(Path.Combine(Root, Clock, "earlier", "main.13.json")));
+        Assert.AreEqual("13 12 11 10 9 8 7 6 5 4 3", Describe(Image));
+
+        File.WriteAllText(MainFile, "{");
+        File.WriteAllText(Path.Combine(Root, Clock, "earlier", "main.11.json"), "{");
+        Assert.AreEqual("13 12 10 9 8 7 6 5 4 3", Describe(Image));
+
+        // An owner sees neither the versions of another one, nor that there are some.
+        store = CreateStore();
+        Save(store, "of a package", Owner);
+        Assert.AreEqual("14", Describe(Owner));
+        Assert.IsEmpty(store.LoadHistory(Clock, Clock, Image));
+
+        string Describe(string owner) => string.Join(' ', store.LoadHistory(Clock, Clock, owner).Select(static version => version.Revision));
+    }
+
     private SettingsStore CreateStore() => new(Root, new FixedTime(), step =>
     {
         if (_failing.Contains(step)) throw new IOException($"The test lets {step} fail.");

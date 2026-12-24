@@ -91,6 +91,11 @@ public sealed record VmOptions
     public string? Address { get; init; }
 
     /// <summary>
+    /// Gets an address that a change of the settings gives to the machine later. This PC then reaches it with <see cref="MelodyVm.NewDevice"/>, which has a port of its own.
+    /// </summary>
+    public string? NewAddress { get; init; }
+
+    /// <summary>
     /// Gets what the hardware clock shows at the start. It is the time of this PC by default.
     /// </summary>
     public DateTimeOffset? StartTime { get; init; }
