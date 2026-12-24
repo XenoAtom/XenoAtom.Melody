@@ -140,7 +140,7 @@ public sealed class PackagePlanTests
     {
         PackageEntry clock = Add("sample.clock", """
             "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }] },
-            "settings": [{ "name": "zone", "description": "x" }]
+            "oldSettings": [{ "name": "zone", "description": "x" }]
             """, version: "1.1.0", accepted: ["replace:sample.clock"]);
         DeploymentPlan image = CreateImage();
         PackagePlan plan = Create(image, clock);
@@ -242,7 +242,7 @@ public sealed class PackagePlanTests
 
             File.WriteAllText(Path.Combine(folder, ServiceManifest.FileName), Manifest("sample.other", "1.0.0", ""));
             Assert.AreEqual("Its service.json is the one of sample.other 1.0.0.", Assert.ThrowsExactly<InvalidDataException>(() => PackagePlan.ReadFiles(root, entry)).Message);
-            File.WriteAllText(Path.Combine(folder, ServiceManifest.FileName), new string(' ', DeploymentCheck.MaxManifestLength + 1));
+            File.WriteAllText(Path.Combine(folder, ServiceManifest.FileName), new string(' ', ServiceManifest.MaxLength + 1));
             Assert.ThrowsExactly<InvalidDataException>(() => PackagePlan.ReadFiles(root, entry));
 
             if (OperatingSystem.IsLinux())
@@ -345,7 +345,7 @@ public sealed class PackagePlanTests
             Entry("sample.log", """ "provides": [{ "contract": "sample.log", "version": "1.0", "hash": "", "permissions": { "read": "sensitive", "tail": "normal" } }]""" + (logNeeds is null ? "" : $", {logNeeds}")),
             Entry("melody.network"),
             Entry("melody.update"),
-            Entry("sample.clock", """ "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }, { "contract": "sample.time", "version": "1.0" }] }, "settings": [{ "name": "zone", "description": "x" }]"""),
+            Entry("sample.clock", """ "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }, { "contract": "sample.time", "version": "1.0" }] }, "oldSettings": [{ "name": "zone", "description": "x" }]"""),
             Entry("sample.time", """ "provides": [{ "contract": "sample.time", "version": "1.0", "hash": "" }], "sets": ["time.ready"]"""),
         ]);
         Assert.IsEmpty(result.Errors);

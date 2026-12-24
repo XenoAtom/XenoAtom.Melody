@@ -730,7 +730,7 @@ public sealed class ConnectionBrokerTests
                 Manifest = log.Manifest with
                 {
                     Provides = [log.Manifest.Provides[0] with { Permissions = new() { ["read"] = PermissionLevel.Sensitive, ["add-source"] = PermissionLevel.Restricted } }],
-                    Settings = [new SettingDefinition { Name = "level", Description = "What is stored.", Default = "info" }],
+                    OldSettings = [new SettingDefinition { Name = "level", Description = "What is stored.", Default = "info" }],
                 },
             };
             Harness = new ManagerHarness(log);

@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Reflection;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using XenoAtom.Melody.Services;
@@ -209,7 +210,7 @@ public sealed class ManifestReaderTests
                 "time.synchronized",
                 "time.zone-known"
               ],
-              "settings": [
+              "oldSettings": [
                 {
                   "name": "servers",
                   "description": "Time servers, separated by commas"
@@ -472,6 +473,65 @@ public sealed class ManifestReaderTests
     [DataRow("[UseProgram(\"/sbin/mke2fs\")]", "'/sbin/mke2fs' is not the name of a program.")]
     public void ValueThatIsNotPossible_IsAnError(string attribute, string message) =>
         StringAssert.StartsWith(Assert.ThrowsExactly<InvalidDataException>(() => Read($"""{attribute} [MelodyService("a.b")] class S;""").ToJson()).Message, message);
+
+    /// <summary>What the generator writes for a group with one setting.</summary>
+    private static string Schema(string name, string description = "The servers.") => $$$"""
+        {"$schema":"http://json-schema.org/draft-07/schema#","title":"{{{name}}}","x-jsonrpc-schema":true,"description":"The clock.","type":"object","properties":{"servers":{"description":"{{{description}}}","type":"string","default":""}},"additionalProperties":false}
+        """;
+
+    private static string Generated(string name, string schema) => $"[assembly: JsonRpcGeneratedFile(\"{name}.schema.json\", {SymbolDisplay.FormatLiteral(schema, quote: true)})]\n";
+
+    [TestMethod]
+    public void Settings_AreInTheManifest()
+    {
+        ServiceManifest manifest = Read(Generated("a.b", Schema("a.b")) + Generated("a.b.night", Schema("a.b.night")) + Generated("a.b.unused", Schema("a.b.unused")) + """
+            [MelodySettings("a.b.night", SettingRisk.None)] record Night;
+            [MelodySettings("a.b", SettingRisk.None)] record Settings;
+            [MelodySettings("a.b.unused", SettingRisk.None)] record Unused;
+            [MelodyService("a.b")] class S(Night night, ServiceContext context, Settings settings) { public object[] All => [night, context, settings]; }
+            """);
+
+        CollectionAssert.AreEqual(new[] { "a.b", "a.b.night" }, manifest.Settings.Keys);
+        Assert.AreEqual(Schema("a.b.night"), manifest.Settings["a.b.night"].GetRawText());
+        Assert.AreEqual(2, manifest.Format);
+        CollectionAssert.AreEqual(manifest.Settings.Keys, ServiceManifest.Parse(Encoding.UTF8.GetBytes(manifest.ToJson())).Settings.Keys);
+    }
+
+    [TestMethod]
+    public void ServiceWithoutSettings_HasTheFirstFormat() => Assert.AreEqual(1, Read("""[MelodyService("a.b")] class S;""").Format);
+
+    [TestMethod]
+    public void MEL103_SettingsWithoutASchema()
+    {
+        ManifestException exception = Assert.ThrowsExactly<ManifestException>(() => Read("""[MelodySettings("a.b", SettingRisk.None)] record Settings; [MelodyService("a.b")] class S(Settings settings) { public object All => settings; }"""));
+        Assert.AreEqual("MEL103", exception.Code);
+        StringAssert.StartsWith(exception.Message, "The settings a.b in ");
+        StringAssert.EndsWith(exception.Message, " have no schema. Their project needs the SDK XenoAtom.Melody.Sdk, which generates it.");
+    }
+
+    [TestMethod]
+    public void MEL106_ManifestThatIsTooLong()
+    {
+        // Each schema is small enough, and all of them together are not.
+        string description = new('a', SettingsSchema.MaxBytes - 1000);
+        string[] names = ["a.b", "a.b.c1", "a.b.c2", "a.b.c3", "a.b.c4"];
+        string code = string.Concat(names.Select(name => Generated(name, Schema(name, description))));
+        string records = string.Concat(names.Select(static (name, i) => $"[MelodySettings(\"{name}\", SettingRisk.None)] record R{i};\n"));
+        Assert.HasCount(4, ServiceManifest.Parse(Encoding.UTF8.GetBytes(ReadText(4))).Settings);
+
+        ManifestException exception = Assert.ThrowsExactly<ManifestException>(() => ReadText(5));
+        Assert.AreEqual("MEL106", exception.Code);
+        StringAssert.StartsWith(exception.Message, "service.json would have ");
+        StringAssert.EndsWith(exception.Message, " bytes, and a machine accepts at most 131072. Most of them are the settings: write shorter comments, or fewer settings.");
+
+        string ReadText(int count)
+        {
+            string parameters = string.Join(", ", Enumerable.Range(0, count).Select(static i => $"R{i} r{i}"));
+            string values = string.Join(", ", Enumerable.Range(0, count).Select(static i => $"r{i}"));
+            using var reader = new ManifestReader(Compile("Service", $"{code}{records}[MelodyService(\"a.b\")] class S({parameters}) {{ public object[] All => [{values}]; }}", _contracts), [_contracts], []);
+            return reader.ReadText("1.0.0", "Service.dll");
+        }
+    }
 
     [TestMethod]
     public void Clock_HasTheCommittedManifest()

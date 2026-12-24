@@ -30,13 +30,13 @@ public sealed class DeploymentPlanTests
     [TestMethod]
     public void ServiceOfTheImage_KeepsTheSettingsOfTheImage()
     {
-        DeploymentPlan plan = DeploymentPlan.Create(s_installed, s_installed, Read("sample.set", """ "settings": [{ "name": "zone", "description": "x" }, { "name": "more", "description": "x" }]"""))!;
+        DeploymentPlan plan = DeploymentPlan.Create(s_installed, s_installed, Read("sample.set", """ "oldSettings": [{ "name": "zone", "description": "x" }, { "name": "more", "description": "x" }]"""))!;
         Assert.IsNull(plan.FindProblem());
         Assert.AreEqual("Europe/Paris", plan.Plan.Find("sample.set")!.Settings["zone"]);
     }
 
     [TestMethod]
-    [DataRow("sample.set", """ "settings": [{ "name": "place", "description": "x" }]""", "PLAN008: sample.set has no setting 'zone'. It has: place.")]
+    [DataRow("sample.set", """ "oldSettings": [{ "name": "place", "description": "x" }]""", "PLAN008: sample.set has no setting 'zone'. It has: place.")]
     [DataRow("sample.clock", """ "use": { "kernel": ["set-time"] }""", "PLAN004: sample.clock asks for the kernel right SetTime and the image does not grant it. If it should, its grant needs KernelRights = [KernelRight.SetTime].")]
     [DataRow("sample.log", """ "provides": []""", "PLAN001: sample.clock uses sample.log 1.0, and no service offers it.")]
     [DataRow("sample.new", """ "provides": [{ "contract": "sample.log", "version": "1.0", "hash": "" }]""", "PLAN002: sample.log and sample.new offer the same contract sample.log 1.")]
@@ -128,7 +128,7 @@ public sealed class DeploymentPlanTests
         [
             Read("sample.log", """ "provides": [{ "contract": "sample.log", "version": "1.0", "hash": "", "permissions": { "read": "sensitive", "tail": "normal" } }]"""),
             Read("sample.clock", """ "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }] }"""),
-            Read("sample.set", """ "settings": [{ "name": "zone", "description": "x" }]"""),
+            Read("sample.set", """ "oldSettings": [{ "name": "zone", "description": "x" }]"""),
         ]);
         Assert.IsEmpty(result.Errors);
         return new DeploymentPlan(result.Plan!, result.Policy!, null);

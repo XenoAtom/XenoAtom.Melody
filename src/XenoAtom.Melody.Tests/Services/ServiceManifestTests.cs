@@ -77,7 +77,7 @@ public sealed class ServiceManifestTests
           "sets": [
             "clock.synchronized"
           ],
-          "settings": [
+          "oldSettings": [
             {
               "name": "servers",
               "description": "Time servers",
@@ -107,10 +107,53 @@ public sealed class ServiceManifestTests
 
         """;
 
+    private const string WithSettings = """
+        {
+          "format": 2,
+          "id": "sample.clock",
+          "version": "1.0.0",
+          "entry": "Clock.Service.dll",
+          "start": "demand",
+          "settings": {
+            "sample.clock": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "title": "sample.clock",
+              "x-jsonrpc-schema": true,
+              "description": "How the clock looks.",
+              "type": "object",
+              "properties": {
+                "servers": {
+                  "description": "The time servers.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "x-format": "HostAndPort"
+                  },
+                  "default": []
+                }
+              },
+              "additionalProperties": false,
+              "x-risk": "None"
+            },
+            "sample.clock.night": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "title": "sample.clock.night",
+              "x-jsonrpc-schema": true,
+              "description": "What it does at night.",
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            }
+          }
+        }
+
+        """;
+
     [TestMethod]
     [DataRow(Small)]
     [DataRow(Large)]
     [DataRow(App)]
+    [DataRow(WithSettings)]
     public void File_IsWrittenAsItWasRead(string json)
     {
         json = json.ReplaceLineEndings("\n");
@@ -136,6 +179,31 @@ public sealed class ServiceManifestTests
     }
 
     [TestMethod]
+    public void Settings_AreReadWithTheirSchemas()
+    {
+        SettingsSchema[] settings = Parse(WithSettings).ReadSettings();
+        CollectionAssert.AreEqual(new[] { "sample.clock", "sample.clock.night" }, settings.Select(static group => group.Name).ToArray());
+        Assert.AreEqual(TextFormat.HostAndPort, settings[0].Root.Find("servers")!.Type.Element!.Format);
+        Assert.IsEmpty(Parse(Small).ReadSettings());
+    }
+
+    [TestMethod]
+    [DataRow("\"format\": 2", "\"format\": 1", "service.json has settings, which need the format 2, and it has the format 1.", DisplayName = "An earlier format")]
+    [DataRow("\"format\": 2,", "\"format\": 2, \"kind\": \"app\",", "An app has no settings.", DisplayName = "An app")]
+    [DataRow("\"sample.clock.night\": {", "\"sample.night\": {", "'sample.night' cannot be a group of settings of the service 'sample.clock'. A group has the id of its service", DisplayName = "The group of another service")]
+    [DataRow("\"sample.clock.night\": {", "\"sample.clock.main\": {", "'sample.clock.main' cannot be a group of settings", DisplayName = "The reserved word")]
+    [DataRow("\"sample.clock.night\": {", "\"sample.clock.day\": {", "The settings 'sample.clock.day' have a schema that cannot be used: it is the schema of 'sample.clock.night'.", DisplayName = "The schema of another group")]
+    [DataRow("\"x-risk\": \"None\"", "\"x-risk\": \"WeakensSecurity\"", "The settings 'sample.clock' have a schema that cannot be used: the group has the risk WeakensSecurity, which this version of Melody does not support yet.", DisplayName = "A newer feature")]
+    [DataRow("\"The time servers.\"", "\"\"", "The settings 'sample.clock' have a schema that cannot be used: 'servers' has no description.", DisplayName = "No description")]
+    [DataRow("\"properties\": {},", "", "The settings 'sample.clock.night' have a schema that cannot be used: the group has no 'properties'.", DisplayName = "No members")]
+    public void WrongSettings_AreRefusedWithTheReason(string text, string replacement, string message)
+    {
+        Assert.Contains(text, WithSettings);
+        InvalidDataException exception = Assert.ThrowsExactly<InvalidDataException>(() => Parse(WithSettings.Replace(text, replacement)));
+        StringAssert.Contains(exception.Message, message);
+    }
+
+    [TestMethod]
     public void NetworkWithoutPorts_IsNotTheSameAsNone()
     {
         ServiceManifest manifest = Parse(Small) with { Use = new ServiceRequests { Network = new NetworkRequest() } };
@@ -144,7 +212,7 @@ public sealed class ServiceManifestTests
     }
 
     [TestMethod]
-    [DataRow("\"format\": 1", "\"format\": 2, \"kind\": \"app\"", "service.json has the format 2. This version of Melody reads the format 1.")]
+    [DataRow("\"format\": 1", "\"format\": 3, \"kind\": \"app\"", "service.json has the format 3. This version of Melody reads the formats 1 and 2.")]
     [DataRow("\"format\": 1,", "", "service.json has the format 0.")]
     [DataRow("\"kernel\":", "\"colors\": [\"red\"], \"kernel\":", "colors")]
     [DataRow("\"format\": 1,", "\"format\": 1, \"kind\": \"app\",", "An app offers no contract and sets no condition.")]

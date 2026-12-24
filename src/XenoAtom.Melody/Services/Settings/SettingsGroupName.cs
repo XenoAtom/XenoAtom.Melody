@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System;
+
 namespace XenoAtom.Melody.Services;
 
 /// <summary>
@@ -21,7 +23,7 @@ internal static class SettingsGroupName
     /// <returns>The word, which is <see cref="MainWord"/> for the group that is named after the service, or <see langword="null"/> when the group cannot belong to the service.</returns>
     internal static string? FindWord(string service, string? group)
     {
-        if (!ServiceName.IsValid(group) || !group!.StartsWith(service, StringComparison.Ordinal)) return null;
+        if (group is null || !ServiceName.IsValid(group) || !group.StartsWith(service, StringComparison.Ordinal)) return null;
         if (group.Length == service.Length) return MainWord;
         if (group[service.Length] != '.') return null;
         string word = group.Substring(service.Length + 1);

@@ -144,8 +144,8 @@ public sealed record ServiceEntry
     /// <summary>Finds out why a setting of the service cannot have a value.</summary>
     internal string? FindSettingProblem(string name, string? value)
     {
-        if (!Array.Exists(Manifest.Settings, setting => setting.Name == name))
-            return $"{Id} has no setting '{name}'. {(Manifest.Settings.Length == 0 ? "It has none at all." : $"It has: {string.Join(", ", Manifest.Settings.Select(static setting => setting.Name))}.")}";
+        if (!Array.Exists(Manifest.OldSettings, setting => setting.Name == name))
+            return $"{Id} has no setting '{name}'. {(Manifest.OldSettings.Length == 0 ? "It has none at all." : $"It has: {string.Join(", ", Manifest.OldSettings.Select(static setting => setting.Name))}.")}";
         return (value is null ? "is null" : SettingDefinition.FindValueProblem(value)) is { } problem ? $"The value for the setting '{name}' of {Id} {problem}." : null;
     }
 

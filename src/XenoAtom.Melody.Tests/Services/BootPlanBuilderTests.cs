@@ -488,7 +488,7 @@ public sealed class BootPlanBuilderTests
         new() { Path = $"services/{id}", Manifest = Manifest(id) with { Provides = provides ?? [], Use = new() { Contracts = uses ?? [] } } };
 
     private static ServiceEntry WithSettings(string id, params string[] settings) =>
-        new() { Path = $"services/{id}", Manifest = Manifest(id) with { Settings = [.. settings.Select(static name => new SettingDefinition { Name = name, Description = "…" })] } };
+        new() { Path = $"services/{id}", Manifest = Manifest(id) with { OldSettings = [.. settings.Select(static name => new SettingDefinition { Name = name, Description = "…" })] } };
 
     private static ContractVersion Version(string text) => ContractVersion.TryParse(text, out ContractVersion version) ? version : throw new ArgumentException(text);
 

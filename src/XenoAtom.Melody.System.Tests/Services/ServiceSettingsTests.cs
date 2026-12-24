@@ -186,7 +186,7 @@ public sealed class ServiceSettingsTests
         {
             Manifest = service.Manifest with
             {
-                Settings =
+                OldSettings =
                 [
                     new SettingDefinition { Name = "greeting", Description = "What it says.", Default = "of the service" },
                     new SettingDefinition { Name = "zone", Description = "Where it is." },

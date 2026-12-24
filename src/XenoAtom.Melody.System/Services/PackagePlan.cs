@@ -151,7 +151,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
     internal static PackageFiles ReadFiles(string root, PackageEntry entry)
     {
         string folder = Path.GetFullPath(Path.Combine(root, PackageLayout.GetFolder(entry)));
-        ServiceManifest manifest = ServiceManifest.Parse(Read(Path.Combine(folder, ServiceManifest.FileName), DeploymentCheck.MaxManifestLength));
+        ServiceManifest manifest = ServiceManifest.Parse(Read(Path.Combine(folder, ServiceManifest.FileName), ServiceManifest.MaxLength));
         if (manifest.Id != entry.Id || manifest.Version != entry.Version)
             throw new InvalidDataException($"Its {ServiceManifest.FileName} is the one of {manifest.Id} {manifest.Version}.");
         string app = Path.Combine(folder, PackageLayout.AppFolder);
@@ -215,7 +215,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
         {
             Path = files.AppFolder,
             Manifest = files.Manifest,
-            Settings = new(replaced?.Settings.Where(setting => Array.Exists(files.Manifest.Settings, known => known.Name == setting.Key)).ToDictionary() ?? new Dictionary<string, string>(), StringComparer.Ordinal),
+            Settings = new(replaced?.Settings.Where(setting => Array.Exists(files.Manifest.OldSettings, known => known.Name == setting.Key)).ToDictionary() ?? new Dictionary<string, string>(), StringComparer.Ordinal),
         };
         candidate = new Candidate(entry, files, service, replaced, trusted, uid);
         return null;

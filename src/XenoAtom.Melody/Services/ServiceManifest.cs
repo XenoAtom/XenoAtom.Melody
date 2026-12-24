@@ -22,15 +22,21 @@ public sealed record ServiceManifest
     /// <summary>The name of the file, beside the program of the service.</summary>
     public const string FileName = "service.json";
 
-    /// <summary>The format that this version of Melody reads and writes.</summary>
-    public const int KnownFormat = 1;
+    /// <summary>The newest format that this version of Melody reads and writes.</summary>
+    public const int KnownFormat = 2;
+
+    /// <summary>The greatest size of the file in bytes. The build, System and the reader of packages have the same limit.</summary>
+    internal const int MaxLength = 128 * 1024;
+
+    // It has no groups of settings. A service without them still has it, so that an earlier version of Melody can run the service.
+    private const int FirstFormat = 1;
 
     private const int MaxVersionLength = 64;
 
     private static readonly JsonSerializerOptions s_options = new(ServiceManifestJson.Default.Options) { TypeInfoResolver = ServiceManifestJson.Default.WithAddedModifier(LeaveOutWhatIsEmpty) };
 
-    /// <summary>Gets the format of the file.</summary>
-    public int Format { get; init; } = KnownFormat;
+    /// <summary>Gets the format of the file: 2 for a service with <see cref="Settings"/>, otherwise 1.</summary>
+    public int Format => Settings.Count > 0 ? KnownFormat : FirstFormat;
 
     /// <summary>Gets whether this is a service or an app. A file without it is of a service.</summary>
     public ServiceKind Kind { get; init; }
@@ -60,7 +66,10 @@ public sealed record ServiceManifest
     public string[] Sets { get; init => field = value ?? []; } = [];
 
     /// <summary>Gets what can be set from outside.</summary>
-    public SettingDefinition[] Settings { get; init => field = value ?? []; } = [];
+    public SettingDefinition[] OldSettings { get; init => field = value ?? []; } = [];
+
+    /// <summary>Gets what can be set from outside: the JSON Schema of each record with a <c>[MelodySettings]</c>, by the name of its group. System checks the values against it, and shows a person its descriptions.</summary>
+    public SortedDictionary<string, JsonElement> Settings { get; init => field = value ?? new(StringComparer.Ordinal); } = new(StringComparer.Ordinal);
 
     /// <summary>Gets the most that the service needs of the machine.</summary>
     public ResourceLimits Limits { get; init => field = value ?? new(); } = new();
@@ -76,14 +85,15 @@ public sealed record ServiceManifest
         {
             // First, because another format can have anything.
             int format = JsonSerializer.Deserialize(json, ServiceManifestJson.Default.ManifestFormat)?.Format ?? 0;
-            if (format != KnownFormat) throw new InvalidDataException($"{FileName} has the format {format}. This version of Melody reads the format {KnownFormat}.");
+            if (format is not (FirstFormat or KnownFormat)) throw new InvalidDataException($"{FileName} has the format {format}. This version of Melody reads the formats {FirstFormat} and {KnownFormat}.");
             manifest = JsonSerializer.Deserialize(json, (JsonTypeInfo<ServiceManifest>)s_options.GetTypeInfo(typeof(ServiceManifest)));
+            if (manifest!.Format > format) throw new InvalidDataException($"{FileName} has settings, which need the format {manifest.Format}, and it has the format {format}.");
         }
         catch (JsonException exception)
         {
             throw new InvalidDataException($"{FileName} cannot be read: {exception.Message}", exception);
         }
-        if (manifest!.FindProblem() is { } problem) throw new InvalidDataException($"{FileName} is not valid: {problem}");
+        if (manifest.FindProblem() is { } problem) throw new InvalidDataException($"{FileName} is not valid: {problem}");
         return manifest;
     }
 
@@ -98,12 +108,32 @@ public sealed record ServiceManifest
         return JsonSerializer.Serialize(this, (JsonTypeInfo<ServiceManifest>)s_options.GetTypeInfo(typeof(ServiceManifest))).Replace("\r\n", "\n") + "\n";
     }
 
+    /// <summary>Reads the schemas in <see cref="Settings"/>.</summary>
+    /// <exception cref="InvalidDataException">The service cannot have one of them, or this version of Melody does not know a part of it.</exception>
+    internal SettingsSchema[] ReadSettings()
+    {
+        if (Kind == ServiceKind.App && Settings.Count > 0) throw new InvalidDataException("An app has no settings.");
+        return [.. Settings.Select(group =>
+        {
+            if (SettingsGroupName.FindWord(Id, group.Key) is null) throw new InvalidDataException($"'{group.Key}' cannot be a group of settings of the service '{Id}'. {SettingsGroupName.Rule}.");
+            try
+            {
+                SettingsSchema schema = SettingsSchema.Parse(group.Value);
+                return schema.Name == group.Key ? schema : throw new InvalidDataException($"it is the schema of '{schema.Name}'");
+            }
+            catch (InvalidDataException exception)
+            {
+                throw new InvalidDataException($"The settings '{group.Key}' have a schema that cannot be used: {exception.Message}.", exception);
+            }
+        })];
+    }
+
     /// <summary>Finds the first value that is not possible.</summary>
     internal string? FindProblem()
     {
         // A null in the file reaches what cannot be null.
         if (Array.Exists(Provides, static contract => contract?.Hash is null) || Array.Exists(Use.Contracts, static contract => contract is null || Array.Exists(contract.Permissions, static permission => permission is null)) || Array.Exists(Use.Devices, static device => device?.Class is null)
-            || Array.Exists(Settings, static setting => setting is null) || Array.Exists(Use.Programs, static program => program is null)) return "A value is null.";
+            || Array.Exists(OldSettings, static setting => setting is null) || Array.Exists(Use.Programs, static program => program is null)) return "A value is null.";
 
         // The id and the version are also names of folders.
         foreach (string? name in new[] { Id }.Concat(Provides.Select(static contract => contract.Contract)).Concat(Use.Contracts.Select(static contract => contract.Contract)).Concat(WaitFor).Concat(Sets))
@@ -122,11 +152,19 @@ public sealed record ServiceManifest
         {
             if (port is < 1 or > 65535) return $"{port} is not a port. A port is a number from 1 to 65535.";
         }
-        foreach (SettingDefinition setting in Settings)
+        foreach (SettingDefinition setting in OldSettings)
         {
             if (setting.FindProblem() is { } problem) return problem;
         }
-        if (Settings.GroupBy(static setting => setting.Name).FirstOrDefault(static settings => settings.Count() > 1) is { } twice) return $"The service has the setting '{twice.Key}' twice.";
+        if (OldSettings.GroupBy(static setting => setting.Name).FirstOrDefault(static settings => settings.Count() > 1) is { } twice) return $"The service has the setting '{twice.Key}' twice.";
+        try
+        {
+            ReadSettings();
+        }
+        catch (InvalidDataException exception)
+        {
+            return exception.Message;
+        }
         return Limits.FindProblem();
     }
 

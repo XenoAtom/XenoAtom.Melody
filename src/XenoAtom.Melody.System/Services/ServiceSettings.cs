@@ -72,7 +72,7 @@ internal sealed class ServiceSettings
     {
         ServiceEntry entry = Find(service);
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (SettingDefinition setting in entry.Manifest.Settings)
+        foreach (SettingDefinition setting in entry.Manifest.OldSettings)
         {
             if (Find(entry, setting).Value is { } value) values.Add(setting.Name, value);
         }
@@ -85,7 +85,7 @@ internal sealed class ServiceSettings
     internal ServiceSetting[] List(string service)
     {
         ServiceEntry entry = Find(service);
-        return Array.ConvertAll(entry.Manifest.Settings, setting =>
+        return Array.ConvertAll(entry.Manifest.OldSettings, setting =>
         {
             (string? value, string source) = Find(entry, setting);
             return new ServiceSetting(setting.Name, value, source, setting.Description);
@@ -104,7 +104,7 @@ internal sealed class ServiceSettings
     internal async Task<bool> ChangeAsync(string service, string name, string? value, string by, CancellationToken cancellationToken)
     {
         ServiceEntry entry = Find(service);
-        SettingDefinition setting = Array.Find(entry.Manifest.Settings, setting => setting.Name == name) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, entry.FindSettingProblem(name, value)!);
+        SettingDefinition setting = Array.Find(entry.Manifest.OldSettings, setting => setting.Name == name) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, entry.FindSettingProblem(name, value)!);
         if (value is not null && entry.FindSettingProblem(name, value) is { } problem) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, problem);
 
         await _writing.WaitAsync(cancellationToken);
