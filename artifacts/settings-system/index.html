@@ -15,7 +15,7 @@
   <p class="status">Design, 24 December 2026. The implementation has not started.</p>
   <div class="hero-text">
     <h1>A settings system for Melody</h1>
-    <p class="lead">A service says once, in C#, which settings it has. The build documents them. System checks and keeps them. A page, a command and an agent change them with the same few calls, and a change that cuts the connection takes itself back.</p>
+    <p class="lead">A service says once, in C#, which settings it has. The build documents them. System checks and keeps them. A page, a command and an agent use the same few calls, and a change that cuts the connection takes itself back.</p>
   </div>
 
   <figure class="card score-card" id="trial">
@@ -111,7 +111,7 @@
       <li>Your PC sends a new address for the machine. It is a wrong one.</li>
       <li>System checks it and asks the service. Then it starts the service again, with the new values from memory.</li>
       <li>The PC does not reach the machine any more, so nobody confirms.</li>
-      <li>After 60 seconds, the service runs with revision 12 again. The machine is back, without help.</li>
+      <li>After 60 seconds, System goes back to revision 12. The machine answers again, without help.</li>
       <li>The right address goes the same way. This time the PC finds the machine, and confirms over a new connection.</li>
       <li>Only now System writes to the disk. Revision 13 counts.</li>
     </ol>
@@ -161,6 +161,7 @@
       <tr><th scope="row"><a href="#clients">How does a page or an agent change a setting?</a></th><td>With one contract of System, <code>melody.settings</code>. Actions such as “scan for networks” stay in the contract of the service.</td></tr>
       <tr><th scope="row"><a href="#change">What if a wrong value cuts me off?</a></th><td>System tries a value before it saves it. When nobody confirms it in 60 seconds, the machine goes back by itself.</td></tr>
       <tr><th scope="row"><a href="#rights">Do some settings need more rights?</a></th><td>Yes. Which program may change settings is a permission. What happens at a change depends on what a wrong value can do, and the record says so.</td></tr>
+      <tr><th scope="row"><a href="#ask">What may an agent change?</a></th><td>Only what its user allows. It can propose a change. A person sees each value before and after, and allows exactly this change.</td></tr>
       <tr><th scope="row"><a href="#strict">Is every setting typed and documented?</a></th><td>The build refuses a setting without a description. It also refuses a change that would lose stored values.</td></tr>
       <tr><th scope="row"><a href="#secrets">Where is a Wi-Fi password?</a></th><td>In a file of its own, only for System. The service gets it, and no call returns it.</td></tr>
       <tr><th scope="row"><a href="#disk">Text files, a registry or SQLite?</a></th><td>Small JSON files, written only by System, with the last ten versions. This is a detail behind the contract.</td></tr>
@@ -170,22 +171,26 @@
 
 <section id="picture">
   <h2>Two ways in, one place that checks and saves</h2>
-  <p>A page, a command and an agent use the contract of System, with the right for all settings. An app that changes one thing asks the service, with a right for exactly this. Both ways end in System, with the same checks and the same trial.</p>
+  <p>The settings page and the tools on your PC use the contract of System, with the right for all settings. An agent uses it too, but it only proposes a change, and a person allows it. An app that changes one thing asks the service, with a right for exactly this. Both ways end in System, with the same checks and the same trial.</p>
   <figure class="wide-fig">
     <div class="scroll" tabindex="0" role="group" aria-label="Drawing of the parts"><svg class="fig-svg" viewBox="0 0 1040 412" role="img" aria-labelledby="parts-title">
-<title id="parts-title">The settings page, the command melody and the MCP tools of an agent call melody.settings in System. System checks with the schema, tries, waits for a confirmation, saves and undoes. It gives each service a typed record at its start, and writes small JSON files. An app with a narrow right calls the service melody.time, which changes its own settings through System.</title>
+<title id="parts-title">The settings page and the command melody call melody.settings in System. An agent only proposes a change there, and a person allows it first. System checks with the schema, tries, waits for a confirmation, saves and undoes. It gives each service a typed record at its start, and writes small JSON files. An app with a narrow right calls the service melody.time, which changes its own settings through System.</title>
 <defs><marker id="arrow2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0 0.6L7.4 4L0 7.4Z"/></marker></defs>
-<rect class="panel" x="1" y="16" width="236" height="176" rx="10"/>
+<rect class="panel" x="1" y="16" width="236" height="136" rx="10"/>
 <text class="strong" x="21" y="44">For all settings</text>
 <rect class="client" x="21" y="60" width="196" height="32" rx="7"/>
 <text class="in" x="119" y="80.4" text-anchor="middle">settings page</text>
 <rect class="client" x="21" y="100" width="196" height="32" rx="7"/>
 <text class="in" x="119" y="120.4" text-anchor="middle">melody, on your PC</text>
-<rect class="client" x="21" y="140" width="196" height="32" rx="7"/>
-<text class="in" x="119" y="160.4" text-anchor="middle">MCP tools of an agent</text>
-<line class="call" x1="237" y1="104" x2="395" y2="104" marker-end="url(#arrow2)"/>
-<text class="t" x="316" y="94" text-anchor="middle">describe, read,</text>
-<text class="t" x="316" y="124" text-anchor="middle">change, undo</text>
+<line class="call" x1="237" y1="84" x2="395" y2="84" marker-end="url(#arrow2)"/>
+<text class="t" x="316" y="74" text-anchor="middle">describe, read,</text>
+<text class="t" x="316" y="104" text-anchor="middle">change, undo</text>
+<rect class="panel" x="1" y="176" width="236" height="92" rx="10"/>
+<text class="strong" x="21" y="204">Only when a person agrees</text>
+<rect class="client" x="21" y="218" width="196" height="32" rx="7"/>
+<text class="in" x="119" y="238.4" text-anchor="middle">an agent</text>
+<path class="call" d="M237 222H316V180H395" marker-end="url(#arrow2)"/>
+<text class="t" x="316" y="244" text-anchor="middle">proposes a change</text>
 <rect class="conductor" x="400" y="16" width="250" height="196" rx="10"/>
 <text class="in big" x="420" y="46">System</text>
 <text class="inm" x="420" y="70">melody.settings</text>
@@ -213,7 +218,7 @@
 <text class="strong" x="21" y="360">For one thing</text>
 <text class="t" x="21" y="384">an app, such as a clock</text>
 <line class="call" x1="237" y1="372" x2="818" y2="372" marker-end="url(#arrow2)"/>
-<text class="t" x="525" y="362" text-anchor="middle">“use this time zone”, with a right for exactly this</text>
+<text class="t" x="525" y="362" text-anchor="middle">“use this time server”, with a right for exactly this</text>
 <rect class="voice" x="823" y="356" width="196" height="32" rx="7"/>
 <text class="inm" x="921" y="376.4" text-anchor="middle">melody.time</text>
 <path class="call" d="M876 356V202H655" marker-end="url(#arrow2)"/>
@@ -238,7 +243,7 @@
 
 <section id="what">
   <h2>A setting is a decision that survives a restart</h2>
-  <p>A person has decided it, or an agent for them. Everything else has another home. This rule keeps the settings from becoming a registry.</p>
+  <p>A person has decided it, or has allowed it. Everything else has another home. This rule keeps the settings from becoming a registry.</p>
   <div class="scroll"><table>
     <thead><tr><th scope="col">Kind</th><th scope="col">Example</th><th scope="col">Home</th></tr></thead>
     <tbody>
@@ -262,7 +267,7 @@
       <button type="button" role="tab" id="t-schema" aria-controls="p-schema">The schema</button>
     </div>
     <div class="panel" role="tabpanel" id="p-record" aria-labelledby="t-record"><h4>The record</h4><p>The initial value of a property is its default. What a type cannot say, the record checks itself.</p><pre class="code" tabindex="0"><code data-lang="csharp">/// &lt;summary&gt;How the machine reaches its networks.&lt;/summary&gt;
-[MelodySettings("melody.network", SettingRisk.LosesConnection, Json = typeof(NetworkJson))]
+[MelodySettings("melody.network", SettingRisk.LosesConnection, Json = typeof(NetworkSettingsJson))]
 internal sealed record NetworkSettings : ICheckSettings
 {
     /// &lt;summary&gt;The name servers to use instead of those of DHCP, the best one first.&lt;/summary&gt;
@@ -273,7 +278,7 @@ internal sealed record NetworkSettings : ICheckSettings
     [MaxCount(8), KeyFormat(TextFormat.HardwareAddress)]
     public Dictionary&lt;string, FixedAddress&gt; Cards { get; init; } = [];
 
-    // The gateway has to be in the network of its card.
+    // Here: an address that no router can have.
     public void Check(SettingProblems problems) { … }
 }
 
@@ -284,12 +289,13 @@ internal sealed record FixedAddress
     [TextFormat(TextFormat.IPv4Prefix)]
     public required string Address { get; init; }
 
-    /// &lt;summary&gt;The router. Without it, the card only reaches its own network.&lt;/summary&gt;
+    /// &lt;summary&gt;The IPv4 router for this card, if it has one.&lt;/summary&gt;
     [TextFormat(TextFormat.IPv4Address)]
     public string? Gateway { get; init; }
 }</code></pre></div>
     <div class="panel" role="tabpanel" id="p-service" aria-labelledby="t-service"><h4>The service</h4><p>It takes the record in its constructor, as it takes a contract. System starts it again with another record when a value changes.</p><pre class="code" tabindex="0"><code data-lang="csharp">[MelodyService("melody.network")]
-internal sealed class NetworkService(NetworkSettings settings, ServiceContext context) : INetwork
+internal sealed class NetworkService(NetworkSettings settings, ServiceContext context, TimeProvider time)
+    : INetwork, IServiceStart
 {
     private FixedAddress? FindFixedAddress(string hardwareAddress) =&gt;
         settings.Cards.GetValueOrDefault(hardwareAddress);
@@ -337,7 +343,7 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
   <h2>A value comes from one of four layers</h2>
   <p>The last layer that has the value wins, and each answer says which one it was.</p>
   <div class="scroll"><table class="layers">
-    <thead><tr><th scope="col">Setting</th><th scope="col">Default<br><small>the record</small></th><th scope="col">Image<br><small>its project</small></th><th scope="col">Machine<br><small>a person, an agent</small></th><th scope="col">Command line<br><small>of the kernel</small></th></tr></thead>
+    <thead><tr><th scope="col">Setting</th><th scope="col">Default<br><small>the record</small></th><th scope="col">Image<br><small>its project</small></th><th scope="col">Machine<br><small>a person, a program</small></th><th scope="col">Command line<br><small>of the kernel</small></th></tr></thead>
     <tbody>
       <tr><th scope="row"><code>servers</code> of the time</th><td>those of DHCP</td><td class="wins">time.example.com</td><td></td><td></td></tr>
       <tr><th scope="row"><code>nameServers</code></th><td>those of DHCP</td><td>10.0.0.2</td><td class="wins">10.0.0.9</td><td></td></tr>
@@ -359,15 +365,15 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
     <tbody>
       <tr><td>A value does not fit the schema, or the record refuses it</td><td>Nothing starts again. The answer names each wrong value.</td></tr>
       <tr><td>The service is not ready after 10 seconds, or fails soon after</td><td>It starts again with the old values</td></tr>
-      <tr><td>Nobody confirms a change that can cut the connection</td><td>After 60 seconds, the old values are back</td></tr>
+      <tr><td>Nobody confirms a change that can cut the connection</td><td>After 60 seconds, System brings the old values back</td></tr>
       <tr><td>The power fails during the trial</td><td>The machine starts with the old values. Nothing was saved.</td></tr>
       <tr><td>Somebody else was faster</td><td>The change is refused. The client reads the new values first.</td></tr>
       <tr><td>A deployment, an installation or another change runs</td><td>The change is refused, and the answer says what runs</td></tr>
       <tr><td>A stored value does not fit a new version</td><td>The service starts without this value, and the list of problems has it</td></tr>
-      <tr><td>The normal system does not work at all</td><td>The rescue mode uses only the settings of the image. A change there is saved for the next normal start.</td></tr>
+      <tr><td>The normal system does not work at all</td><td>The rescue mode ignores what this machine has set. A person can reset it there, for the next normal start.</td></tr>
     </tbody>
   </table></div>
-  <p class="block">The client chooses a random id for each change. When the answer gets lost with the connection, it can still ask for this change, or confirm it. Nobody else sees the id, so it is all that a confirmation needs.</p>
+  <p class="block">The client chooses a random id for each change. When the answer gets lost with the connection, it can still ask for this change, or confirm it. Nobody else sees the id, and System takes it only from the program or the PC that has made the change.</p>
   <div class="note"><h4>A restart is the honest default</h4><p>A service starts again with its new values, so it has no code for a change. The display is different, because a restart closes all windows. Such a service asks for live changes, and has the same trial.</p></div>
 </section>
 
@@ -381,6 +387,7 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
       <tr><th scope="row">A service</th><td>Change its own settings, with the same trial. <code>melody.network</code> can remember the network to which it has connected.</td></tr>
       <tr><th scope="row">An app for one thing</th><td>What the contract of a service offers, such as <code>melody.time/set</code></td></tr>
       <tr><th scope="row">The settings page, and your PC</th><td>All settings, with <code>melody.settings/read</code> and <code>/change</code>. A PC gets in only on a development image, as today.</td></tr>
+      <tr><th scope="row">An agent, or an app without this right</th><td>Propose a change, with <code>melody.settings/read</code> and <code>/propose</code></td></tr>
       <tr><th scope="row">All others</th><td>Nothing. Today, the dashboard could change the address of the machine.</td></tr>
     </tbody>
   </table></div>
@@ -393,10 +400,18 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
       <tr><td><code>None</code></td><td>Time servers</td><td>Counts at once, when the service works with it</td></tr>
       <tr><td><code>LosesConnection</code></td><td>A fixed address, Wi-Fi</td><td>Is on trial. The PC confirms over a new connection.</td></tr>
       <tr><td><code>LosesScreen</code></td><td>How the display draws</td><td>Is on trial. A person who sees the screen confirms.</td></tr>
-      <tr><td><code>WeakensSecurity</code></td><td>An open port for others</td><td>Needs a person. No setting of today is of this kind, so this waits for the first one.</td></tr>
+      <tr><td><code>WeakensSecurity</code></td><td>An open port for others</td><td>Always has to be proposed, so a person sees it. No setting of today is of this kind.</td></tr>
     </tbody>
   </table></div>
-  <div class="note care"><h4>A guard rail, not a wall</h4><p>Over the network, the machine cannot tell a person from an agent: both have the key of the PC. A wall needs something that only the person has, such as a question on the screen of the machine. The contract stays the same when it comes.</p></div>
+
+  <h3 id="ask">Who may not change a setting can ask</h3>
+  <ol>
+    <li>An agent proposes a change, with a reason. System checks the values at once.</li>
+    <li>A person sees who asks, each value before and after the change, and what can go wrong. This comes from System. Only the reason comes from the agent.</li>
+    <li>The person allows exactly this change, or refuses it. An allowed one runs as any other, with its trial.</li>
+  </ol>
+  <p class="block">The program that asks can never answer, and neither can another one with the key of the same PC. An answer counts for this change only. A question without an answer ends after ten minutes.</p>
+  <div class="note care"><h4>The MCP server of today is a tool for developers</h4><p>It works with the key of your PC, which may do everything on a development image. The machine cannot tell you from your agent there, so only your MCP client can ask you before a tool runs. An MCP server inside of the system can come later, with only the rights to read and to propose. Whether and how is still open.</p></div>
 </section>
 
 <section id="secrets">
@@ -419,6 +434,7 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
     <div class="mock-row"><div><h4>Name servers</h4><p>The name servers to use instead of those of DHCP, the best one first.</p><p class="controls"><span class="field">10.0.0.9</span><span class="field empty">Add</span><span class="origin">Set on this machine. <u>Back to the image</u></span></p></div><div><code>"nameServers"</code><code>"maxItems": 3</code><code>"x-format": "IPAddress"</code></div></div>
     <div class="mock-row"><div><h4>Use GPU</h4><p>The display draws with the graphics card where it can.</p><p class="controls"><span class="switch"></span><span class="origin">Default</span></p></div><div><code>"useGpu"</code><code>"type": "boolean"</code><code>"default": true</code></div></div>
     <div class="mock-row"><div><h4>Keep these settings?</h4><p>The old ones come back in 42 seconds.</p><p class="controls"><span class="field press">Keep</span><span class="field">Go back</span></p></div><div><code>"x-risk": "LosesScreen"</code></div></div>
+    <div class="mock-row"><div><h4>An agent wants to change the display</h4><p>Use GPU: on now, off after the change. The agent says: “The picture flickers with this card.”</p><p class="controls"><span class="field press">Allow this change</span><span class="field">Refuse</span></p></div><div><code>"description"</code><code>"x-risk": "LosesScreen"</code></div></div>
   </figure>
 
   <h3>The contract</h3>
@@ -426,22 +442,36 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
 public interface ISettings
 {
     Task&lt;SettingsGroup[]&gt; ListAsync(…);
-    Task&lt;string&gt; DescribeAsync(string group, …);                      // The schema
+    Task&lt;string&gt; DescribeAsync(string group, …);                          // The schema
     Task&lt;SettingMatch[]&gt; SearchAsync(string words, …);
 
     [RequiresPermission("read", PermissionLevel.Sensitive)]
-    IAsyncEnumerable&lt;SettingsState&gt; WatchAsync(string group, …);      // Each value, and where it comes from
+    IAsyncEnumerable&lt;SettingsState&gt; WatchAsync(string group, …);          // Each value and its source
     [RequiresPermission("read", PermissionLevel.Sensitive)]
-    Task&lt;SettingsRevision[]&gt; GetHistoryAsync(string group, …);        // Who, when, why
+    IAsyncEnumerable&lt;SettingsRevision&gt; GetHistoryAsync(string group, …);  // Who, when, why
     [RequiresPermission("read", PermissionLevel.Sensitive)]
     Task&lt;SettingProblem[]&gt; CheckAsync(string group, SettingEdit[] edits, …);
 
     [RequiresPermission("change", PermissionLevel.Restricted)]
-    Task&lt;SettingProblem[]&gt; ChangeAsync(SettingsRequest request, …);   // Several values at once
+    Task&lt;SettingProblem[]&gt; ChangeAsync(SettingsRequest request, …);       // Several values at once
     [RequiresPermission("change", PermissionLevel.Restricted)]
     Task&lt;SettingProblem[]&gt; UndoAsync(UndoRequest request, …);
 
-    IAsyncEnumerable&lt;SettingsChange&gt; WatchChangeAsync(string id, …);  // Until it is saved, or undone
+    [RequiresPermission("propose", PermissionLevel.Sensitive)]
+    Task&lt;SettingProblem[]&gt; ProposeAsync(SettingsRequest request, …);      // A person decides later
+    [RequiresPermission("propose", PermissionLevel.Sensitive)]
+    Task&lt;SettingProblem[]&gt; ProposeUndoAsync(UndoRequest request, …);
+
+    [RequiresPermission("change", PermissionLevel.Restricted)]
+    IAsyncEnumerable&lt;SettingsProposal[]&gt; WatchProposalsAsync(…);          // The open questions
+    [RequiresPermission("change", PermissionLevel.Restricted)]
+    Task&lt;SettingsQuestion&gt; GetProposalAsync(int proposal, …);             // What a person reads
+    [RequiresPermission("change", PermissionLevel.Restricted)]
+    Task&lt;SettingProblem[]&gt; AllowAsync(int proposal, string view, string id, …);
+    [RequiresPermission("change", PermissionLevel.Restricted)]
+    Task RefuseAsync(int proposal, string view, …);
+
+    IAsyncEnumerable&lt;SettingsChange&gt; WatchChangeAsync(string id, …);      // Until its end
     Task ConfirmAsync(string id, …);
 }</code></pre>
 
@@ -450,8 +480,8 @@ public interface ISettings
     cards/52:54:00:12:34:56/address=192.168.1.50/24 cards/52:54:00:12:34:56/gateway=192.168.1.1
 Checked. melody.network starts again with 3 new values.
 The machine answers at 192.168.1.50. Confirmed.
-Saved as revision 13. "melody settings undo melody.network" goes back to revision 12.</code></pre>
-  <p class="block">An agent has four tools for all settings: <code>settings_search</code>, <code>settings_get</code>, <code>settings_change</code> and <code>settings_undo</code>. It finds what it needs without reading everything, and the schema tells it what is allowed. Descriptions of a package and names of networks were written by strangers, so an agent gets them marked as data.</p>
+Saved as revision 13. "melody settings undo melody.network" brings the values of revision 12 back.</code></pre>
+  <p class="block">The MCP server for developers has five tools for all settings: <code>settings_search</code>, <code>settings_get</code>, <code>settings_change</code>, <code>settings_undo</code> and <code>settings_confirm</code>. An agent finds what it needs without reading everything, and the schema tells it what is possible. Descriptions of a package and names of networks were written by strangers, so an agent gets them marked as data.</p>
 </section>
 
 <section id="disk">
@@ -475,7 +505,7 @@ Saved as revision 13. "melody settings undo melody.network" goes back to revisio
     </div>
     <div>
       <h3>Both copies of the system use the same files</h3>
-      <p>A copy ignores what it does not know, and leaves it in the file. So a password of yesterday is still there when an update goes back. There are no migrations.</p>
+      <p>A copy ignores what it does not know, keeps it in the file, and refuses a change that would lose it. So a newer setting is still there when the newer copy runs again. There are no migrations.</p>
     </div>
   </div>
 </section>
@@ -486,7 +516,7 @@ Saved as revision 13. "melody settings undo melody.network" goes back to revisio
   <ol>
     <li>The page asks <code>melody.network</code> for the networks around. This is state, so it is no setting.</li>
     <li>A person chooses one and types the password. The page calls <code>ConnectAsync</code>, with the right <code>melody.network/connect</code> and an id.</li>
-    <li>The service connects, and gives System the new entry <code>networks/home</code>.</li>
+    <li>The service gives System the new entry <code>networks/home</code>. System checks it and begins the trial. Then the service connects.</li>
     <li>The page reaches the machine over the new network, and confirms the id. System saves the entry. Without the confirmation, the machine goes back to the network from before.</li>
     <li>At the next start, the service finds the network in its record. An agent sees its name, and that a password is set.</li>
     <li>To forget the network, the page removes the entry, as it would change any other setting.</li>
@@ -500,7 +530,7 @@ Saved as revision 13. "melody settings undo melody.network" goes back to revisio
     <tbody>
       <tr><td class="letter">1</td><td><strong>Rights of their own.</strong> The log names a setting, but not its value.</td><td>The dashboard can neither read nor change a setting</td></tr>
       <tr><td class="letter">2</td><td><strong>Typed records</strong>, with their schema and the checks of the build. The settings of today move to them.</td><td>The build stops at a setting without a description, and at a published one with another type</td></tr>
-      <tr><td class="letter">3</td><td><strong>Safe changes</strong>: <code>melody.settings</code> with check, trial, history and undo, for the command line and for agents</td><td>Somebody pulls the cable before the confirmation, and the machine comes back with the old values, without help</td></tr>
+      <tr><td class="letter">3</td><td><strong>Safe changes</strong>: <code>melody.settings</code> with check, trial, history and undo, and the way to ask a person</td><td>Somebody pulls the cable before the confirmation, and the machine comes back with the old values, without help</td></tr>
       <tr><td class="letter">4</td><td><strong>The machine itself</strong>: name and time zone, export and apply, one page with all settings</td><td>After <code>melody setup</code>, the machine still has the settings that it had on the stick</td></tr>
       <tr><td class="letter">5</td><td><strong>Passwords</strong>, and changes by the service itself</td><td>A password is in its file and in its service, and nowhere else</td></tr>
       <tr><td class="letter">6</td><td><strong>Live changes</strong>, and the settings page on the screen</td><td>A setting of the display changes, and all windows stay open</td></tr>
@@ -516,7 +546,7 @@ Saved as revision 13. "melody settings undo melody.network" goes back to revisio
     <tbody>
       <tr><td><strong>A narrow right belongs to the contract of the service</strong></td><td>System never has to know what a network is</td></tr>
       <tr><td><strong>A change that does not work is always undone</strong></td><td>Today it stays saved, and waits for the next start</td></tr>
-      <tr><td><strong>An agent may change settings</strong></td><td>There are the trial and the undo. The paired PC can replace System today, so a stricter rule only for settings would protect nothing.</td></tr>
+      <tr><td><strong>An agent changes only what its user allows</strong></td><td>It gets the right to ask, not the right to change. So an MCP server of the system can come later, without a change of the contract.</td></tr>
       <tr><td><strong>Reading needs a right</strong></td><td>The names of Wi-Fi networks tell where somebody lives</td></tr>
       <tr><td><strong>A password is saved before the disk can be encrypted</strong></td><td>A machine with Wi-Fi alone would not come back after a power cut</td></tr>
       <tr><td><strong>The rescue mode ignores the settings of the machine</strong></td><td>A wrong value can never block the way back. In a network without DHCP, somebody then needs the command line of the kernel.</td></tr>
@@ -552,14 +582,13 @@ Saved as revision 13. "melody settings undo melody.network" goes back to revisio
   </table></div>
 
   <h3>The second opinion</h3>
-  <p>Another model, Astra, received the same question and did not see this answer. Both have the same core: one declaration in C#, changes that run from memory and are saved last, secrets apart, JSON files. They differ here:</p>
+  <p>Another model, Astra, received the same question and did not see this answer. Both have the same core: one declaration in C#, changes that run from memory and are saved last, secrets apart, JSON files, and an agent that proposes what a person allows. They differ here:</p>
   <div class="scroll"><table>
     <thead><tr><th scope="col">Question</th><th scope="col">Astra</th><th scope="col">Chosen</th></tr></thead>
     <tbody>
       <tr><th scope="row">Where are the narrow rights?</th><td>In <code>melody.settings</code>, with methods for each domain</td><td>In the contract of each service</td></tr>
-      <tr><th scope="row">May an agent change settings?</th><td>It reads and proposes, for now</td><td>Yes, with the trial and the undo</td></tr>
       <tr><th scope="row">Is a password saved before the disk is encrypted?</th><td>No, only until the next start</td><td>Yes, and the documentation says what this means</td></tr>
-      <tr><th scope="row">What comes before a change?</th><td>A plan that System keeps for a minute</td><td>A check, and the revision that the client has read</td></tr>
+      <tr><th scope="row">What comes before a change?</th><td>A plan that System keeps for a minute</td><td>A check, against the values that the client has read. Only a proposal keeps the exact change until a person answers.</td></tr>
     </tbody>
   </table></div>
 </section>
