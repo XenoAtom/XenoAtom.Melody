@@ -53,11 +53,11 @@ public sealed class SystemServicesTests
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Only on Linux.");
         if (LinuxProcess.GetEuid() == 0) Assert.Inconclusive("Needs an ordinary user: the kernel refuses nothing to root.");
         using var logs = new TestLog();
-        SystemServices.PrepareKernel(BootConfig.Parse(""));
+        SystemServices.PrepareKernel();
 
         // Each one is tried, whatever has happened to the one before.
         string[] errors = [.. logs.Entries.Where(static entry => entry.Level == LogLevel.Error).Select(static entry => entry.Message)];
-        foreach (string name in new[] { "first port for everybody", "largest send buffer", "name of the machine" })
+        foreach (string name in new[] { "first port for everybody", "largest send buffer" })
             Assert.ContainsSingle(message => message.Contains($"The kernel has refused a setting, so some services may fail: {name}.", StringComparison.Ordinal), errors);
     }
 

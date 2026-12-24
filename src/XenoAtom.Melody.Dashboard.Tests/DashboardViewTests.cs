@@ -27,7 +27,8 @@ public sealed class DashboardViewTests
             ("level", s_state with { Messages = [Samples.Message("Hello", LogLevel.Error)] }),
             ("messages fault", s_state with { MessagesFault = "No log" }),
             ("address", s_state with { Address = "10.0.2.15" }),
-            ("time", s_state with { Time = "05:17" }),
+            ("time", s_state with { Time = Samples.Time }),
+            ("time zone", s_state with { Zone = Samples.Zone }),
             ("PC", s_state with { Controllers = "DESK" }),
             ("two PCs", s_state with { Controllers = "DESK, laptop" }),
             ("pointer", s_state with { IsButtonHovered = true }),
@@ -35,6 +36,22 @@ public sealed class DashboardViewTests
             ("demo fault", s_state with { DemoFault = "It has no driver." }),
         ];
         foreach ((string name, DashboardState state) in changes) CollectionAssert.AreNotEqual(picture, Samples.Draw(state), name);
+    }
+
+    /// <summary>The times of the services and of the messages are in the same zone as the one of the machine. So a person can compare them.</summary>
+    [TestMethod]
+    public void EachTime_IsInTheZoneOfTheMachine()
+    {
+        Assert.AreEqual("05:17 UTC", DashboardView.DescribeTime(new() { Time = Samples.Time }));
+        Assert.AreEqual("10:47", DashboardView.DescribeTime(new() { Time = Samples.Time, Zone = Samples.Zone }));
+        Assert.AreEqual("", DashboardView.DescribeTime(new() { Zone = Samples.Zone }));
+
+        TimeSpan offset = Samples.Zone.BaseUtcOffset;
+        DashboardState moved = s_state with
+        {
+            Services = [.. s_state.Services.Select(service => service with { Since = service.Since + offset })], Messages = [.. s_state.Messages.Select(message => message with { Time = message.Time + offset })],
+        };
+        CollectionAssert.AreEqual(Samples.Draw(moved), Samples.Draw(s_state with { Zone = Samples.Zone }));
     }
 
     [TestMethod]

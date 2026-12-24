@@ -25,20 +25,21 @@ public sealed class DashboardSandboxTests
         ServiceManifest manifest = ServiceManifest.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, ServiceManifest.FileName)));
         await using SandboxedService app = machine.Spawn(manifest, new ServiceRule
         {
-            Id = manifest.Id, Uid = 911, Contracts = ["melody.display", "melody.services/control", "melody.log/read", "melody.network", "melody.time"], Limits = new() { MemoryMiB = 128 },
+            Id = manifest.Id, Uid = 911, Contracts = ["melody.display", "melody.services/control", "melody.log/read", "melody.network", "melody.time", "melody.machine"], Limits = new() { MemoryMiB = 128 },
         });
         app.Provide<IDisplay>("melody.display", _display, maxAttachments: 16);
         app.Provide<IServices>("melody.services", _services);
         app.Provide<ILog>("melody.log", _log, maxAttachments: 1);
         app.Provide<INetwork>("melody.network", new FakeNetwork(FakeNetwork.Card("10.0.2.2", "10.0.2.15/24")));
         app.Provide<ITime>("melody.time", new FakeTime());
+        app.Provide<IMachine>("melody.machine", new FakeSystem());
         await app.StartAsync();
 
         _services.Send(Samples.Service("melody.log"));
         _log.Send(Samples.Message("Hello"));
         await _display.WaitForAsync(() => _display.Surface?.Shown?.Pixels.AsSpan().SequenceEqual(Samples.Draw(new()
         {
-            Services = [Samples.Service("melody.log")], Messages = [Samples.Message("Hello")], Address = "10.0.2.15", Time = $"{DateTimeOffset.UtcNow:HH:mm} UTC",
+            Services = [Samples.Service("melody.log")], Messages = [Samples.Message("Hello")], Address = "10.0.2.15", Time = DateTimeOffset.UtcNow,
         })) is true, "the picture of the machine");
 
         // At first, .NET still compiles the hot methods, and longer on a busy PC. Once a minute, there is a new picture. In between, no thread of the app wakes up, so there is a second of rest soon.

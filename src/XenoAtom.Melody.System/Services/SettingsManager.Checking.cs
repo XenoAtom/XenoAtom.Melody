@@ -17,7 +17,7 @@ internal sealed partial class SettingsManager
     internal const int MaxEdits = 64;
 
     // The processes that still check values for a client, by the id of the service. One that never answers is asked for nothing else, and its next process begins again.
-    private readonly Dictionary<string, (IServiceProcess Process, Task Done)> _checks = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (IMelodyProcess Process, Task Done)> _checks = new(StringComparer.Ordinal);
 
     /// <inheritdoc />
     public async Task<SettingProblem[]> CheckAsync(string group, SettingEdit[] edits, CancellationToken cancellationToken = default)
@@ -31,7 +31,7 @@ internal sealed partial class SettingsManager
 
         void ThrowIfOld()
         {
-            if (found.View != view || FindService(group) is not { } service || !ReferenceEquals(FindLoaded(service), loaded)) throw CreateOldRevision(group);
+            if (found.View != view || !IsCurrent(loaded)) throw CreateOldRevision(group);
         }
 
         async Task<SettingProblem[]> CheckAsync()
@@ -39,7 +39,7 @@ internal sealed partial class SettingsManager
             using var check = new ServiceCheck(this, loaded, waits: false, ThrowIfOld);
             Candidate candidate = await CreateCandidateAsync(loaded, found, edits, check);
             if (candidate.Problems.Length > 0) return candidate.Problems;
-            if (candidate.Hidden is { } hidden && FindRisk(loaded.Service, found.Schema) != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
+            if (candidate.Hidden is { } hidden && FindRisk(loaded.Holder, found.Schema) != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
 
             // Without a process, only the schema can say something.
             return check.Process is null ? [] : await CheckInServiceAsync(candidate, check);
@@ -73,13 +73,13 @@ internal sealed partial class SettingsManager
             .Select(static names => names[0]).Distinct()];
         if (Mode == SettingsMode.Rescue && Array.Find(converted, name => SettingsLayers.HasOnlyOld(group.Schema, group.Overrides, name)) is { } whole)
             return Refuse([new SettingProblem(whole, "This machine sets this with an old setting. In the rescue mode, it can only be reset as a whole.")]);
-        MergedSettings below = Merge(loaded.Service, group, group.Overrides, upTo: SettingsLayers.Image), own = Merge(loaded.Service, group, group.Overrides, upTo: SettingsLayers.Machine);
+        MergedSettings below = Merge(loaded.Holder, group, group.Overrides, upTo: SettingsLayers.Image), own = Merge(loaded.Holder, group, group.Overrides, upTo: SettingsLayers.Machine);
         if (converted.Length > 0)
         {
             await ConvertAsync(group, below, check, converted);
             await ConvertAsync(group, own, check, converted);
             if (check.Process is null && below.Pending.Concat(own.Pending).Concat(group.Merged.Pending).FirstOrDefault(conversion => converted.Contains(conversion.Name)) is { } pending)
-                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{loaded.Service.Id} has not converted its old settings {pending.Old} yet, so an entry of '{pending.Name}' cannot change. Start it first.");
+                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{loaded.Holder.Id} has not converted its old settings {pending.Old} yet, so an entry of '{pending.Name}' cannot change. Start it first.");
         }
         return SettingsLayers.Apply(group.Schema, group.Overrides, below.Values, edits, problems, own.GetConverted(SettingsLayers.Machine)) is { } overrides ? await CreateCandidateAsync(loaded, group, overrides, check) : Refuse(problems);
 
@@ -114,14 +114,14 @@ internal sealed partial class SettingsManager
         if (current.Pending.Count == 0) return;
         var complete = new MergedSettings(current);
         await convert(complete);
-        if (complete.Pending.Count == 0 && group.Merged == current && ReferenceEquals(FindLoaded(loaded.Service), loaded)) Use(group, complete);
+        if (complete.Pending.Count == 0 && group.Merged == current && ReferenceEquals(FindLoaded(loaded.Holder), loaded)) Use(group, complete);
     }
 
     /// <summary>Replaces all that this machine sets.</summary>
     /// <exception cref="JsonRpcException">See <see cref="ServiceCheck.AskAsync"/>.</exception>
     private async Task<Candidate> CreateCandidateAsync(Loaded loaded, Group group, JsonObject overrides, ServiceCheck check)
     {
-        ServiceEntry service = loaded.Service;
+        Holder holder = loaded.Holder;
 
         // The file can have changed since the service has started. Then the client has not seen what counts, and the new view tells it.
         await CompleteAsync(loaded, group, settings => ConvertAsync(group, settings, check));
@@ -132,7 +132,7 @@ internal sealed partial class SettingsManager
         // A change that makes it smaller helps, also when it is still too large.
         if (SettingsChecker.GetSizeInMessage(after.Values) > SettingsChecker.GetSizeInMessage(before.Values)
             && MessageSize(loaded.Groups.Select(other => other == group ? after : other.Merged)) > SettingsChecker.MaxBytes)
-            problems.Add(new SettingProblem(string.Empty, $"With this change, the settings of {service.Id} would not fit into the {SettingsChecker.MaxBytes} bytes that a service can get at its start."));
+            problems.Add(new SettingProblem(string.Empty, $"With this change, the settings of {holder.Id} would not fit into the {SettingsChecker.MaxBytes} bytes that a service can get at its start."));
         else if (GetSize(CreateState(loaded, group, overrides, after)) is var size and > MaxStateBytes && size > GetSize(CreateState(loaded, group, group.Overrides, before)))
             problems.Add(new SettingProblem(string.Empty, $"With this change, the settings would not fit into the {MaxStateBytes} bytes that an answer can have."));
 
@@ -176,7 +176,7 @@ internal sealed partial class SettingsManager
 
         async Task<MergedSettings> MergeAgainAsync(JsonObject values, string upTo, string[]? names = null)
         {
-            MergedSettings merged = Merge(service, group, values, upTo);
+            MergedSettings merged = Merge(holder, group, values, upTo);
             await ConvertAsync(group, merged, check, names);
             return merged;
         }
@@ -194,13 +194,13 @@ internal sealed partial class SettingsManager
         {
             // Nobody sets anything, and the service knows its defaults.
             if (settings.Values.Count == 0) continue;
-            SettingProblem[] problems = ReadAnswer(settings.Schema, await check.AskAsync(process => AskAsync(check.Loaded.Service, process, settings)));
+            SettingProblem[] problems = ReadAnswer(settings.Schema, await check.AskAsync(process => AskAsync(check.Loaded.Holder, process, settings)));
             if (problems.Length > 0) return problems;
         }
         return [];
     }
 
-    private async Task<SettingProblem[]> AskAsync(ServiceEntry service, IMelodyProcess process, MergedSettings settings)
+    private async Task<SettingProblem[]> AskAsync(Holder holder, IMelodyProcess process, MergedSettings settings)
     {
         SettingProblem[] problems;
         try
@@ -213,7 +213,7 @@ internal sealed partial class SettingsManager
         }
 
         // The process works, also when the client does not wait any more.
-        _manager.TrustConversion(service, process);
+        _manager.TrustConversion(holder.Id, process);
         return problems;
     }
 
@@ -247,18 +247,18 @@ internal sealed partial class SettingsManager
     private sealed class ServiceCheck(SettingsManager manager, Loaded loaded, bool waits, Action throwIfOld) : IDisposable
     {
         private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private IServiceProcess? _process;
+        private IMelodyProcess? _process;
         private CancellationTokenSource? _isOver;
         private Task _answer = Task.CompletedTask;
         private long _since;
 
-        private ServiceEntry Service => Loaded.Service;
+        private Holder Holder => Loaded.Holder;
 
         /// <summary>Gets the settings of the service version and owner that received the request.</summary>
         internal Loaded Loaded { get; } = loaded;
 
         /// <summary>Gets the process, or <see langword="null"/> when there is none that is ready. All questions go to the first one.</summary>
-        internal IServiceProcess? Process => _process ??= manager._manager.GetReadyProcess(Service.Id);
+        internal IMelodyProcess? Process => _process ??= Holder.Process;
 
         /// <summary>Asks the process for something. The answer can come after the end of the time, and then nobody gets it.</summary>
         /// <param name="ask">Sends the question.</param>
@@ -270,7 +270,7 @@ internal sealed partial class SettingsManager
             {
                 if (_isOver is null) await BeginAsync(process);
                 VerifyProcess(process);
-                Task<T> answer = ask(process.Control);
+                Task<T> answer = ask(process);
                 _answer = answer;
                 T result = await answer.WaitAsync(_isOver!.Token);
                 VerifyProcess(process);
@@ -278,7 +278,7 @@ internal sealed partial class SettingsManager
             }
             catch (Exception exception) when (exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
             {
-                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{Service.Id} has not checked the values within {CheckTimeout.TotalSeconds:0} seconds.");
+                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{Holder.Id} has not checked the values within {CheckTimeout.TotalSeconds:0} seconds.");
             }
             catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Unavailable)
             {
@@ -286,28 +286,28 @@ internal sealed partial class SettingsManager
             }
         }
 
-        private async Task BeginAsync(IServiceProcess process)
+        private async Task BeginAsync(IMelodyProcess process)
         {
             _since = manager._time.GetTimestamp();
             _isOver = new CancellationTokenSource(CheckTimeout, manager._time);
-            while (manager._checks.TryGetValue(Service.Id, out (IServiceProcess Process, Task Done) other) && other.Process == process)
+            while (manager._checks.TryGetValue(Holder.Id, out (IMelodyProcess Process, Task Done) other) && other.Process == process)
             {
-                if (!waits) throw new JsonRpcException(SettingsErrorCodes.Busy, $"{Service.Id} still checks other values. Try again.");
+                if (!waits) throw new JsonRpcException(SettingsErrorCodes.Busy, $"{Holder.Id} still checks other values. Try again.");
                 await other.Done.WaitAsync(_isOver.Token);
                 VerifyProcess(process);
             }
-            manager._checks[Service.Id] = (process, _done.Task);
+            manager._checks[Holder.Id] = (process, _done.Task);
         }
 
-        private void VerifyProcess(IServiceProcess process)
+        private void VerifyProcess(IMelodyProcess process)
         {
             // A completed task can win WaitAsync even when the time is already over.
             if (manager._time.GetElapsedTime(_since) >= CheckTimeout) throw new OperationCanceledException(_isOver!.Token);
-            if (manager._manager.IsStopping || !ReferenceEquals(manager._manager.Plan.Find(Service.Id), Service) || manager._manager.GetReadyProcess(Service.Id) != process) throw CreateEnded();
+            if (manager._manager.IsStopping || Holder.Process != process) throw CreateEnded();
             throwIfOld();
         }
 
-        private JsonRpcException CreateEnded() => new(JsonRpcErrorCodes.WrongState, $"{Service.Id} has ended while it checked the values.");
+        private JsonRpcException CreateEnded() => new(JsonRpcErrorCodes.WrongState, $"{Holder.Id} has ended while it checked the values.");
 
         public void Dispose()
         {
@@ -320,7 +320,7 @@ internal sealed partial class SettingsManager
         private async Task ReleaseAsync()
         {
             await _answer.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
-            if (manager._checks.TryGetValue(Service.Id, out (IServiceProcess Process, Task Done) own) && own.Done == _done.Task) manager._checks.Remove(Service.Id);
+            if (manager._checks.TryGetValue(Holder.Id, out (IMelodyProcess Process, Task Done) own) && own.Done == _done.Task) manager._checks.Remove(Holder.Id);
             _done.SetResult();
         }
     }

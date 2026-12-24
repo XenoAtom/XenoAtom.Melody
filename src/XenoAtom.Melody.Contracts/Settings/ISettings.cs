@@ -8,7 +8,7 @@ using XenoAtom.Melody.Services;
 namespace XenoAtom.Melody.Contracts;
 
 /// <summary>
-/// The settings of the services: which ones there are, what counts now and why, and how to change them. System offers it. A change of settings that can cut the connection or the screen goes back by
+/// The settings of the services and of the machine itself: which ones there are, what counts now and why, and how to change them. System offers it. A change of settings that can cut the connection or the screen goes back by
 /// itself when nobody confirms it.
 /// </summary>
 /// <remarks>
@@ -18,7 +18,7 @@ namespace XenoAtom.Melody.Contracts;
 [MelodyContract("melody.settings", 1, Json = typeof(SettingsJson))]
 public interface ISettings
 {
-    /// <summary>Lists the groups of settings of all services, also of those that do not run. It has no values.</summary>
+    /// <summary>Lists the groups of settings of the machine and of all services, also of those that do not run. It has no values.</summary>
     /// <param name="after">The name of the last group of the page before, or <see langword="null"/> for the first page.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>The next groups, sorted by their name. An empty page ends the list.</returns>
@@ -221,7 +221,7 @@ public sealed record UndoRequest(string Id, string Group, string View, int Earli
 
 /// <summary>A group of settings: what is checked, tried and undone together.</summary>
 /// <param name="Name">Its name: the id of the service, or this id and one more word.</param>
-/// <param name="Service">The id of the service that has it.</param>
+/// <param name="Service">The id of the service that has it. The group <c>melody.machine</c> belongs to System, and has its own name here.</param>
 /// <param name="Description">What it is for.</param>
 /// <param name="Risk">What a wrong value can break, as the name of a <see cref="SettingRisk"/>, such as <c>LosesConnection</c>. Later versions can have others.</param>
 /// <param name="IsLive">Whether a change needs no restart of the service.</param>

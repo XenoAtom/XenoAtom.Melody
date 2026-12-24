@@ -67,7 +67,7 @@ internal sealed partial class SettingsManager
         await _files.WaitAsync();
         try
         {
-            return await Task.Run(() => _store.LoadHistory(loaded.Service.Id, group.Schema.Name, signer));
+            return await Task.Run(() => _store.LoadHistory(loaded.Holder.Id, group.Schema.Name, signer));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or LinuxException)
         {

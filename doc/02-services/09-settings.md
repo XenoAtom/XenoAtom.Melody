@@ -43,7 +43,7 @@ A C# program on the PC uses `MelodyDevice`, with `ChangeSettingsAsync` and the m
 
 ## Where a Value Comes From
 
-A service [declares its settings](01-writing-a-service.md#settings) in groups. The name of a group is the id of its service, such as `melody.network`, or this id and one more word. In the group, each setting has a path, such as `nameServers`, or `cards/52:54:00:12:34:56/address` for a member of an entry. In a key, `~1` stands for a `/`, and `~0` for a `~`.
+A service [declares its settings](01-writing-a-service.md#settings) in groups. The name of a group is the id of its service, such as `melody.network`, or this id and one more word. Only `melody.machine` [belongs to System itself](#the-machine-itself). In the group, each setting has a path, such as `nameServers`, or `cards/52:54:00:12:34:56/address` for a member of an entry. In a key, `~1` stands for a `/`, and `~0` for a `~`.
 
 The last one of these sources that has a value wins:
 
@@ -170,6 +170,46 @@ public async Task StartAsync(CancellationToken cancellationToken)
         SaveWhatComesFromTheSettings();
     });
 }
+```
+
+## The Machine Itself
+
+The name and the time zone of the machine are settings too:
+
+```sh
+melody settings set melody.machine name=kitchen timeZone=Europe/Paris
+```
+
+| Setting of `melody.machine` | Value |
+| :--- | :--- |
+| `name` | Up to 63 letters, digits and hyphens. Capital letters become small ones. |
+| `timeZone` | A name of the tz database that the image has, such as `Europe/Paris`, with the same upper and lower case. It is `UTC` by default. The clock itself always runs in UTC. |
+
+System has this group, and no service has to start again for it. So a change counts at once, and nobody has to confirm it. When the kernel refuses the name or the file cannot be saved, the old values come back. An image cannot set these two settings.
+
+**The machine takes the first of these names:**
+
+1. The kernel parameter `melody.name`. It counts like a `melody.set` for this setting, so it hides the name that somebody sets on the machine.
+2. The setting `name`.
+3. The name from its [pairing](../01-design/04-capabilities-and-security.md#access-from-the-pc), such as the one of `melody usb --name`. One with more than 63 characters does not count.
+4. `melody`.
+
+> [!NOTE]
+> A stick or a disk that an earlier version of Melody has made has `melody.name` in the file [`melody/machine.cfg`](08-real-machine.md#leave-a-driver-out). An update does not change this file. Take the parameter out of it, so that the setting can count.
+
+**Who notices a change while the machine runs:**
+
+| Who | What happens |
+| :--- | :--- |
+| `melody.devlink` | It tells the network the new name at once, and takes the old one back. Your PC knows the machine by its key, so the pairing and the open connections stay. The name that you use with `--device` belongs to your PC, and stays too. |
+| `melody.dashboard` | It shows all times in the new time zone at once. |
+| `melody.network` | The DHCP server hears of the new name after the next start of the service. |
+| Each other service | A process gets both values at its start and keeps them: `Environment.MachineName` and `TimeZoneInfo.Local` change with its next start. |
+
+A service that needs a change at once watches the contract `IMachine`. It needs no permission, only the [grant](02-service-manager.md#grants) of `melody.machine`:
+
+```csharp
+await foreach (MachineState state in machine.WatchStateAsync(stopping)) Show(state.Name, state.TimeZone);
 ```
 
 ## Who May Do What

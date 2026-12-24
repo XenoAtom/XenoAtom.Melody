@@ -49,7 +49,8 @@ internal sealed class SettingsMachine : IAsyncDisposable
     /// <param name="members">The settings of the group <see cref="Clock"/>, or <see langword="null"/> for the usual ones.</param>
     /// <param name="mode">Whether the values of this machine count.</param>
     /// <param name="id">Another id of the service, which is then the name of its group too.</param>
-    internal SettingsMachine(string folder, string image = "{}", bool hasDisplay = false, BootSetting[]? commandLine = null, SettingRisk risk = SettingRisk.None, string? members = null, SettingsMode mode = SettingsMode.Normal, string id = Clock)
+    /// <param name="system">Uses the settings of the machine itself, or <see langword="null"/> without them. They are the first group then.</param>
+    internal SettingsMachine(string folder, string image = "{}", bool hasDisplay = false, BootSetting[]? commandLine = null, SettingRisk risk = SettingRisk.None, string? members = null, SettingsMode mode = SettingsMode.Normal, string id = Clock, MachineService? system = null)
     {
         Root = Path.Combine(folder, "state", "settings");
         ServiceEntry service = ManagerHarness.Service(id);
@@ -61,7 +62,7 @@ internal sealed class SettingsMachine : IAsyncDisposable
         Harness = new ManagerHarness(plan, new FixedRandom(0.5), policy);
         Broker = new ConnectionBroker(Harness.Manager, _sockets, Harness.Time);
         Gate = new ChangeGate(Harness.Manager.Loop);
-        Settings = new SettingsManager(Harness.Manager, Gate, _ => Owner, commandLine ?? [], new SettingsStore(Root, Harness.Time, step => OnSave?.Invoke(step)), Root + ".json", Harness.Time)
+        Settings = new SettingsManager(Harness.Manager, Gate, _ => Owner, commandLine ?? [], new SettingsStore(Root, Harness.Time, step => OnSave?.Invoke(step)), Root + ".json", Harness.Time, system)
         {
             Mode = mode,
             FindTrial = () => FindTrial(),
@@ -81,6 +82,7 @@ internal sealed class SettingsMachine : IAsyncDisposable
             };
         };
         Broker.Provide<ISettings>(Settings);
+        if (system is not null) Broker.Provide<IMachine>(system);
         Broker.PcRemoved += Settings.ExpireQuestionsOf;
     }
 
@@ -245,23 +247,26 @@ internal sealed class SettingsMachine : IAsyncDisposable
     }
 
     /// <summary>Gets the number and the values of the file of the first group, or <see langword="null"/> without a file.</summary>
-    internal (int Revision, string Values)? ReadFile()
+    internal (int Revision, string Values)? ReadFile() => ReadFile(Service);
+
+    /// <summary>Gets the number and the values of the file of a group with the name of its owner, or <see langword="null"/> without a file.</summary>
+    internal (int Revision, string Values)? ReadFile(string group)
     {
-        string file = Path.Combine(Root, Service, "main.json");
+        string file = Path.Combine(Root, group, "main.json");
         if (!File.Exists(file)) return null;
-        StoredRevision revision = StoredRevision.Parse(File.ReadAllBytes(file), Service, Service);
+        StoredRevision revision = StoredRevision.Parse(File.ReadAllBytes(file), group, group);
         return (revision.Revision, revision.Values.ToJsonString());
     }
 
     internal string Service => Harness.Manager.Plan.Services[0].Id;
 
-    internal JsonRpcConnection Connect(BrokerClient client, RelayedPc? pc = null)
+    internal JsonRpcConnection Connect(BrokerClient client, RelayedPc? pc = null, string contract = "melody.settings")
     {
         (IJsonRpcTransport own, OwnedFd end) = _sockets.CreatePair(_clients, maxAttachments: 0);
         var connection = new JsonRpcConnection(own);
         _connections.Add(connection);
         connection.Start();
-        Harness.Manager.Loop.Post(_ => Broker.Open(client, "melody.settings", 1, end, pc), null);
+        Harness.Manager.Loop.Post(_ => Broker.Open(client, contract, 1, end, pc), null);
         return connection;
     }
 

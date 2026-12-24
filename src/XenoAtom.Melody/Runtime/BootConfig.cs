@@ -116,7 +116,7 @@ public sealed class BootConfig
         Recovery = recovery;
         Copy = copy;
         WatchdogTimeout = TimeSpan.FromSeconds(watchdogSeconds <= 0 ? 0 : Math.Clamp(watchdogSeconds, MinWatchdogSeconds, MaxWatchdogSeconds));
-        MachineName = IsMachineName(machineName) ? machineName! : DefaultMachineName;
+        MachineName = IsMachineName(machineName) ? machineName : null;
         Settings = settings ?? [];
         IgnoredParameters = ignoredParameters ?? [];
         IsStrict = isStrict;
@@ -228,9 +228,9 @@ public sealed class BootConfig
     public BootCopy? Copy { get; }
 
     /// <summary>
-    /// Gets the name of the machine in its network (<c>melody.name=</c>), or <see cref="DefaultMachineName"/>.
+    /// Gets the name of the machine in its network (<c>melody.name=</c>), or <see langword="null"/> without this parameter. It counts more than the name in the settings of the machine.
     /// </summary>
-    public string MachineName { get; }
+    public string? MachineName { get; }
 
     /// <summary>
     /// Gets the values for settings of services (<c>melody.set=&lt;group&gt;:&lt;path&gt;=&lt;value&gt;</c>, once for each), in their order.

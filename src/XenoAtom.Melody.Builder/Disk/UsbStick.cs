@@ -14,10 +14,10 @@ namespace XenoAtom.Melody.Builder.Disk;
 internal static class UsbStick
 {
     /// <summary>
-    /// Gets the kernel parameters of a real machine, which come after those of the image: the last console is the one of PID 1, so it is on the screen.
+    /// The kernel parameters of a real machine, which come after those of the image: the last console is the one of PID 1, so it is on the screen. The name of the machine is not here, because it would win
+    /// over the one in the settings of the machine. The pairing has it.
     /// </summary>
-    /// <param name="name">The name of the machine, or <see langword="null"/> for the one of the image.</param>
-    internal static string GetMachineArguments(string? name) => name is null ? "console=tty0" : $"console=tty0 melody.name={name}";
+    internal const string MachineArguments = "console=tty0";
 
     /// <summary>Makes a stick of a disk.</summary>
     /// <param name="disk">The disk, before it is written.</param>
@@ -25,7 +25,7 @@ internal static class UsbStick
     internal static void Configure(DiskImageBuildOptions disk, PairingFile? pairing)
     {
         disk.IsStick = true;
-        disk.ExtraEspFiles["/" + SystemDiskLayout.MachineConfigFile] = Encoding.ASCII.GetBytes($"cmdline={GetMachineArguments(pairing?.Name)}\n");
+        disk.ExtraEspFiles["/" + SystemDiskLayout.MachineConfigFile] = Encoding.ASCII.GetBytes($"cmdline={MachineArguments}\n");
         if (pairing is null) return;
         disk.ExtraEspFiles["/" + SystemDiskLayout.PairingFile] = pairing.ToJson();
         disk.IsPrivate = true;

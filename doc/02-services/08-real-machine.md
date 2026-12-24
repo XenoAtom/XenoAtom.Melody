@@ -89,7 +89,7 @@ Melody never erases a disk with its own system. To use such a disk for something
 
 ![The messages of the first start, with the preparation of the stick](../../img/real-machine-start.png)
 
-**The dashboard** means that Melody works. The upper right corner has the time, the address of the machine, and the name of each PC that is connected. Services that are `Stopped` start when somebody needs them:
+**The dashboard** means that Melody works. The upper right corner has the time in the [time zone of the machine](09-settings.md#the-machine-itself), the address of the machine, and the name of each PC that is connected. Services that are `Stopped` start when somebody needs them:
 
 ![The dashboard, with the address of the machine and the PC that controls it](../../img/real-machine-dashboard.png)
 
@@ -132,7 +132,7 @@ This file is what to send when you ask for help. It has the names of your hardwa
 
 ### Leave a Driver Out
 
-The file `melody\machine.cfg` on the same drive has one line, `cmdline=console=tty0 melody.name=lab-pc`. Every word that you add at its end is a parameter of the kernel. Windows can change the file, with Notepad for example:
+The file `melody\machine.cfg` on the same drive has one line, `cmdline=console=tty0`. Every word that you add at its end is a parameter of the kernel. Windows can change the file, with Notepad for example:
 
 | Word | Effect |
 | :--- | :--- |

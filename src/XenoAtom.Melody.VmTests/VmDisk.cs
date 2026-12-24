@@ -143,7 +143,7 @@ public sealed class VmDisk : IDisposable
         VmTestFolder folder = VmTestFolder.Current;
         VmImageDisk origin = await (await VmImage.Hardware).Disk;
         PairingFile pairing = folder.Pair();
-        var stick = new VmDisk(folder, QemuDiskFormat.Qcow2, origin) { Bus = QemuDiskBus.Usb, HasPairing = true, _ownArguments = [UsbStick.GetMachineArguments(pairing.Name)] };
+        var stick = new VmDisk(folder, QemuDiskFormat.Qcow2, origin) { Bus = QemuDiskBus.Usb, HasPairing = true, _ownArguments = [UsbStick.MachineArguments] };
         await stick.CreateOverlayAsync(origin.Path, sizeMiB: 8 << 10);
         await stick.EditEspAsync(fat => Write(fat, SystemDiskLayout.PairingFile, pairing.ToJson()));
         return stick;

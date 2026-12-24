@@ -28,6 +28,7 @@
     <ServiceProject Include="..\XenoAtom.Melody.*Service\XenoAtom.Melody.*Service.csproj" />
     <ProjectReference Include="@(ServiceProject)" ReferenceOutputAssembly="false" />
     <AssemblyMetadata Include="ServiceProjects" Value="@(ServiceProject->'%(FullPath)')" />
+    <AssemblyMetadata Include="ContractsProject" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj'))" />
   </ItemGroup>
 
   <ItemGroup>

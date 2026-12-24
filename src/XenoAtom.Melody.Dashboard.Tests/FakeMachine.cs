@@ -94,6 +94,21 @@ internal sealed class FakeTime : ITime
     public Task SetTimeAsync(DateTimeOffset time, CancellationToken cancellationToken) => throw new NotSupportedException();
 }
 
+/// <summary>System, which tells the name and the time zone of the machine.</summary>
+internal sealed class FakeSystem : IMachine
+{
+    private readonly Channel<MachineState> _states = Channel.CreateUnbounded<MachineState>();
+
+    internal FakeSystem() => Send("UTC");
+
+    internal void Send(string timeZone) => _states.Writer.TryWrite(new MachineState("lab-pc", timeZone));
+
+    public async IAsyncEnumerable<MachineState> WatchStateAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await foreach (MachineState state in _states.Reader.ReadAllAsync(cancellationToken)) yield return state;
+    }
+}
+
 /// <summary>The door for the PCs, which come and go as the test says.</summary>
 internal sealed class FakeDevlink : IDevlink
 {

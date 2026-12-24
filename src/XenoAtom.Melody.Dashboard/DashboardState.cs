@@ -27,8 +27,11 @@ internal sealed record DashboardState
     /// <summary>Gets the names of the PCs that are connected with the machine now, with a comma between them.</summary>
     internal string Controllers { get; init; } = "";
 
-    /// <summary>Gets the time of the machine, to the minute.</summary>
-    internal string Time { get; init; } = "";
+    /// <summary>Gets the time of the machine, to the minute, or <see langword="null"/> before it is known.</summary>
+    internal DateTimeOffset? Time { get; init; }
+
+    /// <summary>Gets the time zone of the machine, in which all times are shown.</summary>
+    internal TimeZoneInfo Zone { get; init; } = TimeZoneInfo.Utc;
 
     /// <summary>Gets whether the pointer is on the button.</summary>
     internal bool IsButtonHovered { get; init; }

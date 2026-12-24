@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "melody.machine",
+  "x-jsonrpc-schema": true,
+  "description": "The name and the time zone of the machine.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "description": "The name of the machine in its network. Without one, it has the name that it got when it was paired with a PC, or melody.",
+      "type": ["string", "null"],
+      "default": null,
+      "x-format": "MachineName"
+    },
+    "timeZone": {
+      "description": "The time zone of the machine, such as Europe/Paris. The clock itself always runs in UTC.",
+      "type": "string",
+      "default": "UTC",
+      "x-format": "TimeZone"
+    }
+  },
+  "additionalProperties": false,
+  "x-risk": "None"
+}

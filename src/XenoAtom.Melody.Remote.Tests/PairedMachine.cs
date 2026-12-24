@@ -129,6 +129,7 @@ internal sealed class PairedMachine : IAsyncDisposable
     private static DevlinkSettings CreateSettings(PairedMachine machine, bool isPaired)
     {
         var settings = new DevlinkSettings(isPaired ? machine._pairing : null, machine._endPoint, machine.FrameworkFolder) { Protocol = Protocol, Architecture = machine.Architecture };
+        if (isPaired) settings = settings with { MachineName = machine._pairing.Name };
         return LinuxRuntimeInfo.IsSupportedLinuxTarget ? settings : settings with { OpenSocket = static descriptor => s_sockets.TryRemove(descriptor.DangerousGetRawFd(), out Socket? socket) ? socket : throw new InvalidOperationException("The test has no such socket.") };
     }
 

@@ -21,13 +21,16 @@ namespace XenoAtom.Melody.DevlinkService;
 [UseNetwork(Listen = [DevlinkServer.Port, MulticastDnsPort])]
 [UseAllContracts]
 [ServiceLimits(MemoryMiB = 256)]
-internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy, INetwork? network) : IDevlink, IServiceStart, IServiceStop
+internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy, INetwork? network, IMachine? machine) : IDevlink, IServiceStart, IServiceStop
 {
     private const int MaxOwnerLength = 200, MaxClaimMinutes = 60, MulticastDnsPort = 5353;
+
+    private static readonly TimeSpan s_retryDelay = TimeSpan.FromSeconds(1);
 
     private readonly SessionList _sessions = new(context.Time);
 
     private DevlinkSettings _settings = null!;
+    private string _name = null!;
     private FileStore _files = null!;
     private PairedPcs? _pcs;
     private DevlinkServer? _server;
@@ -38,6 +41,8 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy, IN
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _settings = DevlinkSettings.Read(context);
+        _name = _settings.MachineName;
+        if (machine is not null) context.RunInBackground(stopping => FollowMachineAsync(machine, stopping));
         _assemblies = Task.Run(_settings.ReadAssemblies, cancellationToken);
         _files = await Task.Run(() => new FileStore(context.StateDirectory, context.Time), cancellationToken);
         if (_settings.Pairing is null)
@@ -51,11 +56,11 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy, IN
         var server = new DevlinkServer(_settings, _files, _pcs, _sessions, context.Melody.OpenTransportAsync, new TunnelServer(OpenTunnelAsync), context.Log);
         _server = server;
         await Task.Run(() => server.StartAsync(cancellationToken), cancellationToken);
-        context.Log.Info($"{_pcs.List().Length switch { 1 => "The paired PC", int count => $"{count} paired PCs" }} can reach {_settings.Pairing.Name} on port {server.EndPoint.Port}.");
+        context.Log.Info($"{_pcs.List().Length switch { 1 => "The paired PC", int count => $"{count} paired PCs" }} can reach {_name} on port {server.EndPoint.Port}.");
         _settings.OnListening?.Invoke(server);
         if (network is null) return;
 
-        MachineAnnouncer announcer = _announcer = new MachineAnnouncer(_settings.Pairing, server.EndPoint.Port, GetVersion(), context.Log);
+        MachineAnnouncer announcer = _announcer = new MachineAnnouncer(_name, _settings.Pairing, server.EndPoint.Port, GetVersion(), context.Log);
         context.RunInBackground(stopping => announcer.FollowNetworkAsync(network, context.Time, stopping));
     }
 
@@ -65,7 +70,7 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy, IN
 
     public async Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken)
     {
-        return new DeviceInfo(_settings.Pairing?.Name ?? Environment.MachineName, GetVersion(), Environment.GetEnvironmentVariable("MELODY_GENERATION") ?? string.Empty, MelodySharedFrameworkInfo.DefaultFrameworkName,
+        return new DeviceInfo(_name, GetVersion(), Environment.GetEnvironmentVariable("MELODY_GENERATION") ?? string.Empty, MelodySharedFrameworkInfo.DefaultFrameworkName,
             Path.GetFileName(_settings.FrameworkFolder), await _assemblies, GetTimeLeft() is { } left ? new DeviceClaim(true, _claim!.Value.Owner, left) : null) { Architecture = _settings.Architecture };
     }
 
@@ -117,6 +122,27 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy, IN
         catch (JsonRpcException exception)
         {
             context.Log.Warn($"System does not take back what the PC '{name}' has asked for: {exception.Message}");
+        }
+    }
+
+    /// <summary>Uses each new name of the machine at once. While System does not tell it, the last known one counts.</summary>
+    private async Task FollowMachineAsync(IMachine machine, CancellationToken stopping)
+    {
+        while (true)
+        {
+            try
+            {
+                await foreach (MachineState state in machine.WatchStateAsync(stopping))
+                {
+                    _name = state.Name;
+                    if (_announcer is { } announcer) await announcer.RenameAsync(state.Name);
+                }
+            }
+            catch (JsonRpcException exception)
+            {
+                context.Log.Debug($"The name of the machine is not known, so it stays {_name}: {exception.Message}");
+            }
+            await Task.Delay(s_retryDelay, context.Time, stopping);
         }
     }
 

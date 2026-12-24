@@ -40,7 +40,7 @@ public sealed partial class BootTests : VmTest
             VmScreenshot screenshot = await vm.ScreenshotAsync();
             return (screenshot.ColorCount > 1, screenshot);
         });
-        AssertNameAndSetting(await vm.LogsAsync());
+        AssertSetting(await vm.LogsAsync());
         Assert.Contains("The module 'virtio_blk' got the options 'queue_depth=64' of the kernel command line.", vm.Console.Text);
 
         await vm.ResetAsync();
@@ -108,7 +108,7 @@ public sealed partial class BootTests : VmTest
         if ((await VmImage.Default).GenerationId is { } built) Assert.AreEqual(built, generation);
         var log = await vm.LogsAsync();
         Assert.Contains($"melody.grace_sec=50 {SettingWithSpaces} melody.esp=", log);
-        AssertNameAndSetting(log);
+        AssertSetting(log);
         DiskInfo[] disks = await vm.Open<IStorage>().ListDisksAsync();
         Assert.AreEqual(DiskContent.Melody, disks.Single(static info => info.IsBootDisk).Content);
 
@@ -206,10 +206,10 @@ public sealed partial class BootTests : VmTest
     }
 
     // The kernel shows the text that PID 1 and System read from /proc/cmdline.
-    private static void AssertNameAndSetting(string log)
+    private static void AssertSetting(string log)
     {
         var config = BootConfig.Parse(CommandLine().Match(log).Groups[1].Value);
-        Assert.AreEqual("melody-vm", config.MachineName);
+        Assert.IsNull(config.MachineName, "The pairing has the name. Here, it would win over the settings of the machine.");
         CollectionAssert.AreEqual(new[] { new BootSetting("sample.clock", "text", "good morning") }, config.Settings.ToArray());
     }
 

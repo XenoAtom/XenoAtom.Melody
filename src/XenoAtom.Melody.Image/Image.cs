@@ -31,7 +31,7 @@ using XenoAtom.Melody.Services;
 [assembly: Grant("melody.display", Uid = 909, Contracts = ["melody.devices", "melody.input/read"], Devices = ["display:write"], MemoryMiB = 512, OpenFiles = 8192)]
 
 [assembly: Grant("melody.input", Uid = 910, Contracts = ["melody.devices", "melody.services/power"], Devices = ["input:write"], MemoryMiB = 64)]
-[assembly: Grant("melody.dashboard", Uid = 911, Contracts = ["melody.display", "melody.services/control", "melody.log/read", "melody.network", "melody.time", "melody.devlink"], MemoryMiB = 128)]
+[assembly: Grant("melody.dashboard", Uid = 911, Contracts = ["melody.display", "melody.services/control", "melody.log/read", "melody.network", "melody.time", "melody.machine", "melody.devlink"], MemoryMiB = 128)]
 
 // Without a GPU, Vulkan draws with one thread for each processor.
 [assembly: Grant("melody.demo", Uid = 912, Contracts = ["melody.display"], Devices = ["gpu:write"], MemoryMiB = 512, Processes = 128)]

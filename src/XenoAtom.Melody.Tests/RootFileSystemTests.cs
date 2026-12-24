@@ -37,7 +37,7 @@ public sealed class RootFileSystemTests
         var component = new ComponentLaunchSpec { Grant = worker.Grant, ExecutablePath = "/x", Arguments = [] };
         string[] runtime =
         [
-            "/usr/dotnet", "/usr/lib", "/lib", "/etc", "/usr/share/icu", "/proc", "/sys/devices/system/cpu",
+            "/usr/dotnet", "/usr/lib", "/lib", "/etc", "/usr/share/icu", "/usr/share/zoneinfo", "/proc", "/sys/devices/system/cpu",
             "/sys/fs/cgroup", "/dev/null", "/dev/zero", "/dev/urandom",
         ];
         // The runtime finds the framework of an added generation there, over a link in its own folder.

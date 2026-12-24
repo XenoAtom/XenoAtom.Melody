@@ -22,24 +22,29 @@ internal sealed class MachineAnnouncer : IAsyncDisposable
 
     private readonly MdnsNetwork _cards = new();
     private readonly MdnsResponder _responder;
-    private readonly MdnsAnnouncement _announcement;
     private readonly Logger _log;
-    private readonly string _wantedName;
+    private readonly int _port;
+    private readonly MdnsTextEntry[] _text;
+
+    // The responder calls on a thread of its own. The lock is for what follows.
+    private readonly Lock _gate = new();
+    private MdnsAnnouncement _announcement;
     private string? _name, _problem;
 
     /// <summary>Begins to answer on the cards of <see cref="FollowNetworkAsync"/>.</summary>
-    /// <param name="pairing">The name and the key of the machine.</param>
+    /// <param name="name">The name of the machine.</param>
+    /// <param name="pairing">The key of the machine.</param>
     /// <param name="port">The port of the server.</param>
     /// <param name="version">The version of Melody.</param>
     /// <param name="log">The log of the service.</param>
-    internal MachineAnnouncer(PairingFile pairing, int port, string version, Logger log)
+    internal MachineAnnouncer(string name, PairingFile pairing, int port, string version, Logger log)
     {
         _log = log;
-        // Pairing names are ASCII and may have 64 characters, but an mDNS label has at most 63 bytes.
-        _wantedName = pairing.Name[..Math.Min(pairing.Name.Length, MaxAnnouncementNameLength)];
+        _port = port;
         string key = pairing.GetMachineKeyHash();
+        _text = [new(MachineAnnouncement.KeyEntry, key), new(MachineAnnouncement.VersionEntry, version)];
         _responder = new MdnsResponder(new MdnsResponderOptions { HostName = PairingFile.GetHostName(key).Split('.')[0], Network = _cards });
-        _announcement = _responder.Add(new MdnsService(_wantedName, MachineAnnouncement.ServiceType, port) { Text = [new(MachineAnnouncement.KeyEntry, key), new(MachineAnnouncement.VersionEntry, version)] });
+        _announcement = Add(name);
         _responder.Changed += (_, _) => OnChanged();
         _responder.Start();
     }
@@ -67,20 +72,43 @@ internal sealed class MachineAnnouncer : IAsyncDisposable
         }
     }
 
+    /// <summary>Announces the machine with another name. Its PC finds it by its key, which stays, and by the name of its host, which is made of the key. Nobody may call this twice at the same time.</summary>
+    /// <param name="name">The new name.</param>
+    internal async Task RenameAsync(string name)
+    {
+        MdnsAnnouncement old;
+        lock (_gate)
+        {
+            if (_announcement.Service.Name == Cut(name)) return;
+            old = _announcement;
+            _announcement = Add(name);
+        }
+        // Until here, the machine has both names, so a PC that looks for it always finds one.
+        await old.DisposeAsync();
+    }
+
     /// <summary>Says goodbye, so that the PC does not look for a machine that is off.</summary>
     public ValueTask DisposeAsync() => _responder.DisposeAsync();
+
+    private MdnsAnnouncement Add(string name) => _responder.Add(new MdnsService(Cut(name), MachineAnnouncement.ServiceType, _port) { Text = _text });
+
+    // The kernel allows 64 characters, but a name in the network has at most 63 bytes.
+    private static string Cut(string name) => name[..Math.Min(name.Length, MaxAnnouncementNameLength)];
 
     /// <summary>It is never called twice at the same time.</summary>
     private void OnChanged()
     {
+        MdnsAnnouncement announcement;
+        lock (_gate) announcement = _announcement;
+        string wanted = announcement.Service.Name;
         if (_responder.Problem is var problem && problem != _problem)
         {
             _problem = problem;
             if (problem is not null) _log.Warn($"The machine cannot tell the network where it is: {problem}");
         }
 
-        if (!_announcement.IsAnnounced || _announcement.Name == _name) return;
-        _name = _announcement.Name;
-        _log.Info(_name == _wantedName ? $"The network knows this machine as {_name}." : $"Another machine in the network has the name {_wantedName}, so this one is called '{_name}' there. Its PC finds it all the same.");
+        if (!announcement.IsAnnounced || announcement.Name == _name) return;
+        _name = announcement.Name;
+        _log.Info(_name == wanted ? $"The network knows this machine as {_name}." : $"Another machine in the network has the name {wanted}, so this one is called '{_name}' there. Its PC finds it all the same.");
     }
 }

@@ -61,7 +61,8 @@ internal sealed partial class SettingsManager : ISettings
     /// <param name="store">The files with the values of this machine.</param>
     /// <param name="earlierPath">The file with the values that an earlier version of Melody has saved, see <see cref="EarlierSettings"/>.</param>
     /// <param name="time">The clock.</param>
-    internal SettingsManager(ServiceManager manager, ChangeGate gate, Func<string, SettingsOwner> findOwner, IEnumerable<BootSetting> commandLine, SettingsStore store, string earlierPath, TimeProvider time)
+    /// <param name="machine">Uses the settings of the machine itself, or <see langword="null"/> in a test without them.</param>
+    internal SettingsManager(ServiceManager manager, ChangeGate gate, Func<string, SettingsOwner> findOwner, IEnumerable<BootSetting> commandLine, SettingsStore store, string earlierPath, TimeProvider time, MachineService? machine = null)
     {
         _manager = manager;
         _gate = gate;
@@ -70,7 +71,8 @@ internal sealed partial class SettingsManager : ISettings
         _store = store;
         _earlierPath = earlierPath;
         _time = time;
-        foreach (BootSetting setting in _commandLine.Where(setting => FindService(setting.Group) is null).DistinctBy(static setting => (setting.Group, GetFirstName(setting.Path))))
+        _system = machine is null ? null : new SystemHolder(this, machine);
+        foreach (BootSetting setting in _commandLine.Where(setting => FindHolder(setting.Group) is null).DistinctBy(static setting => (setting.Group, GetFirstName(setting.Path))))
             Log.Warn($"The kernel parameter 'melody.set={setting.Group}:{GetFirstName(setting.Path)}' has no effect. {DescribeUnknown(setting.Group)}");
 
         // Another plan, or another owner after the end of a deployment.
@@ -88,9 +90,11 @@ internal sealed partial class SettingsManager : ISettings
     /// <returns>The values of each group as a JSON object, by the name of the group.</returns>
     /// <exception cref="TimeoutException">The process has not checked the values in time.</exception>
     /// <exception cref="JsonRpcException">The process cannot check them.</exception>
-    internal async Task<Dictionary<string, string>> GetForStartAsync(ServiceEntry service, IMelodyProcess process)
+    internal Task<Dictionary<string, string>> GetForStartAsync(ServiceEntry service, IMelodyProcess process) => GetForStartAsync(GetHolder(service), process);
+
+    private async Task<Dictionary<string, string>> GetForStartAsync(Holder holder, IMelodyProcess process)
     {
-        Loaded loaded = await LoadAsync(service);
+        Loaded loaded = await LoadAsync(holder);
         VerifyStart(loaded, process);
         MergedSettings[] all = MergeAll();
         if (Array.Exists(all, static settings => settings.NeedsCheck))
@@ -127,7 +131,7 @@ internal sealed partial class SettingsManager : ISettings
 
         MergedSettings[] MergeAll()
         {
-            MergedSettings[] merged = Array.ConvertAll(loaded.Groups, group => Merge(service, group));
+            MergedSettings[] merged = Array.ConvertAll(loaded.Groups, group => Merge(holder, group));
             FitIntoMessage(merged);
             return merged;
         }
@@ -154,13 +158,13 @@ internal sealed partial class SettingsManager : ISettings
     }
 
     /// <summary>Reads the files of a service, unless this has happened before.</summary>
-    private async Task<Loaded> LoadAsync(ServiceEntry service)
+    private async Task<Loaded> LoadAsync(Holder holder)
     {
-        if (FindLoaded(service) is { } loaded) return loaded;
+        if (FindLoaded(holder) is { } loaded) return loaded;
         await _files.WaitAsync();
         try
         {
-            return await LoadUnderLockAsync(service);
+            return await LoadUnderLockAsync(holder);
         }
         finally
         {
@@ -168,24 +172,24 @@ internal sealed partial class SettingsManager : ISettings
         }
     }
 
-    private async Task<Loaded> LoadUnderLockAsync(ServiceEntry service)
+    private async Task<Loaded> LoadUnderLockAsync(Holder holder)
     {
-        if (FindLoaded(service) is { } known) return known;
-        SettingsOwner owner = _findOwner(service.Id);
+        if (FindLoaded(holder) is { } known) return known;
+        SettingsOwner owner = holder.Owner;
         string? signer = Mode == SettingsMode.InMemory ? null : owner.Signer;
-        SettingsSchema[] schemas = GetSchemas(service);
+        SettingsSchema[] schemas = holder.Schemas;
         bool knowsEarlier = _earlier is not null;
         Group[] groups = signer is null ? Array.ConvertAll(schemas, static schema => new Group(schema, new StoredSettings(null, null), []))
             : await Task.Run(() =>
             {
                 _earlier ??= EarlierSettings.Load(_earlierPath);
-                return Array.ConvertAll(schemas, schema => new Group(schema, _store.Load(service.Id, schema.Name, signer), signer == ServiceRule.ImageSigner ? _earlier.Read(schema) : []));
+                return Array.ConvertAll(schemas, schema => new Group(schema, _store.Load(holder.Id, schema.Name, signer), signer == ServiceRule.ImageSigner ? _earlier.Read(schema) : []));
             });
 
         foreach (Group group in groups)
         {
             if (group.Stored.Problem is { } problem) Log.Warn($"The settings of this machine for {group.Schema.Name}: {problem}");
-            group.Merged = Merge(service, group);
+            group.Merged = Merge(holder, group);
 
             // This machine cannot use the newer name before somebody changes the setting. The other sources are written by hand.
             foreach ((SettingMember old, string source) in group.Merged.Old.Where(static item => item.Source != SettingsLayers.Machine))
@@ -194,14 +198,14 @@ internal sealed partial class SettingsManager : ISettings
         }
 
         // Until somebody has set something with this version.
-        if (signer is not null && Array.TrueForAll(groups, static group => group.Stored.Current is null)) ReportLost(service.Id);
+        if (signer is not null && Array.TrueForAll(groups, static group => group.Stored.Current is null)) ReportLost(holder.Id);
 
         // Nobody asks for the settings of a service that has none any more.
         if (!knowsEarlier && _earlier is not null)
         {
             foreach (ServiceEntry other in _manager.Plan.Services.Where(static other => other.Manifest.Settings.Count == 0)) ReportLost(other.Id);
         }
-        return _loaded[service.Id] = new Loaded(service, owner, groups);
+        return _loaded[holder.Id] = new Loaded(holder, owner, groups);
     }
 
     /// <summary>Tells which values of an earlier version of Melody do not count, without the values.</summary>
@@ -210,10 +214,8 @@ internal sealed partial class SettingsManager : ISettings
         foreach ((string name, string? replacement) in _earlier!.FindLost(service)) Log.Warn($"An earlier version of Melody has set '{name}' of {service} on this machine. It does not count any more. {replacement}".TrimEnd());
     }
 
-    private Loaded? FindLoaded(ServiceEntry service) =>
-        _loaded.GetValueOrDefault(service.Id) is { } loaded && ReferenceEquals(loaded.Service, service) && loaded.Owner == _findOwner(service.Id) ? loaded : null;
-
-    private ServiceEntry? FindService(string group) => Array.Find(_manager.Plan.Services, service => service.Manifest.Settings.ContainsKey(group));
+    private Loaded? FindLoaded(Holder holder) =>
+        _loaded.GetValueOrDefault(holder.Id) is { } loaded && ReferenceEquals(loaded.Holder, holder) && loaded.Owner == holder.Owner ? loaded : null;
 
     private JsonRpcException NotFound(string group) => new(JsonRpcErrorCodes.NotFound, DescribeUnknown(group));
 
@@ -224,27 +226,27 @@ internal sealed partial class SettingsManager : ISettings
         return $"No service of this machine has the settings '{group}'.{(others.Length > 0 ? $" {group} has: {string.Join(", ", others)}." : string.Empty)}";
     }
 
-    private MergedSettings Merge(ServiceEntry service, Group group) => Merge(service, group, group.Overrides);
+    private MergedSettings Merge(Holder holder, Group group) => Merge(holder, group, group.Overrides);
 
     /// <summary>Merges the values of a group, without what its schema refuses. Whoever needs the values of a group gets them from here.</summary>
-    /// <param name="service">The service.</param>
+    /// <param name="holder">Who has the group.</param>
     /// <param name="group">The group.</param>
     /// <param name="overrides">What this machine sets.</param>
     /// <param name="upTo">The strongest source that counts.</param>
-    private MergedSettings Merge(ServiceEntry service, Group group, JsonObject overrides, string upTo = SettingsLayers.CommandLine)
+    private MergedSettings Merge(Holder holder, Group group, JsonObject overrides, string upTo = SettingsLayers.CommandLine)
     {
         var leftOut = new List<LeftOutSetting>();
-        SettingsLayer[] layers = ReadLayers(service, group, overrides, leftOut);
+        SettingsLayer[] layers = ReadLayers(holder, group, overrides, leftOut);
         layers = layers[..(Array.FindIndex(layers, layer => layer.Source == upTo) + 1)];
         return new MergedSettings(group.Schema, layers, leftOut.Where(item => Array.Exists(layers, layer => layer.Source == item.Source)), group.Converted);
     }
 
-    private SettingsLayer[] ReadLayers(ServiceEntry service, Group group, JsonObject overrides, List<LeftOutSetting> leftOut)
+    private SettingsLayer[] ReadLayers(Holder holder, Group group, JsonObject overrides, List<LeftOutSetting> leftOut)
     {
         // A deployment without an installed version has no owner. A kernel parameter for an absent service stays unused.
-        if (_findOwner(service.Id).Signer is null) return [];
+        if (holder.Owner.Signer is null) return [];
         SettingsSchema schema = group.Schema;
-        JsonElement image = service.Settings.GetValueOrDefault(schema.Name);
+        JsonElement image = holder.GetImageValues(schema.Name);
         BootSetting[] commandLine = [.. _commandLine.Where(setting => setting.Group == schema.Name)];
         return
         [
@@ -283,8 +285,8 @@ internal sealed partial class SettingsManager : ISettings
 
     private void VerifyStart(Loaded loaded, IMelodyProcess process)
     {
-        if (!_manager.IsStarting(loaded.Service, process)) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{loaded.Service.Id} has stopped while checking its settings.");
-        if (!ReferenceEquals(FindLoaded(loaded.Service), loaded)) throw new JsonRpcException(SettingsErrorCodes.OldRevision, $"{loaded.Service.Id} belongs to another owner now, and so do its settings.");
+        if (!loaded.Holder.IsStarting(process)) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{loaded.Holder.Id} has stopped while checking its settings.");
+        if (!ReferenceEquals(FindLoaded(loaded.Holder), loaded)) throw new JsonRpcException(SettingsErrorCodes.OldRevision, $"{loaded.Holder.Id} belongs to another owner now, and so do its settings.");
     }
 
     /// <summary>The time for checks begins with the first answer. A process that is not ready in time is stopped by the manager.</summary>
@@ -392,7 +394,7 @@ internal sealed partial class SettingsManager : ISettings
         if (loaded.LostProcesses >= MaxLostProcesses) return (null, $"The service has hung or ended {MaxLostProcesses} times while it converted other settings, so it did not get this one.");
 
         // A trial goes back to the saved settings. At a normal start or during a preview, the next process must not retry a conversion that ended this one.
-        if (!isTrial) _manager.WatchConversion(loaded.Service, process, () => LoseConversion(loaded, process, schema, conversion, $"The service has ended while it converted this to '{conversion.Name}'."));
+        if (!isTrial) _manager.WatchConversion(loaded.Holder.Id, process, () => LoseConversion(loaded, process, schema, conversion, $"The service has ended while it converted this to '{conversion.Name}'."));
         bool isConnected = true;
         try
         {
@@ -404,7 +406,7 @@ internal sealed partial class SettingsManager : ISettings
         {
             // Only the end of the process tells whether it is lost, and it can come before or after this.
             isConnected = false;
-            if (!isTrial) _manager.DoubtConversion(loaded.Service, process);
+            if (!isTrial) _manager.DoubtConversion(loaded.Holder.Id, process);
             throw;
         }
         catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.DeadlineExceeded)
@@ -421,12 +423,12 @@ internal sealed partial class SettingsManager : ISettings
         }
         finally
         {
-            if (!isTrial && isConnected) _manager.WatchConversion(loaded.Service, process, null);
+            if (!isTrial && isConnected) _manager.WatchConversion(loaded.Holder.Id, process, null);
         }
     }
 
     /// <summary>Gets whether what a process does, or does not do, says something about the next one.</summary>
-    private bool IsWanted(Loaded loaded, IMelodyProcess process) => _manager.IsWanted(loaded.Service, process) && ReferenceEquals(FindLoaded(loaded.Service), loaded);
+    private bool IsWanted(Loaded loaded, IMelodyProcess process) => loaded.Holder.IsWanted(process) && ReferenceEquals(FindLoaded(loaded.Holder), loaded);
 
     private static string DescribeHang(SettingConversion conversion) => $"The service has not converted this to '{conversion.Name}' within {CheckTimeout.TotalSeconds:0} seconds.";
 
@@ -440,7 +442,7 @@ internal sealed partial class SettingsManager : ISettings
         if (loaded.LastLost == process) return;
         loaded.LastLost = process;
         loaded.LostProcesses++;
-        Log.Warn($"{loaded.Service.Id} did not convert the old settings {conversion.Old} of {schema.Name}. It starts again without them.");
+        Log.Warn($"{loaded.Holder.Id} did not convert the old settings {conversion.Old} of {schema.Name}. It starts again without them.");
     }
 
     private static TimeoutException CreateCheckTimeout() => new($"It has not checked its settings within {CheckTimeout.TotalSeconds:0} seconds.");
@@ -466,8 +468,8 @@ internal sealed partial class SettingsManager : ISettings
         _ => "this machine",
     };
 
-    /// <summary>The settings of a service, as long as the plan has the same version of it.</summary>
-    private sealed record Loaded(ServiceEntry Service, SettingsOwner Owner, Group[] Groups)
+    /// <summary>The settings of a service or of System, as long as the plan has the same version of it.</summary>
+    private sealed record Loaded(Holder Holder, SettingsOwner Owner, Group[] Groups)
     {
         /// <summary>Gets or sets how many processes have hung or ended while they converted old settings.</summary>
         internal int LostProcesses { get; set; }

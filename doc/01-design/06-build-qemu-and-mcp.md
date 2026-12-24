@@ -157,11 +157,11 @@ QEMU is the DHCP server, the router and the name server of a small network of it
 
 `dev` pairs its VM with this PC (`DevMachine`): the VM gets the public key of the PC and a key of its own over `fw_cfg`, a free port of `127.0.0.1` leads to its port 7700, and the VM is saved in the list of machines that `melody devices` shows. So `melody` reaches it as soon as `melody.devlink` answers, without any setup.
 
-- **Name:** `melody-vm`. While another running VM has it, the next one is `melody-vm-2`, and so on. `dev --name <name>` chooses another one, and fails when another machine uses it. The name belongs to `dev` from the moment it starts the VM, so two of them at the same time get two names. Two VMs cannot run in the same folder.
+- **Name:** `melody-vm`. While another running VM has it, the next one is `melody-vm-2`, and so on. `dev --name <name>` chooses another one, and fails when another machine uses it. The name belongs to `dev` from the moment it starts the VM, so two of them at the same time get two names. The VM reads the name from its pairing, so its [settings](../02-services/09-settings.md#the-machine-itself) can give it another one. Two VMs cannot run in the same folder.
 - **The key** stays the same as long as the VM keeps its folder and its name.
 - **Its end:** Ctrl+C presses the power button of the VM and waits at most 20 seconds until all services have ended and the machine is off. A second Ctrl+C cuts the power at once, and so does closing the window of QEMU. With `--persistent`, a power cut before the system has worked for 30 seconds counts as a [failed boot](02-boot-and-self-hosting.md#failures-of-pid-1): after three in a row, the VM starts the rescue mode.
 - **After its end**, the VM stays in the list, and `melody vm start` starts it again as `dev` did.
-- **Not paired:** a VM with `--network none`, whose `melody.devlink` listens nowhere, and one in standard mode, whose image does not have this service.
+- **Not paired:** a VM with `--network none`, whose `melody.devlink` listens nowhere, and one in standard mode, whose image does not have this service. Such a VM gets a name only from `--name`, as `melody.name` on its kernel command line.
 
 ### Tool Acquisition and Control Security
 

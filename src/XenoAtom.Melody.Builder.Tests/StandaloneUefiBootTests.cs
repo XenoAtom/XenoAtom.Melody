@@ -447,7 +447,7 @@ public sealed class StandaloneUefiBootTests
             using var partition = disk.Partitions[0].Open();
             using var fat = new FatFileSystem(partition, Ownership.None);
             using (var settings = new StreamReader(fat.OpenFile(@"melody\machine.cfg", FileMode.Open, FileAccess.Read)))
-                Assert.AreEqual(given is null ? "cmdline=console=tty0\n" : "cmdline=console=tty0 melody.name=lab-pc\n", settings.ReadToEnd());
+                Assert.AreEqual("cmdline=console=tty0\n", settings.ReadToEnd(), "The name is in the pairing, so that the settings of the machine can have another one.");
             Assert.AreEqual(given is not null, fat.FileExists(@"melody\pairing.json"));
             if (given is null) continue;
             using var file = fat.OpenFile(@"melody\pairing.json", FileMode.Open, FileAccess.Read);
