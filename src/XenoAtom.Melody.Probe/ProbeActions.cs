@@ -92,7 +92,9 @@ public static partial class ProbeActions
                 // Other services, without the check that the library makes before
                 case "open": return await OpenAsync(context.Loop, argument, call: null, cancellationToken);
                 // Without the type of the contract: with it, the SDK would write into service.json that the probe asks for the permission.
-                case "stop-service": return await OpenAsync(context.Loop, "melody.services 1", connection => new JsonRpcDynamicClient(connection).CallAsync(new JsonRpcDynamicMethod("melody.services/stop"), JsonElement.Parse(new JsonObject { ["service"] = argument }.ToJsonString()), cancellationToken), cancellationToken);
+                case "stop-service": return await CallServicesAsync("stop", new() { ["service"] = argument });
+                case "list-settings": return await CallServicesAsync("listSettings", new() { ["service"] = argument });
+                case "reset-setting": return await CallServicesAsync("changeSetting", new() { ["service"] = argument.Split(' ')[0], ["name"] = argument.Split(' ')[1], ["value"] = null });
                 case "capture": return await OpenAsync(context.Loop, "melody.display 1", connection => new JsonRpcDynamicClient(connection).CallAsync(new JsonRpcDynamicMethod("melody.display/capture"), JsonElement.Parse("{}"), cancellationToken), cancellationToken);
                 case "never-read": return await CallAndNeverReadAsync(argument.Split(' '), cancellationToken);
                 default: throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"The probe does not know '{action}'.");
@@ -103,6 +105,9 @@ public static partial class ProbeActions
         {
             return $"refused: {(exception is SocketException socket ? $"{socket.SocketErrorCode}: " : "")}{exception.Message}";
         }
+
+        Task<string> CallServicesAsync(string method, JsonObject parameters) => OpenAsync(context.Loop, "melody.services 1",
+            connection => new JsonRpcDynamicClient(connection).CallAsync(new JsonRpcDynamicMethod($"melody.services/{method}"), JsonElement.Parse(parameters.ToJsonString()), cancellationToken), cancellationToken);
     }
 
     /// <summary>Reads a picture from its file.</summary>

@@ -125,6 +125,11 @@ public sealed class ToolTests : VmTest
         JsonElement answer = await RunForJsonAsync("call", "test.probe/getVersion");
         Assert.AreEqual("The first version.", answer.GetProperty("values")[0].GetProperty("text").GetString());
 
+        // The PC can change a setting.
+        Assert.StartsWith("servers is '10.0.2.2:1123', from: machine.", await RunAsync("services", "set", "melody.time", "servers", "10.0.2.2:1123"));
+        Assert.Contains("10.0.2.2:1123", await RunAsync("services", "settings", "melody.time"));
+        await RunAsync("release"); // The change has claimed the machine for this person, and the agent is somebody else.
+
         // An agent sees only the MCP server. A broken version does not start: the answer has the reason, and the version from before runs.
         await using McpClient agent = await StartAgentAsync();
         JsonElement result = await CallToolAsync(agent, "service_deploy", new() { ["folder"] = CreateProbe("The wrong version.") }, isError: true);
@@ -134,6 +139,8 @@ public sealed class ToolTests : VmTest
         Assert.AreEqual("Done", result.GetProperty("result").GetString());
         result = await CallToolAsync(agent, "contract_call", new() { ["method"] = "test.probe/getVersion" });
         Assert.AreEqual("The newer version.", result.GetProperty("values")[0].GetProperty("text").GetString());
+        result = await CallToolAsync(agent, "service_set", new() { ["service"] = "melody.time", ["setting"] = "servers" });
+        Assert.AreEqual("default", result.GetProperty("setting").GetProperty("source").GetString());
     }
 
     [TestMethod]

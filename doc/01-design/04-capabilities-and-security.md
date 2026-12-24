@@ -159,6 +159,20 @@ A service has no capability and no directory of the kernel, unless the policy of
 - **A client that calls too much** does not hold up the others. A service reads the messages of all connections of one user, and of the objects that it got, within one share of each turn of its loop: 64 messages or 0.5 ms. An answer that has waited for a full socket counts too. All clients that have used up their share take turns, and have the time of about one share in each turn together, so the wait of the others does not grow with their number. System does the same with the connections of a process to its own contracts. Its connection for starts, stops and checks has a share of its own, so it never waits behind the calls of a client. A method that computes for long still blocks its service.
 - **A service that asks for too much** reaches a [limit](../02-services/02-service-manager.md#connections) for itself, and not for the others. A new process does not get around it: when a process has ended, System ends its connections, also those whose end it has hidden in a descriptor that System keeps.
 
+### Services and Their Settings
+
+Everybody who gets the contract `melody.services` can see [which services run, and why](../02-services/02-service-manager.md#why-does-it-not-run). Some permissions reach further:
+
+| Permission | What it allows | Who has it in the image of Melody |
+| :--- | :--- | :--- |
+| `melody.services/control` | Starting and stopping each service | `melody.dashboard`, which starts the demo |
+| `melody.services/read-settings` | The [settings](../02-services/02-service-manager.md#settings) of each service with their values | Nobody |
+| `melody.services/change-settings` | Changing each setting, such as the address of the machine | Nobody |
+| `melody.services/power` | Switching the machine off, starting it again, and starting another generation | `melody.input`, for the power button |
+
+- **None of them includes another one.** The dashboard can start a service, but neither read nor change its settings.
+- **Each PC that a development image [lets in](#access-from-the-pc)** has all four permissions.
+
 ### Screen and Keys
 
 An app gets the contract `melody.display` and nothing else of the [display and the input](../02-services/06-display-and-input.md): no card, no keyboard. Some permissions reach further:
