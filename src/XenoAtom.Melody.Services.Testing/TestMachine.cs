@@ -61,7 +61,6 @@ public sealed class TestMachine : IAsyncDisposable
         _create = create;
         foreach (object provided in options.Provide) AddProvided(provided);
         AddSettings();
-        AddGroups();
         _output = new TestOutput(options.Output);
         _platform = new TestPlatform(_descriptors, _output, time: null);
         _loop = _output.StartLoop("test machine");
@@ -449,30 +448,19 @@ public sealed class TestMachine : IAsyncDisposable
         }
     }
 
-    /// <summary>Finds the values as System does.</summary>
+    /// <summary>Checks the groups of settings as System does, and whether the program and the schema of each group say the same.</summary>
     private void AddSettings()
     {
-        foreach (UsedSetting setting in _service.Settings)
-        {
-            if ((_options.Settings.GetValueOrDefault(setting.Name) ?? setting.Default) is { } value) _settings.Add(setting.Name, value);
-        }
-        if (_options.Settings.Keys.FirstOrDefault(name => !_service.Settings.Any(setting => setting.Name == name)) is { } unknown)
-            throw new ArgumentException($"The service '{_service.Id}' has no setting '{unknown}'. {(_service.Settings.Count == 0 ? "It has none." : $"It has: {string.Join(", ", _service.Settings.Select(static setting => setting.Name))}.")}", "options");
-    }
-
-    /// <summary>Checks the groups of settings as System does, and whether the program and the schema of each group say the same.</summary>
-    private void AddGroups()
-    {
-        foreach (MelodySettingsInfo group in _service.SettingsGroups)
+        foreach (MelodySettingsInfo group in _service.Settings)
         {
             SettingsSchema schema = ReadSchema(group);
             VerifyDefaults(group, schema);
-            object[] given = [.. _options.Groups.Where(settings => settings?.GetType() == group.Type)];
+            object[] given = [.. _options.Settings.Where(settings => settings?.GetType() == group.Type)];
             if (given.Length > 1) throw new ArgumentException($"The settings {group.Type.Name} are there twice.", "options");
             _settings.Add(group.Name, given.Length == 0 ? "{}" : Read(schema, group.Write(given[0]), $"A machine does not accept the settings {group.Type.Name}"));
         }
-        if (_options.Groups.FirstOrDefault(settings => !_service.SettingsGroups.Any(group => group.Type == settings?.GetType())) is { } unknown)
-            throw new ArgumentException($"The service '{_service.Id}' does not get the settings {unknown.GetType().Name}. {(_service.SettingsGroups.Count == 0 ? "It has none." : $"It has: {string.Join(", ", _service.SettingsGroups.Select(static group => group.Type.Name))}.")}", "options");
+        if (_options.Settings.FirstOrDefault(settings => !_service.Settings.Any(group => group.Type == settings?.GetType())) is { } unknown)
+            throw new ArgumentException($"The service '{_service.Id}' does not get the settings {unknown.GetType().Name}. {(_service.Settings.Count == 0 ? "It has none." : $"It has: {string.Join(", ", _service.Settings.Select(static group => group.Type.Name))}.")}", "options");
     }
 
     /// <summary>Finds the schema that the build has written for a group. On a machine, it is in <c>service.json</c>.</summary>

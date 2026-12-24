@@ -47,7 +47,7 @@ internal sealed class RealDisplay : IAsyncDisposable
         display.Machine = await TestMachine.StartAsync(
             new TestMachineOptions
             {
-                Provide = [display.Input, display._devices], Output = display.Log.Enqueue, Groups = [new DisplaySettings { UseGpu = useGpu }],
+                Provide = [display.Input, display._devices], Output = display.Log.Enqueue, Settings = [new DisplaySettings { UseGpu = useGpu }],
             },
             context => DisplayService.Create(context, context.Melody.Open<IInput>(), context.Melody.Open<IDevices>(), display._recorder = new Recorder(display.Cards = new DrmMachine(context, context.GetSettings<DisplaySettings>(), isSoftwareGpuAllowed: true))));
         display.All = TestSurface.Open(display.Machine, 0, "melody.display/capture");

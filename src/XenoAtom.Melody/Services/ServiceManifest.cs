@@ -65,9 +65,6 @@ public sealed record ServiceManifest
     /// <summary>Gets the conditions that the service can set.</summary>
     public string[] Sets { get; init => field = value ?? []; } = [];
 
-    /// <summary>Gets what can be set from outside.</summary>
-    public SettingDefinition[] OldSettings { get; init => field = value ?? []; } = [];
-
     /// <summary>Gets what can be set from outside: the JSON Schema of each record with a <c>[MelodySettings]</c>, by the name of its group. System checks the values against it, and shows a person its descriptions.</summary>
     public SortedDictionary<string, JsonElement> Settings { get; init => field = value ?? new(StringComparer.Ordinal); } = new(StringComparer.Ordinal);
 
@@ -84,8 +81,10 @@ public sealed record ServiceManifest
         try
         {
             // First, because another format can have anything.
-            int format = JsonSerializer.Deserialize(json, ServiceManifestJson.Default.ManifestFormat)?.Format ?? 0;
+            ManifestStart? start = JsonSerializer.Deserialize(json, ServiceManifestJson.Default.ManifestStart);
+            int format = start?.Format ?? 0;
             if (format is not (FirstFormat or KnownFormat)) throw new InvalidDataException($"{FileName} has the format {format}. This version of Melody reads the formats {FirstFormat} and {KnownFormat}.");
+            if (start!.Settings.ValueKind == JsonValueKind.Array) throw new InvalidDataException($"{FileName} has settings as an earlier version of Melody has written them. Build the service again with this version of the SDK.");
             manifest = JsonSerializer.Deserialize(json, (JsonTypeInfo<ServiceManifest>)s_options.GetTypeInfo(typeof(ServiceManifest)));
             if (manifest!.Format > format) throw new InvalidDataException($"{FileName} has settings, which need the format {manifest.Format}, and it has the format {format}.");
         }
@@ -133,7 +132,7 @@ public sealed record ServiceManifest
     {
         // A null in the file reaches what cannot be null.
         if (Array.Exists(Provides, static contract => contract?.Hash is null) || Array.Exists(Use.Contracts, static contract => contract is null || Array.Exists(contract.Permissions, static permission => permission is null)) || Array.Exists(Use.Devices, static device => device?.Class is null)
-            || Array.Exists(OldSettings, static setting => setting is null) || Array.Exists(Use.Programs, static program => program is null)) return "A value is null.";
+            || Array.Exists(Use.Programs, static program => program is null)) return "A value is null.";
 
         // The id and the version are also names of folders.
         foreach (string? name in new[] { Id }.Concat(Provides.Select(static contract => contract.Contract)).Concat(Use.Contracts.Select(static contract => contract.Contract)).Concat(WaitFor).Concat(Sets))
@@ -152,11 +151,6 @@ public sealed record ServiceManifest
         {
             if (port is < 1 or > 65535) return $"{port} is not a port. A port is a number from 1 to 65535.";
         }
-        foreach (SettingDefinition setting in OldSettings)
-        {
-            if (setting.FindProblem() is { } problem) return problem;
-        }
-        if (OldSettings.GroupBy(static setting => setting.Name).FirstOrDefault(static settings => settings.Count() > 1) is { } twice) return $"The service has the setting '{twice.Key}' twice.";
         try
         {
             ReadSettings();
@@ -276,35 +270,6 @@ public sealed record NetworkRequest
     public int[] Listen { get; init => field = value ?? []; } = [];
 }
 
-/// <summary>Something that can be set from outside of a service: by the image, on the machine or on the kernel command line. It is never a secret.</summary>
-public sealed record SettingDefinition
-{
-    /// <summary>The greatest number of characters of a value.</summary>
-    public const int MaxValueLength = 1024;
-
-    /// <summary>Gets the name, such as <c>servers</c>.</summary>
-    public required string Name { get; init; }
-
-    /// <summary>Gets what the setting does and what a value looks like, for the person who sets it.</summary>
-    public required string Description { get; init; }
-
-    /// <summary>Gets the value when nobody sets one, or <see langword="null"/>.</summary>
-    public string? Default { get; init; }
-
-    /// <summary>Finds the first value that is not possible.</summary>
-    internal string? FindProblem()
-    {
-        if (!ServiceName.IsWord(Name)) return $"'{Name}' is not the name of a setting. It has only letters from a to z, digits and hyphens, and starts with a letter.";
-        if (string.IsNullOrWhiteSpace(Description)) return $"The setting '{Name}' has no description.";
-        return Default is not null && FindValueProblem(Default) is { } problem ? $"The setting '{Name}' has a default value that {problem}." : null;
-    }
-
-    /// <summary>Finds out why a text cannot be the value of any setting. Whether the service understands it is another question.</summary>
-    /// <returns>The end of a sentence such as "The value …", or <see langword="null"/>.</returns>
-    internal static string? FindValueProblem(string value) =>
-        value.Length > MaxValueLength ? $"has more than {MaxValueLength} characters" : value.Any(char.IsControl) ? "has a line break or another control character" : null;
-}
-
 /// <summary>What a service gets of the machine at most. What is <see langword="null"/> has the default of the machine.</summary>
 public sealed record ResourceLimits
 {
@@ -331,9 +296,15 @@ public sealed record ResourceLimits
     }
 }
 
-/// <summary>The part of a <c>service.json</c> that every format has.</summary>
+/// <summary>The part of a file that every format has.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Skip)]
 internal sealed record ManifestFormat(int Format);
+
+/// <summary>What tells whether this version of Melody can read a <c>service.json</c>.</summary>
+/// <param name="Format">The format.</param>
+/// <param name="Settings">The settings. In a file of an earlier version, they are an array, and the format is the first one.</param>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Skip)]
+internal sealed record ManifestStart(int Format, JsonElement Settings);
 
 /// <summary>Writes the values of an enum as <c>read-kernel-log</c>.</summary>
 internal sealed class KebabCaseEnumConverter<T>() : JsonStringEnumConverter<T>(JsonNamingPolicy.KebabCaseLower, allowIntegerValues: false) where T : struct, Enum;
@@ -342,5 +313,5 @@ internal sealed class KebabCaseEnumConverter<T>() : JsonStringEnumConverter<T>(J
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     Converters = [typeof(KebabCaseEnumConverter<ServiceKind>), typeof(KebabCaseEnumConverter<ServiceStart>), typeof(KebabCaseEnumConverter<KernelRight>), typeof(KebabCaseEnumConverter<PermissionLevel>)])]
 [JsonSerializable(typeof(ServiceManifest))]
-[JsonSerializable(typeof(ManifestFormat))]
+[JsonSerializable(typeof(ManifestStart))]
 internal sealed partial class ServiceManifestJson : JsonSerializerContext;

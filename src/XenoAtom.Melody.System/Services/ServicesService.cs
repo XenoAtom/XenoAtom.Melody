@@ -15,7 +15,6 @@ internal sealed class ServicesService : IServices
     private readonly ServiceManager _manager;
     private readonly ConnectionBroker _broker;
     private readonly SettingsManager _settings;
-    private readonly ServiceSettings _oldSettings;
     private readonly Func<string?, string> _findGeneration;
     private readonly bool _isNormal;
     private readonly Action<SystemMessage, string> _end;
@@ -28,13 +27,11 @@ internal sealed class ServicesService : IServices
     /// <param name="findGeneration">Finds a generation, as <see cref="FindGeneration"/>. It reads the disk, so it is not called on the loop.</param>
     /// <param name="isNormal">Whether this is the normal system, and not the setup or the rescue mode.</param>
     /// <param name="end">Stops everything, and then sends the first argument to PID 1. The second one is who asks for it. It must not wait.</param>
-    /// <param name="oldSettings">Knows and saves the settings of the services that have no record for them.</param>
-    internal ServicesService(ServiceManager manager, ConnectionBroker broker, SettingsManager settings, ServiceSettings oldSettings, Func<string?, string> findGeneration, bool isNormal, Action<SystemMessage, string> end)
+    internal ServicesService(ServiceManager manager, ConnectionBroker broker, SettingsManager settings, Func<string?, string> findGeneration, bool isNormal, Action<SystemMessage, string> end)
     {
         _manager = manager;
         _broker = broker;
         _settings = settings;
-        _oldSettings = oldSettings;
         _findGeneration = findGeneration;
         _isNormal = isNormal;
         _end = end;
@@ -65,16 +62,11 @@ internal sealed class ServicesService : IServices
 
     public Task RestartAsync(string service, CancellationToken cancellationToken) => _manager.RestartAsync(service, ServiceCaller.Current.Component, cancellationToken);
 
-    public Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken) => _settings.HasGroup(service) ? _settings.ListAsync(service) : Task.FromResult(_oldSettings.List(service));
+    public Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken) => _settings.ListAsync(service);
 
     public async Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken)
     {
         string by = ServiceCaller.Current.Component;
-        if (!_settings.HasGroup(service))
-        {
-            if (await _oldSettings.ChangeAsync(service, name, value, by, cancellationToken)) await _manager.RenewAsync(service, by, cancellationToken);
-            return;
-        }
         if (await _settings.ChangeAsync(service, name, value, new SettingsAuthor(by), cancellationToken) is not { } changed) return;
         await _manager.RenewAsync(changed, by, cancellationToken);
         if (_settings.FindRefusal(service, name) is { } refusal) throw new JsonRpcException(ServicesErrorCodes.StartFailed, $"The value is saved, but it does not count, because {changed} refuses it: {refusal}");

@@ -9,7 +9,7 @@ namespace Clock.Service;
 [MelodyService("sample.clock", Start = ServiceStart.Boot)]
 [SetsCondition("clock.synchronized")]
 [ServiceLimits(MemoryMiB = 64)]
-internal sealed class ClockService(ServiceContext context, TimeProvider time, ISampleNetwork network) : IClock, IClock2, IServiceStart
+internal sealed class ClockService(ClockSettings settings, ServiceContext context, TimeProvider time, ISampleNetwork network) : IClock, IClock2, IServiceStart
 {
     // The state of the newest version. The one of the old version is made from it.
     private readonly Watched<ClockState2> _state = new(new(TimeSpan.Zero, Source: "machine"));
@@ -17,7 +17,7 @@ internal sealed class ClockService(ServiceContext context, TimeProvider time, IS
     // The service is ready when this method returns.
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        context.RunInBackground(SynchronizeAsync);
+        if (settings.UseNetwork) context.RunInBackground(SynchronizeAsync);
         return Task.CompletedTask;
     }
 

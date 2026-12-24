@@ -778,7 +778,7 @@ public sealed class TimeServiceTests
             Provide = [_network],
             Time = _clock,
             StateDirectory = _directory,
-            Groups = [new TimeSettings { Servers = servers }],
+            Settings = [new TimeSettings { Servers = servers }],
             Output = _output.Enqueue,
         };
         _machine = await TestMachine.StartAsync(options, context =>

@@ -122,7 +122,7 @@ public sealed class SettingsTests
     public async Task Service_GetsTheSettingsInTheirUsualSpelling()
     {
         var cards = new ProbeCards { NameServers = ["FD00::1"], Cards = new() { ["52-54-00-AB-CD-EF"] = new ProbeCard { Address = " 10.0.0.5/24" } }, Zone = "Europe/Paris", Way = ProbeWay.Direct, Tries = 9 };
-        await using TestMachine machine = await TestMachine.StartAsync<ProbeService>(new TestMachineOptions { Groups = [cards] });
+        await using TestMachine machine = await TestMachine.StartAsync<ProbeService>(new TestMachineOptions { Settings = [cards] });
         const string Expected = "Hello, servers: fd00::1, cards: 52:54:00:ab:cd:ef 10.0.0.5/24, zone: Europe/Paris, way: Direct, tries: 9";
         Assert.AreEqual(Expected, await machine.Open<INames>().GetAsync(default));
 
@@ -134,7 +134,7 @@ public sealed class SettingsTests
     public async Task ServiceThatTheTestCreates_CanAskForItsSettings()
     {
         ProbeSettings? settings = null;
-        await using TestMachine machine = await TestMachine.StartAsync(new TestMachineOptions { Groups = [new ProbeSettings { Greeting = "Hi" }] }, context =>
+        await using TestMachine machine = await TestMachine.StartAsync(new TestMachineOptions { Settings = [new ProbeSettings { Greeting = "Hi" }] }, context =>
         {
             settings = context.GetSettings<ProbeSettings>();
             Assert.Contains("does not get the settings ProbeCard. Add them to the parameters", Assert.ThrowsExactly<InvalidOperationException>(() => context.GetSettings<ProbeCard>()).Message);
@@ -150,6 +150,8 @@ public sealed class SettingsTests
         await AssertRefusedAsync("A machine does not accept the settings ProbeCards: nameServers: This can have at most 3 values.", new ProbeCards { NameServers = ["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"] });
         await AssertRefusedAsync("The settings ProbeSettings are there twice.", new ProbeSettings(), new ProbeSettings());
         await AssertRefusedAsync("The service 'sample.probe' does not get the settings ProbeCard. It has: ProbeCards, ProbeSettings.", new ProbeCard { Address = "10.0.0.5/24" });
+        ArgumentException exception = await Assert.ThrowsExactlyAsync<ArgumentException>(() => TestMachine.StartAsync<CounterService>(new TestMachineOptions { Provide = [new FakeStore()], Settings = [new ProbeSettings()] }));
+        Assert.Contains("The service 'test.counter' does not get the settings ProbeSettings. It has none.", exception.Message);
     }
 
     [TestMethod]
@@ -165,7 +167,7 @@ public sealed class SettingsTests
     public async Task CheckThatThrows_RefusesTheGroupAndLogsNoValue()
     {
         var output = new List<string>();
-        var options = new TestMachineOptions { Groups = [new ProbeSettings { Greeting = "secret" }], Output = line => { lock (output) output.Add(line); } };
+        var options = new TestMachineOptions { Settings = [new ProbeSettings { Greeting = "secret" }], Output = line => { lock (output) output.Add(line); } };
         ArgumentException exception = await Assert.ThrowsExactlyAsync<ArgumentException>(() => TestMachine.StartAsync<ProbeService>(options));
 
         Assert.Contains("The service cannot check these values: its code failed with FormatException. The log has more.", exception.Message);
@@ -203,7 +205,7 @@ public sealed class SettingsTests
 
     private static async Task AssertRefusedAsync(string message, params object[] groups)
     {
-        ArgumentException exception = await Assert.ThrowsExactlyAsync<ArgumentException>(() => TestMachine.StartAsync<ProbeService>(new TestMachineOptions { Groups = groups }));
+        ArgumentException exception = await Assert.ThrowsExactlyAsync<ArgumentException>(() => TestMachine.StartAsync<ProbeService>(new TestMachineOptions { Settings = groups }));
         Assert.Contains(message, exception.Message);
     }
 

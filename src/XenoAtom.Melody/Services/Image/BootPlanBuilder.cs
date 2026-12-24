@@ -112,20 +112,13 @@ public static class BootPlanBuilder
             errors.Add(new(PlanError.WrongSetting, $"The image has a [Setting] with a null: '{setting.Path}' of '{setting.Group}'."));
         settings = Array.FindAll(settings, static setting => setting is { Group: not null, Path: not null, Text: not null });
         string[] groups = [.. services.SelectMany(static service => service.Manifest.Settings.Keys)];
-        foreach (ImageSetting setting in settings.Where(setting => !groups.Contains(setting.Group) && !Array.Exists(services, service => service.Id == setting.Group && service.Manifest.OldSettings.Length > 0)))
+        foreach (ImageSetting setting in settings.Where(setting => !groups.Contains(setting.Group)))
         {
             errors.Add(new(PlanError.WrongSetting, $"The image sets '{setting.Path}' of '{setting.Group}', and no service of the image has settings with this name. There are {(groups.Length == 0 ? "none" : string.Join(", ", groups))}."));
         }
 
         return [.. services.Select(service =>
         {
-            var old = new SortedDictionary<string, string>(service.OldSettings, StringComparer.Ordinal);
-            foreach (ImageSetting setting in settings.Where(setting => setting.Group == service.Id && service.Manifest.OldSettings.Length > 0))
-            {
-                if (service.FindSettingProblem(setting.Path, setting.Text) is { } problem) Add(problem);
-                else old[setting.Path] = setting.Text;
-            }
-
             var values = new SortedDictionary<string, JsonElement>(service.Settings, StringComparer.Ordinal);
             foreach (SettingsSchema schema in service.Manifest.ReadSettings())
             {
@@ -135,7 +128,7 @@ public static class BootPlanBuilder
                 values[schema.Name] = SettingsLayers.ToElement(SettingsLayers.Assemble(schema, texts, problems));
                 foreach (SettingProblem problem in problems) Add(ServiceEntry.DescribeProblem(schema.Name, problem.Path, problem.Text));
             }
-            ServiceEntry result = service with { Settings = values, OldSettings = old };
+            ServiceEntry result = service with { Settings = values };
             foreach (string problem in result.FindSettingsProblems()) Add(problem);
             return result;
 

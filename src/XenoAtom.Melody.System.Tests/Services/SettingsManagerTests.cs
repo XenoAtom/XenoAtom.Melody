@@ -392,6 +392,27 @@ public sealed class SettingsManagerTests
         foreach (string secret in new[] { Value, Other, Card, OtherCard, "10.0.0.2" }) Assert.DoesNotContain(secret, SystemLog.FormatRecent());
     }
 
+    [TestMethod]
+    public async Task KernelParameterForNoService_IsInTheLogOnce()
+    {
+        const string Value = "7c1e0b52";
+        using var logs = new TestLog();
+        await using Machine machine = new(this, "{}", hasDisplay: true,
+        [
+            new BootSetting("sample.nobody", $"cards/{Card}/address", Value), new BootSetting("sample.nobody", $"cards/{OtherCard}/address", Value),
+            new BootSetting($"{Clock}.sound", "volume", Value), new BootSetting(Clock, "zone", "Asia/Tokyo"),
+        ]);
+        await machine.StartAsync();
+
+        CollectionAssert.AreEqual(new[]
+        {
+            "The kernel parameter 'melody.set=sample.nobody:cards' has no effect. No service of this machine has the settings 'sample.nobody'.",
+            "The kernel parameter 'melody.set=sample.clock.sound:volume' has no effect. No service of this machine has the settings 'sample.clock.sound'.",
+        }, logs.Entries.Select(static entry => entry.Message).Where(static message => message.Contains("kernel")).ToArray());
+        Assert.AreEqual(("Asia/Tokyo", "command-line"), await machine.FindAsync("zone"));
+        foreach (string secret in new[] { Value, Card, OtherCard }) Assert.DoesNotContain(secret, SystemLog.FormatRecent());
+    }
+
     /// <summary>A manager with one service, whose files are in the folder of the test.</summary>
     private sealed class Machine : IAsyncDisposable
     {

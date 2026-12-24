@@ -744,14 +744,13 @@ public sealed class ConnectionBrokerTests
             };
             Harness = new ManagerHarness(log);
             _broker = new ConnectionBroker(Harness.Manager, Sockets, Harness.Time);
-            var oldSettings = ServiceSettings.Load(() => Harness.Manager.Plan, [], Path.Combine(_folder, "settings.json"));
             var settings = new SettingsManager(() => Harness.Manager.Plan, static _ => new SettingsOwner("image", IsTemporary: false), [], new SettingsStore(Path.Combine(_folder, "state", "settings"), Harness.Time), Path.Combine(_folder, "state", "settings.json"), Harness.Time);
             Harness.Manager.GetSettings = settings.GetForStartAsync;
             Serve = (connection, _, _) => connection.Serve<ILog>(this);
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {
-                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, oldSettings, id => { BeforeSearch(); return ServicesService.FindGeneration(Generations, id); }, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}"))
+                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, id => { BeforeSearch(); return ServicesService.FindGeneration(Generations, id); }, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}"))
                 {
                     FindLeftOut = id => LeftOut.GetValueOrDefault(id),
                 });

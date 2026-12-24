@@ -58,7 +58,7 @@ internal sealed class ServiceHost : ProcessHost
 
     public override Task<SettingProblem[]> CheckSettingsAsync(string group, string values, CancellationToken cancellationToken)
     {
-        MelodySettingsInfo settings = Service.SettingsGroups.FirstOrDefault(settings => settings.Name == group) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The program of '{Service.Id}' has no settings '{group}'.");
+        MelodySettingsInfo settings = Service.Settings.FirstOrDefault(settings => settings.Name == group) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The program of '{Service.Id}' has no settings '{group}'.");
         try
         {
             return Task.FromResult(settings.Check(values));

@@ -98,10 +98,6 @@ public sealed record BootPlan
         {
             if (service.Manifest.FindProblem() is { } problem) return problem;
             if (!ServiceEntry.IsValidPath(service.Path)) return $"'{service.Path}' is not the path of a folder.";
-            foreach ((string name, string value) in service.OldSettings)
-            {
-                if (service.FindSettingProblem(name, value) is { } wrong) return wrong;
-            }
             if (service.FindSettingsProblems().FirstOrDefault() is { } problemOfSettings) return problemOfSettings;
         }
         if (FindSharedSettings(Services).FirstOrDefault() is { } shared) return $"The services {string.Join(" and ", shared)} have the same settings {shared.Key}.";
@@ -142,23 +138,12 @@ public sealed record ServiceEntry
     [JsonPropertyName("service")]
     public required ServiceManifest Manifest { get; init; }
 
-    /// <summary>Gets the values of the image for settings of the service, by their name.</summary>
-    public SortedDictionary<string, string> OldSettings { get; init => field = value ?? new(StringComparer.Ordinal); } = new(StringComparer.Ordinal);
-
     /// <summary>Gets the values of the image for the settings of the service: an object with what the image sets, by the name of the group.</summary>
     public SortedDictionary<string, JsonElement> Settings { get; init => field = value ?? new(StringComparer.Ordinal); } = new(StringComparer.Ordinal);
 
     /// <summary>Gets the id of the service.</summary>
     [JsonIgnore]
     public string Id => Manifest.Id;
-
-    /// <summary>Finds out why a setting of the service cannot have a value.</summary>
-    internal string? FindSettingProblem(string name, string? value)
-    {
-        if (!Array.Exists(Manifest.OldSettings, setting => setting.Name == name))
-            return $"{Id} has no setting '{name}'. {(Manifest.OldSettings.Length == 0 ? "It has none at all." : $"It has: {string.Join(", ", Manifest.OldSettings.Select(static setting => setting.Name))}.")}";
-        return (value is null ? "is null" : SettingDefinition.FindValueProblem(value)) is { } problem ? $"The value for the setting '{name}' of {Id} {problem}." : null;
-    }
 
     /// <summary>Checks the values of the image against the schemas of the service, which can be another version than the one of the image.</summary>
     /// <returns>What is wrong. System can write it into its log, so it names only the first name of each path: the key of an entry can be private.</returns>
@@ -185,8 +170,7 @@ public sealed record ServiceEntry
 
     /// <summary>Gets whether the image has the same values for another version of the service.</summary>
     internal bool HasSameSettings(ServiceEntry other) =>
-        Settings.Count == other.Settings.Count && Settings.All(group => other.Settings.TryGetValue(group.Key, out JsonElement values) && JsonElement.DeepEquals(group.Value, values))
-        && OldSettings.Count == other.OldSettings.Count && !OldSettings.Except(other.OldSettings).Any();
+        Settings.Count == other.Settings.Count && Settings.All(group => other.Settings.TryGetValue(group.Key, out JsonElement values) && JsonElement.DeepEquals(group.Value, values));
 
     /// <summary>Finds out why another version of the service cannot take the place of this one: a change of its settings would need less care than the image wants.</summary>
     internal string? FindRiskProblem(ServiceManifest other)

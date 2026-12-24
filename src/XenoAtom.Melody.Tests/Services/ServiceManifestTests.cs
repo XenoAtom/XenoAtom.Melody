@@ -77,13 +77,6 @@ public sealed class ServiceManifestTests
           "sets": [
             "clock.synchronized"
           ],
-          "oldSettings": [
-            {
-              "name": "servers",
-              "description": "Time servers",
-              "default": ""
-            }
-          ],
           "limits": {
             "memoryMiB": 64,
             "processes": 16,
@@ -245,9 +238,7 @@ public sealed class ServiceManifestTests
     [DataRow("[\n    \"network.online\"\n  ]", "[null]", "'' is not a valid name.")]
     [DataRow("\"sha256:6b1f\"", "null", "A value is null.")]
     [DataRow("\"class\": \"input\"", "\"class\": null", "A value is null.")]
-    [DataRow("\"name\": \"servers\"", "\"name\": \"\"", "'' is not the name of a setting.")]
-    [DataRow("\"description\": \"Time servers\"", "\"description\": null", "The setting 'servers' has no description.")]
-    [DataRow("\"default\": \"\"", "\"default\": \"\\u0000\"", "The setting 'servers' has a default value that has a line break or another control character.")]
+    [DataRow("\"waitFor\":", "\"settings\": [{ \"name\": \"servers\", \"description\": \"Time servers\" }], \"waitFor\":", "service.json has settings as an earlier version of Melody has written them. Build the service again")]
     public void WrongFile_IsRefusedWithTheReason(string text, string replacement, string message)
     {
         string json = Large.ReplaceLineEndings("\n");

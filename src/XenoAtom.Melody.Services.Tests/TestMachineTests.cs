@@ -61,31 +61,6 @@ public sealed class TestMachineTests
     }
 
     [TestMethod]
-    [DataRow(null, null, "null en")]
-    [DataRow("apples", null, "apples en")]
-    [DataRow("", "fr", " fr", DisplayName = "An empty text is a value")]
-    public async Task Settings_AreThoseOfTheTestAndTheDefaults(string? unit, string? language, string expected)
-    {
-        var settings = new Dictionary<string, string>();
-        if (unit is not null) settings.Add("unit", unit);
-        if (language is not null) settings.Add("language", language);
-        await using TestMachine machine = await TestMachine.StartAsync<CounterService>(new TestMachineOptions { Provide = [_store], Settings = settings });
-        Assert.AreEqual(expected, await machine.Open<ICounter>().DoAsync("settings"));
-        await machine.RestartAsync();
-        Assert.AreEqual(expected, await machine.Open<ICounter>().DoAsync("settings"));
-    }
-
-    [TestMethod]
-    public async Task SettingThatTheServiceDoesNotHave_IsAnError()
-    {
-        var options = new TestMachineOptions { Provide = [_store], Settings = new Dictionary<string, string> { ["color"] = "red" } };
-        StringAssert.Contains((await Assert.ThrowsExactlyAsync<ArgumentException>(() => TestMachine.StartAsync<CounterService>(options))).Message, "The service 'test.counter' has no setting 'color'. It has: unit, language.");
-        await using TestMachine machine = await StartAsync();
-        await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Open<ICounter>().DoAsync("wrong setting"));
-        StringAssert.Contains(GetOutput(), "The service 'test.counter' has no setting 'color'. Add [UseSetting(\"color\", \"…\")] to its class.");
-    }
-
-    [TestMethod]
     public async Task ServiceThatTheTestCreates_RunsAlsoAfterARestart()
     {
         int count = 0;

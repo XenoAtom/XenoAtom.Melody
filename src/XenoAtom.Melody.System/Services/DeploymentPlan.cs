@@ -23,7 +23,7 @@ internal sealed record DeploymentPlan(BootPlan Plan, ServicePolicy Policy, strin
     internal static DeploymentPlan? Create(DeploymentPlan installed, DeploymentPlan current, ServiceEntry service)
     {
         // The rule of the image is the limit for each version of its service, and its values for the settings stay. Another service can ask for something else each time.
-        if (installed.Plan.Find(service.Id) is { } known) service = service with { Settings = known.Settings, OldSettings = known.OldSettings };
+        if (installed.Plan.Find(service.Id) is { } known) service = service with { Settings = known.Settings };
         ServiceRule? rule = installed.Policy.Find(service.Id);
         string? missing = null;
         if (rule is null)

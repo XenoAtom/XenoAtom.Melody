@@ -108,7 +108,7 @@ public sealed class LinuxTimePlatformTests
         // The clock is the one of this computer, and only a fake one is set.
         var fake = new FakePlatform(new MachineClock(DateTimeOffset.UtcNow));
         var network = new FakeNetwork();
-        var options = new TestMachineOptions { Provide = [network], Groups = [new TimeSettings { Servers = [server.Client.LocalEndPoint!.ToString()!] }] };
+        var options = new TestMachineOptions { Provide = [network], Settings = [new TimeSettings { Servers = [server.Client.LocalEndPoint!.ToString()!] }] };
         await using (TestMachine machine = await TestMachine.StartAsync(options, context =>
             new TimeService(context.GetSettings<TimeSettings>(), context, context.Time, context.Melody.Open<INetwork>()) { Platform = new MixedPlatform(fake, new LinuxTimePlatform(context), hasRealSockets: true) }))
         {

@@ -44,13 +44,12 @@ internal sealed class SystemServices
     private readonly SystemLink? _link;
     private readonly MachineReport? _report;
     private readonly SettingsManager _settings;
-    private readonly ServiceSettings _oldSettings;
     private readonly Action<SystemEnd, string?> _end;
     private readonly GenerationStore _generations;
     private readonly BootTarget _target;
     private LandlockDenialWatch? _denials;
 
-    /// <summary>Reads the settings of the services too. The plan belongs to the manager from then on.</summary>
+    /// <summary>The plan belongs to the manager from then on.</summary>
     private SystemServices(BootPlan plan, ServicePolicy policy, LaunchSettings settings, GenerationStore generations, BootConfig config, BootTarget target, SystemCompiler? compiler, SystemLink? link, Action<SystemEnd, string?> end)
     {
         _link = link;
@@ -61,17 +60,15 @@ internal sealed class SystemServices
         ServiceSockets sockets = new LinuxSockets();
         TimeProvider time = TimeProvider.System;
         var launcher = new LinuxServiceLauncher(settings, sockets);
-        ServiceManager? manager = null;
-        _oldSettings = ServiceSettings.Load(() => manager?.Plan ?? plan, config.Settings, ServiceSettings.FilePath);
         var image = new DeploymentPlan(plan, policy, null);
         bool isStored = !IsInMemory();
         PackagePlan packages = ReadPackages(image, target, isStored, config.IsStrict);
-        _manager = manager = new ServiceManager(packages.Installed.Plan, packages.Installed.Policy, launcher, time, Random.Shared);
+        _manager = new ServiceManager(packages.Installed.Plan, packages.Installed.Policy, launcher, time, Random.Shared);
         _broker = new ConnectionBroker(_manager, sockets, time);
         _logs = new ServiceLogs(plan, _manager, _broker, sockets, time);
         _system = new SystemClient(_manager, _broker, sockets, time);
         _crashes = new ServiceCrashes(plan, _manager, _system, new LinuxCrashFiles(), time);
-        launcher.Attach(_manager, _broker, _logs, _crashes, _kept, _oldSettings);
+        launcher.Attach(_manager, _broker, _logs, _crashes, _kept);
 
         // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
         var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
@@ -278,7 +275,7 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string? target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _oldSettings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, End)
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, End)
         {
             FindLeftOut = id => Array.Find(_deployments.Packages.LeftOut, package => package.Id == id)?.Reason,
         });

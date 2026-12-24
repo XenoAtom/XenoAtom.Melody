@@ -95,7 +95,6 @@ internal sealed class ManifestReader : IDisposable
             WaitFor = [.. GetAttributes(_program, attributes, "WaitFor").Select(static condition => condition.Get<string>(0)).Distinct()],
             Sets = [.. GetAttributes(_program, attributes, "SetsCondition").Select(static condition => condition.Get<string>(0)).Distinct()],
             Settings = settings,
-            OldSettings = [.. GetAttributes(_program, attributes, "UseSetting").Select(static setting => new SettingDefinition { Name = setting.Get<string>(0), Description = setting.Get<string>(1), Default = setting.Get<string?>("Default", null) })],
             Limits = GetAttributes(_program, attributes, "ServiceLimits").Select(CreateLimits).FirstOrDefault() ?? new(),
         };
     }

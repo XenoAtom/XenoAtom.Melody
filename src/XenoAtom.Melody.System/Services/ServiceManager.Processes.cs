@@ -221,7 +221,6 @@ internal sealed partial class ServiceManager
 
         // It can have been asked to stop meanwhile, and nobody waits for this start then.
         if (!instance.IsCurrent || instance.IsStopWanted || instance.Failure is not null) return;
-        foreach ((string name, string value) in process.StartInfo.Settings) settings.TryAdd(name, value);
         await process.Control.StartAsync(process.StartInfo with { Settings = settings }, CancellationToken.None);
     }
 

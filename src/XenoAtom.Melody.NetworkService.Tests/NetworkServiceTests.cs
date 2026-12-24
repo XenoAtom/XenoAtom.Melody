@@ -533,7 +533,7 @@ public sealed class NetworkServiceTests : IDisposable
         {
             Time = _time,
             StateDirectory = StateDirectory,
-            Groups = settings is null ? [] : [settings],
+            Settings = settings is null ? [] : [settings],
             Output = line =>
             {
                 lock (_log) _log.Add(line);

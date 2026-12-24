@@ -217,7 +217,6 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
             Path = files.AppFolder,
             Manifest = files.Manifest,
             Settings = replaced?.Settings ?? [],
-            OldSettings = new(replaced?.OldSettings.Where(setting => Array.Exists(files.Manifest.OldSettings, known => known.Name == setting.Key)).ToDictionary() ?? new Dictionary<string, string>(), StringComparer.Ordinal),
         };
         candidate = new Candidate(entry, files, service, replaced, trusted, uid);
         return null;

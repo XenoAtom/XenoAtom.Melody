@@ -20,8 +20,6 @@ public sealed class GeneratorTests
             [MelodyService("sample.clock", Start = ServiceStart.Boot)]
             [SetsCondition("clock.synchronized")]
             [UseStateDirectory]
-            [UseSetting("servers", "Time servers")]
-            [UseSetting("zone", "The \"zone\"", Default = "\"UTC\"")]
             internal sealed class ClockService(ServiceContext context, TimeProvider time, MelodyClient melody, INetwork network, IClock2? next) : IClock, IServiceStart
             {
                 public object[] All => [context, time, melody, network, next!];
@@ -55,12 +53,6 @@ public sealed class GeneratorTests
                 public override global::System.Collections.Generic.IReadOnlyList<string> Sets { get; } = ["clock.synchronized"];
 
                 public override bool HasStateDirectory => true;
-
-                public override global::System.Collections.Generic.IReadOnlyList<global::XenoAtom.Melody.Services.Generated.UsedSetting> Settings { get; } =
-                [
-                    new("servers", null),
-                    new("zone", "\"UTC\""),
-                ];
 
                 public override global::Sample.Clock.ClockService Create(global::XenoAtom.Melody.Services.ServiceContext context) => new(context, context.Time, context.Melody, context.Melody.Open<global::Contracts.INetwork>(), context.Melody.OpenIfAvailable<global::Contracts.IClock2>());
 
@@ -113,7 +105,7 @@ public sealed class GeneratorTests
             """));
 
         StringAssert.Contains(code, """
-                public override global::System.Collections.Generic.IReadOnlyList<global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo> SettingsGroups => field ??=
+                public override global::System.Collections.Generic.IReadOnlyList<global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo> Settings => field ??=
                 [
                     new global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo<global::Sample.DisplaySettings>("sample.clock.display", global::Sample.Outer.Json.Default),
                     new global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo<global::Sample.ClockSettings>("sample.clock", global::Sample.Json.Default),

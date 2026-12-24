@@ -44,7 +44,7 @@ internal sealed class SettingsManager
     private readonly Dictionary<string, Loaded> _loaded = new(StringComparer.Ordinal);
     private EarlierSettings? _earlier;
 
-    /// <summary>Creates the object. It reads nothing yet: the settings of a service are read before its first start.</summary>
+    /// <summary>Creates the object. It reads no file yet: the settings of a service are read before its first start. The log tells which kernel parameters are for no service.</summary>
     /// <param name="getPlan">Gets the services of the machine at this moment, with the values of the image. See <see cref="ServiceManager.Plan"/>.</param>
     /// <param name="findOwner">Finds out to whom the settings of a service belong.</param>
     /// <param name="commandLine">The values of the kernel command line.</param>
@@ -59,6 +59,8 @@ internal sealed class SettingsManager
         _store = store;
         _earlierPath = earlierPath;
         _time = time;
+        foreach (BootSetting setting in _commandLine.Where(setting => FindService(setting.Group) is null).DistinctBy(static setting => (setting.Group, GetFirstName(setting.Path))))
+            Log.Warn($"The kernel parameter 'melody.set={setting.Group}:{GetFirstName(setting.Path)}' has no effect. {DescribeUnknown(setting.Group)}");
     }
 
     /// <summary>
@@ -94,9 +96,6 @@ internal sealed class SettingsManager
         foreach (MergedSettings settings in all) Report(settings);
         return all.ToDictionary(static settings => settings.Schema.Name, static settings => settings.Values.ToJsonString());
     }
-
-    /// <summary>Gets whether a service of the machine has a group of settings.</summary>
-    internal bool HasGroup(string name) => FindService(name) is not null;
 
     /// <summary>Lists the settings of a group with the values that the service has, or gets at its next start.</summary>
     /// <param name="name">The name of the group.</param>
@@ -276,10 +275,13 @@ internal sealed class SettingsManager
 
     private ServiceEntry? FindService(string group) => Array.Find(_getPlan().Services, service => service.Manifest.Settings.ContainsKey(group));
 
-    private JsonRpcException NotFound(string group)
+    private JsonRpcException NotFound(string group) => new(JsonRpcErrorCodes.NotFound, DescribeUnknown(group));
+
+    /// <summary>Tells that no service has a group, and which ones the service with this id has.</summary>
+    private string DescribeUnknown(string group)
     {
         string[] others = _getPlan().Find(group) is { } service ? [.. service.Manifest.Settings.Keys] : [];
-        return new JsonRpcException(JsonRpcErrorCodes.NotFound, $"No service of this machine has the settings '{group}'.{(others.Length > 0 ? $" {group} has: {string.Join(", ", others)}." : string.Empty)}");
+        return $"No service of this machine has the settings '{group}'.{(others.Length > 0 ? $" {group} has: {string.Join(", ", others)}." : string.Empty)}";
     }
 
     private MergedSettings Merge(ServiceEntry service, Group group) => Merge(service, group, group.Overrides);
@@ -359,9 +361,10 @@ internal sealed class SettingsManager
             string name = GetFirstName(item.Path);
             Log.Warn($"What {Describe(item.Source)} sets for {(name.Length == 0 ? settings.Schema.Name : $"'{name}' of {settings.Schema.Name}")} does not count. {(item.IsFromService ? "The service refuses it." : item.Text)}");
         }
-
-        static string GetFirstName(string path) => path.Split('/')[0];
     }
+
+    /// <summary>Gets what the log can have of a path. The rest can be the key of an entry.</summary>
+    private static string GetFirstName(string path) => path.Split('/')[0];
 
     private static string Describe(string source) => source switch
     {

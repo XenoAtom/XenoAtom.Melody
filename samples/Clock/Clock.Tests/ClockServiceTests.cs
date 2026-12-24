@@ -28,6 +28,21 @@ public sealed class ClockServiceTests
 
         await machine.WaitForConditionAsync("clock.synchronized");
         Assert.IsTrue((await clock.GetStateAsync()).IsSynchronized);
+        Assert.IsTrue(_network.IsUsed);
+    }
+
+    [TestMethod]
+    public async Task ClockWithoutTheNetwork_IsSetByHand()
+    {
+        var options = new TestMachineOptions { Provide = [_network], Settings = [new ClockSettings { UseNetwork = false }], Time = new FakeTimeProvider(s_wrongTime) };
+        await using TestMachine machine = await TestMachine.StartAsync<ClockService>(options);
+        IClock clock = machine.Open<IClock>();
+        _network.GoOnline();
+
+        await clock.SetTimeAsync(FakeNetwork.Time);
+        Assert.AreEqual(new ClockState(FakeNetwork.Time - s_wrongTime, IsSynchronized: false), await clock.GetStateAsync());
+        await machine.StopAsync();
+        Assert.IsFalse(_network.IsUsed);
     }
 
     [TestMethod]
