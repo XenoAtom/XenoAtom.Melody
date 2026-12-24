@@ -169,17 +169,17 @@ public sealed partial class MelodyDevice
 
     /// <summary>
     /// Finds out whether a method changes settings, asks for a change or answers such a question: every method of <c>melody.settings</c> that is not known to read, and the setter of older machines.
-    /// The spelling does not matter, as in <see cref="IsForPersons"/>.
+    /// Recognize the contract as in <see cref="IsForPersons"/>. Only the exact names of the methods that read are allowed.
     /// </summary>
     internal static bool ChangesSettings(string method)
     {
         int slash = method.IndexOf('/');
         if (slash < 0) return false;
-        string contract = GetLetters(method[..slash]), name = GetLetters(method[slash..]);
+        string contract = GetLetters(method[..slash]), name = method[(slash + 1)..];
 
         // The last letter is the one of a version, as in melody.settings.v2.
-        if (contract is "melodyservices" or "melodyservicesv") return name.Contains("changesetting", StringComparison.Ordinal);
-        return contract is "melodysettings" or "melodysettingsv" && name is not ("list" or "describe" or "search" or "watch" or "gethistory" or "check" or "watchproposals" or "getproposal" or "watchchange");
+        if (contract is "melodyservices" or "melodyservicesv") return GetLetters(name).Contains("changesetting", StringComparison.Ordinal);
+        return contract is "melodysettings" or "melodysettingsv" && name is not ("list" or "describe" or "search" or "watch" or "getHistory" or "check" or "watchProposals" or "getProposal" or "watchChange");
     }
 
     private static string GetLetters(string text) => string.Concat(text.Where(char.IsAsciiLetter)).ToLowerInvariant();

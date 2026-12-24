@@ -34,7 +34,7 @@ public sealed record SettingsChangeOptions
 /// <param name="State">What counts for the group now, or <see langword="null"/> when the machine did not tell it.</param>
 public sealed record SettingsOutcome(string Id, SettingProblem[] Problems, SettingsChange? Change, SettingsState? State)
 {
-    /// <summary>Gets whether nobody knows what has become of the change, because System has started again meanwhile. <see cref="State"/> shows what counts now. Read it before another change.</summary>
+    /// <summary>Gets whether the outcome is unknown. System may have restarted or forgotten the request. Read <see cref="State"/> before another change.</summary>
     public bool IsUnknown => Problems.Length == 0 && Change is null;
 
     /// <summary>Gets the address over which this PC has reached the machine with the new settings, and has confirmed them, or <see langword="null"/>.</summary>
@@ -51,6 +51,9 @@ public sealed partial class MelodyDevice
 
     /// <summary>How long a connection can say nothing while a service tries other settings. A machine with another address leaves its old connections open, and they are silent for ever.</summary>
     private static readonly TimeSpan s_maxSilence = TimeSpan.FromSeconds(5);
+
+    /// <summary>The first address that QEMU gives to a virtual machine. The ports of this PC lead to it, whatever address the machine has.</summary>
+    private static readonly IPAddress s_vmAddress = new([10, 0, 2, 15]);
 
     /// <summary>Lists the groups of settings of all services.</summary>
     /// <param name="cancellationToken">Cancels the call.</param>
@@ -69,11 +72,10 @@ public sealed partial class MelodyDevice
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>The values with their sources, and the view that a change needs.</returns>
     /// <exception cref="JsonRpcException">There is no such group, or the machine does not answer.</exception>
-    public async Task<SettingsState> GetSettingsAsync(string group, CancellationToken cancellationToken = default)
+    public Task<SettingsState> GetSettingsAsync(string group, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(group);
-        await foreach (SettingsState state in Open<ISettings>().WatchAsync(group, cancellationToken).ConfigureAwait(false)) return state;
-        throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{Name} has not told the settings of {group}.");
+        return ReadSettingsStateAsync(token => Open<ISettings>().WatchAsync(group, token), $"the settings of {group}", cancellationToken);
     }
 
     /// <summary>
@@ -168,10 +170,23 @@ public sealed partial class MelodyDevice
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>The open questions, the oldest first.</returns>
     /// <exception cref="JsonRpcException">The machine does not answer.</exception>
-    public async Task<SettingsProposal[]> ListSettingsProposalsAsync(CancellationToken cancellationToken = default)
+    public Task<SettingsProposal[]> ListSettingsProposalsAsync(CancellationToken cancellationToken = default) =>
+        ReadSettingsStateAsync(token => Open<ISettings>().WatchProposalsAsync(token), "which questions are open", cancellationToken);
+
+    // Streams can stay open indefinitely, but a request for the current state must have a deadline.
+    private async Task<T> ReadSettingsStateAsync<T>(Func<CancellationToken, IAsyncEnumerable<T>> watch, string what, CancellationToken cancellationToken)
     {
-        await foreach (SettingsProposal[] proposals in Open<ISettings>().WatchProposalsAsync(cancellationToken).ConfigureAwait(false)) return proposals;
-        throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{Name} has not told which questions are open.");
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(_options.Deadline);
+        try
+        {
+            await foreach (T state in watch(limit.Token).ConfigureAwait(false)) return state;
+        }
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new JsonRpcException(JsonRpcErrorCodes.DeadlineExceeded, $"{Name} has not told {what} in time.", exception);
+        }
+        throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{Name} has not told {what}.");
     }
 
     /// <summary>Gets a question with everything that would change.</summary>
@@ -211,14 +226,14 @@ public sealed partial class MelodyDevice
     /// <param name="id"><see cref="SettingsOutcome.Id"/> of the change.</param>
     /// <param name="cancellationToken">Stops to wait. The change goes on.</param>
     /// <returns>What has become of it. It is undone when the answer of the person comes too late.</returns>
-    /// <exception cref="JsonRpcException">The machine does not answer.</exception>
+    /// <exception cref="JsonRpcException">The machine does not answer, or the change is not waiting for a person to confirm the screen.</exception>
     /// <exception cref="MelodyDeviceException">It has not come back after the change.</exception>
     public async Task<SettingsOutcome> ConfirmSettingsAsync(string group, string id, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(group);
         ArgumentException.ThrowIfNullOrEmpty(id);
         await using MelodyDevice way = CreateWay(Device, _options);
-        return await new SettingsFollower(this, group, id, before: null, new SettingsChangeOptions { AskPerson = static (_, _) => Task.FromResult(true) }).RunAsync(way, cancellationToken).ConfigureAwait(false);
+        return await new SettingsFollower(this, group, id, before: null, new SettingsChangeOptions()) { IsScreenAnswer = true }.RunAsync(way, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<SettingsOutcome> RunSettingsAsync(string group, Func<ISettings, string, Task<SettingProblem[]>> send, SettingsChangeOptions? options, CancellationToken cancellationToken)
@@ -250,7 +265,7 @@ public sealed partial class MelodyDevice
     private static string CreateSettingsId() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 
     /// <summary>Sends a request. When its answer is lost, it sends the same one again, with the same id: System knows a request that it has already.</summary>
-    /// <returns>The answer, or <see langword="null"/> when System has started again meanwhile. Then nobody knows whether the first request has done something, and another one could do it twice.</returns>
+    /// <returns>The answer, or <see langword="null"/> if a retry cannot tell what became of the first request. Never repeat the edit against a newer view.</returns>
     private async Task<SettingProblem[]?> SendSettingsAsync(Func<ISettings, Task<SettingProblem[]>> send, CancellationToken cancellationToken)
     {
         bool mayHaveRun = false;
@@ -316,6 +331,7 @@ public sealed partial class MelodyDevice
         private long _lostSince;
         private (string, string)? _lastStep;
         private KnownDevice[]? _newAddresses = before is null ? [] : null;
+        private KnownDevice? _reachedAt;
         private KnownDevice? _confirmedAt;
         private string? _notReached;
         private Task? _asking;
@@ -325,6 +341,9 @@ public sealed partial class MelodyDevice
 
         /// <summary>Gets whether the first state is enough.</summary>
         internal bool IsOnlyAsking { get; init; }
+
+        /// <summary>A person has answered the question about the screen. This cannot replace proof of a new network address.</summary>
+        internal bool IsScreenAnswer { get; init; }
 
         internal async Task<SettingsOutcome> RunAsync(MelodyDevice way, CancellationToken cancellationToken)
         {
@@ -345,7 +364,8 @@ public sealed partial class MelodyDevice
             if (_asking is { IsFaulted: true }) await _asking.ConfigureAwait(false);
 
             bool isSaved = last?.Result == SettingsResult.Saved;
-            machine.MoveTo(isSaved && _confirmedAt is not null ? _confirmedAt : way.Device);
+            // The old connection can report "saved" before the new one gets the reply to its confirmation.
+            machine.MoveTo(isSaved ? _confirmedAt ?? _reachedAt ?? way.Device : way.Device);
             return new SettingsOutcome(id, [], last, await machine.TryGetSettingsAsync(group, cancellationToken).ConfigureAwait(false))
             {
                 ConfirmedAt = isSaved ? _confirmedAt?.Address : null,
@@ -362,7 +382,16 @@ public sealed partial class MelodyDevice
                 _newAddresses = FindNewAddresses(await way.GetSettingsAsync(group, cancellationToken).ConfigureAwait(false));
                 if (_newAddresses.Length > 0) return true;
             }
-            if (!state.NeedsConfirmation) return false;
+            if (IsScreenAnswer)
+            {
+                if (state.Step is "saving" or "undoing") return false;
+                if (!state.NeedsConfirmation || !(await way.ListSettingsGroupsAsync(cancellationToken).ConfigureAwait(false)).Any(item => item.Name == group && item.Risk == nameof(SettingRisk.LosesScreen))
+                    || (await way.GetSettingsAsync(group, cancellationToken).ConfigureAwait(false)).Trial is null)
+                    throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "No change of this group is waiting for a person to confirm the screen.");
+                await ConfirmAsync(way, cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+            if (!state.NeedsConfirmation || _notReached is not null) return false;
             if (ConfirmsByItself) await ConfirmAsync(way, cancellationToken).ConfigureAwait(false);
             else if (options.AskPerson is null) return true;
             else _asking ??= AskAsync(options.AskPerson);
@@ -370,7 +399,8 @@ public sealed partial class MelodyDevice
 
             async Task AskAsync(Func<SettingsChange, CancellationToken, Task<bool>> ask)
             {
-                if (!await ask(state, cancellationToken).ConfigureAwait(false)) return;
+                if (!await ask(state, cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false)) return;
+                cancellationToken.ThrowIfCancellationRequested();
                 while (true)
                 {
                     try
@@ -414,7 +444,11 @@ public sealed partial class MelodyDevice
                 {
                     return await FollowAsync(other, async state =>
                     {
-                        if (state.NeedsConfirmation) await ConfirmAsync(other, ended.Token).ConfigureAwait(false);
+                        if (state.NeedsConfirmation)
+                        {
+                            _reachedAt = other.Device;
+                            await ConfirmAsync(other, ended.Token).ConfigureAwait(false);
+                        }
                         return false;
                     }, isMoving: false, ended.Token).ConfigureAwait(false);
                 }
@@ -443,12 +477,14 @@ public sealed partial class MelodyDevice
                 {
                     try
                     {
+                        // Even the first item can be lost when the machine changes its address. It also needs a connection, so it has the time of each other call.
+                        silence.CancelAfter(way._options.Deadline);
                         await foreach (SettingsChange state in way.Open<ISettings>().WatchChangeAsync(id, silence.Token).ConfigureAwait(false))
                         {
                             silence.CancelAfter(Timeout.InfiniteTimeSpan);
                             Tell(state);
                             if (state.Result != SettingsResult.Running || await isEnough(state).ConfigureAwait(false)) return state;
-                            if (IsTried(state)) silence.CancelAfter(s_maxSilence);
+                            silence.CancelAfter(state is { Step: "asking", SecondsLeft: > 0 and <= 600 } ? TimeSpan.FromSeconds(state.SecondsLeft.Value) + s_maxSilence : s_maxSilence);
                         }
                     }
                     catch (JsonRpcException exception) when (IsLost(exception) || (isMoving && exception is { Code: JsonRpcErrorCodes.Denied, Permission: null }))
@@ -502,16 +538,26 @@ public sealed partial class MelodyDevice
         /// <summary>Finds the fixed addresses that the machine did not have before.</summary>
         private KnownDevice[] FindNewAddresses(SettingsState state)
         {
-            HashSet<IPAddress> old = [.. ReadAddresses(before!)];
-            return [.. ReadAddresses(state).Distinct().Where(address => !old.Contains(address)).Select(machine.FindAt).OfType<KnownDevice>()];
+            // System omits the values if they do not fit. An empty answer then proves nothing about the old address.
+            if (state is { Values.Length: 0, Problems.Length: > 0 })
+            {
+                _notReached = $"This PC cannot tell which address to confirm because {machine.Name} did not show the values.";
+                return [];
+            }
 
-            static IEnumerable<IPAddress> ReadAddresses(SettingsState state)
+            // An address that moved to another card is new there too.
+            IPAddress[] added = [.. ReadAddresses(state).Except(ReadAddresses(before!)).Select(static item => item.Address).Distinct()];
+            KnownDevice[] ways = [.. added.Select(machine.FindAt).OfType<KnownDevice>()];
+            if (added.Length > 0 && ways.Length == 0) _notReached = $"This PC has no way to reach the new address {added[0]}.";
+            return ways;
+
+            static IEnumerable<(string Path, IPAddress Address)> ReadAddresses(SettingsState state)
             {
                 foreach (SettingValue value in state.Values)
                 {
                     if (SettingPath.Parse(value.Path) is not ["cards", _, "address"]) continue;
                     using JsonDocument document = JsonDocument.Parse(value.Value);
-                    if (document.RootElement.ValueKind == JsonValueKind.String && IPAddress.TryParse(document.RootElement.GetString()!.Split('/')[0], out IPAddress? address)) yield return address;
+                    if (document.RootElement.ValueKind == JsonValueKind.String && IPAddress.TryParse(document.RootElement.GetString()!.Split('/')[0], out IPAddress? address)) yield return (value.Path, address);
                 }
             }
         }
@@ -520,6 +566,11 @@ public sealed partial class MelodyDevice
         private static bool IsTried(SettingsChange state) => state is { Result: SettingsResult.Running, Step: not ("checking" or "asking" or "stopping") };
     }
 
-    /// <summary>Gets how this PC reaches an address of the machine, or <see langword="null"/> when it always has the same way: QEMU keeps the port of a virtual machine.</summary>
-    private KnownDevice? FindAt(IPAddress address) => _options.FindAt is { } find ? find(address) : Device.Vm is null ? Device with { Address = address.ToString() } : null;
+    /// <summary>Gets how this PC reaches an address of the machine, or <see langword="null"/> when it cannot reach it: a virtual machine is behind a port of this PC, which leads to one address only.</summary>
+    private KnownDevice? FindAt(IPAddress address)
+    {
+        if (_options.FindAt is { } find) return find(address);
+        if (Device.Vm is null) return Device with { Address = address.ToString() };
+        return address.Equals(s_vmAddress) ? Device : null;
+    }
 }

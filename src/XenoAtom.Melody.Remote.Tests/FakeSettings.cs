@@ -52,6 +52,10 @@ internal sealed class FakeSettings : ISettings
     /// <summary>Gets or sets what happens when the service gets the new values.</summary>
     internal Func<Task> OnTry { get; set; } = static () => Task.CompletedTask;
 
+    internal Func<Task> OnConfirm { get; set; } = static () => Task.CompletedTask;
+
+    internal Func<Task> OnRead { get; set; } = static () => Task.CompletedTask;
+
     /// <summary>Lets the time for a confirmation end.</summary>
     internal void Expire() => _expired.TrySetResult();
 
@@ -65,9 +69,11 @@ internal sealed class FakeSettings : ISettings
     public async IAsyncEnumerable<SettingsState> WatchAsync(string group, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         if (group is not (Network or Display or Time)) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"There is no group '{group}'.");
+        await OnRead().WaitAsync(cancellationToken);
         SettingsChange now = _now.Value;
         bool isTried = now is { Result: SettingsResult.Running, Step: not "checking" } or { Result: SettingsResult.Saved };
-        yield return More with { Group = group, Revision = now.Revision ?? 12, View = View, Values = isTried ? Values.Tried : Values.Before };
+        SettingsTrial? trial = now.NeedsConfirmation && Requests.LastOrDefault()?.Group == group ? new SettingsTrial("melody.devlink", "desk", null, now.SecondsLeft ?? 0) : More.Trial;
+        yield return More with { Group = group, Revision = now.Revision ?? 12, View = View, Values = isTried ? Values.Tried : Values.Before, Trial = trial };
         await Task.Delay(Timeout.Infinite, cancellationToken);
     }
 
@@ -132,7 +138,7 @@ internal sealed class FakeSettings : ISettings
         if (_expired.Task.IsCompleted) throw new JsonRpcException(SettingsErrorCodes.Undone, "The change is undone already.");
         lock (Confirmed) Confirmed.Add((id, JsonRpcConnection.Current!));
         _confirmed.TrySetResult();
-        return Task.CompletedTask;
+        return OnConfirm().WaitAsync(cancellationToken);
     }
 
     /// <summary>Describes each group in the same way: a list, a number, and cards with an address.</summary>
