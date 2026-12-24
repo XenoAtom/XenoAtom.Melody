@@ -439,6 +439,19 @@ public static class Program
                     return 0;
                 }
             },
+            new Command("settings-page", "Write the page of the docs with all settings again, after the settings of a service or of System have changed")
+            {
+                new CommandUsage(),
+                new HelpOption(),
+                async (ctx, _) =>
+                {
+                    var repoRoot = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
+                    var path = SettingsPage.GetPath(repoRoot);
+                    await File.WriteAllTextAsync(path, await SettingsPage.CreateAsync(repoRoot, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+                    ctx.Out.WriteLine(path);
+                    return 0;
+                }
+            },
             new Command("sign", "Sign an image, so that a machine whose image trusts the key accepts it as an update")
             {
                 new CommandUsage(),

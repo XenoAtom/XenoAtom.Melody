@@ -18,6 +18,8 @@ melody settings set melody.network \
   --reason "Static address for the test rack"
 ```
 
+[All Settings](10-all-settings.md) lists the settings of the services in the image, with their limits and defaults.
+
 These three edits form one change. The command follows it until it is saved or undone. If the machine can no longer tell what happened, the command says so instead of guessing.
 
 | Command | Does |
