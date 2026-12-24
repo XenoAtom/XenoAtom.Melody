@@ -298,5 +298,9 @@ public sealed class SettingsReplacingTests
         const string Cards = """{"cards1":{"a":{"ip":"1","more":2}},"nets":{"b":{"address":"1"}}}""";
         Assert.AreEqual(Problem.Replace("sources", "nets"), Apply(null, Cards, new SettingEdit("nets", Reset)));
         Assert.AreEqual(Problem.Replace("sources", "nets/b"), Apply(null, Cards, new SettingEdit("nets/b", Reset)));
+
+        // Another reset, which does nothing, is not what loses it.
+        Assert.AreEqual(Problem.Replace("sources", "nets/b"), Apply(null, Cards, new SettingEdit("nets/missing", Reset), new SettingEdit("nets/b", Reset)));
+        Assert.AreEqual(Problem.Replace("sources", "nets/b"), Apply(null, Cards, new SettingEdit("nets/b", Reset), new SettingEdit("nets/missing", Reset)));
     }
 }

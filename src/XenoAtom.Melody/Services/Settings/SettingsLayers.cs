@@ -206,6 +206,7 @@ internal static partial class SettingsLayers
         int count = problems.Count;
         JsonObject result = overrides.DeepClone().AsObject();
         var paths = new List<string[]>();
+        var emptied = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (SettingEdit edit in edits)
         {
             if (FindTarget(schema, edit.Path, out string? unknown) is not { } target)
@@ -214,24 +215,27 @@ internal static partial class SettingsLayers
                 continue;
             }
 
-            string path = SettingPath.Join(target.Names);
+            string path = SettingPath.Join(target.Names), name = target.Names[0];
+            bool wasEmpty = IsEmpty(name);
             if (paths.Exists(other => IsPrefix(other, target.Names) || IsPrefix(target.Names, other))) problems.Add(new SettingProblem(path, "Another edit changes the same."));
             else if ((FindReplacement(schema, target) ?? ApplyOne(schema, result, below, converted, target, path, edit, problems)) is { } problem) problems.Add(new SettingProblem(path, problem));
+            if (!wasEmpty && IsEmpty(name)) emptied[name] = path;
             paths.Add(target.Names);
         }
         if (problems.Count > count) return null;
 
-        // A reset of the last entry resets the whole setting. A later edit in the same batch can still add an entry.
-        foreach (string[] names in paths)
+        // The reset of the last entry resets the whole setting, unless another edit has added an entry.
+        foreach ((string name, string path) in emptied)
         {
-            if (names.Length != 2 || result[names[0]] is not JsonObject { Count: 0 } || overrides[names[0]] is JsonObject { Count: 0 }) continue;
-            if (Reset(schema, result, names[0]) is { } problem) problems.Add(new SettingProblem(SettingPath.Join(names), problem));
+            if (IsEmpty(name) && Reset(schema, result, name) is { } problem) problems.Add(new SettingProblem(path, problem));
         }
         if (problems.Count > count) return null;
 
         // The machine can have something wrong already, for example of another version. It does not stand in the way of a change elsewhere.
         CheckChanges(schema, overrides, result, problems);
         return problems.Count > count ? null : result;
+
+        bool IsEmpty(string name) => result[name] is JsonObject { Count: 0 };
     }
 
     /// <summary>Checks an edit or an undo. A problem can stay only when the value that causes it stays too.</summary>
