@@ -50,7 +50,8 @@ public sealed class SystemServicesTests
     [TestMethod]
     public void SettingThatTheKernelRefuses_IsLoggedAndDoesNotEndTheStart()
     {
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || LinuxProcess.GetEuid() == 0) Assert.Inconclusive("Only on Linux, and not as root: the kernel would change the machine.");
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Only on Linux.");
+        if (LinuxProcess.GetEuid() == 0) Assert.Inconclusive("Needs an ordinary user: the kernel refuses nothing to root.");
         using var logs = new TestLog();
         SystemServices.PrepareKernel(BootConfig.Parse(""));
 

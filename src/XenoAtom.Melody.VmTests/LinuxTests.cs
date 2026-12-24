@@ -19,6 +19,7 @@ public sealed partial class LinuxTests : VmTest
         "This kernel has CLONE_PIDFD_AUTOKILL.",
         "Needs a PS/2 keyboard, which an Arm machine does not have.",
         "This machine has a UEFI firmware, and its boot menu stays as it is.",
+        "Needs an ordinary user: the kernel refuses nothing to root.",
     ];
 
     [TestMethod]
