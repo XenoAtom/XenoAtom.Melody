@@ -12,7 +12,7 @@
 <a class="skip" href="#answers">Go to the text</a>
 
 <header class="hero">
-  <p class="status">Design, 24 December 2026. The implementation has not started.</p>
+  <p class="status">Design of 24 December 2026. The first three of its seven steps are built.</p>
   <div class="hero-text">
     <h1>A settings system for Melody</h1>
     <p class="lead">A service says once, in C#, which settings it has. The build documents them. System checks and keeps them. A page, a command and an agent use the same few calls, and a change that cuts the connection takes itself back.</p>
@@ -121,9 +121,9 @@
     <div><dt>C# record is all that a service writes for a group of settings</dt><dd>1</dd></div>
     <div><dt>to confirm a change that can cut the connection</dt><dd>60 s</dd></div>
     <div><dt>layers give a value: default, image, machine, command line</dt><dd>4</dd></div>
-    <div><dt>settings exist today, in four services. So this is the best moment.</dt><dd>7</dd></div>
+    <div><dt>settings existed before, in four services. So this was the best moment.</dt><dd>7</dd></div>
   </dl>
-  <p class="fine">Numbers of the design. Nothing is built or measured yet. The drawing shows the order, its lengths are a sketch.</p>
+  <p class="fine">The drawing shows the order, its lengths are a sketch.</p>
 </header>
 
 <div class="layout">
@@ -229,7 +229,7 @@
 
   <h3>What gets better</h3>
   <div class="scroll"><table>
-    <thead><tr><th scope="col">Today</th><th scope="col">Then</th></tr></thead>
+    <thead><tr><th scope="col">Before</th><th scope="col">With this design</th></tr></thead>
     <tbody>
       <tr><td>A value is text, and each service parses it</td><td>A value has a type, and is checked before the service sees it</td></tr>
       <tr><td>One value for each call, and a restart after each</td><td>Several values change together</td></tr>
@@ -400,9 +400,9 @@ public static TimeSettings Replace(TimeSettings old) =&gt; new() { Sources = …
     <tbody>
       <tr><th scope="row">A service</th><td>Change its own settings, with the same trial. <code>melody.network</code> can remember the network to which it has connected.</td></tr>
       <tr><th scope="row">An app for one thing</th><td>What the contract of a service offers, such as <code>melody.time/set</code></td></tr>
-      <tr><th scope="row">The settings page, and your PC</th><td>All settings, with <code>melody.settings/read</code> and <code>/change</code>. A PC gets in only on a development image, as today.</td></tr>
+      <tr><th scope="row">The settings page, and your PC</th><td>All settings, with <code>melody.settings/read</code> and <code>/change</code>. A PC gets in only on a development image.</td></tr>
       <tr><th scope="row">An agent, or an app without this right</th><td>Propose a change, with <code>melody.settings/read</code> and <code>/propose</code></td></tr>
-      <tr><th scope="row">All others</th><td>Nothing. Today, the dashboard could change the address of the machine.</td></tr>
+      <tr><th scope="row">All others</th><td>Nothing. Before, the dashboard could change the address of the machine.</td></tr>
     </tbody>
   </table></div>
 
@@ -492,9 +492,12 @@ public interface ISettings
   <h3>The same from your PC</h3>
 <pre class="code" tabindex="0"><code>&gt; melody settings set melody.network nameServers=192.168.1.1
     cards/52:54:00:12:34:56/address=192.168.1.50/24 cards/52:54:00:12:34:56/gateway=192.168.1.1
-Checked. melody.network starts again with 3 new values.
-The machine answers at 192.168.1.50. Confirmed.
-Saved as revision 13. "melody settings undo melody.network" brings the values of revision 12 back.</code></pre>
+The change of melody.network is saved, as version 13. This is different now:
+  nameServers is '192.168.1.1', from: machine.
+  cards/52:54:00:12:34:56/address is '192.168.1.50/24', from: machine.
+  cards/52:54:00:12:34:56/gateway is '192.168.1.1', from: machine.
+This PC reaches the machine at 192.168.1.50 with it.</code></pre>
+  <p class="block"><code>melody settings undo melody.network</code> brings the values of version 12 back, as version 14.</p>
   <p class="block">The MCP server for developers has five tools for all settings: <code>settings_search</code>, <code>settings_get</code>, <code>settings_change</code>, <code>settings_undo</code> and <code>settings_confirm</code>. An agent finds what it needs without reading everything, and the schema tells it what is possible. Descriptions of a package and names of networks were written by strangers, so an agent gets them marked as data.</p>
 </section>
 
@@ -543,7 +546,7 @@ Saved as revision 13. "melody settings undo melody.network" brings the values of
     <thead><tr><th scope="col"></th><th scope="col">Step</th><th scope="col">Done when</th></tr></thead>
     <tbody>
       <tr><td class="letter">1</td><td><strong>Rights of their own.</strong> The log names a setting, but not its value.</td><td>The dashboard can neither read nor change a setting</td></tr>
-      <tr><td class="letter">2</td><td><strong>Typed records</strong>, with their schema and the checks of the build. The settings of today move to them.</td><td>The build stops at a setting without a description, and at a published one with another type</td></tr>
+      <tr><td class="letter">2</td><td><strong>Typed records</strong>, with their schema and the checks of the build. The first seven settings have moved to them.</td><td>The build stops at a setting without a description, and at a published one with another type</td></tr>
       <tr><td class="letter">3</td><td><strong>Safe changes</strong>: <code>melody.settings</code> with check, trial, history and undo, and the way to ask a person</td><td>Somebody pulls the cable before the confirmation, and the machine comes back with the old values, without help</td></tr>
       <tr><td class="letter">4</td><td><strong>The machine itself</strong>: name and time zone, export and apply, one page with all settings</td><td>After <code>melody setup</code>, the machine still has the settings that it had on the stick</td></tr>
       <tr><td class="letter">5</td><td><strong>Passwords</strong>, and changes by the service itself</td><td>A password is in its file and in its service, and nowhere else</td></tr>
@@ -551,7 +554,7 @@ Saved as revision 13. "melody settings undo melody.network" brings the values of
       <tr><td class="letter">7</td><td><strong>Replaced settings</strong>: the old value counts for a new setting. This comes right after step 3.</td><td>A service gets a setting with another type, and nobody has to type a value again, neither after the update nor after going back</td></tr>
     </tbody>
   </table></div>
-  <p class="block">Step 3 is the first goal. Wi-Fi comes after step 5, with a plan of its own.</p>
+  <p class="block">Steps 1, 2 and 3 are built, and step 7 is next. Wi-Fi comes after step 5, with a plan of its own.</p>
 </section>
 
 <section id="decisions">
@@ -560,7 +563,7 @@ Saved as revision 13. "melody settings undo melody.network" brings the values of
     <thead><tr><th scope="col">Decision</th><th scope="col">Why</th></tr></thead>
     <tbody>
       <tr><td><strong>A narrow right belongs to the contract of the service</strong></td><td>System never has to know what a network is</td></tr>
-      <tr><td><strong>A change that does not work is always undone</strong></td><td>Today it stays saved, and waits for the next start</td></tr>
+      <tr><td><strong>A change that does not work is always undone</strong></td><td>Before, it stayed saved, and waited for the next start</td></tr>
       <tr><td><strong>An agent changes only what its user allows</strong></td><td>It gets the right to ask, not the right to change. So an MCP server of the system can come later, without a change of the contract.</td></tr>
       <tr><td><strong>An old value is converted on reading</strong>, and never rewritten by an update</td><td>A rewrite can fail halfway, and going back would have to rewrite it again</td></tr>
       <tr><td><strong>Reading needs a right</strong></td><td>The names of Wi-Fi networks tell where somebody lives</td></tr>
