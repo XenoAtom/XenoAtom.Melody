@@ -100,6 +100,23 @@ public sealed class SessionListTests
         Assert.AreEqual("still here", await machine.Device.Open<IEcho>().EchoAsync("still here"));
     }
 
+    [TestMethod]
+    public async Task EachPc_OpensContractsInItsOwnName()
+    {
+        var echo = new Echo();
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: echo);
+        await machine.Device.Open<IEcho>().EchoAsync("one");
+        Assert.AreEqual(new RelayedPc(machine.Key.Hash, Environment.MachineName), echo.Pc);
+
+        using PcKey laptop = PcKey.LoadOrCreate(Path.Combine(machine.Folder, "laptop"));
+        await machine.Device.AddPcAsync("laptop", laptop.Hash);
+        await using var device = new MelodyDevice(machine.Known, laptop);
+        await device.Open<IEcho>().EchoAsync("two");
+        Assert.AreEqual(new RelayedPc(laptop.Hash, "laptop"), echo.Pc);
+        await machine.Device.Open<IEcho>().EchoAsync("three");
+        Assert.AreEqual(machine.Key.Hash, echo.Pc!.Key);
+    }
+
     private static async Task ReadToEndAsync(SslStream stream)
     {
         var buffer = new byte[1024];

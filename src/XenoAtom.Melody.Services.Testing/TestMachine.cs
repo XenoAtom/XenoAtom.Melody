@@ -552,6 +552,9 @@ public sealed class TestMachine : IAsyncDisposable
         public Task OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken) =>
             machine.ServeAsync(contract, version, new ServiceCaller(machine._service.Id, 900, []), connection);
 
+        public Task OpenForPcAsync(string contract, int version, RelayedPc pc, OwnedFd connection, CancellationToken cancellationToken) =>
+            machine.ServeAsync(contract, version, new ServiceCaller(machine._service.Id, 900, []) { Pc = pc }, connection);
+
         public Task SetConditionAsync(string name, bool value, CancellationToken cancellationToken)
         {
             machine.SetCondition(name, value);
@@ -583,6 +586,8 @@ public sealed class TestMachine : IAsyncDisposable
                 using (connection) await machine.AcceptAsync(own, caller, connection);
             }
         }
+
+        public Task OpenForPcAsync(string contract, int version, RelayedPc pc, OwnedFd connection, CancellationToken cancellationToken) => OpenAsync(contract, version, connection, cancellationToken);
 
         public Task SetConditionAsync(string name, bool value, CancellationToken cancellationToken) => throw new JsonRpcException(JsonRpcErrorCodes.Denied, "An app sets no condition.");
 

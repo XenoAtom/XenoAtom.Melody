@@ -35,7 +35,14 @@ internal sealed class Echo : IEcho
     /// <summary>Gets how many descriptors <see cref="OpenAsync"/> has given out that nobody has closed.</summary>
     internal int OpenFiles;
 
-    public Task<string> EchoAsync(string text, CancellationToken cancellationToken) => Task.FromResult(text);
+    /// <summary>Gets for whom <see cref="EchoAsync"/> was called last.</summary>
+    internal RelayedPc? Pc { get; private set; }
+
+    public Task<string> EchoAsync(string text, CancellationToken cancellationToken)
+    {
+        Pc = ServiceCaller.Current.Pc;
+        return Task.FromResult(text);
+    }
 
     public async IAsyncEnumerable<int> CountAsync(int count, [EnumeratorCancellation] CancellationToken cancellationToken)
     {

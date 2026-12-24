@@ -44,6 +44,12 @@ public sealed class ServiceControlTests
         await machine.UntilAsync(() => caller is not null);
         Assert.AreEqual(("a", 950u), (caller!.Component, caller.User));
 
+        caller = null;
+        using (OwnedFd end = machine.CreateEnd()) await system.OpenForPcAsync("b", 1, new RelayedPc(new string('a', 64), "desk"), end, default);
+        await machine.UntilAsync(() => caller is not null);
+        Assert.AreEqual(("a", 950u), (caller!.Component, caller.User));
+        Assert.IsNull(caller.Pc);
+
         using (OwnedFd file = machine.Sockets.CreateOther()) await system.KeepAsync("data", file, default);
         NamedDescriptor kept = (await machine.RunAsync(() => machine.Kept.Get("a"))).Single();
         Assert.AreEqual("data", kept.Name);

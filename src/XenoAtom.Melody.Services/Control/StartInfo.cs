@@ -39,5 +39,6 @@ public sealed record NamedDescriptor(string Name, OwnedFd Descriptor);
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(StartInfo))]
 [JsonSerializable(typeof(ServiceCaller))]
+[JsonSerializable(typeof(RelayedPc))]
 [JsonSerializable(typeof(SettingProblem[]))]
 public sealed partial class ControlJson : JsonSerializerContext;

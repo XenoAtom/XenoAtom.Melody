@@ -22,6 +22,7 @@ internal sealed class SettingsMachine : IAsyncDisposable
     private readonly ServiceLoop _clients = ServiceLoop.Start("clients");
     private readonly TestSockets _sockets = TestSockets.Create(isReal: false);
     private readonly List<JsonRpcConnection> _connections = [];
+    private readonly BrokerClient _devlink = new("melody.devlink", 908, null);
 
     internal SettingsMachine(string folder, string image = "{}", params BootSetting[] commandLine) : this(folder, image, false, commandLine)
     {
@@ -95,6 +96,13 @@ internal sealed class SettingsMachine : IAsyncDisposable
     /// <summary>Opens <c>melody.settings</c> for a service that can read and change everything.</summary>
     internal ISettings OpenEditor(string client = "sample.editor") => Open(client, "read", "change");
 
+    /// <summary>Opens <c>melody.settings</c> for a paired PC, over the service that all PCs share.</summary>
+    /// <param name="pc">The PC, or <see langword="null"/> when the service does not say which one it is.</param>
+    internal JsonRpcConnection ConnectPc(RelayedPc? pc) => Connect(_devlink, pc);
+
+    /// <summary>Creates a PC with a key that belongs to a letter.</summary>
+    internal static RelayedPc Pc(char key, string name) => new(new string(key, 64), name);
+
     internal static string CreateId() => Guid.NewGuid().ToString("N");
 
     /// <summary>Reads the state of a group.</summary>
@@ -156,13 +164,13 @@ internal sealed class SettingsMachine : IAsyncDisposable
 
     internal string Service => Harness.Manager.Plan.Services[0].Id;
 
-    internal JsonRpcConnection Connect(BrokerClient client)
+    internal JsonRpcConnection Connect(BrokerClient client, RelayedPc? pc = null)
     {
         (IJsonRpcTransport own, OwnedFd end) = _sockets.CreatePair(_clients, maxAttachments: 0);
         var connection = new JsonRpcConnection(own);
         _connections.Add(connection);
         connection.Start();
-        Harness.Manager.Loop.Post(_ => Broker.Open(client, "melody.settings", 1, end), null);
+        Harness.Manager.Loop.Post(_ => Broker.Open(client, "melody.settings", 1, end, pc), null);
         return connection;
     }
 

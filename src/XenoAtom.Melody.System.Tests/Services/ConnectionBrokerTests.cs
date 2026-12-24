@@ -78,6 +78,19 @@ public sealed class ConnectionBrokerTests
         Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.devlink", 0, null), Log, 2)).Code);
     }
 
+    /// <summary>Whoever offers a contract to the PCs sees <c>melody.devlink</c>. Only System knows more.</summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ProviderDoesNotLearnThePc(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        ILog log = machine.Connect(new BrokerClient("melody.devlink", 908, null), Log, 1, pc: new RelayedPc(new string('a', 64), "desk")).GetClient<ILog>();
+        await ReadAsync(log.ListBootsAsync()).WaitAsync(ManagerHarness.Timeout);
+        Assert.AreEqual("melody.devlink", machine.Caller!.Component);
+        Assert.IsNull(machine.Caller.Pc);
+    }
+
     /// <summary>System serves its own contracts on the loop that also starts and watches the services.</summary>
     [TestMethod]
     [DataRow(false)]
@@ -832,13 +845,13 @@ public sealed class ConnectionBrokerTests
         /// <summary>Gets or sets what happens before the generations are read from the disk.</summary>
         internal Action BeforeSearch { get; set; } = static () => { };
 
-        internal JsonRpcConnection Connect(BrokerClient client, string contract, int version, int maxAttachments = 0)
+        internal JsonRpcConnection Connect(BrokerClient client, string contract, int version, int maxAttachments = 0, RelayedPc? pc = null)
         {
             (IJsonRpcTransport own, OwnedFd end) = Sockets.CreatePair(_clients, maxAttachments);
             var connection = new JsonRpcConnection(own);
             lock (_connections) _connections.Add(connection);
             connection.Start();
-            Harness.Manager.Loop.Post(_ => _broker.Open(client, contract, version, end), null);
+            Harness.Manager.Loop.Post(_ => _broker.Open(client, contract, version, end, pc), null);
             return connection;
         }
 

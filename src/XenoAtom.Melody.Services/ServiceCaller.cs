@@ -17,6 +17,12 @@ public sealed record ServiceCaller(string Component, uint User, string[] Permiss
     public static ServiceCaller Current => JsonRpcConnection.Current?.State as ServiceCaller
         ?? throw new InvalidOperationException("There is no caller: this code does not run in a method that a client has called.");
 
+    /// <summary>
+    /// Gets the paired PC for which <see cref="Component"/> passes the call on, or <see langword="null"/>. Only System knows it, and only for <c>melody.settings</c>. It is not public, so it never goes to
+    /// another process.
+    /// </summary>
+    internal RelayedPc? Pc { get; init; }
+
     /// <summary>Checks a permission in the code of a method. <see cref="RequiresPermissionAttribute"/> is better when the whole method needs it.</summary>
     /// <param name="permission">The permission with the name of its contract, for example <c>sample.clock/set</c>.</param>
     /// <returns><see langword="true"/> if the caller has it.</returns>

@@ -172,7 +172,7 @@ internal sealed partial class SettingsManager
         {
             if (!caller.HasPermission(permission)) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"{caller.Component} does not have the permission '{permission}', which this needs too.");
         }
-        return new SettingsCaller(caller.Component);
+        return new SettingsCaller(caller.Component, caller.Pc?.Key, caller.Pc?.Name);
     }
 
     /// <summary>Gets whether a client can change something. Until the old methods of <see cref="IServices"/> are gone, they are the only writer.</summary>

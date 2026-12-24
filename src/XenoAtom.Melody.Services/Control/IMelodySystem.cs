@@ -23,6 +23,18 @@ public interface IMelodySystem
     [OneWay]
     Task OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Connects a paired PC with the service that offers a contract, as <see cref="OpenAsync"/> does. System only listens to <c>melody.devlink</c> here, and only <c>melody.settings</c> learns which PC it is.
+    /// </summary>
+    /// <param name="contract">The contract to call.</param>
+    /// <param name="version">Its major version.</param>
+    /// <param name="pc">The PC.</param>
+    /// <param name="connection">The end of a <c>SOCK_SEQPACKET</c> pair that the other service gets.</param>
+    /// <param name="cancellationToken">Not used, because there is no answer.</param>
+    /// <returns>A task that ends when the message is sent.</returns>
+    [OneWay]
+    Task OpenForPcAsync(string contract, int version, RelayedPc pc, OwnedFd connection, CancellationToken cancellationToken);
+
     /// <summary>Sets a condition of the machine.</summary>
     /// <param name="name">The condition. The service has a <see cref="SetsConditionAttribute"/> for it.</param>
     /// <param name="value">The value.</param>

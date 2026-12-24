@@ -13,7 +13,7 @@ namespace XenoAtom.Melody.DevlinkService;
 
 /// <summary>
 /// Lets the paired PCs in: each one can open every contract of the machine, send files, and connect with the process of a service. The server and the copies of messages run on the thread pool. They use this
-/// service only through objects that every thread can use: <see cref="FileStore"/>, <see cref="MelodyClient.OpenTransportAsync"/>, and a client of <see cref="IDeploy"/>.
+/// service only through objects that every thread can use: <see cref="FileStore"/>, <see cref="MelodyClient.OpenTransportAsync(string, int, RelayedPc, CancellationToken)"/>, and a client of <see cref="IDeploy"/>.
 /// </summary>
 [MelodyService("melody.devlink", Start = ServiceStart.Boot)]
 [UseStateDirectory]

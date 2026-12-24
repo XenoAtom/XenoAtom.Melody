@@ -20,6 +20,7 @@
     <InternalsVisibleTo Include="XenoAtom.Melody.DevicesService.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.DisplayService.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.InputService.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.Remote.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Services.Testing" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Services.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.StorageService.Tests" />
