@@ -59,11 +59,23 @@ internal sealed class ServicesService : IServices
 
     public Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken) => Task.FromResult(_broker.ListContracts());
 
-    public Task StartAsync(string service, CancellationToken cancellationToken) => _manager.StartAsync(service, ServiceCaller.Current.Component, cancellationToken);
+    public Task StartAsync(string service, CancellationToken cancellationToken)
+    {
+        _settings.ThrowIfReplacing(service);
+        return _manager.StartAsync(service, ServiceCaller.Current.Component, cancellationToken);
+    }
 
-    public Task StopAsync(string service, CancellationToken cancellationToken) => _manager.StopAsync(service, cancellationToken);
+    public Task StopAsync(string service, CancellationToken cancellationToken)
+    {
+        _settings.ThrowIfReplacing(service);
+        return _manager.StopAsync(service, cancellationToken);
+    }
 
-    public Task RestartAsync(string service, CancellationToken cancellationToken) => _manager.RestartAsync(service, ServiceCaller.Current.Component, cancellationToken);
+    public Task RestartAsync(string service, CancellationToken cancellationToken)
+    {
+        _settings.ThrowIfReplacing(service);
+        return _manager.RestartAsync(service, ServiceCaller.Current.Component, cancellationToken);
+    }
 
     public Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken) => _settings.ListSettingsAsync(service);
 

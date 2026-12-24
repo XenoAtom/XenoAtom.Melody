@@ -41,11 +41,14 @@ internal sealed partial class DeploymentManager : IDeploy
     /// <summary>The time for the log and for the crash reports. Without them, the result of the deployment still counts.</summary>
     private static readonly TimeSpan s_questionTimeout = TimeSpan.FromSeconds(3);
 
-    /// <summary>The answer to a removal passes the service that it stops, when this is one of <see cref="s_doors"/>. This is the time for it.</summary>
+    /// <summary>The answer to a removal or to a change of settings passes the service that it stops, when this is one of <see cref="s_doors"/>. This is the time for it.</summary>
     internal static readonly TimeSpan AnswerTime = TimeSpan.FromMilliseconds(200);
 
     /// <summary>Without one of these services, no PC reaches the machine.</summary>
     private static readonly string[] s_doors = ["melody.network", "melody.devlink"];
+
+    /// <summary>Gets whether no PC reaches the machine without a service. So a PC has to confirm each change of it.</summary>
+    internal static bool IsDoor(string service) => s_doors.Contains(service);
 
     private static readonly Logger Log = LogManager.GetLogger("deploy");
 
@@ -94,9 +97,6 @@ internal sealed partial class DeploymentManager : IDeploy
         manager.Changed += OnChanged;
         gate.Opened += CheckDoors;
     }
-
-    /// <summary>Is raised on the loop when a deployment has its result, and what it has changed stays.</summary>
-    internal event Action? Ended;
 
     /// <summary>Gets why nothing can be deployed, or <see langword="null"/>. What was deployed before is still known then.</summary>
     internal string? Refusal { get; init; }
@@ -261,7 +261,6 @@ internal sealed partial class DeploymentManager : IDeploy
         _pass!.Dispose();
         deployment.State.Value = deployment.State.Value with { Result = error is null ? DeploymentResult.Done : DeploymentResult.Undone, NeedsConfirmation = false, Error = error, Messages = messages, CrashReport = crashReport };
         deployment.Finished.TrySetResult();
-        Ended?.Invoke();
     }
 
     private async Task<T> AskAsync<T>(Func<CancellationToken, Task<T>> ask, T none)

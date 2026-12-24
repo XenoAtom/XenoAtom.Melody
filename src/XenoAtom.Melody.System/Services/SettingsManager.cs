@@ -99,7 +99,7 @@ internal sealed partial class SettingsManager : ISettings
             }
             catch (Exception exception) when (exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
             {
-                throw new TimeoutException($"It has not checked its settings within {CheckTimeout.TotalSeconds:0} seconds.");
+                throw CreateCheckTimeout();
             }
         }
         for (int i = 0; i < all.Length; i++)
@@ -146,6 +146,7 @@ internal sealed partial class SettingsManager : ISettings
     /// saved (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
     internal async Task<string?> ChangeSettingAsync(string name, string path, string? text, SettingsAuthor author, CancellationToken cancellationToken)
     {
+        if (Mode != SettingsMode.Normal) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
         if (await FindTrial() is { } trial) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, trial);
         await _files.WaitAsync(cancellationToken);
         try
@@ -292,7 +293,7 @@ internal sealed partial class SettingsManager : ISettings
     {
         if (FindLoaded(service) is { } known) return known;
         SettingsOwner owner = _findOwner(service.Id);
-        string? signer = owner.Signer;
+        string? signer = Mode == SettingsMode.InMemory ? null : owner.Signer;
         SettingsSchema[] schemas = GetSchemas(service);
         bool knowsEarlier = _earlier is not null;
         Group[] groups = signer is null ? Array.ConvertAll(schemas, static schema => new Group(schema, new StoredSettings(null, null), []))
@@ -359,7 +360,7 @@ internal sealed partial class SettingsManager : ISettings
         return
         [
             Read(SettingsLayers.Image, problems => service.Settings.TryGetValue(schema.Name, out var values) ? SettingsChecker.Read(schema, values, isLayer: true, problems) : []),
-            Read(SettingsLayers.Machine, problems => SettingsChecker.Read(schema, SettingsLayers.ToElement(overrides), isLayer: true, problems)),
+            Read(SettingsLayers.Machine, problems => Mode == SettingsMode.Normal ? SettingsChecker.Read(schema, SettingsLayers.ToElement(overrides), isLayer: true, problems) : []),
             Read(SettingsLayers.CommandLine, problems => SettingsLayers.Assemble(schema, _commandLine.Where(setting => setting.Group == schema.Name).Select(static setting => (setting.Path, setting.Text)), problems)),
         ];
 
@@ -412,8 +413,7 @@ internal sealed partial class SettingsManager : ISettings
             }
             catch (JsonRpcException exception)
             {
-                // A failed start goes to the log. The message of the process can repeat a value or a key.
-                throw new JsonRpcException(exception.Code, exception.Code == JsonRpcErrorCodes.NotFound ? "The program has no such settings." : "The process could not check its settings.");
+                throw CreateCheckFailure(exception);
             }
             if (problems is { Length: 0 }) return;
             settings.Refuse(problems ?? []);
@@ -423,6 +423,12 @@ internal sealed partial class SettingsManager : ISettings
         }
         if (settings.Values.Count > 0) settings.UseDefaults("The service refuses these values too.");
     }
+
+    private static TimeoutException CreateCheckTimeout() => new($"It has not checked its settings within {CheckTimeout.TotalSeconds:0} seconds.");
+
+    // A failed start goes to the log. The message of the process can repeat a value or a key.
+    private static JsonRpcException CreateCheckFailure(JsonRpcException exception) =>
+        new(exception.Code, exception.Code == JsonRpcErrorCodes.NotFound ? "The program has no such settings." : "The process could not check its settings.");
 
     /// <summary>Writes into the log what does not count. It has no value, no key of an entry, and no text of the service.</summary>
     private static void Report(MergedSettings settings)
@@ -468,6 +474,9 @@ internal sealed partial class SettingsManager : ISettings
 
         /// <summary>Gets or sets the name of this state, see <see cref="SettingsState.View"/>.</summary>
         internal string View { get; set; } = null!;
+
+        /// <summary>Gets or sets whether the disk has failed during a change, so that nobody knows which version it has.</summary>
+        internal bool IsUncertain { get; set; }
 
         /// <summary>Gets what an earlier version of Melody has saved. It counts until the group has a file, also a damaged one.</summary>
         internal JsonObject Earlier => earlier;

@@ -8,6 +8,7 @@ using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.SystemHost;
+using static XenoAtom.Melody.System.Tests.SettingsMachine;
 
 namespace XenoAtom.Melody.System.Tests;
 
@@ -15,7 +16,6 @@ namespace XenoAtom.Melody.System.Tests;
 [TestClass]
 public sealed class SettingsReadingTests
 {
-    private const string Clock = SettingsMachine.Clock, Display = SettingsMachine.Display;
     private const string Card = "52:54:00:12:34:56", OtherCard = "52:54:00:12:34:57";
 
     private string _folder = null!;
@@ -244,11 +244,16 @@ public sealed class SettingsReadingTests
         await using SettingsMachine machine = new(_folder);
         await machine.StartAsync();
         var answer = new TaskCompletionSource<SettingProblem[]>();
-        await machine.Harness.ProcessAsync(Clock, process => process.OnCheckSettings = (_, _) => answer.Task);
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await machine.Harness.ProcessAsync(Clock, process => process.OnCheckSettings = (_, _) =>
+        {
+            asked.TrySetResult();
+            return answer.Task;
+        });
         ISettings client = machine.Open(permissions: "read");
         SettingEdit[] edits = [new("zone", SettingEditKind.Set, "\"new\"")];
         Task<SettingProblem[]> first = client.CheckAsync(Clock, edits);
-        while (!machine.Harness.Time.HasTimer(SettingsManager.CheckTimeout)) await Task.Delay(1);
+        await asked.Task.WaitAsync(ManagerHarness.Timeout);
         await RefusedAsync(SettingsErrorCodes.Busy, () => client.CheckAsync(Clock, edits));
 
         // The time is over, but the process still has the values.
@@ -266,11 +271,16 @@ public sealed class SettingsReadingTests
         await using SettingsMachine machine = new(_folder);
         await machine.StartAsync();
         var answer = new TaskCompletionSource<SettingProblem[]>();
-        await machine.Harness.ProcessAsync(Clock, process => process.OnCheckSettings = (_, _) => answer.Task);
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await machine.Harness.ProcessAsync(Clock, process => process.OnCheckSettings = (_, _) =>
+        {
+            asked.TrySetResult();
+            return answer.Task;
+        });
         ISettings client = machine.Open(permissions: "read");
         SettingEdit[] edits = [new("zone", SettingEditKind.Set, "\"new\"")];
         Task<SettingProblem[]> first = client.CheckAsync(Clock, edits);
-        while (!machine.Harness.Time.HasTimer(SettingsManager.CheckTimeout)) await Task.Delay(1);
+        await asked.Task.WaitAsync(ManagerHarness.Timeout);
         await machine.StopAsync();
         await machine.StartAsync();
 
@@ -319,12 +329,5 @@ public sealed class SettingsReadingTests
         using var timeout = new CancellationTokenSource(ManagerHarness.Timeout);
         await foreach (T item in items.WithCancellation(timeout.Token)) return item;
         throw new AssertFailedException("The stream has nothing.");
-    }
-
-    private static async Task<JsonRpcException> RefusedAsync(int code, Func<Task> call)
-    {
-        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => call().WaitAsync(ManagerHarness.Timeout));
-        Assert.AreEqual(code, exception.Code, exception.Message);
-        return exception;
     }
 }

@@ -155,20 +155,9 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
         expected?.VerifyCurrent(found.Current, found.Problem);
         int highest = FindEarlier(earlier, name).Select(static version => version.Number).Append(found.FileRevision).Max();
         if (highest >= StoredRevision.MaxRevision) throw new InvalidDataException("The next revision would have a number that System cannot read.");
-        var revision = new StoredRevision
-        {
-            Revision = highest + 1,
-            Time = time.GetUtcNow(),
-            By = author.By,
-            For = author.For,
-            Reason = author.Reason,
-            Service = service,
-            Group = group,
-            Owner = owner,
-            Values = values,
-        };
+        StoredRevision revision = Create(service, group, owner, values, author, highest + 1, time.GetUtcNow());
         byte[] content = revision.ToJson();
-        if (content.Length > MaxLength) throw new InvalidDataException($"The settings of this machine for {group} would have {content.Length} bytes, and at most {MaxLength} are possible.");
+        if (DescribeSize(group, content) is { } tooLarge) throw new InvalidDataException(tooLarge);
 
         onStep?.Invoke(SettingsSaveStep.Archive);
         string file = name + ".json";
@@ -194,6 +183,32 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
         Prune(folder, earlier, name);
         return new SavedSettings(revision, notice);
     }
+
+    /// <summary>Tells why a version would be too large for its file, before anybody tries its values.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="owner">Who vouches for the service.</param>
+    /// <param name="values">All that this machine would set.</param>
+    /// <param name="author">Who would change it.</param>
+    /// <returns>The reason, or <see langword="null"/> when it fits.</returns>
+    internal static string? FindSizeProblem(string service, string group, string owner, JsonObject values, SettingsAuthor author) =>
+        DescribeSize(group, Create(service, group, owner, values, author, StoredRevision.MaxRevision, DateTimeOffset.MaxValue).ToJson());
+
+    private static string? DescribeSize(string group, byte[] content) =>
+        content.Length <= MaxLength ? null : $"The settings of this machine for {group} would have {content.Length} bytes, and at most {MaxLength} are possible.";
+
+    private static StoredRevision Create(string service, string group, string owner, JsonObject values, SettingsAuthor author, int number, DateTimeOffset time) => new()
+    {
+        Revision = number,
+        Time = time,
+        By = author.By,
+        For = author.For,
+        Reason = author.Reason,
+        Service = service,
+        Group = group,
+        Owner = owner,
+        Values = values,
+    };
 
     /// <summary>Deletes all groups of a service, with their earlier versions.</summary>
     /// <param name="service">The id of the service.</param>

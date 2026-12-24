@@ -103,6 +103,14 @@ internal sealed class MergedSettings
     internal bool IsSameAs(MergedSettings other) =>
         _leftOut.SequenceEqual(other._leftOut) && _layers.Select(Describe).SequenceEqual(other._layers.Select(Describe));
 
+    /// <summary>Gets whether the service gets the same, whoever sets it. A value that is equal to the default is the same as none.</summary>
+    internal bool HasSameValues(MergedSettings other)
+    {
+        return Get(this).SetEquals(Get(other));
+
+        static HashSet<(string, string?)> Get(MergedSettings settings) => [.. settings.List().Select(static value => (value.Path, value.Value?.ToJsonString()))];
+    }
+
     private static (string Source, string Values) Describe(SettingsLayer layer) => (layer.Source, layer.Values.ToJsonString());
 
     /// <summary>Leaves out everything that somebody has set.</summary>

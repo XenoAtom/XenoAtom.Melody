@@ -41,7 +41,7 @@ internal sealed partial class SettingsManager
     {
         var page = new List<SettingsGroup>();
         int bytes = 0;
-        foreach (SettingsGroup group in GetGroups().Select(static item => new SettingsGroup(item.Schema.Name, item.Service.Id, item.Schema.Description, item.Schema.Risk.ToString(), IsLive: false)))
+        foreach (SettingsGroup group in GetGroups().Select(static item => new SettingsGroup(item.Schema.Name, item.Service.Id, item.Schema.Description, FindRisk(item.Service, item.Schema).ToString(), IsLive: false)))
         {
             if (after is not null && string.CompareOrdinal(group.Name, after) <= 0) continue;
             bytes += GetMessageSize(group, SettingsJson.Default.SettingsGroup);
@@ -98,15 +98,16 @@ internal sealed partial class SettingsManager
     public async IAsyncEnumerable<SettingsState> WatchAsync(string group, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         string? signer = _findOwner((FindService(group) ?? throw NotFound(group)).Id).Signer;
-        string? seen = null;
+        (string, Step?)? seen = null;
         await foreach (long _ in _changes.WatchAsync(cancellationToken))
         {
             Loaded loaded = await LoadAsync(group);
             if (loaded.Owner.Signer != signer) throw new JsonRpcException(SettingsErrorCodes.OldRevision, $"{group} belongs to another owner now, and so do its settings. Read them again.");
             Group found = loaded.Find(group);
-            if (found.View == seen) continue;
-            seen = found.View;
-            yield return CreateState(loaded, found);
+            Trial? trial = _trial?.Group == found ? _trial : null;
+            if ((found.View, trial?.Operation.Step) == seen) continue;
+            seen = (found.View, trial?.Operation.Step);
+            yield return CreateState(loaded, found, trial);
         }
     }
 
@@ -122,9 +123,10 @@ internal sealed partial class SettingsManager
     }
 
     /// <summary>Describes what counts for a group now.</summary>
-    private static SettingsState CreateState(Loaded loaded, Group group)
+    private SettingsState CreateState(Loaded loaded, Group group, Trial? trial)
     {
-        SettingsState state = CreateState(loaded, group, group.Overrides, group.Merged);
+        SettingsState state = CreateState(loaded, group, group.Overrides, trial?.Candidate.Merged ?? group.Merged);
+        if (trial is { Author: var author }) state = state with { Trial = new SettingsTrial(author.By, author.For, author.Reason, GetSecondsLeft(trial.Operation.State.Value.End) ?? 0) };
         if (GetSize(state) <= MaxStateBytes) return state;
 
         // No change of System leads here, but a file can come from elsewhere. A client can still reset what it does not see.
@@ -132,10 +134,10 @@ internal sealed partial class SettingsManager
     }
 
     /// <summary>Describes what would count for a group with other values.</summary>
-    private static SettingsState CreateState(Loaded loaded, Group group, JsonObject overrides, MergedSettings merged) => new(group.Schema.Name, group.Stored.Current?.Revision ?? 0, group.View, overrides.ToJsonString(),
+    private SettingsState CreateState(Loaded loaded, Group group, JsonObject overrides, MergedSettings merged) => new(group.Schema.Name, group.Stored.Current?.Revision ?? 0, group.View, overrides.ToJsonString(),
         [.. merged.List().Select(static value => new SettingValue(value.Path, value.Value?.ToJsonString() ?? "null", value.Source))],
         [.. DescribeProblems(group.Stored.Problem, merged).OrderBy(static problem => problem.Key, StringComparer.Ordinal).Select(static problem => new SettingProblem(problem.Key, problem.Value))],
-        Notice: loaded.Owner.IsTemporary ? DescribeTemporary(loaded.Service.Id) : null);
+        Notice: Mode != SettingsMode.Normal ? DescribeMode() : loaded.Owner.IsTemporary ? DescribeTemporary(loaded.Service.Id) : null);
 
     private static int GetSize(SettingsState state) => GetMessageSize(state, SettingsJson.Default.SettingsState);
 
@@ -157,12 +159,31 @@ internal sealed partial class SettingsManager
     private static string DescribeTemporary(string service) =>
         $"The version of {service} that runs was deployed from the PC, and is gone after the next start of the machine. Its settings cannot be saved. Install the service first.";
 
-    // The next steps of the plan of the settings bring these. Until then, IServices is the only writer.
+    private string DescribeMode() => Mode == SettingsMode.Rescue
+        ? "This is the rescue mode, so what this machine sets does not count. It can only be reset, for the next normal start."
+        : "The state of this system is only in the memory, so what this machine has set before does not count, and nothing can be saved.";
+
+    /// <summary>Gets who calls a method, which also needs these permissions.</summary>
+    private static SettingsCaller GetCaller(params ReadOnlySpan<string> permissions)
+    {
+        ServiceCaller caller = ServiceCaller.Current;
+        foreach (string permission in permissions)
+        {
+            if (!caller.HasPermission(permission)) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"{caller.Component} does not have the permission '{permission}', which this needs too.");
+        }
+        return new SettingsCaller(caller.Component);
+    }
+
+    /// <summary>Gets whether a client can change something. Until the old methods of <see cref="IServices"/> are gone, they are the only writer.</summary>
+    internal bool AllowsChanges { get; init; }
+
+    // The next steps of the plan of the settings bring the rest.
     /// <inheritdoc />
     public IAsyncEnumerable<SettingsRevision> GetHistoryAsync(string group, CancellationToken cancellationToken = default) => throw NotYet();
 
     /// <inheritdoc />
-    public Task<SettingProblem[]> ChangeAsync(SettingsRequest request, CancellationToken cancellationToken = default) => throw NotYet();
+    public Task<SettingProblem[]> ChangeAsync(SettingsRequest request, CancellationToken cancellationToken = default) =>
+        AllowsChanges ? ChangeAsync(request, GetCaller(ReadPermission, ChangePermission), cancellationToken) : throw NotYet();
 
     /// <inheritdoc />
     public Task<SettingProblem[]> UndoAsync(UndoRequest request, CancellationToken cancellationToken = default) => throw NotYet();
@@ -186,10 +207,14 @@ internal sealed partial class SettingsManager
     public Task RefuseAsync(int proposal, string view, CancellationToken cancellationToken = default) => throw NotYet();
 
     /// <inheritdoc />
-    public IAsyncEnumerable<SettingsChange> WatchChangeAsync(string id, CancellationToken cancellationToken = default) => throw NotYet();
+    public IAsyncEnumerable<SettingsChange> WatchChangeAsync(string id, CancellationToken cancellationToken = default) => WatchChangeAsync(id, GetCaller(ReadPermission, ChangePermission), cancellationToken);
 
     /// <inheritdoc />
-    public Task ConfirmAsync(string id, CancellationToken cancellationToken = default) => throw NotYet();
+    public Task ConfirmAsync(string id, CancellationToken cancellationToken = default)
+    {
+        Confirm(id, GetCaller(ReadPermission, ChangePermission));
+        return Task.CompletedTask;
+    }
 
     private static JsonRpcException NotYet() => new(JsonRpcErrorCodes.WrongState, "This version of Melody cannot do this over melody.settings yet.");
 

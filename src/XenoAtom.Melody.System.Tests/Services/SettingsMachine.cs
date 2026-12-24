@@ -34,17 +34,26 @@ internal sealed class SettingsMachine : IAsyncDisposable
     /// <param name="commandLine">What the kernel command line sets.</param>
     /// <param name="risk">The risk of the group <see cref="Clock"/>.</param>
     /// <param name="members">The settings of the group <see cref="Clock"/>, or <see langword="null"/> for the usual ones.</param>
-    internal SettingsMachine(string folder, string image = "{}", bool hasDisplay = false, BootSetting[]? commandLine = null, SettingRisk risk = SettingRisk.None, string? members = null)
+    /// <param name="mode">Whether the values of this machine count.</param>
+    /// <param name="id">Another id of the service, which is then the name of its group too.</param>
+    internal SettingsMachine(string folder, string image = "{}", bool hasDisplay = false, BootSetting[]? commandLine = null, SettingRisk risk = SettingRisk.None, string? members = null, SettingsMode mode = SettingsMode.Normal, string id = Clock)
     {
         Root = Path.Combine(folder, "state", "settings");
-        ServiceEntry service = ManagerHarness.Service(Clock);
+        ServiceEntry service = ManagerHarness.Service(id);
         members ??= $"{TestSettings.Zone}, {TestSettings.Place}, {TestSettings.Cards}";
-        var groups = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal) { [Clock] = TestSettings.Json(TestSettings.Schema(Clock, members, risk)) };
+        var groups = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal) { [id] = TestSettings.Json(TestSettings.Schema(id, members, risk)) };
         if (hasDisplay) groups.Add(Display, TestSettings.Json(TestSettings.Schema(Display, TestSettings.Place)));
-        Harness = new ManagerHarness(service with { Manifest = service.Manifest with { Settings = groups }, Settings = new(StringComparer.Ordinal) { [Clock] = TestSettings.Json(image) } });
+        service = service with { Manifest = service.Manifest with { Settings = groups }, Settings = new(StringComparer.Ordinal) { [id] = TestSettings.Json(image) } };
+        var plan = new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = [id], Required = [id] } }, Services = [service] };
+        Harness = new ManagerHarness(plan, new FixedRandom(0.5));
         Broker = new ConnectionBroker(Harness.Manager, _sockets, Harness.Time);
         Gate = new ChangeGate(Harness.Manager.Loop);
-        Settings = new SettingsManager(Harness.Manager, Gate, _ => Owner, commandLine ?? [], new SettingsStore(Root, TimeProvider.System), Root + ".json", Harness.Time);
+        Settings = new SettingsManager(Harness.Manager, Gate, _ => Owner, commandLine ?? [], new SettingsStore(Root, Harness.Time, step => OnSave?.Invoke(step)), Root + ".json", Harness.Time)
+        {
+            Mode = mode,
+            AllowsChanges = true,
+            FindTrial = () => FindTrial(),
+        };
         Harness.Manager.GetSettings = Settings.GetForStartAsync;
         Harness.Launcher.Created = process => process.OnCheckSettings = (group, values) =>
         {
@@ -66,6 +75,12 @@ internal sealed class SettingsMachine : IAsyncDisposable
 
     internal SettingsOwner Owner { get; set; } = new("image", IsTemporary: false);
 
+    /// <summary>Gets or sets what the disk does at a step. It can throw.</summary>
+    internal Action<SettingsSaveStep>? OnSave { get; set; }
+
+    /// <summary>Gets or sets what tells that a version of System or of a package is only tried.</summary>
+    internal Func<Task<string?>> FindTrial { get; set; } = static () => Task.FromResult<string?>(null);
+
     /// <summary>Gets the values that the processes have checked, the oldest first.</summary>
     internal List<string> Checks { get; } = [];
 
@@ -76,6 +91,70 @@ internal sealed class SettingsMachine : IAsyncDisposable
     /// <param name="permissions">What the image grants to it.</param>
     internal ISettings Open(string client = "sample.client", params string[] permissions) =>
         Connect(new BrokerClient(client, 900, [new ContractRight("melody.settings", 1, permissions)])).GetClient<ISettings>();
+
+    /// <summary>Opens <c>melody.settings</c> for a service that can read and change everything.</summary>
+    internal ISettings OpenEditor(string client = "sample.editor") => Open(client, "read", "change");
+
+    internal static string CreateId() => Guid.NewGuid().ToString("N");
+
+    /// <summary>Reads the state of a group.</summary>
+    internal static async Task<SettingsState> ReadAsync(ISettings client, string group = Clock)
+    {
+        await foreach (SettingsState state in client.WatchAsync(group).WithTimeout()) return state;
+        throw new InvalidOperationException("The stream has ended.");
+    }
+
+    /// <summary>Begins a change against the values that count now.</summary>
+    /// <returns>Its id.</returns>
+    internal static async Task<string> BeginAsync(ISettings client, params SettingEdit[] edits)
+    {
+        string group = (await client.ListAsync()).First().Name, id = CreateId();
+        SettingProblem[] problems = await client.ChangeAsync(new SettingsRequest(id, group, (await ReadAsync(client, group)).View, edits)).WaitAsync(ManagerHarness.Timeout);
+        Assert.IsEmpty(problems, string.Join('|', (IEnumerable<SettingProblem>)problems));
+        return id;
+    }
+
+    /// <summary>Follows a change until it does something, or until its end.</summary>
+    internal static async Task<SettingsChange> UntilAsync(ISettings client, string id, string? step = null)
+    {
+        SettingsChange last = null!;
+        await foreach (SettingsChange change in client.WatchChangeAsync(id).WithTimeout())
+        {
+            last = change;
+            if (change.Step == step) break;
+        }
+        if (step is not null) Assert.AreEqual(step, last.Step, last.Error);
+        return last;
+    }
+
+    /// <summary>Gets the last end of a change that has no time any more, and checks that it has left nothing behind.</summary>
+    internal async Task<SettingsChange> EndAsync(ISettings client, string id)
+    {
+        SettingsChange end = await UntilAsync(client, id);
+        Assert.AreNotEqual(SettingsResult.Running, end.Result);
+        Assert.IsNull(await Harness.RunAsync(_ => Gate.Busy), "The gate is open.");
+        Assert.IsNull((await ReadAsync(client, (await client.ListAsync()).First().Name)).Trial);
+        return end;
+    }
+
+    /// <summary>Checks that a call is refused.</summary>
+    internal static async Task<JsonRpcException> RefusedAsync(int code, Func<Task> call)
+    {
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => call().WaitAsync(ManagerHarness.Timeout));
+        Assert.AreEqual(code, exception.Code, exception.Message);
+        return exception;
+    }
+
+    /// <summary>Gets the number and the values of the file of the first group, or <see langword="null"/> without a file.</summary>
+    internal (int Revision, string Values)? ReadFile()
+    {
+        string file = Path.Combine(Root, Service, "main.json");
+        if (!File.Exists(file)) return null;
+        StoredRevision revision = StoredRevision.Parse(File.ReadAllBytes(file), Service, Service);
+        return (revision.Revision, revision.Values.ToJsonString());
+    }
+
+    internal string Service => Harness.Manager.Plan.Services[0].Id;
 
     internal JsonRpcConnection Connect(BrokerClient client)
     {
@@ -102,11 +181,11 @@ internal sealed class SettingsMachine : IAsyncDisposable
     /// <summary>Starts the service, and gets the values of its first group.</summary>
     internal async Task<string> StartAsync()
     {
-        await await Harness.RunAsync(static manager => manager.StartAsync(Clock, "test")).WaitAsync(ManagerHarness.Timeout);
-        return Harness.Launcher.Last(Clock).StartSettings![Clock];
+        await await Harness.RunAsync(manager => manager.StartAsync(Service, "test")).WaitAsync(ManagerHarness.Timeout);
+        return Harness.Launcher.Last(Service).StartSettings![Service];
     }
 
-    internal async Task StopAsync() => await await Harness.RunAsync(static manager => manager.StopAsync(Clock)).WaitAsync(ManagerHarness.Timeout);
+    internal async Task StopAsync() => await await Harness.RunAsync(manager => manager.StopAsync(Service)).WaitAsync(ManagerHarness.Timeout);
 
     public async ValueTask DisposeAsync()
     {
@@ -116,5 +195,15 @@ internal sealed class SettingsMachine : IAsyncDisposable
         await Harness.DisposeAsync();
         _clients.Stop();
         await _clients.Ended;
+    }
+}
+
+internal static class SettingsStreams
+{
+    /// <summary>Reads a stream that has to go on. No test waits for ever.</summary>
+    internal static async IAsyncEnumerable<T> WithTimeout<T>(this IAsyncEnumerable<T> items)
+    {
+        using var timeout = new CancellationTokenSource(ManagerHarness.Timeout);
+        await foreach (T item in items.WithCancellation(timeout.Token)) yield return item;
     }
 }

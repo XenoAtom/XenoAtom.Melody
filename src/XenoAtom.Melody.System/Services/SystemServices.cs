@@ -79,6 +79,7 @@ internal sealed class SystemServices
         _settings = new SettingsManager(_manager, _gate, _deployments.FindSettingsOwner, config.Settings, new SettingsStore(SettingsStore.Folder, time), EarlierSettings.FilePath, _manager.Loop.Time)
         {
             FindTrial = () => _packages!.FindTrialAsync(),
+            Mode = target.Disk is not null || !isStored ? SettingsMode.InMemory : target.IsNormal ? SettingsMode.Normal : SettingsMode.Rescue,
         };
         _manager.GetSettings = _settings.GetForStartAsync;
         if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, _gate, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
@@ -295,7 +296,7 @@ internal sealed class SystemServices
             Log.Info("This is a development image: the paired PC can replace System and each service.");
         }
         if (_selfHost is not null) _broker.Provide<ISelfHost>(_selfHost);
-        _kept.Follow(_manager, _deployments);
+        _kept.Follow(_manager, _gate, service => _deployments.IsReplacing(service) || _settings.IsReplacing(service));
         _denials = LandlockDenialWatch.Start(_manager.Loop);
         if (target is not null) _manager.StartTarget(target);
         _deployments.Start();
