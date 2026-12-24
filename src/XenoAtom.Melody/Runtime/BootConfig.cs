@@ -96,7 +96,8 @@ public sealed class BootConfig
         int reportSeconds = DefaultReportSeconds,
         string? machineName = null,
         IReadOnlyList<BootSetting>? settings = null,
-        IReadOnlyList<string>? ignoredParameters = null)
+        IReadOnlyList<string>? ignoredParameters = null,
+        bool isStrict = false)
     {
         Mode = mode;
         Prebuilt = prebuilt ?? (mode != MelodyBootMode.SelfHost);
@@ -118,6 +119,7 @@ public sealed class BootConfig
         MachineName = IsMachineName(machineName) ? machineName! : DefaultMachineName;
         Settings = settings ?? [];
         IgnoredParameters = ignoredParameters ?? [];
+        IsStrict = isStrict;
         _rawParameters = rawParameters is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(rawParameters, StringComparer.Ordinal);
@@ -198,7 +200,8 @@ public sealed class BootConfig
     /// crashes before it is ready, each time, and with <c>system-start-normal</c> only without <c>setup</c> and <c>rescue</c>. With <c>system-hang</c>, it never gets ready. With <c>system-ready</c>, it crashes one
     /// second after it is ready, once per boot. With <c>system-freeze</c>, it then hangs instead, with <c>services</c> it kills the
     /// log, crash and devices services, and with <c>kernel</c> it brings the kernel down, with <c>kernel-start</c> before it is ready. With <c>service-signals</c>, a test says itself
-    /// which service dies or hangs. With <c>update-1</c> to <c>update-6</c>, it stops for ever after this step of an update.
+    /// which service dies or hangs. With <c>update-1</c> to <c>update-6</c>, it stops for ever after this step of an update. With <c>package-extracted</c>, <c>package-stored</c>, <c>package-applied</c> or
+    /// <c>package-named</c>, <c>melody.update</c> stops each change of the installed packages after this step, in a development image.
     /// </summary>
     public string? TestCrash { get; }
 
@@ -207,6 +210,11 @@ public sealed class BootConfig
     /// or <see langword="null"/> when each one does.
     /// </summary>
     public string? TestCrashGeneration { get; }
+
+    /// <summary>
+    /// Gets whether a development image refuses packages and images from the paired PC, as a release image does (<c>melody.strict=1</c>). Nothing makes a release image accept them.
+    /// </summary>
+    public bool IsStrict { get; }
 
     /// <summary>
     /// Gets what starts first in the place of the normal system (<c>melody.recovery=</c>), after PID 1 has tried to mount <c>/melody</c>. Whoever leaves it gets the normal system.
@@ -305,6 +313,7 @@ public sealed class BootConfig
         var ignored = new List<string>();
         int confirmSec = DefaultConfirmSeconds;
         int reportSec = DefaultReportSeconds;
+        bool isStrict = false;
 
         foreach (string token in tokens)
         {
@@ -430,12 +439,16 @@ public sealed class BootConfig
                     int separator = value.IndexOf(',');
                     string crash = separator < 0 ? value : value[..separator];
                     if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-start-normal" or "system-hang" or "system-ready" or "system-ready-always" or "system-freeze" or "services" or "service-signals" or "kernel" or "kernel-start" ||
-                        crash is ['u', 'p', 'd', 'a', 't', 'e', '-', >= '1' and <= '6'])
+                        crash is "package-extracted" or "package-stored" or "package-applied" or "package-named" || crash is ['u', 'p', 'd', 'a', 't', 'e', '-', >= '1' and <= '6'])
                     {
                         testCrash = crash;
                         testCrashGeneration = separator < 0 ? null : value[(separator + 1)..];
                     }
 
+                    break;
+
+                case "melody.strict":
+                    isStrict = ParseBoolFlag(value);
                     break;
 
                 case "melody.watchdog_sec":
@@ -505,7 +518,8 @@ public sealed class BootConfig
             reportSeconds: reportSec,
             machineName: machineName,
             settings: settings,
-            ignoredParameters: ignored);
+            ignoredParameters: ignored,
+            isStrict: isStrict);
     }
 
     private static bool ParseBoolFlag(string value) =>

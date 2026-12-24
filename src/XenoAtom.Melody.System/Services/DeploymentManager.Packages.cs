@@ -31,7 +31,7 @@ internal sealed partial class DeploymentManager
     internal Watched<DeploymentState> Apply(PackagePlan next, string owner)
     {
         if (Refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, Refusal);
-        // The same set with other packages left out is another change, such as after the setting strict.
+        // The same set with other packages left out is another change, such as when the files of a package can be read again.
         byte[] json = next.Set.ToJson();
         string[] leftOut = [.. next.LeftOut.Select(static package => package.Id)];
         if (_lastSet is { } last && last.Set!.ToJson().AsSpan().SequenceEqual(json) && last.LeftOut.SequenceEqual(leftOut)) return last.State;

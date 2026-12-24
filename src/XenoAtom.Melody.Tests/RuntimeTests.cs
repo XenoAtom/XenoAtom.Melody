@@ -1048,6 +1048,11 @@ public sealed class RuntimeTests
     [DataRow("melody.test_crash=managed", "managed", null, RecoveryRequest.None)]
     [DataRow("melody.test_crash=update-6", "update-6", null, RecoveryRequest.None)]
     [DataRow("melody.test_crash=update-7", null, null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=package-extracted", "package-extracted", null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=package-stored", "package-stored", null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=package-applied", "package-applied", null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=package-named,dev-1a2b3c4d", "package-named", "dev-1a2b3c4d", RecoveryRequest.None)]
+    [DataRow("melody.test_crash=package-other", null, null, RecoveryRequest.None)]
     public void BootConfig_ReadsTheSwitchesForTests(string commandLine, string? testCrash, string? generation, RecoveryRequest recovery)
     {
         BootConfig config = BootConfig.Parse(commandLine);
@@ -1055,6 +1060,12 @@ public sealed class RuntimeTests
         Assert.AreEqual(generation, config.TestCrashGeneration);
         Assert.AreEqual(recovery, config.Recovery);
     }
+
+    [TestMethod]
+    [DataRow("quiet", false)]
+    [DataRow("melody.strict=0", false)]
+    [DataRow("melody.strict=1", true)]
+    public void BootConfig_ReadsStrict(string commandLine, bool expected) => Assert.AreEqual(expected, BootConfig.Parse(commandLine).IsStrict);
 
     [TestMethod]
     [DataRow("quiet", true)]

@@ -127,7 +127,18 @@ public static class PackagesErrorCodes
 /// <param name="RunsPackages">Whether packages run. In the rescue mode, only the services of the image do.</param>
 /// <param name="IsStored">Whether the files of the services are on the disk. It is <see langword="false"/> when the disk is missing or damaged: they are in memory then, and the packages are not there.</param>
 /// <param name="LeftOut">The packages of the running set that do not run.</param>
-public sealed record PackagesInfo(ImageTrust Trust, bool IsDevelopment, bool RunsPackages, bool IsStored, LeftOutPackage[] LeftOut);
+public sealed record PackagesInfo(ImageTrust Trust, bool IsDevelopment, bool RunsPackages, bool IsStored, LeftOutPackage[] LeftOut)
+{
+    /// <summary>Gets whether a development image refuses the paired PC as a source, as a release image does: the boot option <c>melody.strict=1</c>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsStrict { get; init; }
+
+    /// <summary>
+    /// Gets the step after which each change of the packages stops, for a test that cuts the power there, or <see langword="null"/>: the boot option <c>melody.test_crash=package-&lt;step&gt;</c>.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TestStop { get; init; }
+}
 
 /// <summary>A package that is installed and does not run, because it does not fit the image.</summary>
 /// <param name="Id">The id of the package.</param>

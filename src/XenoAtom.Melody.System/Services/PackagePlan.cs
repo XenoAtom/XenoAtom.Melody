@@ -172,7 +172,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
         if (level is not { } trusted)
         {
             string why = entry.Source != PackageSource.Pc ? "which this image does not trust. Another owner needs [assembly: TrustedOwner(\"<name>\", <level>)] in the project of the image"
-                : isDevelopment ? $"and the setting {PackageLayout.UpdateService}:strict is 1, as in a release image" : "which only a development image trusts";
+                : isDevelopment ? "and the machine has started with melody.strict=1, so it trusts what a release image does" : "which only a development image trusts";
             return Error(PlanError.NotTrusted, $"{entry.Id} {entry.Version} comes from {Describe(entry.Source)}, {why}.");
         }
 

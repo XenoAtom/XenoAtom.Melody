@@ -104,6 +104,15 @@ public sealed class SystemTestCrashTests
     }
 
     [TestMethod]
+    [DataRow("melody.test_crash=package-stored", "stored")]
+    [DataRow("melody.test_crash=package-named,dev-1", "named")]
+    [DataRow("melody.test_crash=package-named,dev-2", null)]
+    [DataRow("melody.test_crash=update-3", null)]
+    [DataRow("quiet", null)]
+    public void AChangeOfThePackagesStopsAfterTheStepThatIsAsked(string commandLine, string? step) =>
+        Assert.AreEqual(step, SystemTestCrash.FindPackageStep(BootConfig.Parse(commandLine), "dev-1"));
+
+    [TestMethod]
     public void OnlyTheFirstProcessOfABootCrashes()
     {
         string marker = Path.Combine(Path.GetTempPath(), $"melody-test-crash-{Guid.NewGuid():N}");

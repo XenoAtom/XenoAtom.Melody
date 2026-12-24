@@ -100,7 +100,7 @@ public sealed class PackagePlanTests
         Assert.AreEqual("PLAN011: sample.zone 1.0.0 comes from nuget.org/Stranger, which this image does not trust. Another owner needs [assembly: TrustedOwner(\"<name>\", <level>)] in the project of the image.",
             Create(CreateImage(), Add("sample.zone", source: "nuget.org/Stranger")).LeftOut.Single().Reason);
         Assert.AreEqual("PLAN011: sample.zone 1.0.0 comes from the paired PC, which only a development image trusts.", Create(CreateImage(), Add("sample.zone", source: PackageSource.Pc)).LeftOut.Single().Reason);
-        Assert.AreEqual("PLAN011: sample.zone 1.0.0 comes from the paired PC, and the setting melody.update:strict is 1, as in a release image.",
+        Assert.AreEqual("PLAN011: sample.zone 1.0.0 comes from the paired PC, and the machine has started with melody.strict=1, so it trusts what a release image does.",
             PackagePlan.Create(CreateImage(isDevelopment: true), Set(Add("sample.zone", source: PackageSource.Pc)), Read, isStrict: true, assumeAccepted: null).LeftOut.Single().Reason);
 
         // The PC of a development image can give a package everything, as it can deploy anything.

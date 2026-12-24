@@ -13,7 +13,7 @@ namespace XenoAtom.Melody.SystemHost;
 /// <c>system-ready-always</c> each time. With <c>system-hang</c> it never gets ready, to check that
 /// PID 1 ends it, and with <c>system-freeze</c> it says nothing to PID 1 any more. With <c>services</c> it kills the log, crash and devices services, to check that nothing is lost until they run again,
 /// with <c>kernel</c> it brings the kernel down, to check that the next boot has the reason, with <c>kernel-start</c> before Stage 2 is ready, to check what PID 1 does after several of them, and with <c>update-1</c> to <c>update-6</c>
-/// it stops an update after one of its steps, to cut the power there. With <c>service-signals</c>, a test says itself which service dies or hangs, and when, and asks what one has used.
+/// it stops an update after one of its steps, to cut the power there. With <c>package-extracted</c> and so on, <c>melody.update</c> does the same with a change of the packages. With <c>service-signals</c>, a test says itself which service dies or hangs, and when, and asks what one has used.
 /// </summary>
 internal static class SystemTestCrash
 {
@@ -139,6 +139,12 @@ internal static class SystemTestCrash
         Log.Warn($"Stopping the update after step {step} as melody.test_crash asks.");
         await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Gets the step after which <c>melody.update</c> stops each change of the installed packages if <c>package-&lt;step&gt;</c> asks, or <see langword="null"/>.
+    /// </summary>
+    public static string? FindPackageStep(BootConfig config, string generationId) =>
+        config.TestCrash is { } crash && crash.StartsWith("package-", StringComparison.Ordinal) && IsAsked(config, crash, generationId) ? crash["package-".Length..] : null;
 
     internal static bool IsAsked(BootConfig config, string crash, string generationId) =>
         config.TestCrash == crash && (config.TestCrashGeneration is null || config.TestCrashGeneration == generationId);
