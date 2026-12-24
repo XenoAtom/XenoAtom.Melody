@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using XenoAtom.Mdns;
+using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services.Devlink;
 
 namespace XenoAtom.Melody.Remote;
@@ -98,10 +99,13 @@ public sealed class DeviceFinder
     private static bool IsPossibleName(string name)
     {
         int end = name.IndexOf(' ');
-        if (end < 0) return PairingFile.IsValidName(name);
+        if (end < 0) return IsMachineName(name);
         ReadOnlySpan<char> number = name.AsSpan(end + 1);
-        return PairingFile.IsValidName(name[..end]) && number.Length is > 2 and <= 8 && number[0] == '(' && number[^1] == ')' && !number[1..^1].ContainsAnyExceptInRange('0', '9');
+        return IsMachineName(name[..end]) && number.Length is > 2 and <= 8 && number[0] == '(' && number[^1] == ')' && !number[1..^1].ContainsAnyExceptInRange('0', '9');
     }
+
+    /// <summary>A machine announces the name in its settings, or the one from its pairing. Each of the two allows some names that the other one does not. Both have only small letters.</summary>
+    private static bool IsMachineName(string name) => PairingFile.IsValidName(name) || (BootConfig.IsMachineName(name) && !name.AsSpan().ContainsAnyInRange('A', 'Z'));
 
     /// <summary>A machine is another computer. So nobody can send this PC to one of its own programs, or to a whole network.</summary>
     private static bool IsPossibleAddress(IPAddress address)
