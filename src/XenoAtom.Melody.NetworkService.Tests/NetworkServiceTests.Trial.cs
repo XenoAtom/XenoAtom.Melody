@@ -137,6 +137,19 @@ public sealed partial class NetworkServiceTests
         Assert.AreEqual("10.7.0.2/24", Describe(4), "The router comes with the cable.");
     }
 
+    /// <summary>The other cards of the machine could never change otherwise.</summary>
+    [TestMethod]
+    public async Task A_card_that_has_never_worked_does_not_keep_a_trial_from_working()
+    {
+        await StartWithDhcpAsync();
+        _kernel.AddCard(3);
+        _kernel.DeadCards.Add(3);
+        await using TestMachine trial = await StartAsync(s_trial, isTrial: true);
+        Assert.AreEqual("10.0.2.50/24 10.0.2.1", Describe(2));
+        await trial.SaveSettingsAsync();
+        await WaitUntilAsync(() => !File.Exists(TrialPath));
+    }
+
     [TestMethod]
     [DataRow("no server", "eth0 had an address, and gets none from a DHCP server.")]
     [DataRow("kernel", "eth0 does not have its address.")]
@@ -169,6 +182,95 @@ public sealed partial class NetworkServiceTests
         Directory.CreateDirectory(TrialPath);
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => StartAsync(s_trial, isTrial: true));
         Assert.IsEmpty(_kernel.Changes);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task A_card_that_cannot_be_switched_on_is_not_ready(bool isFixed)
+    {
+        if (isFixed)
+        {
+            _kernel.AddCard(2);
+        }
+        else
+        {
+            await StartWithDhcpAsync();
+            _kernel.SetDown("eth0");
+        }
+        _kernel.DeadCards.Add(2);
+        Task<TestMachine> start = StartAsync(isFixed ? s_trial : null, isTrial: true);
+        await AdvanceUntilAsync(() => start.IsCompleted);
+        if (start.IsCompletedSuccessfully) await (await start).DisposeAsync();
+        InvalidOperationException error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => start);
+        Assert.Contains("eth0 is not switched on.", error.Message);
+    }
+
+    [TestMethod]
+    public async Task A_trial_cannot_use_an_address_that_the_kernel_has_not_accepted()
+    {
+        _kernel.AddCard(2);
+        _kernel.SetAddress(new RtAddress(2, System.Net.IPAddress.Parse("10.0.2.50"), 24) { Flags = RtAddressFlags.Duplicate });
+        Task<TestMachine> start = StartAsync(s_trial, isTrial: true);
+        await AdvanceUntilAsync(() => start.IsCompleted);
+        if (start.IsCompletedSuccessfully) await (await start).DisposeAsync();
+        InvalidOperationException error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => start);
+        Assert.Contains("eth0 does not have its address.", error.Message);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Recovery_retries_even_without_a_network_event(bool resolver)
+    {
+        _kernel.AddCard(2);
+        await using (await StartAsync(s_trial, isTrial: true)) { }
+        if (resolver) Directory.CreateDirectory(ResolverPath + ".new");
+        else _kernel.Refusal = LinuxError.OperationNotPermitted;
+        NetworkSettings saved = CreateSettings(2, "10.0.2.40/24", "10.0.2.2");
+        await using TestMachine next = await StartAsync(saved);
+        Assert.IsTrue(File.Exists(TrialPath));
+        if (resolver) Directory.Delete(ResolverPath + ".new");
+        else _kernel.Refusal = default;
+        _time.Advance(TimeSpan.FromSeconds(2));
+        await next.Open<INetwork>().GetStateAsync();
+        Assert.AreEqual("10.0.2.40/24 10.0.2.2", Describe(2));
+        Assert.AreEqual("# Written by melody.network. Changes are lost.\n", File.ReadAllText(ResolverPath));
+        Assert.IsFalse(File.Exists(TrialPath));
+    }
+
+    [TestMethod]
+    public async Task A_lease_renewed_during_a_trial_is_only_saved_on_commit()
+    {
+        _server.LeaseSeconds = 100;
+        await StartWithDhcpAsync();
+        string before = File.ReadAllText(LeasesPath);
+        await using TestMachine trial = await StartAsync(new NetworkSettings { NameServers = ["10.9.9.9"] }, isTrial: true);
+        _server.Router = Ip("10.0.2.1");
+        await AdvanceUntilAsync(() => Describe(2) == "10.0.2.15/24 ends 10.0.2.1");
+        Assert.AreEqual(before, File.ReadAllText(LeasesPath));
+        await trial.SaveSettingsAsync();
+        await WaitUntilAsync(() => !File.Exists(TrialPath));
+        var saved = new LeaseFile(LeasesPath);
+        Assert.IsNull(saved.Load());
+        Assert.AreEqual(_server.Router, saved.Find(_kernel.Read().Value.Links.Single(static link => link.Index == 2).HardwareAddress)!.Gateway);
+    }
+
+    [TestMethod]
+    public async Task The_log_has_no_addresses_or_keys_of_settings()
+    {
+        _kernel.AddCard(2);
+        NetworkSettings settings = s_trial with { Cards = new(s_trial.Cards) { ["52:54:00:12:34:03"] = s_trial.Cards.Values.Single() } };
+        await using TestMachine trial = await StartAsync(settings, isTrial: true);
+        _time.Advance(TimeSpan.FromSeconds(11));
+        await trial.Open<INetwork>().GetStateAsync();
+        lock (_log)
+        {
+            string log = string.Join('\n', _log);
+            Assert.DoesNotContain("10.0.2.50", log);
+            Assert.DoesNotContain("10.0.2.1", log);
+            Assert.DoesNotContain("52:54:00:12:34:", log);
+        }
     }
 
     /// <summary>Gives the card an address from DHCP, which is saved.</summary>

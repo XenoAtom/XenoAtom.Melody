@@ -181,9 +181,9 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
         }
 
         Publish();
-        Schedule();
         _difference.Value = FindDifference(now);
         if (_difference.Value is null && _hasTrialFile && !_isTrial) DeleteTrialFile();
+        Schedule();
     }
 
     /// <summary>Finds what is not as the settings say.</summary>
@@ -197,7 +197,9 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
             if (card.SettingProblem is not null) return $"{card.Name}: {card.SettingProblem}";
 
             // Without this, a change from a fixed address to DHCP would look right on a cable without a server.
-            if (_isTrial && card is { IsConnected: true, Dhcp.State: not DhcpState.Online } && _cardsWithAddress.Contains(card.HardwareAddress)) return $"{card.Name} had an address, and gets none from a DHCP server.";
+            if (!_isTrial || card.Dhcp is null or { State: DhcpState.Online } || !_cardsWithAddress.Contains(card.HardwareAddress)) continue;
+            if (!card.IsUp) return $"{card.Name} is not switched on.";
+            if (card.IsConnected) return $"{card.Name} had an address, and gets none from a DHCP server.";
         }
         return _isResolverRight ? null : "The name servers cannot be written.";
     }
@@ -250,10 +252,15 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
     /// <param name="now">The time.</param>
     private void ReportSettings(Dictionary<string, int> addresses, TimeSpan now)
     {
-        // The log has only the cards of the machine: who reads it may not have the right to read the settings.
+        // A hardware address can also be the key of a setting. Show only cards that have no entry.
         int missing = settings.Cards.Keys.Count(address => !addresses.ContainsKey(address));
         if (missing == 0) Report("settings", null);
-        else if (now >= s_cardGrace) Report("settings", $"Fixed addresses for cards that the machine does not have: {missing}. The cards of the machine: {(addresses.Count == 0 ? "none" : string.Join(", ", addresses.Keys))}.");
+        else if (now >= s_cardGrace)
+        {
+            string[] others = [.. addresses.Keys.Where(address => !settings.Cards.ContainsKey(address))];
+            string available = others.Length == addresses.Count ? "The cards of the machine" : "The cards without a fixed address";
+            Report("settings", $"Fixed addresses for cards that the machine does not have: {missing}. {available}: {(others.Length == 0 ? "none" : string.Join(", ", others))}.");
+        }
         foreach (ManagedCard card in _cards)
         {
             string address = ManagedCard.Format(card.HardwareAddress);
@@ -407,6 +414,8 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
         string? address = state.Source is null ? null : state.Addresses[0];
         string text = !card.IsConnected ? "no cable"
             : address is null ? "no address"
+            : card.FixedAddress is not null ? "fixed address"
+            : card.Dhcp?.Lease is null || _hasTrialFile ? "IPv4 address"
             : state.Gateway is null ? $"{address} ({state.Source})"
             : $"{address} ({state.Source}), router {state.Gateway}";
         if (state.Problem is null) Report(card.Name, $"{card.Name}: {text}", isProblem: false);
@@ -435,8 +444,9 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
         // A card that is missing is only reported after a while.
         if (Now < s_cardGrace && !(next < s_cardGrace) && settings.Cards.Keys.Any(address => !_cards.Exists(card => ManagedCard.Format(card.HardwareAddress) == address))) next = s_cardGrace;
 
-        // The events went with the read that failed, so perhaps no other one comes.
-        if (_isNetworkOld && !(next < Now + s_afterError)) next = Now + s_afterError;
+        // A failed read can lose events. A failed write of an address or of the resolver file causes none.
+        bool needsRetry = _isNetworkOld || (_hasTrialFile && (!_isTrial || _difference.Value is not null));
+        if (needsRetry && !(next < Now + s_afterError)) next = Now + s_afterError;
         if (next is null)
         {
             _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);

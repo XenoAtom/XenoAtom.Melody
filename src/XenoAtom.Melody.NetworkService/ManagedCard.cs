@@ -59,6 +59,9 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
     /// <summary>Gets or sets why the settings of the card are not used, or <see langword="null"/>.</summary>
     public string? SettingProblem { get; set; }
 
+    /// <summary>Gets whether the card is switched on. Some never are, such as one for Wi-Fi without its firmware.</summary>
+    public bool IsUp => _link.Flags.HasFlag(InterfaceFlags.Up);
+
     /// <summary>Gets whether something is connected to the card.</summary>
     public bool HasCable { get; private set; }
 
@@ -112,7 +115,9 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
         Wanted? wanted = GetWanted(now);
         RtAddress[] addresses = [.. GetAddresses(network)];
         if (wanted is null && addresses.Length > 0) return $"{Name} still has an address.";
-        if (wanted is not null && (addresses is not [var address] || !IsWanted(address, wanted) || (address.ValidSeconds == RtAddress.Forever) != (wanted.Seconds == DhcpLease.Forever))) return $"{Name} does not have its address.";
+        if (wanted is not null && !IsUp) return $"{Name} is not switched on.";
+        if (wanted is not null && (addresses is not [var address] || (address.Flags & (RtAddressFlags.Tentative | RtAddressFlags.Duplicate)) != 0
+            || !IsWanted(address, wanted) || (address.ValidSeconds == RtAddress.Forever) != (wanted.Seconds == DhcpLease.Forever))) return $"{Name} does not have its address.";
 
         RtRoute? route = GetWantedRoute(wanted);
         RtRoute[] routes = [.. GetDefaultRoutes(network, AddressFamily.InterNetwork)];
@@ -176,7 +181,7 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
         foreach (RtAddress address in GetAddresses(network))
         {
             if (wanted is not null && IsWanted(address, wanted)) current = address;
-            else isChanged |= Try(kernel.RemoveAddress(address), $"remove the address {address.Address}", LinuxError.AddressNotAvailable);
+            else isChanged |= Try(kernel.RemoveAddress(address), "remove the address", LinuxError.AddressNotAvailable);
         }
 
         if (wanted is null) return UpdateRoute(network, route: null) | isChanged;
@@ -185,7 +190,7 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
         int confirmations = dhcp?.Confirmations ?? 0;
         if (current is null || confirmations != _appliedConfirmations || (current.ValidSeconds == RtAddress.Forever) != (wanted.Seconds == DhcpLease.Forever))
         {
-            if (!Try(kernel.ReplaceAddress(new RtAddress(Index, wanted.Address.ToIPAddress(), wanted.PrefixLength) { ValidSeconds = wanted.Seconds }), $"set the address {wanted.Address}/{wanted.PrefixLength}"))
+            if (!Try(kernel.ReplaceAddress(new RtAddress(Index, wanted.Address.ToIPAddress(), wanted.PrefixLength) { ValidSeconds = wanted.Seconds }), "set the address"))
                 return isChanged;
             _appliedConfirmations = confirmations;
             isChanged = true;
@@ -230,10 +235,10 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
         {
             // One with the same metric is replaced below, without a moment in between.
             if (other == route) isThere = true;
-            else if (other.Metric != route?.Metric) isChanged |= Try(kernel.RemoveRoute(other), $"remove the route to {other.Gateway}", LinuxError.NoSuchProcess);
+            else if (other.Metric != route?.Metric) isChanged |= Try(kernel.RemoveRoute(other), "remove the default route", LinuxError.NoSuchProcess);
         }
 
-        return route is not null && !isThere ? Try(kernel.ReplaceRoute(route), $"set the route to {route.Gateway}") | isChanged : isChanged;
+        return route is not null && !isThere ? Try(kernel.ReplaceRoute(route), "set the default route") | isChanged : isChanged;
     }
 
     private IEnumerable<RtRoute> GetDefaultRoutes(KernelNetwork network, AddressFamily family) =>
