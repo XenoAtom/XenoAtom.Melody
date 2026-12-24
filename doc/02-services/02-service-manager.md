@@ -81,7 +81,7 @@ The last one of these sources that has a value wins:
 Each group has a file of its own, such as `melody.network/main.json` for `melody.network` and `melody.network/wifi.json` for `melody.network.wifi`:
 
 - The last ten versions of the file are in the folder `earlier/` beside it.
-- A damaged file costs only its own group. The service starts with the values of the other sources, and the log and the list of the settings tell why. The next change keeps the damaged file in `earlier/`, with a name such as `main.12.bad`.
+- A damaged file costs only its own group. The last earlier version that System can read counts instead, or only the other sources when there is none. The log and the list of the settings tell why. The next change keeps the damaged file in `earlier/`, with a name such as `main.12.bad`.
 - A value stays in the file when the service does not have the setting, because the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) can have it.
 - The files of a package go away when somebody removes it with its data.
 
