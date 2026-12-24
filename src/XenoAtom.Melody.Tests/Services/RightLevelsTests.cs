@@ -96,6 +96,13 @@ public sealed class RightLevelsTests
     }
 
     [TestMethod]
+    public void ReadingAndChangingSettings_NeedDifferentLevelsOfTrust()
+    {
+        ServiceManifest package = Manifest() with { Use = new() { Contracts = [new() { Contract = "melody.services", Version = new(1, 0), Permissions = ["read-settings", "change-settings"] }] } };
+        Assert.AreEqual("melody.services: Normal, melody.services/read-settings: Sensitive, melody.services/change-settings: Restricted", Show(package));
+    }
+
+    [TestMethod]
     public void RightAskedTwice_HasItsHighestLevel()
     {
         // The same name through two major versions of a contract: the package offers the second one itself, with a lower level.

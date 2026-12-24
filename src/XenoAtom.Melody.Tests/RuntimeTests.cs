@@ -1141,21 +1141,23 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
-    [DataRow("melody.set")]
-    [DataRow("melody.set=")]
-    [DataRow("melody.set=melody.time")]
-    [DataRow("melody.set=servers=a")]
-    [DataRow("melody.set=melody.time:servers")]
-    [DataRow("melody.set=time:servers=a")]
-    [DataRow("melody.set=../time:servers=a")]
-    [DataRow("melody.set=melody.time:=a")]
-    [DataRow("melody.set=melody.time:Servers=a")]
-    [DataRow("melody.set=melody.time:servers=\"a\tb\"")]
-    public void BootConfig_NamesASettingThatCannotBeOne(string parameter)
+    [DataRow("melody.set", "melody.set")]
+    [DataRow("melody.set=", "melody.set")]
+    [DataRow("melody.set=melody.time", "melody.set")]
+    [DataRow("melody.set=servers=a", "melody.set=servers")]
+    [DataRow("melody.set=melody.time:servers", "melody.set")]
+    [DataRow("melody.set=melody.time:10.0.2.2", "melody.set")]
+    [DataRow("melody.set=time:servers=a", "melody.set=time:servers")]
+    [DataRow("melody.set=../time:servers=a", "melody.set=../time:servers")]
+    [DataRow("melody.set=melody.time:=a", "melody.set=melody.time:")]
+    [DataRow("melody.set=melody.time:Servers=a=b", "melody.set=melody.time:Servers")]
+    [DataRow("melody.set=melody.time:servers=\"a\tb\"", "melody.set=melody.time:servers")]
+    [DataRow("melody.set=\"sample.clock:Text=good morning\"", "melody.set=sample.clock:Text")]
+    public void BootConfig_NamesASettingThatCannotBeOne_WithoutItsValue(string parameter, string expected)
     {
         BootConfig config = BootConfig.Parse($"quiet {parameter} melody.set=melody.time:servers=b");
         CollectionAssert.AreEqual(new[] { new BootSetting("melody.time", "servers", "b") }, config.Settings.ToArray());
-        CollectionAssert.AreEqual(new[] { parameter }, config.IgnoredParameters.ToArray());
+        CollectionAssert.AreEqual(new[] { expected }, config.IgnoredParameters.ToArray());
     }
 
     [TestMethod]

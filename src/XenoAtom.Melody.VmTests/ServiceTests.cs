@@ -61,7 +61,8 @@ public sealed class ServiceTests : VmTest
         }
         Assert.StartsWith("refused: ", await probe.TryAsync("connect", "10.0.2.2:53"));
         Assert.StartsWith("refused: ", await granted.TryAsync("bind-tcp", "8081"));
-        Assert.AreEqual($"refused: {JsonRpcErrorCodes.Denied}: melody.services/control", await granted.TryAsync("stop-service", "test.probe"));
+        foreach ((string action, string argument, string permission) in ((string, string, string)[])[("stop-service", "test.probe", "control"), ("list-settings", "melody.network", "read-settings"), ("reset-setting", "melody.network address", "change-settings")])
+            Assert.AreEqual($"refused: {JsonRpcErrorCodes.Denied}: melody.services/{permission}", await granted.TryAsync(action, argument));
 
         // The figure of the plan: a service is ready soon after its start, also with the load of a boot.
         BootTrace trace = await services.GetBootTraceAsync();

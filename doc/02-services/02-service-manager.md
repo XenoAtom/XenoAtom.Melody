@@ -69,6 +69,8 @@ A service [declares its settings](01-writing-a-service.md#settings). The last on
 | `command-line` | `melody.set=melody.time:servers=10.0.2.2:1123`, one kernel parameter for each setting. It is for tests, and for a machine that nobody can reach. A value with spaces is in quotes: `melody.set="sample.clock:text=good morning"` |
 
 - `ChangeSettingAsync` of `IServices` saves the value and starts the service again, if it runs and gets another value. The call fails with the reason when the service does not start with it. The value stays saved, and the next call can correct it.
+- Listing settings and changing them require [separate permissions](../01-design/04-capabilities-and-security.md#services-and-their-settings). The permission to start a service (`melody.services/control`) grants neither.
+- When a setting changes, System logs who changed which setting. It omits the value.
 - A wrong name on the command line has no effect, and is a warning in the log.
 - A file that System cannot read is an error in the log, and the services start without it. The next change moves it to `settings.json.bad`.
 - A value stays in the file when the image does not have the setting, because the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) can have it.
@@ -206,8 +208,8 @@ On the PC, `melody services why <service>` [answers this question](04-from-the-p
 | `ExplainAsync` | Why it was started and by whom, what it waits for, how many clients wait for it, its last failure, and when it starts again |
 | `GetBootTraceAsync` | When each service was asked for, started and ready |
 | `StartAsync`, `StopAsync`, `RestartAsync` | Need the permission `melody.services/control`. A start by hand forgets the earlier failures |
-| `ListSettingsAsync` | The [settings](#settings) of a service, their values, and where each value comes from |
-| `ChangeSettingAsync` | Needs the permission `melody.services/control` |
+| `ListSettingsAsync` | The [settings](#settings) of a service, their values, and where each value comes from. Needs the permission `melody.services/read-settings` |
+| `ChangeSettingAsync` | Changes a [setting](#settings). Needs the permission `melody.services/change-settings` |
 | `PowerOffAsync`, `RebootAsync` | Need the permission `melody.services/power` |
 | `StartGenerationAsync` | Starts another [generation](../01-design/02-boot-and-self-hosting.md#generations-and-recovery) of the image, or the last one that worked, without a restart of the machine. In the [rescue mode](../01-design/02-boot-and-self-hosting.md#setup-and-rescue-mode), it goes back to the normal system. Needs `melody.services/power` |
 

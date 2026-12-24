@@ -7,7 +7,7 @@ summary: A service declares its settings as one C# record. The build describes a
 
 # Settings: declared once, tried before they are saved
 
-Today a setting is a text, and each service parses its own. System saves a new value before the service has tried it, so a wrong address stays, also after a restart. The right to start a service by hand also lets a program change every setting.
+Today a setting is a text, and each service parses its own. System saves a new value before the service has tried it, so a wrong address stays, also after a restart. Before phase 1, the right to start a service by hand also let a program change every setting.
 
 After this plan, a service declares each group of settings as one C# record. The build checks and describes it. System tries a change from memory and saves it only when the service works with it. A program without the right to change settings, such as an agent, can ask for a change, and a person allows it. Permission to try a change and confirmation that it works are two different things.
 
@@ -301,12 +301,12 @@ An exception in `Check` rejects the group. A process that does not answer within
 
 ## Phase 1: rights of their own
 
-This phase closes a hole of today: the [dashboard](../../src/XenoAtom.Melody.Image/Image.cs#L34) has `melody.services/control` to start the demo, so it could change the address of the machine. It is task `pw3f`.
+The [dashboard](../../src/XenoAtom.Melody.Image/Image.cs#L34) has `melody.services/control` to start the demo. This used to let it change the address of the machine. Any client of `melody.services` could list all settings and their values. This phase fixes both problems (task `pw3f`).
 
-- [ ] 1.1 **Two permissions.** In [IServices](../../src/XenoAtom.Melody.Contracts/Services/IServices.cs#L76), `ListSettingsAsync` needs `read-settings` (`Sensitive`), and `ChangeSettingAsync` needs `change-settings` (`Restricted`). Add both to [SystemContracts.All](../../src/XenoAtom.Melody/Services/Image/BootPlan.cs#L157). The grants of the image stay as they are.
-- [ ] 1.2 **A test that both lists agree.** In `XenoAtom.Melody.System.Tests` compare the contracts, versions and permission levels in `SystemContracts` with the interfaces. [Devlink](../../src/XenoAtom.Melody.System/Services/BrokerClient.cs#L40) gets its permissions from these lists.
-- [ ] 1.3 **No value in the audit log.** [ServiceSettings](../../src/XenoAtom.Melody.System/Services/ServiceSettings.cs#L128) logs who changed which setting. Use a unique value to prove that the message omits it. The dashboard can still see the current address through `INetwork`.
-- [ ] 1.4 **Tests and docs.** Adapt [ConnectionBrokerTests](../../src/XenoAtom.Melody.System.Tests/Services/ConnectionBrokerTests.cs#L612) to try each right alone and prove that `control` alone gives neither. Update `02-service-manager.md` and `04-capabilities-and-security.md`.
+- [x] 1.1 **Two permissions.** In [IServices](../../src/XenoAtom.Melody.Contracts/Services/IServices.cs#L76), `ListSettingsAsync` needs `read-settings` (`Sensitive`), and `ChangeSettingAsync` needs `change-settings` (`Restricted`). Add both to [SystemContracts.All](../../src/XenoAtom.Melody/Services/Image/BootPlan.cs#L163). The grants of the image stay as they are.
+- [x] 1.2 **A test that both lists agree.** `Lists_AreWhatTheContractsSay` in [SystemContractsTests](../../src/XenoAtom.Melody.System.Tests/SystemContractsTests.cs#L26) already compares the contracts, versions and permission levels in `SystemContracts` with the interfaces. The test fails if the two disagree. [Devlink](../../src/XenoAtom.Melody.System/Services/BrokerClient.cs#L40) gets its permissions from these lists.
+- [x] 1.3 **No value in the audit log.** [ServiceSettings](../../src/XenoAtom.Melody.System/Services/ServiceSettings.cs#L130) logs who changed which setting. Use a unique value to prove that the message omits it. The warning about an invalid `melody.set` omits the value too. The dashboard can still see the current address through `INetwork`.
+- [x] 1.4 **Tests and docs.** Use [ConnectionBrokerTests](../../src/XenoAtom.Melody.System.Tests/Services/ConnectionBrokerTests.cs#L613) to try each permission alone. Prove that `control` alone grants neither. Check the grants of the built image in QEMU. Update `01-writing-a-service.md`, `02-service-manager.md` and `04-capabilities-and-security.md`.
 
 **Done when** the dashboard cannot list or change settings and `melody services set` still works from the PC in QEMU.
 
@@ -426,8 +426,8 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
   - This server is a tool for developers. It has the key of a development PC, which can even replace System, so the machine cannot distinguish the agent from its user. The MCP client asks the user, as for a deployment: the last three tools have `Destructive = true`. They change directly, against the view that the agent read.
   - The tools confirm `LosesConnection` by themselves, like the command. For `LosesScreen` the answer has the id and the seconds left. The description of `settings_confirm` says to call it only when a person sees the screen. On `NeedsPerson` the answer names the command to use, and no tool submits or answers a proposal.
   - In [contract_call](../../src/XenoAtom.Melody.Remote/MelodyDevice.Contracts.cs#L90) refuse the methods of `melody.settings` that change, undo, propose, allow, refuse or confirm, including the old setter on older machines. The tools above follow a change to its end, a raw call does not.
-- [ ] 3.9 **Switch writers together.** Remove both settings methods of `IServices`, their permissions of phase 1, `ServiceSetting` and the old commands and tools. Adapt the fakes and the VM test of a pinned address. Test old and new peers together: report the missing contract, never retry through the old setter.
-- [ ] 3.10 **Docs.** Add `doc/02-services/09-settings.md` for groups, layers, rights, proposals, trials, files and rescue. The service guides, `04-from-the-pc.md` and `06-build-qemu-and-mcp.md` should link to it.
+- [ ] 3.9 **Switch writers together.** Remove both settings methods of `IServices`, their permissions of phase 1, `ServiceSetting` and the old commands and tools. Adapt the fakes, the actions `list-settings` and `reset-setting` of [ProbeActions](../../src/XenoAtom.Melody.Probe/ProbeActions.cs) and the VM tests that use the old methods: `NetworkTests`, `ServiceTests`, `ServiceImageTests` and `ToolTests`. Test old and new peers together: report the missing contract, never retry through the old setter.
+- [ ] 3.10 **Docs.** Add `doc/02-services/09-settings.md` for groups, layers, rights, proposals, trials, files and rescue. The service guides, `04-from-the-pc.md` and `06-build-qemu-and-mcp.md` should link to it. Replace the permissions of phase 1 in "Services and Their Settings" of `04-capabilities-and-security.md`.
 
 **Without a machine**, use the fake launcher and `ManualTime` to test each [trial case](#how-a-change-runs). Also prove that:
 

@@ -30,4 +30,12 @@ public sealed record BootSetting(string Service, string Name, string Value)
         string value = BootConfig.Unquote(text[(equals + 1)..]);
         return ServiceName.IsValid(service) && ServiceName.IsWord(name) && SettingDefinition.FindValueProblem(value) is null ? new BootSetting(service, name, value) : null;
     }
+
+    /// <summary>Describes a text that <see cref="Parse"/> refuses, for the log. Whoever reads the log may not have the right to read the settings, so what may be the value is left out.</summary>
+    /// <returns>The kernel parameter up to the name of the setting, or only <c>melody.set</c> when nothing shows where the value begins.</returns>
+    internal static string DescribeInvalid(string text)
+    {
+        int equals = text.IndexOf('=');
+        return equals < 0 ? "melody.set" : $"melody.set={text[..equals]}";
+    }
 }

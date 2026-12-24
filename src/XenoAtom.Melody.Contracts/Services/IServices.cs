@@ -73,6 +73,7 @@ public interface IServices
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>All settings that the service declares.</returns>
     [Idempotent]
+    [RequiresPermission("read-settings", PermissionLevel.Sensitive)]
     Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -84,7 +85,7 @@ public interface IServices
     /// <param name="value">The value. <see langword="null"/> removes the value of this machine, so that the one of the image or of the service counts again.</param>
     /// <param name="cancellationToken">Stops to wait.</param>
     /// <returns>A task that ends when the value is saved, and the service has it.</returns>
-    [RequiresPermission("control", PermissionLevel.Restricted)]
+    [RequiresPermission("change-settings", PermissionLevel.Restricted)]
     [Deadline(75)]
     Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken = default);
 
