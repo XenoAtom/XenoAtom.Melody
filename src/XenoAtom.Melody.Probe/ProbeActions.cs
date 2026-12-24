@@ -25,6 +25,8 @@ public static partial class ProbeActions
 {
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(1);
 
+    private static readonly List<OwnedFd> s_unread = [];
+
     /// <summary>Gets what the kernel says about this process.</summary>
     public static ProbeProcess GetProcess()
     {
@@ -92,6 +94,7 @@ public static partial class ProbeActions
                 // Without the type of the contract: with it, the SDK would write into service.json that the probe asks for the permission.
                 case "stop-service": return await OpenAsync(context.Loop, "melody.services 1", connection => new JsonRpcDynamicClient(connection).CallAsync(new JsonRpcDynamicMethod("melody.services/stop"), JsonElement.Parse(new JsonObject { ["service"] = argument }.ToJsonString()), cancellationToken), cancellationToken);
                 case "capture": return await OpenAsync(context.Loop, "melody.display 1", connection => new JsonRpcDynamicClient(connection).CallAsync(new JsonRpcDynamicMethod("melody.display/capture"), JsonElement.Parse("{}"), cancellationToken), cancellationToken);
+                case "never-read": return await CallAndNeverReadAsync(argument.Split(' '), cancellationToken);
                 default: throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"The probe does not know '{action}'.");
             }
             return "allowed";
@@ -275,6 +278,83 @@ public static partial class ProbeActions
         catch (JsonRpcException exception)
         {
             return $"refused: {exception.Code}: {exception.Permission ?? exception.Message}";
+        }
+    }
+
+    /// <summary>
+    /// Opens many connections to a contract, with the largest buffers that the kernel allows, and calls a method on each of them until no further call fits. It does not read the answers. The connections stay
+    /// open until this is called again, or the other side ends them.
+    /// </summary>
+    /// <param name="arguments">The contract, its major version, the method, and how many connections.</param>
+    /// <param name="cancellationToken">Stops to call.</param>
+    private static async Task<string> CallAndNeverReadAsync(string[] arguments, CancellationToken cancellationToken)
+    {
+        foreach (OwnedFd socket in s_unread) socket.Dispose();
+        s_unread.Clear();
+        int count = int.Parse(arguments[3]);
+        int sendBuffer = 0;
+        var buffer = new byte[64 * 1024];
+        for (int attempts = 0; s_unread.Count < count;)
+        {
+            (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
+            s_unread.Add(own);
+            sendBuffer = MakeSendBufferLarge(other);
+            using (other) SendToSystem(CreateOpen(arguments[0], int.Parse(arguments[1])), other).ThrowIfError("sendmsg");
+
+            // System lets only a few connections of a client wait, so the next one is for after the first answer.
+            LinuxResult<UnixRecvResult> answer = default;
+            bool isOpen = TryCall(own, 0).IsSuccess;
+            while (isOpen && (answer = Receive(own)).Error == LinuxError.TryAgain) await Task.Delay(1, cancellationToken);
+            int length = isOpen && answer.IsSuccess ? answer.Value.BytesReceived : 0;
+            if (length == 0 && ++attempts < 100)
+            {
+                // System closes one connection too many without a word, and counts those of the last time until it has seen their end.
+                s_unread.Remove(own);
+                own.Dispose();
+                await Task.Delay(20, cancellationToken);
+            }
+            else if (!buffer.AsSpan(0, length).StartsWith("{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":"u8))
+            {
+                return $"refused: connection {s_unread.Count}: {Encoding.UTF8.GetString(buffer, 0, length)}";
+            }
+        }
+
+        // The other side reads some calls, then no more. It is so far when nothing fits for a while.
+        int calls = 0;
+        for (int pause = 0; pause < 10; pause++)
+        {
+            foreach (OwnedFd socket in s_unread)
+            {
+                LinuxResult<int> call;
+                while ((call = TryCall(socket, calls + 1)).IsSuccess) (calls, pause) = (calls + 1, 0);
+                if (call.Error != LinuxError.TryAgain) return $"refused: after {calls} calls: {call.Error}";
+            }
+            await Task.Delay(20, cancellationToken);
+        }
+        return $"allowed: {calls} calls, {sendBuffer} bytes in the socket of an answer";
+
+        // The answers wait in the end that the other side gets. This side has created it, so it can ask for a larger buffer.
+        static int MakeSendBufferLarge(OwnedFd socket)
+        {
+            const int Level = 1, SendBuffer = 7; // SOL_SOCKET, SO_SNDBUF
+            using FdLease lease = socket.Borrow();
+            using var view = new Socket(new SafeSocketHandle(lease.RawFd, ownsHandle: false));
+            view.SetRawSocketOption(Level, SendBuffer, BitConverter.GetBytes(4 << 20));
+            var size = new byte[sizeof(int)];
+            view.GetRawSocketOption(Level, SendBuffer, size);
+            return BitConverter.ToInt32(size);
+        }
+
+        LinuxResult<int> TryCall(OwnedFd socket, int id)
+        {
+            using FdLease lease = socket.Borrow();
+            return UnixSocket.SendMsg(lease.Fd, Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","id":{{id}},"method":"{{arguments[0]}}/{{arguments[2]}}"}"""), [], MsgFlags.DontWait | MsgFlags.NoSignal);
+        }
+
+        LinuxResult<UnixRecvResult> Receive(OwnedFd socket)
+        {
+            using FdLease lease = socket.Borrow();
+            return UnixSocket.ReceivePacket(lease.Fd, buffer);
         }
     }
 

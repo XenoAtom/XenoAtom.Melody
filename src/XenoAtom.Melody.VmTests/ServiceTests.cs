@@ -3,6 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Text.RegularExpressions;
+using Clock.Contracts;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
@@ -186,6 +188,46 @@ public sealed class ServiceTests : VmTest
             TestContext.WriteLine($"{how}: {(await services.ExplainAsync("test.probe")).LastFailure ?? "no failure"}");
         }
         Assert.AreEqual(other, (await granted.GetProcessAsync()).ProcessId);
+        Assert.DoesNotContain("exited unexpectedly", vm.Console.Text);
+        Assert.DoesNotContain("Spawned Stage 2 generation", vm.Console.Text[(vm.Console.Text.IndexOf("Confirmed active generation", StringComparison.Ordinal))..]);
+    }
+
+    /// <summary>
+    /// The clock has 64 MiB of memory, as the services with the least of it, and gives a client 96 connections. The other contract is one of System, which gives it 128. The client also asks for the largest
+    /// buffers that the kernel allows.
+    /// </summary>
+    [TestMethod]
+    public async Task A_client_that_reads_no_answer_ends_nobody()
+    {
+        using var disk = await VmDisk.CreatePreparedAsync();
+        await using var vm = await StartAsync(disk, "melody.test_crash=service-signals");
+        IServices services = vm.Open<IServices>();
+        IGrantedProbe granted = vm.Open<IGrantedProbe>();
+        IClock clock = vm.Open<IClock>();
+        await clock.GetStateAsync();
+        int processId = (await granted.GetProcessAsync()).ProcessId;
+
+        foreach ((string service, string method) in ((string, string)[])[("sample.clock", "sample.clock 1 getState 96"), ("melody.system", "melody.services 1 list 128")])
+        {
+            string result = await granted.TryAsync("never-read", method);
+            Assert.StartsWith("allowed: ", result, method);
+            Assert.EndsWith(" 212992 bytes in the socket of an answer", result, "The default of the kernel");
+
+            // Now the answers of all these connections wait. The others go on.
+            var time = Stopwatch.StartNew();
+            for (int i = 0; i < 20; i++)
+            {
+                await clock.GetStateAsync();
+                await services.ListAsync();
+            }
+            time.Stop();
+            await SendSignalAsync(vm, service, "usage");
+            Match usage = await vm.Console.WaitForAsync(new Regex($@"{Regex.Escape(service)} has used: .* at most (?<peak>[\d.]+) MiB in its group"));
+            TestContext.WriteLine($"{method}: {result}. 20 calls of another client to each of both took {time.ElapsedMilliseconds} ms. {service} had at most {usage.Groups["peak"].Value} MiB.");
+        }
+
+        Assert.AreEqual(processId, (await granted.GetProcessAsync()).ProcessId);
+        foreach (ServiceStatus service in await services.ListAsync()) Assert.AreEqual(0, service.Restarts, service.Id);
         Assert.DoesNotContain("exited unexpectedly", vm.Console.Text);
         Assert.DoesNotContain("Spawned Stage 2 generation", vm.Console.Text[(vm.Console.Text.IndexOf("Confirmed active generation", StringComparison.Ordinal))..]);
     }

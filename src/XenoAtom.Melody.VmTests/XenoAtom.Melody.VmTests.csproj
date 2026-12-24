@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\XenoAtom.Melody.Builder\XenoAtom.Melody.Builder.csproj" />
+    <ProjectReference Include="..\..\samples\Clock\Clock.Contracts\Clock.Contracts.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Probe\XenoAtom.Melody.Probe.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Remote\XenoAtom.Melody.Remote.csproj" />

@@ -30,6 +30,9 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
     private byte[]? _buffer;
     private bool _isWaitingForTurn;
 
+    /// <summary>The send that waits for its turn, or <see langword="null"/>. There is one at a time.</summary>
+    private Action? _sender;
+
     // The receive that waits. It ends on the loop, and the connection goes on right there. After an async method it would go on on the thread pool, because the loop is a SynchronizationContext.
     private readonly Action _onReadable;
     private ManualResetValueTaskSourceCore<JsonRpcMessage?> _received;
@@ -59,6 +62,7 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
         _socket = socket;
         _onReadable = OnReadable;
         MaxAttachments = maxAttachments;
+        share.ConnectionCount++;
         if (maxAttachments > 0) return;
 
         // A kernel before Linux 6.16 does not know this. There, a packet with descriptors ends the connection when it is received.
@@ -71,7 +75,8 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
 
     /// <inheritdoc />
     /// <remarks>
-    /// It tries at once, and waits on the loop only when the socket is full. A packet leaves completely or not at all, so a call that could not be sent has certainly not run.
+    /// It tries at once, and waits on the loop only when the socket is full. Then the connection takes turns with the others of its caller: a client can read what has waited on very many connections at once, or close them.
+    /// A packet leaves completely or not at all, so a call that could not be sent has certainly not run.
     /// </remarks>
     public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken)
     {
@@ -137,6 +142,8 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
             _received.SetResult(null);
         }
         _socket.Dispose();
+        _share.ConnectionCount--;
+        if (_loop.IsCurrent) GoOnSending();
         _closed.TrySetResult();
     }
 
@@ -167,7 +174,13 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
         try
         {
             await _loop.SwitchAsync();
-            while (!TrySend(json.Span, descriptors)) await GetWatch().WaitAsync(EpollEvents.Out, cancellationToken).ConfigureAwait(false);
+            do
+            {
+                await GetWatch().WaitAsync(EpollEvents.Out, cancellationToken).ConfigureAwait(false);
+                await new SendTurn(this);
+                _share.CountPacket();
+            }
+            while (!TrySend(json.Span, descriptors));
         }
         catch (InvalidOperationException exception)
         {
@@ -213,12 +226,26 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
     }
 
     /// <summary>For <see cref="LoopShare"/>: the connection can go on.</summary>
-    internal void OnTurn()
+    /// <param name="isSender">Whether a send has waited, and not a receive.</param>
+    internal void OnTurn(bool isSender)
     {
         // It can be closed meanwhile.
-        if (!_isWaitingForTurn) return;
-        _isWaitingForTurn = false;
-        ReceiveInTurn();
+        if (isSender)
+        {
+            GoOnSending();
+        }
+        else if (_isWaitingForTurn)
+        {
+            _isWaitingForTurn = false;
+            ReceiveInTurn();
+        }
+    }
+
+    private void GoOnSending()
+    {
+        Action? sender = _sender;
+        _sender = null;
+        sender?.Invoke();
     }
 
     /// <summary>Ends the receive that waits, or goes on waiting for a packet.</summary>
@@ -259,7 +286,7 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
             return;
         }
         _isWaitingForTurn = true;
-        _share.Enqueue(this);
+        _share.Enqueue(this, isSender: false);
     }
 
     /// <summary>A connection that waits has no buffer: all those of a loop share one.</summary>
@@ -346,6 +373,27 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _isDisposed) != 0, this);
         return _watch ??= _loop.Watch(_socket);
+    }
+
+    /// <summary>Waits until the caller has something left of its share. On the loop. The code after the <c>await</c> finds out itself when the connection is closed meanwhile.</summary>
+    private readonly struct SendTurn(PacketTransport transport) : ICriticalNotifyCompletion
+    {
+        public SendTurn GetAwaiter() => this;
+
+        // After the end of the loop, nobody would go on with it.
+        public bool IsCompleted => transport._loop.HasEnded || transport._share.TryUse(transport);
+
+        public void GetResult()
+        {
+        }
+
+        public void OnCompleted(Action continuation) => UnsafeOnCompleted(continuation);
+
+        public void UnsafeOnCompleted(Action continuation)
+        {
+            transport._sender = continuation;
+            transport._share.Enqueue(transport, isSender: true);
+        }
     }
 
     private static JsonRpcException CreateNotSent(string message, Exception? inner = null) => new(JsonRpcErrorCodes.Unavailable, message, inner);

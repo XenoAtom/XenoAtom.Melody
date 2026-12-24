@@ -13,6 +13,18 @@ namespace XenoAtom.Melody.Services;
 /// <summary>What is different for a <see cref="ServiceHost"/> on a machine and in a test.</summary>
 internal abstract class ServicePlatform
 {
+    /// <summary>
+    /// How much memory the answers of one connection can hold while its client does not read them, before the next calls of this connection wait. The answers of the calls that already run come on top, and
+    /// the buffer of the socket: the kernel counts it for the service too. See <see cref="MaxConnectionsOfClient"/>.
+    /// </summary>
+    internal const int MaxQueuedBytes = 64 * 1024;
+
+    /// <summary>
+    /// How many connections and objects one client can have in one service. Each one that is not read holds <see cref="MaxQueuedBytes"/> in the service and about 220 KiB in the kernel, together with the memory
+    /// of .NET about 40 MiB for all of them. So a small service with 64 MiB survives such a client. With 128 connections it had only 4 MiB left, and 192 ended it.
+    /// </summary>
+    internal const int MaxConnectionsOfClient = 96;
+
     /// <summary>Gets the clock whose timers fire on the loop.</summary>
     internal virtual TimeProvider GetTime(ServiceLoop loop) => loop.Time;
 
@@ -39,7 +51,8 @@ internal abstract class ServicePlatform
 
     /// <summary>Creates the connection of an object that a method returns, for <see cref="JsonRpcOptions.CreateObjectPair"/>.</summary>
     /// <param name="share">The share of the client that gets the object.</param>
-    internal (IJsonRpcTransport Own, IDisposable ForPeer) CreateObjectPair(LoopShare share) => CreatePair(share, UnixSocket.MaxRightsFds);
+    /// <exception cref="JsonRpcException">The client has too many connections and objects. The call that returns this one fails, and its connection goes on.</exception>
+    internal (IJsonRpcTransport Own, IDisposable ForPeer) CreateObjectPair(LoopShare share) => share.GetRefusal() is { } refusal ? throw refusal : CreatePair(share, UnixSocket.MaxRightsFds);
 
     /// <summary>Opens the connection of an object that a method has returned, for <see cref="JsonRpcOptions.OpenObject"/>.</summary>
     internal IJsonRpcTransport OpenObject(ServiceLoop loop, IDisposable end) => CreateTransport(loop, (OwnedFd)end, UnixSocket.MaxRightsFds);

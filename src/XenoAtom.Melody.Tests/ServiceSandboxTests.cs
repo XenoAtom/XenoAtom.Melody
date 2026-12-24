@@ -221,6 +221,48 @@ public sealed partial class ServiceSandboxTests
         TestContext.WriteLine($"listen without bind, with granted ports: {service.Ask($"listen {Inet} {Stream} -1")}");
     }
 
+    /// <summary>What waits in a socket counts for the process that sends. A client creates both ends of its connections, so it must not decide how much that is.</summary>
+    [TestMethod]
+    public void SendBufferOfASocket_GrowsOnlyWithARight()
+    {
+        const string Setting = "/proc/sys/net/core/wmem_max", Default = "/proc/sys/net/core/wmem_default";
+        const int None = 0, SendBuffer = 7 /* SO_SNDBUF */, SendBufferForce = 32; // SO_SNDBUFFORCE
+        string before = File.ReadAllText(Setting), standard = File.ReadAllText(Default).Trim();
+        try
+        {
+            using Service service = Start(new());
+            using Service manager = Start(new() { Kernel = [KernelRight.ManageNetwork] }, group: Group + "-manager");
+            File.WriteAllText(Setting, "4194304"); // The default since Linux 6.18.
+            Assert.AreEqual("8388608", service.Ask($"send-buffer {SendBuffer}"), "Without the setting of System");
+
+            ServiceNetwork.LimitSendBuffers();
+            TestContext.WriteLine($"{Setting}: {before.Trim()}, then {File.ReadAllText(Setting).Trim()}. {Default}: {standard}, then {File.ReadAllText(Default).Trim()}.");
+            Assert.AreEqual(standard, File.ReadAllText(Default).Trim());
+            Assert.AreEqual(standard, service.Ask($"send-buffer {None}"));
+            Assert.AreEqual(standard, service.Ask($"send-buffer {SendBuffer}"));
+            Assert.AreEqual("error " + NotPermitted, service.Ask($"send-buffer {SendBufferForce}"));
+
+            Assert.AreEqual("8388608", manager.Ask($"send-buffer {SendBufferForce}"), "The service of the network");
+
+            // System needs it for the messages that wait for the log service.
+            (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError();
+            using (own)
+            using (other)
+            using (FdLease lease = own.Borrow())
+            using (var view = new Sockets.Socket(new Sockets.SafeSocketHandle(lease.RawFd, ownsHandle: false)))
+            {
+                UnixSocket.SetSendBufferSize(lease.Fd, 1 << 20).ThrowIfError();
+                byte[] size = new byte[sizeof(int)];
+                view.GetRawSocketOption(1, SendBuffer, size);
+                Assert.AreEqual(2 << 20, BitConverter.ToInt32(size));
+            }
+        }
+        finally
+        {
+            File.WriteAllText(Setting, before);
+        }
+    }
+
     [TestMethod]
     public void OptionThatLetsACloseWait_IsRefused()
     {

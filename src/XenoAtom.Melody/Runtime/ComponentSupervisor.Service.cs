@@ -346,4 +346,12 @@ internal static class ServiceNetwork
     /// <exception cref="IOException">The kernel refused the setting.</exception>
     /// <exception cref="UnauthorizedAccessException">The caller is not root, or <c>/proc/sys</c> is read-only.</exception>
     internal static void AllowLowPorts() => File.WriteAllText("/proc/sys/net/ipv4/ip_unprivileged_port_start", "0"); // Also for IPv6.
+
+    /// <summary>
+    /// Keeps a process without <c>CAP_NET_ADMIN</c> from making the send buffer of a socket larger than the kernel makes it by default. What waits in it counts for the memory of the process that sends, but a client
+    /// creates both ends of its connections. Since Linux 6.18 it could give the end of the service 8 MiB, and end the service with a few connections. System calls it once, before it starts the first service.
+    /// </summary>
+    /// <exception cref="IOException">The kernel refused the setting.</exception>
+    /// <exception cref="UnauthorizedAccessException">The caller is not root, or <c>/proc/sys</c> is read-only.</exception>
+    internal static void LimitSendBuffers() => File.WriteAllText("/proc/sys/net/core/wmem_max", "106496"); // The kernel doubles it to 212992, which is wmem_default.
 }

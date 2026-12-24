@@ -44,7 +44,9 @@ public sealed class LandlockDenialWatchTests
 
         LandlockedThread.Run(static () => LandlockedThread.AssertRefused("/proc/uptime", OpenFlags.ReadOnly));
         await WaitAsync(() => HasDenial("/proc/uptime"));
-        Assert.IsGreaterThan(wakes, loop.WakeCount);
+
+        // The descriptor of the trace does not count. The end of the pause after the message does, so it can come a little later.
+        await WaitAsync(() => loop.WakeCount > wakes);
 
         await loop.InvokeAsync(() =>
         {

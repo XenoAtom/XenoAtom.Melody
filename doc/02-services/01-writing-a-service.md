@@ -304,7 +304,7 @@ _hashes.Add(name, hash);   // On the thread of the service again
 ```
 
 - Calls overlap at an `await`. So check a field again after an `await`, when another call can have changed it. Two calls can also write the same file at the same time with `WriteAllTextAsync`, but not with `WriteAllText`.
-- **The clients take turns.** In one turn, the service reads at most 64 messages of a client and works on them for about 0.5 ms, over all its connections and [objects](#objects) together. The rest waits for a later turn, so a client that sends too much holds up only itself. While the service is behind with the code after an `await`, it reads one message of a client in a turn. This is a limit and no delay: when nobody else has something to do, the next turn begins at once.
+- **The clients take turns.** In one turn, the service reads at most 64 messages of a client and works on them for about 0.5 ms, over all its connections and [objects](#objects) together. Answers that had to wait because the client did not read count too. The rest waits for a later turn, so a client that sends too much holds up only itself. While the service is behind with the code after an `await`, it reads one message of a client in a turn. This is a limit and no delay: when nobody else has something to do, the next turn begins at once.
 - **Taking turns does not help against a method that computes for long.** Nothing interrupts a method, so all clients of its service wait until its next `await`.
 - Do not write `ConfigureAwait(false)` in the class of a service: the code after it is on another thread.
 - Something that blocks the service for 100 ms or more is a warning in the log. In a development image and in a test, it has the name of the method.
@@ -473,7 +473,7 @@ string page = await book.ReadPageAsync(5);
 - **It ends with the process of the service.** Its calls then fail with `Unavailable`, and never go to the new process. Ask the contract, whose client goes on working, for a new object.
 - The methods can have the same attributes as those of a contract. `[RequiresPermission("write", …)]` in `IBook` is the permission `sample.library/write`.
 - To end an object from the service, call `JsonRpcConnection.Current!.CloseAsync(reason)` in one of its methods. The client gets the reason.
-- A client can open several connections to a service. When an object costs much, count those of each `ServiceCaller.Current.User`, and refuse one more with `Exhausted`.
+- A client can open several connections to a service, and have [96 connections and objects](#limits) in all. When an object costs much, count those of each `ServiceCaller.Current.User`, and refuse one more with `Exhausted`.
 
 ## Errors
 
@@ -686,10 +686,18 @@ surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
 | :--- | ---: |
 | One message: the parameters of a call, an answer, or one value of a stream | 64 KiB |
 | Open calls, open streams and objects of one connection | 256, 64, 64 |
+| Connections and objects of one client in one service, together | 96 |
+| Answers that one connection has not read | 64 KiB |
+| Send buffer of a socket with `SO_SNDBUF` | 212,992 bytes |
 | Calls in one group | 64 |
 | Descriptors in one message | 253 |
 
-Send something larger as a stream, or as a descriptor of a file or of shared memory.
+- Send something larger as a stream, or as a descriptor of a file or of shared memory.
+- One object more than a client can have fails with `Exhausted`, and the connection goes on. The service has already created the object, and gets its `DisposeAsync`.
+- When more answers wait for a client, the service reads no further call of this connection until half of them have left. Nobody else waits for this client. The answers of the calls that already run come on top: when many slow calls of one client can have large answers, limit how many of them run at once.
+- **A client that reads nothing still costs memory:** for each connection or object the 64 KiB of answers, and about 220 KiB in the kernel, whose buffers count for the service too. With all 96, the service needs about 40 MiB more. So a service with a memory limit of 64 MiB survives one such client when it needs little itself.
+- **What is still possible:** several such clients together can use up a small service. A service that needs much memory itself has less room for even one. When the limit is reached, the kernel ends the process of the service, and System starts it again. A higher `MemoryMiB` in [`[ServiceLimits]`](#what-a-service-asks-for) gives more room.
+- **`SO_SNDBUF`** cannot make the send buffer of a socket larger than it is by default: the kernel takes 106,496 bytes at most and doubles them. So a client [cannot raise](../01-design/04-capabilities-and-security.md#sandbox-of-a-service) what its connections cost. A TCP connection grows its buffer by itself, up to 4 MiB, but no longer when the option is set.
 
 ## Errors of the Build
 

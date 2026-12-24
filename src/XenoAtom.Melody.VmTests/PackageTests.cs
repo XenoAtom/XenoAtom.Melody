@@ -163,10 +163,7 @@ public sealed partial class PackageTests : VmTest
         await InstallAsync(vm, TestPackages.Create(newer, "1.1.0", framework, WithState));
 
         // The new image has neither the probes nor the clock that this one uses.
-        await InstallAsync(vm, TestPackages.Create(granted, "1.1.0", framework, static manifest => manifest with
-        {
-            Use = manifest.Use with { Contracts = [.. manifest.Use.Contracts, new ContractRequest { Contract = "sample.clock", Version = new ContractVersion(1, 0) }] },
-        }));
+        await InstallAsync(vm, TestPackages.Create(granted, "1.1.0", framework));
         await WaitForVersionAsync(probe, Newer);
         Assert.AreEqual(992, GetUser(await probe.GetProcessAsync()));
         Assert.AreEqual("allowed", await probe.TryAsync("create", State));

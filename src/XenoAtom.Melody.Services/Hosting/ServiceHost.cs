@@ -41,6 +41,9 @@ internal sealed class ServiceHost : ProcessHost
 
     internal MelodyServiceInfo Service { get; }
 
+    /// <summary>Gets how many connections and objects one client can have. A test has a smaller limit, because it also holds the other ends.</summary>
+    internal int MaxConnectionsOfClient { get; init; } = ServicePlatform.MaxConnectionsOfClient;
+
     internal override string Id => Service.Id;
 
     private protected override bool HasStopped => _stopped is { IsCompletedSuccessfully: true };
@@ -56,7 +59,8 @@ internal sealed class ServiceHost : ProcessHost
     public override async Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken)
     {
         // A client can have many connections, and an object that it gets has one of its own. The other clients must not wait for all of them.
-        if (!_shares.TryGetValue(caller.User, out LoopShare? share)) _shares.Add(caller.User, share = new LoopShare(Loop));
+        if (!_shares.TryGetValue(caller.User, out LoopShare? share)) _shares.Add(caller.User, share = new LoopShare(Loop) { MaxConnections = MaxConnectionsOfClient });
+        JsonRpcException? refusal = share.GetRefusal();
         IJsonRpcTransport transport = Platform.CreateTransport(share, connection, GetMaxAttachments(contract, version));
         var client = new JsonRpcConnection(transport, new JsonRpcOptions
         {
@@ -64,9 +68,7 @@ internal sealed class ServiceHost : ProcessHost
             State = caller,
             Authorize = static authorization => ((ServiceCaller)authorization.Connection.State!).HasPermission(authorization.Permission),
             IsTracingEnabled = IsDevelopment,
-
-            // One client can have 128 connections and read none of them. The answers that wait must fit into the memory of the service.
-            MaxQueuedBytes = 256 * 1024,
+            MaxQueuedBytes = ServicePlatform.MaxQueuedBytes,
             TimeProvider = Time,
             OnFailure = OnCallFailed,
             CreateObjectPair = () => Platform.CreateObjectPair(share),
@@ -76,6 +78,10 @@ internal sealed class ServiceHost : ProcessHost
         {
             // Without a reason, the calls of the client go to the next process.
             await client.CloseAsync();
+        }
+        else if (refusal is not null)
+        {
+            await client.CloseAsync(refusal);
         }
         else if (!Service.ServeService(client, _instance!, contract, version))
         {

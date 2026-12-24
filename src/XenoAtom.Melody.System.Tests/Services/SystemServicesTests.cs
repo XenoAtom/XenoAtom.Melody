@@ -2,9 +2,13 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using XenoAtom.Logging;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Process;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.SystemHost;
+using XenoAtom.Melody.Tests;
 
 namespace XenoAtom.Melody.System.Tests;
 
@@ -41,6 +45,20 @@ public sealed class SystemServicesTests
             if (hasServices) File.WriteAllText(Path.Combine(folder, BootPlan.FileName), "{}");
             return folder;
         }
+    }
+
+    [TestMethod]
+    public void SettingThatTheKernelRefuses_IsLoggedAndDoesNotEndTheStart()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Only on Linux.");
+        if (LinuxProcess.GetEuid() == 0) Assert.Inconclusive("Needs an ordinary user: the kernel refuses nothing to root.");
+        using var logs = new TestLog();
+        SystemServices.PrepareKernel(BootConfig.Parse(""));
+
+        // Each one is tried, whatever has happened to the one before.
+        string[] errors = [.. logs.Entries.Where(static entry => entry.Level == LogLevel.Error).Select(static entry => entry.Message)];
+        foreach (string name in new[] { "first port for everybody", "largest send buffer", "name of the machine" })
+            Assert.ContainsSingle(message => message.Contains($"The kernel has refused a setting, so some services may fail: {name}.", StringComparison.Ordinal), errors);
     }
 
     // The option of the kernel is for the normal system. PID 1 starts another mode because that one does not work.

@@ -173,7 +173,7 @@ public sealed class ServiceHostTests
             UnixSocket.SendMsg(socket.Fd, Encoding.UTF8.GetBytes($$$"""{"jsonrpc":"2.0","id":{{{i}}},"method":"test.counter/do","params":{"what":"count and write much"}}"""), []).ThrowIfError("send");
         }
 
-        // The memory of a service must be enough for the answers to 128 connections of such a client. Here are 256 KiB of them, and those that are already in the socket.
+        // The memory of a service must be enough for the answers to all connections of such a client. Here are 64 KiB of them, the one that is being sent, and those that are already in the socket.
         ICounter counter = _machine.Connect();
         int count = 0, same = 0;
         while (same < 10)
@@ -183,7 +183,7 @@ public sealed class ServiceHostTests
             same = now > 0 && now == count ? same + 1 : 0;
             count = now;
         }
-        Assert.IsInRange(5, 12, count);
+        Assert.IsInRange(4, 7, count);
     }
 
     [TestMethod]
@@ -195,7 +195,7 @@ public sealed class ServiceHostTests
         var sockets = new List<OwnedFd>();
         try
         {
-            for (int i = 0; i < 100; i++)
+            for (int i = 0; i < ServicePlatform.MaxConnectionsOfClient; i++)
             {
                 (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
                 sockets.Add(own);
@@ -220,7 +220,7 @@ public sealed class ServiceHostTests
 
             // The kernel reports 64 sockets at once, so the other client comes with the second turn. Each call takes the whole share of a turn.
             Assert.IsInRange(0, 3, int.Parse(await counted.WaitAsync(s_timeout)));
-            while (await counter.DoAsync("counted").WaitAsync(s_timeout) != "100") await Task.Delay(5);
+            while (await counter.DoAsync("counted").WaitAsync(s_timeout) != $"{sockets.Count}") await Task.Delay(5);
         }
         finally
         {

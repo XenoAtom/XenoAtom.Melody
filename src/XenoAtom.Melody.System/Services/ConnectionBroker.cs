@@ -327,7 +327,7 @@ internal sealed class ConnectionBroker : IDisposable
             IsTracingEnabled = false,
             MaxCalls = 32,
             MaxStreams = 8,
-            MaxQueuedBytes = 256 * 1024,
+            MaxQueuedBytes = ServicePlatform.MaxQueuedBytes,
         });
         own.Serve(connection);
         _served.Add(connection, client);

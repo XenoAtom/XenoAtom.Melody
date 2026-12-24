@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using Clock.Contracts;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Linux;
@@ -15,7 +16,9 @@ namespace XenoAtom.Melody.GrantedProbeService;
 [UseDevice("input")]
 [UseKernelRight(KernelRight.SetTime)]
 [ServiceLimits(MemoryMiB = 128)]
-internal sealed class GrantedProbeService(ServiceContext context, IServices services, IDisplay display) : IGrantedProbe
+#pragma warning disable CS9113 // The probe calls the clock without its interface. The SDK looks for the contracts of a service in its constructor.
+internal sealed class GrantedProbeService(ServiceContext context, IServices services, IDisplay display, IClock clock) : IGrantedProbe
+#pragma warning restore CS9113
 {
     public Task<ProbeProcess> GetProcessAsync(CancellationToken cancellationToken) => Task.FromResult(ProbeActions.GetProcess());
 

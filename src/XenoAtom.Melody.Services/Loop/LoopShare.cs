@@ -3,11 +3,13 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using XenoAtom.JsonRpc;
 
 namespace XenoAtom.Melody.Services;
 
 /// <summary>
-/// What one caller can use of each turn of a <see cref="ServiceLoop"/>. All its connections read within it, one after the other, so a caller gets no more of the loop with many connections than with one.
+/// What one caller can use of each turn of a <see cref="ServiceLoop"/>. All its connections read within it, one after the other, and send the answers that have waited for a full socket.
+/// So a caller gets no more of the loop with many connections than with one. Their number has a limit too, because each one needs memory for the answers that the caller does not read.
 /// </summary>
 /// <remarks>Everything runs on the loop, except the constructor.</remarks>
 internal sealed class LoopShare
@@ -22,11 +24,11 @@ internal sealed class LoopShare
     internal static readonly long MaxTime = Stopwatch.Frequency / 2000;
 
     // Those that go on in a later turn, in their order. One that is closed meanwhile stays in it and does nothing.
-    private readonly Queue<PacketTransport> _waiting = new();
+    private readonly Queue<(PacketTransport Transport, bool IsSender)> _waiting = new();
 
-    // What was used in this turn, and the last connection that could read.
+    // What was used in this turn, and the last connection that has used it.
     private long _turn;
-    private PacketTransport? _reader;
+    private PacketTransport? _user;
     private int _packetCount;
     private long _time;
 
@@ -40,6 +42,16 @@ internal sealed class LoopShare
 
     internal ServiceLoop Loop { get; }
 
+    /// <summary>Gets how many connections the caller can have, together with its objects, which have a connection each.</summary>
+    internal int MaxConnections { get; init; } = int.MaxValue;
+
+    /// <summary>Gets or sets how many of them are open. Only for <see cref="PacketTransport"/>.</summary>
+    internal int ConnectionCount { get; set; }
+
+    /// <summary>Gets why the caller cannot have one more connection, or <see langword="null"/> if it can.</summary>
+    internal JsonRpcException? GetRefusal() => ConnectionCount < MaxConnections ? null
+        : new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"This client has {MaxConnections} connections and objects of the service, and more are not possible. It must first dispose some of its objects.");
+
     /// <summary>Gets whether connections wait for their turn. A connection that becomes readable goes behind them.</summary>
     internal bool HasWaiting => _waiting.Count > 0;
 
@@ -47,13 +59,13 @@ internal sealed class LoopShare
     internal bool IsListed { get; set; }
 
     /// <summary>
-    /// Gets whether a connection can read a packet now. The callback that runs counts for this share then. A connection goes on as long as something is left, but one that begins goes behind those that wait:
-    /// they would never read if another one always came first in a turn.
+    /// Gets whether a connection can read or send a packet now. The callback that runs counts for this share then. A connection goes on as long as something is left, but one that begins goes behind those that wait:
+    /// they would never go on if another one always came first in a turn.
     /// </summary>
     internal bool TryUse(PacketTransport transport)
     {
-        if (!HasRest(Loop.UseShare(this)) || (HasWaiting && _reader != transport)) return false;
-        _reader = transport;
+        if (!HasRest(Loop.UseShare(this)) || (HasWaiting && _user != transport)) return false;
+        _user = transport;
         return true;
     }
 
@@ -64,35 +76,35 @@ internal sealed class LoopShare
         if (_turn != Loop.Turn)
         {
             _turn = Loop.Turn;
-            _reader = null;
+            _user = null;
             _packetCount = 0;
             _time = 0;
         }
 
-        // The first read in any case: a quiet caller must not wait behind those that send too much because the system has given the processor to somebody else for a moment,
+        // The first packet in any case: a quiet caller must not wait behind those that send too much because the system has given the processor to somebody else for a moment,
         // and code that always posts the next callback must not stop the reading for ever.
-        return _reader is null || (_packetCount < (Loop.IsBehind ? 1 : MaxPackets) && _time + time < MaxTime);
+        return _user is null || (_packetCount < (Loop.IsBehind ? 1 : MaxPackets) && _time + time < MaxTime);
     }
 
-    /// <summary>Gets whether a packet was read in this turn. Only after <see cref="HasRest"/>.</summary>
-    internal bool HasRead => _packetCount > 0;
+    /// <summary>Gets whether a packet was read or sent in this turn. Only after <see cref="HasRest"/>.</summary>
+    internal bool HasPacket => _packetCount > 0;
 
     internal void CountPacket() => _packetCount++;
 
     internal void CountTime(long time) => _time += time;
 
     /// <summary>Lets a connection wait for its turn.</summary>
-    internal void Enqueue(PacketTransport transport)
+    internal void Enqueue(PacketTransport transport, bool isSender)
     {
-        _waiting.Enqueue(transport);
+        _waiting.Enqueue((transport, isSender));
         if (!IsListed) Loop.AddWaiting(this);
     }
 
-    /// <summary>Lets the first one that waits read.</summary>
-    internal void ReadNext()
+    /// <summary>Lets the first one that waits read or send.</summary>
+    internal void RunNext()
     {
         Loop.UseShare(this);
-        _reader = _waiting.Dequeue();
-        _reader.OnTurn();
+        (_user, bool isSender) = _waiting.Dequeue();
+        _user.OnTurn(isSender);
     }
 }
