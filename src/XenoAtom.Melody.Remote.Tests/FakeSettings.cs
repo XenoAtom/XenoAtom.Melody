@@ -37,6 +37,12 @@ internal sealed class FakeSettings : ISettings
     /// <summary>Gets or sets what else a client reads of a group, such as its problems. The version, the view and the values are not from here.</summary>
     internal SettingsState More { get; set; } = new("", 0, "", "{}", [], []);
 
+    /// <summary>Gets what the machine sets for a group, when it is not the one of <see cref="More"/>.</summary>
+    internal Dictionary<string, string> Overrides { get; } = [];
+
+    /// <summary>Gets or sets what the replacement of all that the machine sets would do, for the name of the group and its new values.</summary>
+    internal Func<string, string, SettingsPreview> Preview { get; set; } = static (_, _) => new SettingsPreview([], []);
+
     /// <summary>Gets or sets the versions of each group, the current one first.</summary>
     internal SettingsRevision[] History { get; set; } = [];
 
@@ -73,7 +79,7 @@ internal sealed class FakeSettings : ISettings
         SettingsChange now = _now.Value;
         bool isTried = now is { Result: SettingsResult.Running, Step: not "checking" } or { Result: SettingsResult.Saved };
         SettingsTrial? trial = now.NeedsConfirmation && Requests.LastOrDefault()?.Group == group ? new SettingsTrial("melody.devlink", "desk", null, now.SecondsLeft ?? 0) : More.Trial;
-        yield return More with { Group = group, Revision = now.Revision ?? 12, View = View, Values = isTried ? Values.Tried : Values.Before, Trial = trial };
+        yield return More with { Group = group, Overrides = Overrides.GetValueOrDefault(group, More.Overrides), Revision = now.Revision ?? 12, View = View, Values = isTried ? Values.Tried : Values.Before, Trial = trial };
         await Task.Delay(Timeout.Infinite, cancellationToken);
     }
 
@@ -115,6 +121,15 @@ internal sealed class FakeSettings : ISettings
 
     public Task<SettingProblem[]> UndoAsync(UndoRequest request, CancellationToken cancellationToken) =>
         ChangeAsync(new SettingsRequest(request.Id, request.Group, request.View, [new SettingEdit($"{request.Earlier}", SettingEditKind.Reset)], request.Reason), cancellationToken);
+
+    public Task<SettingProblem[]> ApplyAsync(ApplyRequest request, CancellationToken cancellationToken) => ChangeAsync(ToRequest(request), cancellationToken);
+
+    public Task<SettingsPreview> PreviewAsync(string group, string overrides, CancellationToken cancellationToken) => Task.FromResult(Preview(group, overrides));
+
+    public Task<SettingProblem[]> ProposeApplyAsync(ApplyRequest request, CancellationToken cancellationToken) => ProposeAsync(ToRequest(request), cancellationToken);
+
+    /// <summary>Keeps a replacement as one change of the whole group.</summary>
+    private static SettingsRequest ToRequest(ApplyRequest request) => new(request.Id, request.Group, request.View, [new SettingEdit("", SettingEditKind.Set, request.Overrides)], request.Reason);
 
     public async IAsyncEnumerable<SettingsChange> WatchChangeAsync(string id, [EnumeratorCancellation] CancellationToken cancellationToken)
     {

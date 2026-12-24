@@ -93,6 +93,24 @@ public interface ISettings
     Task<SettingProblem[]> UndoAsync(UndoRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Replaces all that this machine sets for a group, for example with what another machine has set. It works and fails as <see cref="ChangeAsync"/>. Unlike an edit, it can also bring the old name of a setting back.
+    /// </summary>
+    /// <param name="request">All that this machine sets then.</param>
+    /// <param name="cancellationToken">Stops to wait for the answer. The change goes on.</param>
+    /// <returns>What is wrong with the values. Then nothing has happened.</returns>
+    [RequiresPermission("change", PermissionLevel.Restricted)]
+    Task<SettingProblem[]> ApplyAsync(ApplyRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>Tells what <see cref="ApplyAsync"/> would change now, and changes nothing. A service that runs checks the values too. The call fails as <see cref="ApplyAsync"/>, but not because only a person can allow the change.</summary>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="overrides">All that this machine would set, as in <see cref="ApplyRequest.Overrides"/>.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>What would change, or what is wrong with the values.</returns>
+    [Idempotent]
+    [RequiresPermission("read", PermissionLevel.Sensitive)]
+    Task<SettingsPreview> PreviewAsync(string group, string overrides, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Asks a person to allow a change. Nothing changes before that. The call also needs the permission <c>melody.settings/read</c>. It fails as <see cref="ChangeAsync"/>, and with
     /// <see cref="JsonRpcErrorCodes.Exhausted"/> when the caller has an open question already, or when too many wait.
     /// </summary>
@@ -108,6 +126,13 @@ public interface ISettings
     /// <returns>What is wrong with the earlier values now. Then nobody is asked.</returns>
     [RequiresPermission("propose", PermissionLevel.Sensitive)]
     Task<SettingProblem[]> ProposeUndoAsync(UndoRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>Asks a person to allow the replacement of all that this machine sets for a group. It works and fails as <see cref="ProposeAsync"/>.</summary>
+    /// <param name="request">All that this machine sets then.</param>
+    /// <param name="cancellationToken">Stops to wait for the answer. The question stays.</param>
+    /// <returns>What is wrong with the values. Then nobody is asked.</returns>
+    [RequiresPermission("propose", PermissionLevel.Sensitive)]
+    Task<SettingProblem[]> ProposeApplyAsync(ApplyRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>Gives the open questions now, then again each time one comes or goes. The call also needs the permission <c>melody.settings/read</c>.</summary>
     /// <param name="cancellationToken">Ends the stream.</param>
@@ -219,6 +244,19 @@ public sealed record SettingsRequest(string Id, string Group, string View, Setti
 /// <param name="Reason">Why, for the history: one line of at most 200 characters, or <see langword="null"/>.</param>
 public sealed record UndoRequest(string Id, string Group, string View, int Earlier, string? Reason = null);
 
+/// <summary>The replacement of all that this machine sets for a group.</summary>
+/// <param name="Id">The id that the client has chosen, see <see cref="ISettings"/>.</param>
+/// <param name="Group">The name of the group.</param>
+/// <param name="View"><see cref="SettingsState.View"/> of the values that the client has read.</param>
+/// <param name="Overrides">All that this machine sets then, as a JSON object like <see cref="SettingsState.Overrides"/>. What it does not have is reset.</param>
+/// <param name="Reason">Why, for the history: one line of at most 200 characters, or <see langword="null"/>.</param>
+public sealed record ApplyRequest(string Id, string Group, string View, string Overrides, string? Reason = null);
+
+/// <summary>What <see cref="ISettings.ApplyAsync"/> would do.</summary>
+/// <param name="Problems">What is wrong with the values. Then nothing would change.</param>
+/// <param name="Changes">What would change. It is empty when this machine sets the same already.</param>
+public sealed record SettingsPreview(SettingProblem[] Problems, SettingDifference[] Changes);
+
 /// <summary>A group of settings: what is checked, tried and undone together.</summary>
 /// <param name="Name">Its name: the id of the service, or this id and one more word.</param>
 /// <param name="Service">The id of the service that has it. The group <c>melody.machine</c> belongs to System, and has its own name here.</param>
@@ -316,6 +354,8 @@ public sealed record SettingsRevision(int Revision, DateTimeOffset Time, string 
 [JsonSerializable(typeof(SettingProblem[]))]
 [JsonSerializable(typeof(SettingsRequest))]
 [JsonSerializable(typeof(UndoRequest))]
+[JsonSerializable(typeof(ApplyRequest))]
+[JsonSerializable(typeof(SettingsPreview))]
 [JsonSerializable(typeof(SettingsProposal[]))]
 [JsonSerializable(typeof(SettingsQuestion))]
 [JsonSerializable(typeof(SettingsChange))]

@@ -220,12 +220,24 @@ internal sealed partial class SettingsManager
         UndoAsync(request, GetEditor(), cancellationToken);
 
     /// <inheritdoc />
+    public Task<SettingProblem[]> ApplyAsync(ApplyRequest request, CancellationToken cancellationToken = default) =>
+        ApplyAsync(request, GetEditor(), cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SettingsPreview> PreviewAsync(string group, string overrides, CancellationToken cancellationToken = default) =>
+        PreviewAsync(group, overrides, GetCaller(ReadPermission), cancellationToken);
+
+    /// <inheritdoc />
     public Task<SettingProblem[]> ProposeAsync(SettingsRequest request, CancellationToken cancellationToken = default) =>
         ProposeAsync(request, GetCaller(ReadPermission, ProposePermission), cancellationToken);
 
     /// <inheritdoc />
     public Task<SettingProblem[]> ProposeUndoAsync(UndoRequest request, CancellationToken cancellationToken = default) =>
         ProposeUndoAsync(request, GetCaller(ReadPermission, ProposePermission), cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SettingProblem[]> ProposeApplyAsync(ApplyRequest request, CancellationToken cancellationToken = default) =>
+        ProposeApplyAsync(request, GetCaller(ReadPermission, ProposePermission), cancellationToken);
 
     /// <inheritdoc />
     public IAsyncEnumerable<SettingsProposal[]> WatchProposalsAsync(CancellationToken cancellationToken = default)

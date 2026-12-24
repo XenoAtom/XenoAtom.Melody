@@ -2,9 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Runtime;
@@ -17,12 +15,8 @@ namespace XenoAtom.Melody.SystemHost;
 /// The settings that <c>melody setup</c> takes along to another disk. The new <c>/melody</c> is empty, so the installer writes them as a file beside the pairing. The first normal start of the new disk moves
 /// them into the files of <see cref="SettingsStore"/>, before anything reads those.
 /// </summary>
-/// <param name="Format">The version of this description.</param>
-/// <param name="Groups">What the machine has set for each group, by its name: exactly what its file has, also the old name of a setting and an entry that is removed.</param>
-internal sealed record SettingsTransfer(int Format, Dictionary<string, JsonObject> Groups)
+internal static class SettingsTransfer
 {
-    private const int KnownFormat = 1;
-
     private static readonly Logger Log = LogManager.GetLogger("services");
 
     private static readonly SettingsAuthor s_author = new(SystemContracts.Provider, Reason: "Taken along by melody setup");
@@ -38,10 +32,6 @@ internal sealed record SettingsTransfer(int Format, Dictionary<string, JsonObjec
         .. image.Services.SelectMany(static service => service.Manifest.ReadSettings().Select(schema => (service.Id, schema))),
         .. MachineService.Declared.Values.Select(static schema => (MachineService.Group, SettingsSchema.Parse(schema))),
     ];
-
-    /// <summary>Gets the content of the file.</summary>
-    /// <param name="groups">What the machine has set for each group.</param>
-    internal static byte[] ToJson(Dictionary<string, JsonObject> groups) => JsonSerializer.SerializeToUtf8Bytes(new SettingsTransfer(KnownFormat, groups), SettingsTransferJson.Default.SettingsTransfer);
 
     /// <summary>Moves the settings from the first partition of the disk to the files of this machine, if they are there. It never throws, because the machine has to start without them too.</summary>
     /// <param name="espPartition">The partition that the boot loader was started from.</param>
@@ -84,7 +74,7 @@ internal sealed record SettingsTransfer(int Format, Dictionary<string, JsonObjec
 
             // JSON has no zeros. They come from an earlier start: it had saved everything, and the power has failed before the file was gone.
             if (content.AsSpan().Contains((byte)0)) Log.Info("An earlier start began to erase the installation settings. System will finish erasing them now.");
-            else transferred = Parse(content);
+            else transferred = SettingsFile.Read(content);
         }
         catch (InvalidDataException exception)
         {
@@ -151,27 +141,5 @@ internal sealed record SettingsTransfer(int Format, Dictionary<string, JsonObjec
         return false;
     }
 
-    private static Dictionary<string, JsonObject> Parse(byte[] json)
-    {
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false });
-            if (document.Deserialize(SettingsTransferJson.Default.SettingsTransfer) is not { Format: KnownFormat, Groups: { } groups } || groups.Values.Any(static values => values is null)) throw new InvalidDataException("The file does not have the expected format.");
-
-            // JsonObject leaves escaped characters unread until the values are written.
-            foreach (JsonObject values in groups.Values) _ = values.ToJsonString();
-            return groups;
-        }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
-        {
-            // Its message can have a part of the content.
-            throw new InvalidDataException("It is not the JSON that System writes.");
-        }
-    }
-
     private static bool IsFailure(Exception exception) => exception is IOException or UnauthorizedAccessException or LinuxException;
 }
-
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-[JsonSerializable(typeof(SettingsTransfer))]
-internal sealed partial class SettingsTransferJson : JsonSerializerContext;

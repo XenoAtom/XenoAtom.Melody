@@ -114,6 +114,36 @@ public sealed partial class MelodyDevice
         return RunSettingsAsync(group, (settings, id) => settings.UndoAsync(new UndoRequest(id, group, view, earlier, options?.Reason), cancellationToken), options, cancellationToken);
     }
 
+    /// <summary>Replaces all that the machine sets for a group, for example with what another machine has set. It works as <see cref="ChangeSettingsAsync"/>.</summary>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="view"><see cref="SettingsState.View"/> of the values that count now.</param>
+    /// <param name="overrides">All that the machine sets then, as a JSON object like <see cref="SettingsState.Overrides"/>. What it does not have is reset.</param>
+    /// <param name="options">More about the change, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Stops to wait. A change that has begun goes on, but nobody confirms it.</param>
+    /// <returns>What has become of it.</returns>
+    /// <exception cref="JsonRpcException">The machine refuses the change with a code of <see cref="SettingsErrorCodes"/>, or it does not answer. Nothing has changed.</exception>
+    /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine, or it has not come back after the change.</exception>
+    public Task<SettingsOutcome> ApplySettingsAsync(string group, string view, string overrides, SettingsChangeOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(group);
+        ArgumentNullException.ThrowIfNull(view);
+        ArgumentNullException.ThrowIfNull(overrides);
+        return RunSettingsAsync(group, (settings, id) => settings.ApplyAsync(new ApplyRequest(id, group, view, overrides, options?.Reason), cancellationToken), options, cancellationToken);
+    }
+
+    /// <summary>Tells what <see cref="ApplySettingsAsync"/> would change now, and changes nothing. It needs no claim.</summary>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="overrides">All that the machine would set, as a JSON object.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>What would change, or what is wrong with the values.</returns>
+    /// <exception cref="JsonRpcException">The machine would refuse the change with a code of <see cref="SettingsErrorCodes"/>, or it does not answer.</exception>
+    public Task<SettingsPreview> PreviewSettingsAsync(string group, string overrides, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(group);
+        ArgumentNullException.ThrowIfNull(overrides);
+        return Open<ISettings>().PreviewAsync(group, overrides, cancellationToken);
+    }
+
     /// <summary>
     /// Asks a person to allow a change, and nothing changes before that. Another paired PC can answer with <see cref="AllowSettingsAsync"/>, or a program of the machine that speaks for a person. This PC
     /// cannot. The question ends after ten minutes. It needs no claim, so the other PC can have the machine meanwhile.
@@ -148,6 +178,23 @@ public sealed partial class MelodyDevice
         ArgumentException.ThrowIfNullOrEmpty(group);
         ArgumentNullException.ThrowIfNull(view);
         return AskSettingsAsync(group, (settings, id) => settings.ProposeUndoAsync(new UndoRequest(id, group, view, earlier, reason), cancellationToken), cancellationToken);
+    }
+
+    /// <summary>Asks a person to allow the replacement of all that the machine sets for a group. It works as <see cref="ProposeSettingsAsync"/>.</summary>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="view"><see cref="SettingsState.View"/> of the values that count now.</param>
+    /// <param name="overrides">All that the machine sets then, as a JSON object.</param>
+    /// <param name="reason">Why, for the person: one line of at most 200 characters, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Cancels the call. A question that has arrived stays.</param>
+    /// <returns>The first state of the question.</returns>
+    /// <exception cref="JsonRpcException">The machine refuses the question, for example because this PC has asked another one, or it does not answer.</exception>
+    /// <exception cref="MelodyDeviceException">The connection has not come back.</exception>
+    public Task<SettingsOutcome> ProposeApplySettingsAsync(string group, string view, string overrides, string? reason = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(group);
+        ArgumentNullException.ThrowIfNull(view);
+        ArgumentNullException.ThrowIfNull(overrides);
+        return AskSettingsAsync(group, (settings, id) => settings.ProposeApplyAsync(new ApplyRequest(id, group, view, overrides, reason), cancellationToken), cancellationToken);
     }
 
     /// <summary>Follows a question of this PC until a person has answered it, and then the change until its end. The one who allows the change confirms it.</summary>

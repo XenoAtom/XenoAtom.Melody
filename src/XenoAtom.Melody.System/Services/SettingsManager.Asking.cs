@@ -37,6 +37,11 @@ internal sealed partial class SettingsManager
         BeginAsync(request.Id, caller, $"propose {GetHash(request, SettingsJson.Default.UndoRequest)}", request.Reason,
             operation => AskAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason), CreateFrom(request)), cancellationToken);
 
+    /// <summary>Asks a person for the replacement of all that this machine sets for a group, see <see cref="ISettings.ProposeApplyAsync"/>.</summary>
+    internal Task<SettingProblem[]> ProposeApplyAsync(ApplyRequest request, SettingsCaller caller, CancellationToken cancellationToken) =>
+        BeginAsync(request.Id, caller, $"propose {GetHash(request, SettingsJson.Default.ApplyRequest)}", request.Reason,
+            operation => AskAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason), CreateFrom(request.Overrides)), cancellationToken);
+
     /// <summary>Gets a question that is open, see <see cref="ISettings.GetProposalAsync"/>.</summary>
     internal SettingsQuestion GetQuestion(int number) => FindQuestion(number, view: null).Shown;
 

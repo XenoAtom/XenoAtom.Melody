@@ -195,6 +195,25 @@ internal static class MelodyTool
                 AddSettings(command, values);
                 command.Add("<path>+", "The path of a setting or of an entry, such as nameServers", value => values.Items.Add(value!));
             }));
+            command.Add(Create("export", "Write what this machine sets as JSON, for 'melody settings apply'. Values of the image and of the services are not in it", static (run, values) =>
+                SettingsCommand.ExportAsync(run, values.Items, values["output"]), Options.Device, static (command, values) =>
+            {
+                command.Add("output=", "Write it into {FILE}, which is replaced", value => values["output"] = value);
+                command.Add("<group>*", "The groups. Without them, each group for which this machine sets something", value => values.Items.Add(value!));
+            }));
+            command.Add(Create("apply", "Give each group in a file exactly the settings of the file, and leave the other groups alone. One group that fails does not stop the others", static (run, values) =>
+                SettingsCommand.ApplyAsync(run, values.Get("file"), values["dry-run"] is not null, values["reason"]), Options.All, static (command, values) =>
+            {
+                command.Add("dry-run", "Only show what would change", value => values["dry-run"] = value);
+                AddReason(command, values);
+                command.Add("<file>", "The file, from 'melody settings export'", value => values["file"] = value);
+            }));
+            command.Add(Create("edit", "Open what this machine sets for a group in the editor of VISUAL or EDITOR, and apply it", static (run, values) =>
+                SettingsCommand.OpenEditorAsync(run, values.Get("group"), values["reason"]), Options.Device | Options.Force, static (command, values) =>
+            {
+                AddReason(command, values);
+                AddSettings(command, values);
+            }));
             command.Add(Create("history", "Show the versions of what this machine sets for a group", static (run, values) => SettingsCommand.ShowHistoryAsync(run, values.Get("group")), Options.Device | Options.Json, AddSettings));
             command.Add(Create("undo", "Bring an earlier version back, as a new change", static (run, values) =>
                 SettingsCommand.UndoAsync(run, values.Get("group"), values["version"] is null ? null : values.GetInt32("version", 0, 0, int.MaxValue), values["reason"]), Options.All, static (command, values) =>

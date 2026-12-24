@@ -68,7 +68,7 @@ public sealed class SettingsTransferTests
     }
 
     private void Transfer(params (string Group, string Values)[] groups) =>
-        File.WriteAllBytes(OnPartition, SettingsTransfer.ToJson(groups.ToDictionary(static group => group.Group, static group => JsonNode.Parse(group.Values)!.AsObject())));
+        File.WriteAllBytes(OnPartition, SettingsFile.Write(groups.ToDictionary(static group => group.Group, static group => JsonNode.Parse(group.Values)!.AsObject())));
 
     private void TransferAll() => Transfer((Clock, ClockValues), (Display, DisplayValues), (Machine, MachineValues));
 

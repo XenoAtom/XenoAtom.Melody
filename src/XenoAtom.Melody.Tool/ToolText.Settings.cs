@@ -61,15 +61,32 @@ internal static partial class ToolText
         text.AppendLine($"{FormatWho(proposal)} asks to change {proposal.Group}.");
         text.AppendLine($"The risk: {DescribeRisk(proposal.Risk)}");
         text.AppendLine(question.Reason is { } reason ? $"The reason in the words of who asks, which nobody has checked: {Quote(reason)}" : "Who asks has given no reason.");
-        foreach (SettingDifference change in question.Changes)
-        {
-            bool isEntry = change.Path.Contains('/');
-            text.AppendLine().AppendLine($"{Clean(change.Path)} ({Clean(change.Action)})");
-            if (change.Description.Length > 0) text.AppendLine($"  The service says about it: {Quote(change.Description)}");
-            text.AppendLine($"  Now:  {Describe(change.Before, change.OverrideBefore, isEntry)}");
-            text.AppendLine($"  Then: {Describe(change.After, change.OverrideAfter, isEntry)}");
-        }
+        foreach (SettingDifference change in question.Changes) text.AppendLine().AppendLine(Format(change));
         return Clean(text.ToString());
+    }
+
+    /// <summary>Tells what has become of one group of a file, or what would become of it.</summary>
+    /// <param name="result">The result.</param>
+    /// <param name="before">What has counted before a change, or <see langword="null"/> when there was none.</param>
+    public static string Format(AppliedSettings result, SettingsState? before)
+    {
+        string text = result switch
+        {
+            { Error: { } error } => $"{error.Error}\n{error.NextStep}",
+            { Outcome: { } outcome } when before is not null => Format(outcome, before),
+            { Preview: { Problems.Length: > 0 } preview } => $"This would not work:\n{Format(preview.Problems)}",
+            { Preview.Changes: { Length: > 0 } changes } => $"This would change:\n{string.Join('\n', changes.Select(Format))}",
+            _ => "Nothing would change.",
+        };
+        return Clean($"{result.Group}:\n  {text.TrimEnd().ReplaceLineEndings("\n  ")}");
+    }
+
+    /// <summary>Shows both what this machine would set, and what would count then.</summary>
+    private static string Format(SettingDifference change)
+    {
+        bool isEntry = change.Path.Contains('/');
+        string about = change.Description.Length > 0 ? $"\n  The service says about it: {Quote(change.Description)}" : "";
+        return $"{Clean(change.Path)} ({Clean(change.Action)}){about}\n  Now:  {Describe(change.Before, change.OverrideBefore, isEntry)}\n  Then: {Describe(change.After, change.OverrideAfter, isEntry)}";
 
         static string Describe(SettingValue? value, string? set, bool isEntry)
         {

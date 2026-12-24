@@ -72,7 +72,7 @@ internal sealed partial class SettingsManager
             .Where(names => names.Length > 1 && group.Schema.Root.Find(names[0])?.Type.Shape == SettingShape.Dictionary && SettingsLayers.GetOld(group.Schema, names[0]).Any())
             .Select(static names => names[0]).Distinct()];
         if (Mode == SettingsMode.Rescue && Array.Find(converted, name => SettingsLayers.HasOnlyOld(group.Schema, group.Overrides, name)) is { } whole)
-            return Refuse([new SettingProblem(whole, "This machine sets this with an old setting. In the rescue mode, it can only be reset as a whole.")]);
+            return CreateRefusal(group, [new SettingProblem(whole, "This machine sets this with an old setting. In the rescue mode, it can only be reset as a whole.")]);
         MergedSettings below = Merge(loaded.Holder, group, group.Overrides, upTo: SettingsLayers.Image), own = Merge(loaded.Holder, group, group.Overrides, upTo: SettingsLayers.Machine);
         if (converted.Length > 0)
         {
@@ -81,9 +81,7 @@ internal sealed partial class SettingsManager
             if (check.Process is null && below.Pending.Concat(own.Pending).Concat(group.Merged.Pending).FirstOrDefault(conversion => converted.Contains(conversion.Name)) is { } pending)
                 throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{loaded.Holder.Id} has not converted its old settings {pending.Old} yet, so an entry of '{pending.Name}' cannot change. Start it first.");
         }
-        return SettingsLayers.Apply(group.Schema, group.Overrides, below.Values, edits, problems, own.GetConverted(SettingsLayers.Machine)) is { } overrides ? await CreateCandidateAsync(loaded, group, overrides, check) : Refuse(problems);
-
-        Candidate Refuse(List<SettingProblem> problems) => new(group.Overrides, group.Merged, Bound(problems));
+        return SettingsLayers.Apply(group.Schema, group.Overrides, below.Values, edits, problems, own.GetConverted(SettingsLayers.Machine)) is { } overrides ? await CreateCandidateAsync(loaded, group, overrides, check) : CreateRefusal(group, problems);
     }
 
     /// <summary>Lets the process that runs convert the old settings of a candidate, and leaves out again what the service refuses now. Without a process, the old settings stay pending.</summary>

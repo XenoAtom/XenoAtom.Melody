@@ -29,6 +29,9 @@ These three edits form one change. The command follows it until it is saved or u
 | `melody settings reset <group> <path> …` | Goes back to the value of the image, or to the default |
 | `melody settings history <group>` | Shows the versions of what this machine has set: when, who and why, but no values |
 | `melody settings undo <group> [<version>]` | Brings everything back that this machine had set in an earlier version. Without a number, it is the one before |
+| `melody settings export [<group> …]` | Writes what this machine sets [as a file](#settings-as-a-file) |
+| `melody settings apply <file>` | Gives each group in the file exactly these settings. `--dry-run` only shows what would change |
+| `melody settings edit <group>` | Opens the same text for one group in your editor, and applies what you save |
 | `melody settings proposals` | Lists the [questions waiting for a person](#ask-a-person) |
 | `melody settings allow <number>` | Shows the question and asks for approval at a terminal |
 | `melody settings refuse <number>` | Closes the question without changing the settings |
@@ -211,6 +214,47 @@ A service that needs a change at once watches the contract `IMachine`. It needs 
 ```csharp
 await foreach (MachineState state in machine.WatchStateAsync(stopping)) Show(state.Name, state.TimeZone);
 ```
+
+## Settings as a File
+
+`melody settings export` writes what a machine sets, to keep it or to bring it to another machine:
+
+```sh
+melody settings export --output rack.json
+melody settings apply rack.json --device other --dry-run
+melody settings apply rack.json --device other
+```
+
+```json
+{
+  "format": 1,
+  "groups": {
+    "melody.network": {
+      "nameServers": ["192.168.1.1"],
+      "cards": {
+        "52:54:00:12:34:56": null
+      }
+    }
+  }
+}
+```
+
+- **The file has only what the machine sets**, exactly as it is saved. Values of the image, of the services and of the kernel command line are not in it. A `null` for an entry means that the machine removes it. For a [replaced setting](#replaced-settings), the file has the old name, the new name or both, as the machine has.
+- **Without the name of a group**, the file has each group for which the machine sets something. A group that you name is always in the file. It is `{}` when the machine sets nothing for it.
+- **An export fails when the machine cannot read a group**, for example because its file is damaged. Otherwise the file would say that the machine sets nothing.
+
+`melody settings apply` replaces all that the machine sets for each group in the file. What the file does not have for such a group is reset, so `{}` resets the whole group. Groups that are not in the file stay as they are.
+
+- **Each group is one change**, which System checks and tries [like any other](#what-a-change-does). It goes back when it does not work. The history has the reason that you give with `--reason`.
+- **The command reports each group.** One group that fails does not stop the others. When the machine does not answer any more, or somebody else has claimed it, the command says which groups it has not tried. It ends with the code 0 only when all groups are saved.
+- **Groups that can cut the connection come last**, so the others are saved before.
+- **You can apply the same file again.** A group that has these settings already gets no new version.
+- A machine refuses a group with a setting that it does not know, and it does not replace what [another version of Melody](#files) has saved for such a setting.
+- `--dry-run` asks the machine what would change, and the running service checks the values too. It does not tell whether the change needs [another person](#ask-a-person).
+
+`melody settings edit <group>` opens the file for one group in the editor of the variable `VISUAL` or `EDITOR`, otherwise in `vi`, or in Notepad on Windows. The editor has to wait until you close the file, as `code --wait` does. After a mistake, the command offers to open your text again. If somebody else changes the group while you edit it, the machine refuses your text, and the command tells where it still is.
+
+A program uses `ApplyAsync`, `PreviewAsync` and `ProposeApplyAsync` of `ISettings`.
 
 ## Who May Do What
 

@@ -179,7 +179,7 @@ public sealed partial class MelodyDevice
 
         // The last letter is the one of a version, as in melody.settings.v2.
         if (contract is "melodyservices" or "melodyservicesv") return GetLetters(name).Contains("changesetting", StringComparison.Ordinal);
-        return contract is "melodysettings" or "melodysettingsv" && name is not ("list" or "describe" or "search" or "watch" or "getHistory" or "check" or "watchProposals" or "getProposal" or "watchChange");
+        return contract is "melodysettings" or "melodysettingsv" && name is not ("list" or "describe" or "search" or "watch" or "getHistory" or "check" or "preview" or "watchProposals" or "getProposal" or "watchChange");
     }
 
     private static string GetLetters(string text) => string.Concat(text.Where(char.IsAsciiLetter)).ToLowerInvariant();

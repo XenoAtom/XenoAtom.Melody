@@ -275,7 +275,7 @@ public sealed partial class MelodyMcpTests
         home.Settings.OnChange = static () => throw new JsonRpcException(SettingsErrorCodes.NeedsPerson, "Only a person can allow this.");
         JsonElement error = await agent.CallAsync("settings_change", change, isError: true);
         Assert.AreEqual("Only a person can allow this.", error.GetProperty("error").GetString());
-        Assert.Contains("the commands melody settings set and melody settings undo offer to ask a person", error.GetProperty("nextStep").GetString()!);
+        Assert.Contains("the commands melody settings set, melody settings apply and melody settings undo offer to ask a person", error.GetProperty("nextStep").GetString()!);
         Assert.IsNull(home.Settings.Question);
         home.Settings.OnChange = static () => throw new JsonRpcException(SettingsErrorCodes.OldRevision, "The settings have changed.");
         error = await agent.CallAsync("settings_change", change, isError: true);

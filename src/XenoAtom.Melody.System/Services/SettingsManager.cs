@@ -181,7 +181,7 @@ internal sealed partial class SettingsManager : ISettings
                         throw new InvalidDataException($"{tooLarge} Reset some of them first.");
                     groups.Add(schema.Name, group.Overrides);
                 }
-                return groups.Count == 0 ? null : SettingsTransfer.ToJson(groups);
+                return groups.Count == 0 ? null : SettingsFile.Write(groups);
             });
         }
         finally
