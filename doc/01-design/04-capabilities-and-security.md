@@ -161,18 +161,19 @@ A service has no capability and no directory of the kernel, unless the policy of
 
 ### Services and Their Settings
 
-Everybody who gets the contract `melody.services` can see [which services run, and why](../02-services/02-service-manager.md#why-does-it-not-run). Some permissions reach further:
+Every client of `melody.services` can see [which services run and why](../02-services/02-service-manager.md#why-does-it-not-run). These operations need a permission of their own:
 
-| Permission | What it allows | Who has it in the image of Melody |
+| Permission | What it allows | Who has it in `XenoAtom.Melody.Image` |
 | :--- | :--- | :--- |
-| `melody.services/control` | Starting and stopping each service | `melody.dashboard`, which starts the demo |
-| `melody.services/read-settings` | The [settings](../02-services/02-service-manager.md#settings) of each service with their values | Nobody |
-| `melody.services/change-settings` | Changing each setting, such as the address of the machine | Nobody |
-| `melody.services/power` | Switching the machine off, starting it again, and starting another generation | `melody.input`, for the power button |
+| `melody.services/control` | Start, stop or restart any service | `melody.dashboard`, which starts the demo |
+| `melody.services/read-settings` | List the [settings](../02-services/02-service-manager.md#settings) of any service with their values | Nobody |
+| `melody.services/change-settings` | Change or reset any setting | Nobody |
+| `melody.services/power` | Switch off the machine, reboot it or start another generation | `melody.input`, for the power button |
 
-- **None of them includes another one.** The dashboard can start a service, but neither read nor change its settings.
-- **System writes no value of a setting to the log.** It writes who has changed which setting. A service can still name what it uses: `melody.network` writes the addresses of the cards.
-- **Each PC that a development image [lets in](#access-from-the-pc)** has all four permissions.
+- **The permissions are independent.** The dashboard can start a service but cannot list or change its settings.
+- **In a development image,** `melody.devlink` has all four permissions. Each [paired PC](#access-from-the-pc) uses them through this service.
+- **When a setting changes,** System logs the caller, the service and the name of the setting. It omits the value. For a change from a PC, the caller is `melody.devlink`.
+- **Settings are not secrets.** The kernel logs its command line, including `melody.set`. A service can also report what it uses. For example, `melody.network` logs the addresses of the cards.
 
 ### Screen and Keys
 
