@@ -3,3 +3,6 @@
 
 [artifacts.service-system]
 path = "artifacts/service-system"
+
+[artifacts.settings-system]
+path = "artifacts/settings-system"

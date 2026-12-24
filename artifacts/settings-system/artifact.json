@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "01a2a74d-4130-7924-9e5b-da1864600c2a",
+  "type": "page",
+  "typeVersion": 1,
+  "bridgeVersion": "1.0",
+  "entry": "index.html",
+  "card": {
+    "title": "A settings system for Melody",
+    "description": "Design and decisions: settings declared once in C#, one contract to change them, a trial before anything is saved, rights, passwords and the road map.",
+    "icon": "sliders-horizontal",
+    "color": "#cf4b12",
+    "banner": "card/banner.jpg"
+  },
+  "provenance": {
+    "createdAt": "2026-12-24T09:06:27.760116+00:00",
+    "updatedAt": "2026-12-24T09:33:42.643018+00:00",
+    "appVersion": "5.4.1",
+    "remixedFrom": "01a29ed7-e656-7046-915c-247322284664"
+  }
+}
