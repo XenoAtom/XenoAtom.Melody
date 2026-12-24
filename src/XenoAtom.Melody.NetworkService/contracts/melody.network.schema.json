@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "melody.network",
+  "x-jsonrpc-schema": true,
+  "description": "How the machine reaches its networks.",
+  "type": "object",
+  "properties": {
+    "nameServers": {
+      "description": "The name servers to use instead of those of DHCP, the best one first.",
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "string",
+        "x-format": "IPAddress"
+      },
+      "default": []
+    },
+    "cards": {
+      "description": "The cards with a fixed address, by their hardware address. All others use DHCP.",
+      "type": "object",
+      "maxProperties": 8,
+      "additionalProperties": {
+        "description": "The fixed address of a card.",
+        "type": "object",
+        "properties": {
+          "address": {
+            "description": "The address with the length of its prefix, such as 192.168.1.50/24.",
+            "type": "string",
+            "x-format": "IPv4Prefix"
+          },
+          "gateway": {
+            "description": "The IPv4 router for this card, if it has one.",
+            "type": ["string", "null"],
+            "default": null,
+            "x-format": "IPv4Address"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "additionalProperties": false
+      },
+      "default": {},
+      "x-key-format": "HardwareAddress"
+    }
+  },
+  "additionalProperties": false,
+  "x-risk": "LosesConnection"
+}

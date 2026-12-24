@@ -1,0 +1,21 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "melody.time",
+  "x-jsonrpc-schema": true,
+  "description": "Where the machine gets its time from.",
+  "type": "object",
+  "properties": {
+    "servers": {
+      "description": "The time servers, the best one first. Without any, the machine uses those of DHCP, or time.cloudflare.com.",
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "string",
+        "x-format": "HostAndPort"
+      },
+      "default": []
+    }
+  },
+  "additionalProperties": false,
+  "x-risk": "None"
+}

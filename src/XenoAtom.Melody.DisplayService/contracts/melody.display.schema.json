@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "melody.display",
+  "x-jsonrpc-schema": true,
+  "description": "How the machine makes its picture.",
+  "type": "object",
+  "properties": {
+    "useGpu": {
+      "description": "Whether the display may use the GPU. Without it, the CPU copies each image, which is slower and also works with a faulty driver.",
+      "type": "boolean",
+      "default": true
+    }
+  },
+  "additionalProperties": false,
+  "x-risk": "LosesScreen"
+}

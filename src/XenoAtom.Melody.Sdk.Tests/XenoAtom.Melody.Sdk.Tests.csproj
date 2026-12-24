@@ -23,6 +23,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- PublishedSettingsTests compares the schemas of their settings with those in their folder contracts. -->
+    <ServiceProject Include="..\XenoAtom.Melody.*Service\XenoAtom.Melody.*Service.csproj" />
+    <ProjectReference Include="@(ServiceProject)" ReferenceOutputAssembly="false" />
+    <AssemblyMetadata Include="ServiceProjects" Value="@(ServiceProject->'%(FullPath)')" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- PackageTests packs them without a build. ServicePackageTests publishes System the same way, because its libraries are the shared framework of a machine. -->
     <PackedProject Include="Melody.Contracts;Melody.Graphics;Melody.Linux;Melody.Remote;Melody.Services.Testing;Melody.System;Melody.Tool" />
     <ProjectReference Include="@(PackedProject->'..\XenoAtom.%(Identity)\XenoAtom.%(Identity).csproj')" ReferenceOutputAssembly="false" />
