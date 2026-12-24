@@ -77,7 +77,7 @@ internal sealed class SystemServices
         var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
         var machine = new LinuxDeploymentMachine(_system, message => End(message, SystemContracts.Provider));
         _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time, packages) { Refusal = DescribeRefusal(target) };
-        _settings = new SettingsManager(() => _manager.Plan, _deployments.FindSettingsOwner, config.Settings, new SettingsStore(SettingsStore.Folder, time), _manager.Loop.Time);
+        _settings = new SettingsManager(() => _manager.Plan, _deployments.FindSettingsOwner, config.Settings, new SettingsStore(SettingsStore.Folder, time), EarlierSettings.FilePath, _manager.Loop.Time);
         _manager.GetSettings = _settings.GetForStartAsync;
         if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
         _packages = new PackagesService(_deployments, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),

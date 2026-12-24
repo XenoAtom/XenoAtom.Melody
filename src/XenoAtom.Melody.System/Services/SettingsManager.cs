@@ -36,24 +36,28 @@ internal sealed class SettingsManager
     private readonly Func<string, SettingsOwner> _findOwner;
     private readonly BootSetting[] _commandLine;
     private readonly SettingsStore _store;
+    private readonly string _earlierPath;
     private readonly TimeProvider _time;
 
     // Only one call uses the files at a time.
     private readonly SemaphoreSlim _files = new(1);
     private readonly Dictionary<string, Loaded> _loaded = new(StringComparer.Ordinal);
+    private EarlierSettings? _earlier;
 
     /// <summary>Creates the object. It reads nothing yet: the settings of a service are read before its first start.</summary>
     /// <param name="getPlan">Gets the services of the machine at this moment, with the values of the image. See <see cref="ServiceManager.Plan"/>.</param>
     /// <param name="findOwner">Finds out to whom the settings of a service belong.</param>
     /// <param name="commandLine">The values of the kernel command line.</param>
     /// <param name="store">The files with the values of this machine.</param>
+    /// <param name="earlierPath">The file with the values that an earlier version of Melody has saved, see <see cref="EarlierSettings"/>.</param>
     /// <param name="time">The clock.</param>
-    internal SettingsManager(Func<BootPlan> getPlan, Func<string, SettingsOwner> findOwner, IEnumerable<BootSetting> commandLine, SettingsStore store, TimeProvider time)
+    internal SettingsManager(Func<BootPlan> getPlan, Func<string, SettingsOwner> findOwner, IEnumerable<BootSetting> commandLine, SettingsStore store, string earlierPath, TimeProvider time)
     {
         _getPlan = getPlan;
         _findOwner = findOwner;
         _commandLine = [.. commandLine];
         _store = store;
+        _earlierPath = earlierPath;
         _time = time;
     }
 
@@ -96,9 +100,11 @@ internal sealed class SettingsManager
 
     /// <summary>Lists the settings of a group with the values that the service has, or gets at its next start.</summary>
     /// <param name="name">The name of the group.</param>
+    /// <returns>The settings. There are none for the id of a service that has no settings at all.</returns>
     /// <exception cref="JsonRpcException">No service has the group (<see cref="JsonRpcErrorCodes.NotFound"/>).</exception>
     internal async Task<ServiceSetting[]> ListAsync(string name)
     {
+        if (_getPlan().Find(name) is { Manifest.Settings.Count: 0 } && FindService(name) is null) return [];
         Loaded loaded = await LoadAsync(FindService(name) ?? throw NotFound(name));
         Group group = loaded.Find(name);
         Dictionary<string, string> problems = group.Merged.LeftOut.GroupBy(static item => item.Path, StringComparer.Ordinal)
@@ -158,7 +164,7 @@ internal sealed class SettingsManager
             try
             {
                 // A disk can need longer than the loop may stand still.
-                saved = await Task.Run(() => _store.Save(service.Id, name, signer, changed, author, initial: []), CancellationToken.None);
+                saved = await Task.Run(() => _store.Save(service.Id, name, signer, changed, author, group.Earlier), CancellationToken.None);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or LinuxException)
             {
@@ -234,18 +240,35 @@ internal sealed class SettingsManager
         if (FindLoaded(service) is { } known) return known;
         string? signer = _findOwner(service.Id).Signer;
         SettingsSchema[] schemas = service.Manifest.ReadSettings();
-        StoredSettings[] stored = signer is null || schemas.Length == 0 ? Array.ConvertAll(schemas, static _ => new StoredSettings(null, null))
-            : await Task.Run(() => Array.ConvertAll(schemas, schema => _store.Load(service.Id, schema.Name, signer)));
+        bool knowsEarlier = _earlier is not null;
+        Group[] groups = signer is null ? Array.ConvertAll(schemas, static schema => new Group(schema, new StoredSettings(null, null), []))
+            : await Task.Run(() =>
+            {
+                _earlier ??= EarlierSettings.Load(_earlierPath);
+                return Array.ConvertAll(schemas, schema => new Group(schema, _store.Load(service.Id, schema.Name, signer), _earlier.Read(schema)));
+            });
 
-        var groups = new Group[schemas.Length];
-        for (int i = 0; i < groups.Length; i++)
+        foreach (Group group in groups)
         {
-            var group = new Group(schemas[i], stored[i]);
             if (group.Stored.Problem is { } problem) Log.Warn($"The settings of this machine for {group.Schema.Name}: {problem}");
             group.Merged = Merge(service, group);
-            groups[i] = group;
+        }
+
+        // Until somebody has set something with this version.
+        if (signer is not null && Array.TrueForAll(groups, static group => group.Stored.Current is null)) ReportLost(service.Id);
+
+        // Nobody asks for the settings of a service that has none any more.
+        if (!knowsEarlier && _earlier is not null)
+        {
+            foreach (ServiceEntry other in _getPlan().Services.Where(static other => other.Manifest.Settings.Count == 0)) ReportLost(other.Id);
         }
         return _loaded[service.Id] = new Loaded(service, signer, groups);
+    }
+
+    /// <summary>Tells which values of an earlier version of Melody do not count, without the values.</summary>
+    private void ReportLost(string service)
+    {
+        foreach ((string name, string? replacement) in _earlier!.FindLost(service)) Log.Warn($"An earlier version of Melody has set '{name}' of {service} on this machine. It does not count any more. {replacement}".TrimEnd());
     }
 
     private Loaded? FindLoaded(ServiceEntry service) =>
@@ -355,7 +378,10 @@ internal sealed class SettingsManager
         internal Group Find(string name) => Array.Find(Groups, group => group.Schema.Name == name)!;
     }
 
-    private sealed class Group(SettingsSchema schema, StoredSettings stored)
+    /// <param name="schema">What the group has.</param>
+    /// <param name="stored">What the disk has.</param>
+    /// <param name="earlier">What an earlier version of Melody has saved.</param>
+    private sealed class Group(SettingsSchema schema, StoredSettings stored, JsonObject earlier)
     {
         internal SettingsSchema Schema => schema;
 
@@ -365,7 +391,10 @@ internal sealed class SettingsManager
         /// <summary>Gets or sets what counts since the last start of the service or the last change.</summary>
         internal MergedSettings Merged { get; set; } = null!;
 
+        /// <summary>Gets what an earlier version of Melody has saved. It counts until the group has a file, also a damaged one.</summary>
+        internal JsonObject Earlier => earlier;
+
         /// <summary>Gets what this machine sets, as it is stored.</summary>
-        internal JsonObject Overrides => Stored.Current?.Values ?? [];
+        internal JsonObject Overrides => Stored.Current?.Values ?? (Stored.Problem is null ? Earlier : []);
     }
 }

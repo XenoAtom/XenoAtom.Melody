@@ -407,7 +407,7 @@ public sealed class SettingsManagerTests
             var groups = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal) { [Clock] = TestSettings.Json(TestSettings.Schema(Clock, members)) };
             if (hasDisplay) groups.Add(Display, TestSettings.Json(TestSettings.Schema(Display, TestSettings.Place)));
             Harness = new ManagerHarness(service with { Manifest = service.Manifest with { Settings = groups }, Settings = new(StringComparer.Ordinal) { [Clock] = TestSettings.Json(image) } });
-            Settings = new SettingsManager(() => Harness.Manager.Plan, _ => Owner, commandLine ?? [], new SettingsStore(Root, TimeProvider.System), Harness.Time);
+            Settings = new SettingsManager(() => Harness.Manager.Plan, _ => Owner, commandLine ?? [], new SettingsStore(Root, TimeProvider.System), Root + ".json", Harness.Time);
             Harness.Manager.GetSettings = Settings.GetForStartAsync;
             Harness.Launcher.Created = process => process.OnCheckSettings = (group, values) =>
             {
