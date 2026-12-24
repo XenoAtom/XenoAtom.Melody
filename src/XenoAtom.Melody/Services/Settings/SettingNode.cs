@@ -92,4 +92,7 @@ internal sealed record SettingChoice(string Name, string Description);
 internal sealed record SettingMember(string Name, SettingNode Type, JsonElement? Default)
 {
     public bool IsRequired => Default is null;
+
+    /// <summary>Gets the name of the newer setting that replaces this one, or <see langword="null"/>. Only a setting itself can be replaced, not a member of an entry, and the newer one is never replaced too.</summary>
+    public string? ReplacedBy { get; init; }
 }

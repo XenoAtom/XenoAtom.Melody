@@ -39,6 +39,9 @@ internal static class Diagnostics
     internal static readonly DiagnosticDescriptor GroupTwice = Create("MEL010", "Group of settings that is there twice",
         "The service gets the group of settings '{0}' twice. Each parameter with settings needs a record with another name.");
 
+    internal static readonly DiagnosticDescriptor WrongReplacement = Create("MEL011", "Replaced setting and conversion that do not belong together",
+        "The record '{0}' {1}");
+
     private static DiagnosticDescriptor Create(string id, string title, string message, DiagnosticSeverity severity = DiagnosticSeverity.Error, bool isAtEnd = false) =>
         new(id, title, message, "Melody", severity, isEnabledByDefault: true, customTags: isAtEnd ? [WellKnownDiagnosticTags.CompilationEnd] : []);
 }

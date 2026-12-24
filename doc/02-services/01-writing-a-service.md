@@ -790,6 +790,7 @@ surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
 | `MEL008` | A helper in the project of a contract calls a method of it that needs a permission. The build of a service does not see this call, so the helper belongs to a project of its own. |
 | `MEL009` | The name of a group of settings does not belong to the service. It is the id of the service, or this id and one more word. |
 | `MEL010` | The constructor gets two groups of settings with the same name |
+| `MEL011` | A record has a setting with `[ReplacedBy]` and does not implement `IReplaceSettings<T>`, or the reverse |
 | `MEL101` | The project has the output type `MelodyService` or `MelodyApp`, and neither a class with `[MelodyService]` nor an `[assembly: MelodyApp]` |
 | `MEL102` | An attribute has an impossible value, such as the port 70000 |
 | `MEL103` | A contract has no description, or a group of settings no schema, because its project does not use the SDK |

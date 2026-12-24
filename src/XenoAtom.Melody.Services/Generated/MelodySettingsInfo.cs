@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using XenoAtom.JsonRpc.Generated;
 
@@ -25,6 +26,12 @@ public abstract class MelodySettingsInfo
     /// <exception cref="InvalidOperationException">The values do not fit the record.</exception>
     internal abstract SettingProblem[] Check(string json);
 
+    /// <summary>Runs <see cref="IReplaceSettings{T}.Replace"/>.</summary>
+    /// <param name="json">The values of the old settings that one newer setting replaces.</param>
+    /// <returns>The other settings of the result as a JSON object, or <see langword="null"/> when the group has no old settings.</returns>
+    /// <exception cref="InvalidOperationException">The values do not fit the record, or there is no result.</exception>
+    internal virtual string? Replace(string json) => null;
+
     /// <summary>Writes the record with all its values, for a test.</summary>
     internal abstract string Write(object settings);
 
@@ -36,11 +43,11 @@ public abstract class MelodySettingsInfo
 /// <typeparam name="T">The record with the <see cref="MelodySettingsAttribute"/>.</typeparam>
 /// <param name="name">The name of the group.</param>
 /// <param name="context">The JSON context of the record.</param>
-public sealed class MelodySettingsInfo<T>(string name, JsonSerializerContext context) : MelodySettingsInfo(name) where T : class
+public class MelodySettingsInfo<T>(string name, JsonSerializerContext context) : MelodySettingsInfo(name) where T : class
 {
     private readonly JsonSerializerOptions _options = JsonRpcTypes.ForRequests(context);
 
-    internal override Type Type => typeof(T);
+    internal sealed override Type Type => typeof(T);
 
     /// <summary>Creates the record.</summary>
     /// <param name="json">The values that somebody has set. The others have their default.</param>
@@ -58,7 +65,7 @@ public sealed class MelodySettingsInfo<T>(string name, JsonSerializerContext con
         throw new InvalidOperationException($"The values of the settings '{Name}' do not fit the record {typeof(T).Name}.");
     }
 
-    internal override SettingProblem[] Check(string json)
+    internal sealed override SettingProblem[] Check(string json)
     {
         T settings = Read(json);
         if (settings is not ICheckSettings check) return [];
@@ -67,7 +74,24 @@ public sealed class MelodySettingsInfo<T>(string name, JsonSerializerContext con
         return problems.ToArray();
     }
 
-    internal override string Write(object settings) => JsonSerializer.Serialize((T)settings, JsonRpcTypes.Get<T>(_options));
+    internal sealed override string Write(object settings) => JsonSerializer.Serialize((T)settings, JsonRpcTypes.Get<T>(_options));
 
-    internal override string WriteDefault() => Write(Read("{}"));
+    internal sealed override string WriteDefault() => Write(Read("{}"));
+}
+
+/// <summary>For generated code: reads a group of settings with old ones that newer ones replace.</summary>
+/// <typeparam name="T">The record with the <see cref="MelodySettingsAttribute"/>.</typeparam>
+/// <param name="name">The name of the group.</param>
+/// <param name="context">The JSON context of the record.</param>
+public sealed class MelodyReplacedSettingsInfo<T>(string name, JsonSerializerContext context) : MelodySettingsInfo<T>(name, context) where T : class, IReplaceSettings<T>
+{
+    internal override string Replace(string json)
+    {
+        T settings = T.Replace(Read(json)) ?? throw new InvalidOperationException($"The conversion of the settings '{Name}' has no result.");
+
+        // A result made with "old with { … }" still has the old values. Both together can be too large for one message.
+        JsonObject result = JsonNode.Parse(Write(settings))!.AsObject();
+        foreach ((string old, _) in JsonNode.Parse(json)!.AsObject()) result.Remove(old);
+        return result.ToJsonString();
+    }
 }

@@ -161,6 +161,42 @@ public sealed class SettingsSchemaTests
     }
 
     [TestMethod]
+    public void ReadsWhichSettingsAreReplaced()
+    {
+        SettingsSchema schema = SettingsSchema.Parse(TestSchemas.Json(TestSchemas.Group($"{Boolean("a", Replaced("c"))},{Boolean("b", Replaced("c"))},{Boolean("c")}")));
+        CollectionAssert.AreEqual(new[] { "c", "c", null }, schema.Root.Members.Select(static member => member.ReplacedBy).ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("\"deprecated\":true", "'a' has only one of 'deprecated' and 'x-replaced-by'")]
+    [DataRow("\"x-replaced-by\":\"c\"", "'a' has only one of 'deprecated' and 'x-replaced-by'")]
+    [DataRow("\"deprecated\":false,\"x-replaced-by\":\"c\"", "'a' has a 'deprecated' that is not true")]
+    [DataRow("\"deprecated\":true,\"x-replaced-by\":[\"c\"]", "'a' has a 'x-replaced-by' that is not a text")]
+    [DataRow("\"deprecated\":true,\"x-replaced-by\":\"d\"", "'a' is replaced by 'd', which the group does not have")]
+    [DataRow("\"deprecated\":true,\"x-replaced-by\":\"C\"", "'a' is replaced by 'C', which the group does not have")]
+    [DataRow("\"deprecated\":true,\"x-replaced-by\":\"a\"", "'a' is replaced by itself")]
+    [DataRow("\"deprecated\":true,\"x-replaced-by\":\"b\"", "'a' is replaced by 'b', which is replaced too")]
+    [DataRow("\"deprecated\":true,\"x-replaced-by\":\"c\",\"x-secret\":true", "'a' has 'x-secret', which this version of Melody does not know there")]
+    public void WhichReplacementsItRefuses(string mark, string message)
+    {
+        string schema = TestSchemas.Group($"{Boolean("a", mark)},{Boolean("b", Replaced("c"))},{Boolean("c")}");
+        Assert.AreEqual(message, Assert.ThrowsExactly<InvalidDataException>(() => SettingsSchema.Parse(TestSchemas.Json(schema))).Message);
+    }
+
+    [TestMethod]
+    public void OnlyASettingItself_CanBeReplaced()
+    {
+        string schema = TestSchemas.Group($$"""
+            "d": { "description": "D.", "type": "object", "additionalProperties": { "description": "E.", "type": "object", "properties": { {{Boolean("a", Replaced("b"))}}, {{Boolean("b")}} }, "additionalProperties": false }, "default": {} }
+            """);
+        Assert.AreEqual("'d/*/a' has 'deprecated', which this version of Melody does not know there", Assert.ThrowsExactly<InvalidDataException>(() => SettingsSchema.Parse(TestSchemas.Json(schema))).Message);
+    }
+
+    private static string Boolean(string name, string? mark = null) => $"\"{name}\":{{\"description\":\"X.\",\"type\":\"boolean\",\"default\":false{(mark is null ? "" : "," + mark)}}}";
+
+    private static string Replaced(string name) => $"\"deprecated\":true,\"x-replaced-by\":\"{name}\"";
+
+    [TestMethod]
     public void WhatIsNoSchemaAtAll()
     {
         foreach (string json in new[] { "null", "1", "[]", "{}", "\"a\"", TestSchemas.Group("\"\\uD83D\":{}"), TestSchemas.Group("\"x\":{\"description\":\"X.\",\"type\":\"string\",\"default\":\"\\uD83D\"}"), TestSchemas.Group("\"x\":null"), TestSchemas.Group("\"x\":1"), $"{{{TestSchemas.Start},\"properties\":[],{TestSchemas.End}}}" })

@@ -82,6 +82,11 @@ internal static class ServiceParser
             if (SettingsGroupName.FindWord(id, name) is null) Report(Diagnostics.WrongGroupName, place, name, id);
             else if (groups.Any(group => group.Name == name)) Report(Diagnostics.GroupTwice, place, name);
 
+            bool hasReplaced = HasReplacedSetting(record);
+            bool converts = record.AllInterfaces.Any(type => Is(type, "IReplaceSettings") && SymbolEqualityComparer.Default.Equals(type.TypeArguments[0], record));
+            if (hasReplaced && !converts) Report(Diagnostics.WrongReplacement, place, record.Name, $"has a setting with [ReplacedBy], but it does not implement IReplaceSettings<{record.Name}>. A machine that has a value for the old setting needs this conversion.");
+            else if (converts && !hasReplaced) Report(Diagnostics.WrongReplacement, place, record.Name, $"implements IReplaceSettings<{record.Name}>, but none of its settings has a [ReplacedBy]. Mark the old setting, or remove the interface.");
+
             // The generator of XenoAtom.JsonRpc reports a record without a JSON context.
             if (attribute.NamedArguments.FirstOrDefault(static argument => argument.Key == "Json").Value.Value is not INamedTypeSymbol json)
             {
@@ -89,9 +94,21 @@ internal static class ServiceParser
                 return;
             }
             string typeName = record.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_fullName);
-            groups.Add(new GroupModel(typeName, name, json.ToDisplayString(s_fullName)));
+            groups.Add(new GroupModel(typeName, name, json.ToDisplayString(s_fullName), hasReplaced));
             parameters.Add(new ParameterModel(ParameterKind.Settings, typeName));
         }
+    }
+
+    /// <summary>Gets whether a property of a record has a <c>[ReplacedBy]</c>, also an inherited one or one that is a parameter. The generator of XenoAtom.JsonRpc checks what the attribute says.</summary>
+    private static bool HasReplacedSetting(ITypeSymbol record)
+    {
+        for (INamedTypeSymbol? type = record as INamedTypeSymbol; type is not null; type = type.BaseType)
+        {
+            if (type.GetMembers().OfType<IPropertySymbol>().Any(IsReplaced) || type.InstanceConstructors.SelectMany(static constructor => constructor.Parameters).Any(IsReplaced)) return true;
+        }
+        return false;
+
+        static bool IsReplaced(ISymbol symbol) => symbol.GetAttributes().Any(static attribute => attribute.AttributeClass is { Name: "ReplacedByAttribute" } type && type.ContainingNamespace.ToDisplayString() == "XenoAtom.JsonRpc");
     }
 
     /// <summary>Gets the constructor that creates the service, or <see langword="null"/> if it is not clear which one.</summary>

@@ -207,6 +207,55 @@ public sealed class SettingsTests
     }
 
     [TestMethod]
+    public void ReplacedSettings_AreInTheSchema()
+    {
+        SettingMember[] members = ReadSchema("sample.times").Root.Members;
+        Assert.AreEqual("servers>sources fallback>sources name>label sources label", string.Join(' ', members.Select(static member => member.ReplacedBy is { } name ? $"{member.Name}>{name}" : member.Name)));
+    }
+
+    [TestMethod]
+    [DataRow("""{"servers":["b:1","a:2"]}""", "sources", """{"b:1":{"order":1},"a:2":{"order":2}}""", DisplayName = "A list becomes a dictionary")]
+    [DataRow("""{"servers":["a:1"],"fallback":"b:2"}""", "sources", """{"a:1":{"order":1},"b:2":{"order":9}}""", DisplayName = "Two settings become one")]
+    [DataRow("""{"fallback":null}""", "sources", "{}", DisplayName = "An empty value has a result too")]
+    [DataRow("""{"name":"Clock"}""", "label", "\"Clock\"", DisplayName = "Another name")]
+    public async Task Process_ConvertsOldSettings(string old, string name, string expected)
+    {
+        await using TestMachine machine = await TestMachine.StartAsync<TimesService>();
+        using JsonDocument answer = JsonDocument.Parse(await machine.Process.ReplaceSettingsAsync("sample.times", old, default));
+        Assert.AreEqual(expected, answer.RootElement.GetProperty(name).GetRawText());
+
+        // They would only make the message larger.
+        using JsonDocument values = JsonDocument.Parse(old);
+        foreach (JsonProperty property in values.RootElement.EnumerateObject()) Assert.IsFalse(answer.RootElement.TryGetProperty(property.Name, out _), property.Name);
+    }
+
+    [TestMethod]
+    [DataRow("throw", "FormatException")]
+    [DataRow("nothing", "InvalidOperationException")]
+    public async Task ConversionThatFails_LogsNoValue(string name, string type)
+    {
+        var output = new List<string>();
+        await using TestMachine machine = await TestMachine.StartAsync<TimesService>(new TestMachineOptions { Output = line => { lock (output) output.Add(line); } });
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Process.ReplaceSettingsAsync("sample.times", $$"""{"name":"{{name}}"}""", default));
+        Assert.AreEqual((JsonRpcErrorCodes.InternalError, $"The service cannot convert this value: its code failed with {type}. The log has more."), (exception.Code, exception.Message));
+
+        string log;
+        lock (output) log = string.Join('\n', output);
+        Assert.Contains($"The conversion of the settings 'sample.times' failed with System.{type}.", log);
+        Assert.DoesNotContain("The secret", log);
+        Assert.AreEqual("new", await machine.Open<INames>().GetAsync(default));
+    }
+
+    [TestMethod]
+    public async Task GroupWithoutReplacedSettings_ConvertsNothing()
+    {
+        await using TestMachine machine = await TestMachine.StartAsync<ProbeService>();
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Process.ReplaceSettingsAsync("sample.probe", "{}", default));
+        Assert.AreEqual((JsonRpcErrorCodes.NotFound, "The settings 'sample.probe' have none that is replaced."), (exception.Code, exception.Message));
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Process.ReplaceSettingsAsync("sample.probe.other", "{}", default))).Code);
+    }
+
+    [TestMethod]
     public async Task SettingsOnTrial_AreSavedLater()
     {
         var saved = new List<Task>();
@@ -234,6 +283,8 @@ public sealed class SettingsTests
         await using TestMachine machine = await TestMachine.StartAsync();
         await machine.ConnectAppAsync();
         JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Apps.Single().Contract.CheckSettingsAsync("test.app", "{}", default));
+        Assert.AreEqual((JsonRpcErrorCodes.NotFound, "The app 'test.app' has no settings."), (exception.Code, exception.Message));
+        exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Apps.Single().Contract.ReplaceSettingsAsync("test.app", "{}", default));
         Assert.AreEqual((JsonRpcErrorCodes.NotFound, "The app 'test.app' has no settings."), (exception.Code, exception.Message));
     }
 
@@ -355,7 +406,56 @@ internal sealed class NeedsNameService(UnusableDefaults settings) : INames
     public Task<string> GetAsync(CancellationToken cancellationToken) => Task.FromResult(settings.Name);
 }
 
+/// <summary>Where the time comes from, with settings of an earlier version.</summary>
+[MelodySettings("sample.times", SettingRisk.None, Json = typeof(SettingsTestsJson))]
+internal sealed record TimesSettings : IReplaceSettings<TimesSettings>
+{
+    /// <summary>The servers. The sources replace them.</summary>
+    [ReplacedBy(nameof(Sources)), MaxCount(8)]
+    public string[] Servers { get; init; } = [];
+
+    /// <summary>The last server. The sources replace it.</summary>
+    [ReplacedBy(nameof(Sources))]
+    public string? Fallback { get; init; }
+
+    /// <summary>The name. The label replaces it.</summary>
+    [ReplacedBy(nameof(Label))]
+    public string Name { get; init; } = "";
+
+    /// <summary>The sources by their address.</summary>
+    [MaxCount(9)]
+    public Dictionary<string, TimesSource> Sources { get; init; } = [];
+
+    /// <summary>What the service answers.</summary>
+    public string Label { get; init; } = "new";
+
+    public static TimesSettings Replace(TimesSettings old)
+    {
+        if (old.Name == "throw") throw new FormatException($"The secret '{old.Name}' is wrong.");
+        if (old.Name == "nothing") return null!;
+        Dictionary<string, TimesSource> sources = [];
+        for (int i = 0; i < old.Servers.Length; i++) sources[old.Servers[i]] = new TimesSource { Order = i + 1 };
+        if (old.Fallback is { } fallback) sources[fallback] = new TimesSource { Order = 9 };
+        return old with { Sources = sources, Label = old.Name };
+    }
+}
+
+/// <summary>A source of the time.</summary>
+internal sealed record TimesSource
+{
+    /// <summary>When it is asked.</summary>
+    public required int Order { get; init; }
+}
+
+/// <summary>A service that tells its label and its sources.</summary>
+[MelodyService("sample.times")]
+internal sealed class TimesService(TimesSettings settings) : INames
+{
+    public Task<string> GetAsync(CancellationToken cancellationToken) => Task.FromResult(string.Join(' ', [settings.Label, .. settings.Sources.Select(static source => $"{source.Key}={source.Value.Order}")]));
+}
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(TimesSettings))]
 [JsonSerializable(typeof(UnusableDefaults))]
 [JsonSerializable(typeof(ProbeCards))]
 [JsonSerializable(typeof(ProbeSettings))]

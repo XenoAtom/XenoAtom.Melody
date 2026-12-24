@@ -62,18 +62,40 @@ internal sealed class ServiceHost : ProcessHost
 
     public override Task<SettingProblem[]> CheckSettingsAsync(string group, string values, CancellationToken cancellationToken)
     {
-        MelodySettingsInfo settings = Service.Settings.FirstOrDefault(settings => settings.Name == group) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The program of '{Service.Id}' has no settings '{group}'.");
+        MelodySettingsInfo settings = FindSettings(group);
         try
         {
             return Task.FromResult(settings.Check(values));
         }
         catch (Exception exception)
         {
-            // Not its message, which can repeat a value: whoever reads the log may not have the right to read the settings.
-            Platform.Report(Id, LogLevel.Error, $"The check of the settings '{group}' failed with {exception.GetType()}.\n{exception.StackTrace}");
+            ReportFailure("check", group, exception);
             return Task.FromResult<SettingProblem[]>([new SettingProblem(string.Empty, $"The service cannot check these values: its code failed with {exception.GetType().Name}. The log has more.")]);
         }
     }
+
+    public override Task<string> ReplaceSettingsAsync(string group, string values, CancellationToken cancellationToken)
+    {
+        MelodySettingsInfo settings = FindSettings(group);
+        string? result;
+        try
+        {
+            result = settings.Replace(values);
+        }
+        catch (Exception exception)
+        {
+            ReportFailure("conversion", group, exception);
+            throw new JsonRpcException(JsonRpcErrorCodes.InternalError, $"The service cannot convert this value: its code failed with {exception.GetType().Name}. The log has more.");
+        }
+        return Task.FromResult(result ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The settings '{group}' have none that is replaced."));
+    }
+
+    private MelodySettingsInfo FindSettings(string group) =>
+        Service.Settings.FirstOrDefault(settings => settings.Name == group) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The program of '{Service.Id}' has no settings '{group}'.");
+
+    /// <summary>Logs that code of the record failed. Not the message, which can repeat a value: whoever reads the log may not have the right to read the settings.</summary>
+    private void ReportFailure(string what, string group, Exception exception) =>
+        Platform.Report(Id, LogLevel.Error, $"The {what} of the settings '{group}' failed with {exception.GetType()}.\n{exception.StackTrace}");
 
     public override Task KeepSettingsAsync(CancellationToken cancellationToken)
     {

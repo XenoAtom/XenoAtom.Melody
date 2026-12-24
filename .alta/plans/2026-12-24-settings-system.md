@@ -469,7 +469,7 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
 
 ## Phase 5: passwords, and changes by the service
 
-- [ ] 5.1 **`Secret`** is a type. `ToString()` gives `(secret)` and only `Reveal()` gives the text. The schema has `writeOnly` and `x-secret`. No secret can have a default or come from the image or kernel. Only an approved image service receives one. A replacement cannot inherit that right by name.
+- [ ] 5.1 **`Secret`** is a type. `ToString()` gives `(secret)` and only `Reveal()` gives the text. The schema has `writeOnly` and `x-secret`. No secret can have a default or come from the image or kernel. Only an approved image service receives one. A replacement cannot inherit that right by name. Neither side of a `[ReplacedBy]` can be a secret: `SettingsSchema` refuses it, and so does the build.
 - [ ] 5.2 **Two files.** The group has `{ "$secret": 14 }` and the file under `secrets` has the text for each number. Write new secrets first. Keep the old ones until the group file is durable, then delete what the current group no longer uses. Collect leftovers after an interruption.
   - System never reuses a number or accepts one from a client. An earlier revision has no password of its own. If an undo needs a forgotten password, a person must type it again.
 - [ ] 5.3 **In, and never out.** A separate method for passwords requires `read` and `change`. `melody settings set` asks at the terminal without echo. The text never travels in arguments, MCP, proposals or ordinary edits, not even inside a replacement entry.
@@ -536,11 +536,11 @@ A value counts as set when the layer has it, even when it is equal to the defaul
 
 After a rollback, the earlier version finds its own value and keeps the new one in the file. When the newer version runs again, the new setting counts, even if somebody has changed the old one in between.
 
-- [ ] 7.1 **`[ReplacedBy]` in `XenoAtom.JsonRpc`.** Do this before 1.3 is published. The attribute takes the name of one property. Several properties can name the same one.
+- [x] 7.1 **`[ReplacedBy]` in `XenoAtom.JsonRpc`.** Do this before 1.3 is published. The attribute takes the name of one property. Several properties can name the same one.
   - `SchemaParser` resolves the C# name against all properties of the root record, also inherited and positional ones, and writes the JSON name: `"deprecated": true, "x-replaced-by": "sources"`. Reserve this keyword in `IsKeyword`.
   - `JRPC016` reports a target that is missing, ignored, the property itself or replaced too, and a property of a nested record. When a target is replaced later, the older properties name the newest one, so there are no chains.
   - `SchemaComparer` compares the mark apart from the other `x-` keywords. Adding, changing or withdrawing it is `JRPC102`. A root member that is gone is `JRPC102` when the published schema has it with the mark, and `JRPC101` otherwise. Test these cases and update `schemas.md`.
-- [ ] 7.2 **`IReplaceSettings<T>`** beside `ICheckSettings` declares `static abstract T Replace(T old)`. Old settings that nobody has set have their defaults. The rules are those of `Check`: only the values, no file, no network, no clock. A rename needs the method too, which is one line.
+- [x] 7.2 **`IReplaceSettings<T>`** beside `ICheckSettings` declares `static abstract T Replace(T old)`. Old settings that nobody has set have their defaults. The rules are those of `Check`: only the values, no file, no network, no clock. A rename needs the method too, which is one line.
   - `MEL011` reports a group with a mark but without the interface, or the reverse. `SettingsSchema` accepts the two keywords and checks their targets again, also for a package that has not used the SDK. Neither side can be a `Secret`.
 - [ ] 7.3 **Conversion.** Add this method to `IMelodyProcess`, both hosts and the test doubles. System sends the merged old values, and takes from the answer only the settings that replace them.
 

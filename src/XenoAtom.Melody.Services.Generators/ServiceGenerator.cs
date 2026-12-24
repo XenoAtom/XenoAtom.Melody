@@ -69,7 +69,7 @@ public sealed class ServiceGenerator : IIncrementalGenerator
         if (model.Groups.Items.Length > 0)
         {
             code.Append($"\n    public override {List}<{Generated}.MelodySettingsInfo> Settings => field ??=\n    [\n");
-            foreach (GroupModel group in model.Groups.Items) code.Append($"        new {Generated}.MelodySettingsInfo<{group.TypeName}>({Literal(group.Name)}, {group.JsonName}.Default),\n");
+            foreach (GroupModel group in model.Groups.Items) code.Append($"        new {Generated}.{(group.HasReplaced ? "MelodyReplacedSettingsInfo" : "MelodySettingsInfo")}<{group.TypeName}>({Literal(group.Name)}, {group.JsonName}.Default),\n");
             code.Append("    ];\n");
         }
 
