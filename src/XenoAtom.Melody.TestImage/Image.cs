@@ -14,7 +14,7 @@ using XenoAtom.Melody.Services;
 
 // Two probes that try the same: the first one can only show something, as every app, and the second one has everything that a test asks for.
 [assembly: Grant("test.probe", Uid = 992, Contracts = ["melody.display"])]
-[assembly: Grant("test.granted", Uid = 993, Contracts = ["melody.services", "melody.display/capture"], Devices = ["input"], KernelRights = [KernelRight.SetTime], ListenPorts = [53, 8080])]
+[assembly: Grant("test.granted", Uid = 993, Contracts = ["melody.services", "melody.display/capture", "sample.clock"], Devices = ["input"], KernelRights = [KernelRight.SetTime], ListenPorts = [53, 8080])]
 
 [assembly: Grant("test.failing", Uid = 994)]
 

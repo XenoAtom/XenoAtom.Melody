@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using Clock.Contracts;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
@@ -186,6 +187,39 @@ public sealed class ServiceTests : VmTest
             TestContext.WriteLine($"{how}: {(await services.ExplainAsync("test.probe")).LastFailure ?? "no failure"}");
         }
         Assert.AreEqual(other, (await granted.GetProcessAsync()).ProcessId);
+        Assert.DoesNotContain("exited unexpectedly", vm.Console.Text);
+        Assert.DoesNotContain("Spawned Stage 2 generation", vm.Console.Text[(vm.Console.Text.IndexOf("Confirmed active generation", StringComparison.Ordinal))..]);
+    }
+
+    /// <summary>The clock has 64 MiB of memory, as the services with the least of it. The other contract is one of System.</summary>
+    [TestMethod]
+    public async Task A_client_that_reads_no_answer_ends_nobody()
+    {
+        using var disk = await VmDisk.CreatePreparedAsync();
+        await using var vm = await StartAsync(disk);
+        IServices services = vm.Open<IServices>();
+        IGrantedProbe granted = vm.Open<IGrantedProbe>();
+        IClock clock = vm.Open<IClock>();
+        await clock.GetStateAsync();
+        int processId = (await granted.GetProcessAsync()).ProcessId;
+
+        foreach (string method in (string[])["sample.clock 1 getState", "melody.services 1 list"])
+        {
+            string result = await granted.TryAsync("never-read", $"{method} 120");
+            Assert.StartsWith("allowed: ", result, method);
+
+            // Now the answers of 120 connections wait. The others go on.
+            var time = Stopwatch.StartNew();
+            for (int i = 0; i < 20; i++)
+            {
+                await clock.GetStateAsync();
+                await services.ListAsync();
+            }
+            TestContext.WriteLine($"{method}: {result}. 20 calls of another client to each of both took {time.ElapsedMilliseconds} ms.");
+        }
+
+        Assert.AreEqual(processId, (await granted.GetProcessAsync()).ProcessId);
+        foreach (ServiceStatus service in await services.ListAsync()) Assert.AreEqual(0, service.Restarts, service.Id);
         Assert.DoesNotContain("exited unexpectedly", vm.Console.Text);
         Assert.DoesNotContain("Spawned Stage 2 generation", vm.Console.Text[(vm.Console.Text.IndexOf("Confirmed active generation", StringComparison.Ordinal))..]);
     }
