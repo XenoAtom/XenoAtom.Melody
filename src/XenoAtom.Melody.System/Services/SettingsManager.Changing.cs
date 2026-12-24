@@ -334,8 +334,8 @@ internal sealed partial class SettingsManager
             _trial = null;
             pass.Dispose();
 
-            // The process on trial can have converted old settings that count again.
-            trial.Group.Merged.Refresh();
+            // The process on trial can have converted old settings that count again. As long as one is missing, clients see none of them.
+            if (trial.Group.Merged.Pending.Count > 0 && new MergedSettings(trial.Group.Merged) is { Pending.Count: 0 } complete) trial.Group.Merged = complete;
             Renew(trial.Group);
         }
 

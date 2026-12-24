@@ -262,6 +262,12 @@ internal sealed partial class ServiceManager
         if (_byId.GetValueOrDefault(service.Id)?.Instance is { } instance && instance.Process.Control == process) instance.IsConversionInDoubt = true;
     }
 
+    /// <summary>The process has answered another question after that, so a conversion in doubt does not end it.</summary>
+    internal void TrustConversion(ServiceEntry service, IMelodyProcess process)
+    {
+        if (_byId.GetValueOrDefault(service.Id)?.Instance is { IsConversionInDoubt: true } instance && instance.Process.Control == process) instance.ConversionLost = null;
+    }
+
     /// <summary>Gets whether a process is the current one of its service, and nobody has asked it to stop. On the loop.</summary>
     internal bool IsWanted(ServiceEntry service, IMelodyProcess process) =>
         !IsStopping && _byId.GetValueOrDefault(service.Id) is { Instance: { IsStopWanted: false } instance } found && ReferenceEquals(found.Entry, service) && instance.Process.Control == process;
@@ -308,7 +314,7 @@ internal sealed partial class ServiceManager
         }
         else if (failure is null)
         {
-            if (instance.IsConversionInDoubt) instance.ConversionLost = null;
+            TrustConversion(service.Entry, instance.Process.Control);
             service.FailuresInARow = 0;
             TimeSpan rest = s_pingInterval - _time.GetElapsedTime(instance.PingSent);
             service.Timer?.Cancel();

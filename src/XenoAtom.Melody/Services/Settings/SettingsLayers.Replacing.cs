@@ -128,7 +128,7 @@ internal static partial class SettingsLayers
     private static string? FindReplacement(SettingsSchema schema, Target target) =>
         schema.Root.Find(target.Names[0])?.ReplacedBy is { } name ? $"'{name}' replaces this setting. Change '{name}' instead." : null;
 
-    /// <summary>Gets the values of a source as if it had used the newer names of its dictionaries. So two versions of them can be compared entry by entry.</summary>
+    /// <summary>Gets the values of a source as if it had used the newer names of its dictionaries, without the empty ones. So two versions of them can be compared entry by entry.</summary>
     /// <param name="schema">The group.</param>
     /// <param name="overrides">The values of the source as they are stored. They are not changed.</param>
     /// <param name="converted">The dictionaries that the service has converted from old settings of this source.</param>
@@ -146,6 +146,12 @@ internal static partial class SettingsLayers
         foreach (SettingMember old in schema.Root.Members)
         {
             if (old.ReplacedBy is { } name && (result.ContainsKey(name) || (schema.Root.Find(name)!.Type.Shape == SettingShape.Dictionary && !isPending(name)))) result.Remove(old.Name);
+        }
+
+        // A source adds its entries to those of the others, so an empty dictionary changes nothing.
+        foreach (SettingMember member in schema.Root.Members)
+        {
+            if (member.Type.Shape == SettingShape.Dictionary && result[member.Name] is null or JsonObject { Count: 0 }) result.Remove(member.Name);
         }
         return result;
     }

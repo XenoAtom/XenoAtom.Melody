@@ -146,21 +146,27 @@ internal sealed partial class SettingsManager
             // Only these settings need their conversions now. Another one that hangs must not stand in the way.
             MergedSettings unmasked = await MergeAgainAsync(overrides, upTo: SettingsLayers.Machine, names);
             MergedSettings earlier = await MergeAgainAsync(group.Overrides, upTo: SettingsLayers.Machine, names);
-            MergedSettings below = await MergeAgainAsync(overrides, upTo: SettingsLayers.Image, names);
+
+            // What a weaker source has counts only for a converted dictionary.
+            JsonObject convertedBefore = earlier.GetConverted(SettingsLayers.Machine), convertedNow = unmasked.GetConverted(SettingsLayers.Machine);
+            string[] dictionaries = [.. convertedBefore.Concat(convertedNow).Select(static item => item.Key).Distinct()];
+            JsonObject below = dictionaries.Length == 0 ? [] : (await MergeAgainAsync(overrides, upTo: SettingsLayers.Image, dictionaries)).Values;
 
             // The first change of a converted dictionary writes all of its entries, and an undo takes them away again. So this compares the entries, whichever of the two names the file has.
-            hidden = [.. SettingsLayers.FindChanged(group.Schema, WriteConverted(group.Overrides, earlier), WriteConverted(overrides, unmasked))
+            hidden = [.. SettingsLayers.FindChanged(group.Schema, WriteConverted(group.Overrides, earlier, convertedBefore), WriteConverted(overrides, unmasked, convertedNow))
                 .Select(target => after.FindNames(SettingsLayers.CommandLine, target)).OfType<string>().Distinct().Take(SettingProblems.MaxCount)];
             if (hidden.Length > 0)
             {
                 await ConvertAsync(group, unmasked, check);
                 await ConvertAsync(group, earlier, check);
                 later = unmasked;
-                problems.AddRange(FindNew(later, earlier).Except(problems));
             }
 
-            JsonObject WriteConverted(JsonObject values, MergedSettings merged) =>
-                SettingsLayers.WriteConverted(group.Schema, values, merged.GetConverted(SettingsLayers.Machine), below.Values, name => merged.Pending.Any(conversion => conversion.Name == name));
+            // An old value that the service cannot convert has no entries to compare. The command line would hide this too, until a start without it.
+            problems.AddRange(FindNew(unmasked, earlier).Except(problems));
+
+            JsonObject WriteConverted(JsonObject values, MergedSettings merged, JsonObject converted) =>
+                SettingsLayers.WriteConverted(group.Schema, values, converted, below, name => merged.Pending.Any(conversion => conversion.Name == name));
         }
         return new Candidate(overrides, after, Bound(problems))
         {
@@ -182,13 +188,14 @@ internal sealed partial class SettingsManager
     /// <summary>Lets the process that runs check the values of a candidate. The answer can be anything.</summary>
     /// <returns>What is wrong with the values.</returns>
     /// <exception cref="JsonRpcException">See <see cref="ServiceCheck.AskAsync"/>.</exception>
-    private static async Task<SettingProblem[]> CheckInServiceAsync(Candidate candidate, ServiceCheck check)
+    private async Task<SettingProblem[]> CheckInServiceAsync(Candidate candidate, ServiceCheck check)
     {
         foreach (MergedSettings settings in candidate.Later is { } later ? (MergedSettings[])[candidate.Merged, later] : [candidate.Merged])
         {
             // Nobody sets anything, and the service knows its defaults.
             if (settings.Values.Count == 0) continue;
             SettingProblem[] problems = ReadAnswer(settings.Schema, await check.AskAsync(process => AskAsync(process, settings)));
+            _manager.TrustConversion(check.Loaded.Service, check.Process!.Control);
             if (problems.Length > 0) return problems;
         }
         return [];
