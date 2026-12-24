@@ -451,15 +451,18 @@ public sealed class TestMachine : IAsyncDisposable
     /// <summary>Checks the groups of settings as System does, and whether the program and the schema of each group say the same.</summary>
     private void AddSettings()
     {
+        if (_options.Settings.Any(static settings => settings is null)) throw new ArgumentException("A group of settings cannot be null.", "options");
         foreach (MelodySettingsInfo group in _service.Settings)
         {
             SettingsSchema schema = ReadSchema(group);
             VerifyDefaults(group, schema);
-            object[] given = [.. _options.Settings.Where(settings => settings?.GetType() == group.Type)];
+            object[] given = [.. _options.Settings.Where(settings => settings.GetType() == group.Type)];
             if (given.Length > 1) throw new ArgumentException($"The settings {group.Type.Name} are there twice.", "options");
             _settings.Add(group.Name, given.Length == 0 ? "{}" : Read(schema, group.Write(given[0]), $"A machine does not accept the settings {group.Type.Name}"));
         }
-        if (_options.Settings.FirstOrDefault(settings => !_service.Settings.Any(group => group.Type == settings?.GetType())) is { } unknown)
+        if (SettingsChecker.GetMessageSize(_settings.Select(static group => (group.Key, group.Value))) > SettingsChecker.MaxBytes)
+            throw new ArgumentException($"The settings of '{_service.Id}' do not fit into the {SettingsChecker.MaxBytes} bytes that a service can get at its start.", "options");
+        if (_options.Settings.FirstOrDefault(settings => !_service.Settings.Any(group => group.Type == settings.GetType())) is { } unknown)
             throw new ArgumentException($"The service '{_service.Id}' does not get the settings {unknown.GetType().Name}. {(_service.Settings.Count == 0 ? "It has none." : $"It has: {string.Join(", ", _service.Settings.Select(static group => group.Type.Name))}.")}", "options");
     }
 

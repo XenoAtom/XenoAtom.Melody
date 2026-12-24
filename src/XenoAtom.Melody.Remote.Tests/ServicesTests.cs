@@ -32,7 +32,8 @@ public sealed class ServicesTests
         SettingChange change = await machine.Device.ChangeSettingAsync(Group, "cards/52:54:00:AB:CD:EF/address", "10.0.0.2/8");
         Assert.AreEqual("test.good", change.Service.Status.Id);
         Assert.AreEqual(("cards/52:54:00:ab:cd:ef/address", "10.0.0.2/8"), (change.Settings.Single().Name, change.Settings.Single().Value));
-        await machine.Device.ChangeSettingAsync(Group, "cards/52:54:00:ab:cd:ef/gateway", "10.0.0.1");
+        change = await machine.Device.ChangeSettingAsync(Group, "cards/52-54-00-AB-CD-EF/gateway", "10.0.0.1");
+        Assert.AreEqual(("cards/52:54:00:ab:cd:ef/gateway", "10.0.0.1"), (change.Settings.Single().Name, change.Settings.Single().Value));
         change = await machine.Device.ChangeSettingAsync(Group, "zone", "CET");
         Assert.AreEqual("CET", change.Settings.Single().Value);
 

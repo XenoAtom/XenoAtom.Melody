@@ -87,6 +87,7 @@ internal sealed class FakeServices(FakeLog log) : IServices
     {
         if (Groups.TryGetValue(service, out List<ServiceSetting>? group))
         {
+            if (name.StartsWith("cards/", StringComparison.Ordinal)) name = name.Replace('-', ':');
             group.RemoveAll(setting => $"{setting.Name}/".StartsWith($"{name}/", StringComparison.OrdinalIgnoreCase));
             if (value is not null) group.Add(new ServiceSetting(name.ToLowerInvariant(), value, "machine", "What it is."));
             return;

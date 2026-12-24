@@ -5,6 +5,7 @@
 using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Remote;
 
@@ -122,10 +123,15 @@ public sealed partial class MelodyDevice
 
         // System writes the hardware address of a card in its usual spelling.
         ServiceSetting[] all = await Open<IServices>().ListSettingsAsync(group, cancellationToken).ConfigureAwait(false);
-        ServiceSetting[] changed = FindAt(StringComparison.Ordinal);
-        return new SettingChange(changed.Length > 0 ? changed : FindAt(StringComparison.OrdinalIgnoreCase), change);
+        ServiceSetting[] changed = FindAt(setting);
+        if (changed.Length == 0 && SettingPath.Parse(setting) is { Length: >= 2 } names && TextFormats.TryNormalize(TextFormat.HardwareAddress, names[1], out string address))
+        {
+            names[1] = address;
+            changed = FindAt(SettingPath.Join(names));
+        }
+        return new SettingChange(changed, change);
 
-        ServiceSetting[] FindAt(StringComparison comparison) => Array.FindAll(all, item => item.Name.Equals(setting, comparison) || item.Name.StartsWith($"{setting}/", comparison));
+        ServiceSetting[] FindAt(string path) => Array.FindAll(all, item => item.Name == path || item.Name.StartsWith($"{path}/", StringComparison.Ordinal));
     }
 
     /// <summary>Stops all services, and switches the machine off.</summary>

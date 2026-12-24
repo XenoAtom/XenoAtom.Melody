@@ -149,6 +149,7 @@ public sealed class SettingsTests
         await AssertRefusedAsync("A machine does not accept the settings ProbeCards: tries: This must be a whole number from 1 to 9.", new ProbeCards { Tries = 10 });
         await AssertRefusedAsync("A machine does not accept the settings ProbeCards: nameServers: This can have at most 3 values.", new ProbeCards { NameServers = ["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"] });
         await AssertRefusedAsync("The settings ProbeSettings are there twice.", new ProbeSettings(), new ProbeSettings());
+        await AssertRefusedAsync("A group of settings cannot be null.", null!, new ProbeSettings());
         await AssertRefusedAsync("The service 'sample.probe' does not get the settings ProbeCard. It has: ProbeCards, ProbeSettings.", new ProbeCard { Address = "10.0.0.5/24" });
         ArgumentException exception = await Assert.ThrowsExactlyAsync<ArgumentException>(() => TestMachine.StartAsync<CounterService>(new TestMachineOptions { Provide = [new FakeStore()], Settings = [new ProbeSettings()] }));
         Assert.Contains("The service 'test.counter' does not get the settings ProbeSettings. It has none.", exception.Message);

@@ -6,6 +6,8 @@ using System.Globalization;
 using System.Text;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.Remote;
@@ -141,11 +143,23 @@ public sealed partial class MelodyDevice
         {
             return null; // The machine has no network service.
         }
-        if (Find("address") is not { } address || SystemImageInfo.Parse(Encoding.UTF8.GetBytes(image.ImageJson)).CommandLine.Contains($"melody.set={Group}:cards/", StringComparison.Ordinal)) return null;
+        if (Find("address") is not { } address) return null;
 
         NetworkState network = await Open<INetwork>().GetStateAsync(cancellationToken).ConfigureAwait(false);
         string card = Array.Find(network.Cards, static card => card.Source == "setting")?.HardwareAddress ?? "<hardware address>";
-        string parameters = $"melody.set={Group}:cards/{card}/address={address}{(Find("gateway") is { } gateway ? $" melody.set={Group}:cards/{card}/gateway={gateway}" : string.Empty)}";
+        string? gateway = Find("gateway");
+        BootConfig boot = BootConfig.Parse(SystemImageInfo.Parse(Encoding.UTF8.GetBytes(image.ImageJson)).CommandLine);
+        string? nextAddress = null, nextGateway = null;
+        foreach (BootSetting setting in boot.Settings)
+        {
+            if (setting.Group != Group || SettingPath.Parse(setting.Path) is not ["cards", var key, var member]
+                || !TextFormats.TryNormalize(TextFormat.HardwareAddress, key, out string normalized) || normalized != card) continue;
+            if (member == "address") nextAddress = setting.Text;
+            if (member == "gateway") nextGateway = setting.Text;
+        }
+        if (nextAddress == address && nextGateway == gateway) return null;
+
+        string parameters = $"melody.set={Group}:cards/{card}/address={address}{(gateway is not null ? $" melody.set={Group}:cards/{card}/gateway={gateway}" : string.Empty)}";
         return $"{Name} has the fixed address {address} for its first card. A new image wants to know the card, and uses DHCP until then. To keep the address, build the image with the kernel parameters '{parameters}'. "
             + $"When the PC cannot reach the machine with the new image, the old one comes back.";
 
