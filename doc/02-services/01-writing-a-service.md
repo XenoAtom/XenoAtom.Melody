@@ -356,7 +356,7 @@ string? servers = context.GetSetting("servers");
 - The value is `Default` of the attribute, unless the [image, the machine or the kernel command line](02-service-manager.md#settings) has another one. Without any, it is `null`.
 - It does not change while the service runs. When somebody changes it, System starts the service again.
 - **A person has written it, so it can be wrong.** Say so in the log and go on without it: a service that ends because of a wrong value cannot help to correct it.
-- **It is never a secret.** Everybody who can list the services can read it.
+- **Never store a secret in a setting.** A client with [the permission `melody.services/read-settings`](../01-design/04-capabilities-and-security.md#services-and-their-settings) can read the settings of every service.
 - The name has only letters from `a` to `z`, digits and hyphens. A value is one line of at most 1,024 characters.
 
 ## Files That Stay

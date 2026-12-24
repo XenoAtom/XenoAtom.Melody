@@ -10,7 +10,7 @@ namespace XenoAtom.Melody.Services;
 /// </summary>
 /// <param name="name">The name: one word such as <c>servers</c>, with letters from <c>a</c> to <c>z</c>, digits and hyphens.</param>
 /// <param name="description">What the setting does and what a value looks like, for the person who sets it.</param>
-/// <remarks>A setting is never a secret: everybody who can list the services can read it.</remarks>
+/// <remarks>Never put a secret in a setting. A client with <c>melody.services/read-settings</c> can read the values of all services.</remarks>
 [AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
 public sealed class UseSettingAttribute(string name, string description) : Attribute
 {

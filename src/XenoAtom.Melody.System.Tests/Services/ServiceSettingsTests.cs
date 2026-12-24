@@ -4,9 +4,11 @@
 
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.SystemHost;
+using XenoAtom.Melody.Tests;
 
 namespace XenoAtom.Melody.System.Tests;
 
@@ -150,6 +152,29 @@ public sealed class ServiceSettingsTests
         // The next change is not blocked by the one that failed.
         File.Delete(Path.GetDirectoryName(FilePath)!);
         Assert.IsTrue(await settings.ChangeAsync(Clock, "greeting", "x", "test", CancellationToken.None));
+    }
+
+    /// <summary>Programs without the right to read the settings can read the log, such as the dashboard.</summary>
+    [TestMethod]
+    public async Task Log_TellsWhoHasChangedWhat_ButNotTheValue()
+    {
+        const string Value = "7c1e0b52", Other = "e94fa3d6";
+        using var logs = new TestLog();
+        ServiceSettings settings = Load(CreatePlan(Other), new BootSetting(Clock, "nothing", Value), new BootSetting(Clock, "zone", Value));
+        await settings.ChangeAsync(Clock, "greeting", Value, "a.client", CancellationToken.None);
+        await settings.ChangeAsync(Clock, "greeting", null, "a.client", CancellationToken.None);
+        await settings.ChangeAsync(Clock, "zone", Other, "a.client", CancellationToken.None);
+        JsonRpcException error = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => settings.ChangeAsync(Clock, "greeting", Value + "\n", "a.client", CancellationToken.None));
+        Assert.DoesNotContain(Value, error.Message);
+
+        string[] messages = [.. logs.Entries.Select(static entry => entry.Message)];
+        Assert.HasCount(4, messages);
+        Assert.StartsWith($"The kernel parameter melody.set={Clock}:nothing has no effect.", messages[0]);
+        Assert.AreEqual($"a.client sets 'greeting' of {Clock}.", messages[1]);
+        Assert.AreEqual($"a.client removes the value of this machine for the setting 'greeting' of {Clock}.", messages[2]);
+        Assert.AreEqual($"a.client sets 'zone' of {Clock}.", messages[3]);
+        Assert.DoesNotContain(Value, SystemLog.FormatRecent());
+        Assert.DoesNotContain(Other, SystemLog.FormatRecent());
     }
 
     private ServiceSettings Load(BootPlan plan, params BootSetting[] commandLine) => ServiceSettings.Load(() => plan, commandLine, FilePath);

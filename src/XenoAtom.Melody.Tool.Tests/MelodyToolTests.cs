@@ -173,7 +173,7 @@ public sealed partial class MelodyToolTests
     {
         await using ToolHome home = await ToolHome.StartAsync();
         (_, string output, _) = await ToolHome.RunAsync(["contracts"]);
-        Assert.MatchesRegex(@"melody\.services +1\.0 +melody\.system +control, power", output);
+        Assert.MatchesRegex(@"melody\.services +1\.0 +melody\.system +change-settings, control, power, read-settings", output);
         (_, output, _) = await ToolHome.RunAsync(["contracts", "melody.services"]);
         Assert.Contains("\nmelody.services/explain(service: string) -> ServiceExplanation\n", output);
         Assert.Contains("\nmelody.services/watch() -> ServiceStatus[], ServiceStatus[], ...\n", output);

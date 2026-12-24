@@ -167,7 +167,13 @@ public static class SystemContracts
             Contract = "melody.services",
             Version = new(1, 0),
             Hash = string.Empty,
-            Permissions = new(StringComparer.Ordinal) { ["control"] = PermissionLevel.Restricted, ["power"] = PermissionLevel.Restricted },
+            Permissions = new(StringComparer.Ordinal)
+            {
+                ["control"] = PermissionLevel.Restricted,
+                ["read-settings"] = PermissionLevel.Sensitive,
+                ["change-settings"] = PermissionLevel.Restricted,
+                ["power"] = PermissionLevel.Restricted,
+            },
         },
         new()
         {

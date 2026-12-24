@@ -125,7 +125,9 @@ internal sealed class ServiceSettings
 
             string? before = Find(entry, setting).Value;
             _machine = changed;
-            Log.Info(value is null ? $"{by} removes the value of this machine for the setting '{name}' of {service}." : $"{by} sets '{name}' of {service} to '{value}'.");
+
+            // Without the value: whoever reads the log may not have the right to read the settings.
+            Log.Info(value is null ? $"{by} removes the value of this machine for the setting '{name}' of {service}." : $"{by} sets '{name}' of {service}.");
             return Find(entry, setting).Value != before;
         }
         finally

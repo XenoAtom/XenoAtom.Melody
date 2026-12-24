@@ -40,10 +40,21 @@ public sealed class ServiceImageTests : VmTest
             Assert.IsEmpty(names.Intersect(shared), $"{service.Id} contains assemblies of the shared framework.");
         }
 
+        // The dashboard may start the demo. Only the PC may read and change the settings.
+        Assert.AreSequenceEqual(["control"], GetServicesPermissions("melody.dashboard"));
+        foreach (string permission in new[] { "read-settings", "change-settings" })
+        {
+            string[] granted = [.. plan.Services.Select(static service => service.Id).Where(service => GetServicesPermissions(service).Contains(permission))];
+            Assert.AreSequenceEqual(["melody.devlink"], granted, permission);
+        }
+
         // The machine compares every file of a generation with its hash before it starts System.
         using var disk = VmDisk.CreateBlank();
         await using var vm = await MelodyVm.StartAsync(new() { Image = image, Disk = disk });
         await vm.Console.WaitForAsync($"Confirmed active generation '{image.GenerationId}'");
+
+        string[] GetServicesPermissions(string service) =>
+            ServiceRights.Compute(plan, plan.Find(service)!.Manifest, policy.Find(service)!).Contracts.SingleOrDefault(static right => right.Contract == "melody.services")?.Permissions ?? [];
 
         string[] Names(string folder) => [.. ((UnixDirectory)files.GetEntry(folder)).Entries.Select(static entry => entry.Name)];
 

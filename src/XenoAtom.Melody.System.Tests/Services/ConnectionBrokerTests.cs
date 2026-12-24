@@ -499,7 +499,7 @@ public sealed class ConnectionBrokerTests
         ContractInfo[] contracts = await services.ListContractsAsync();
         CollectionAssert.AreEqual(new[] { $"{Log} {Log}", "melody.services melody.system" }, contracts.Select(static contract => $"{contract.Name} {contract.Provider}").ToArray());
         Assert.AreEqual("1.0", contracts[1].Version);
-        CollectionAssert.AreEqual(new[] { "control", "power" }, contracts[1].Permissions);
+        CollectionAssert.AreEqual(new[] { "change-settings", "control", "power", "read-settings" }, contracts[1].Permissions);
 
         // Everybody can look, but not change anything.
         foreach (Func<Task> call in new Func<Task>[] { () => services.StartAsync(Log), () => services.StopAsync(Log), () => services.RestartAsync(Log), () => services.PowerOffAsync(), () => services.RebootAsync(), () => services.StartGenerationAsync(null) })
@@ -606,6 +606,45 @@ public sealed class ConnectionBrokerTests
         CollectionAssert.AreEqual(new[] { "restart by a.client", "restart by a.client", "restart added by a.client" }, machine.Ended);
     }
 
+    /// <summary>The dashboard has <c>control</c>, to start the demo.</summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Settings_HavePermissionsOfTheirOwn(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        foreach (string[] permissions in new string[][] { [], ["control"], ["power"], ["control", "power"] })
+        {
+            IServices other = Open(permissions);
+            await AssertDeniedAsync("read-settings", () => other.ListSettingsAsync(Log));
+            await AssertDeniedAsync("change-settings", () => other.ChangeSettingAsync(Log, "level", "warn"));
+            await AssertDeniedAsync("change-settings", () => other.ChangeSettingAsync(Log, "level", null));
+        }
+
+        // Each of the two gives nothing else, and the refused calls have changed nothing.
+        IServices read = Open("read-settings"), change = Open("change-settings");
+        Assert.AreEqual("default", (await read.ListSettingsAsync(Log)).Single().Source);
+        await AssertDeniedAsync("change-settings", () => read.ChangeSettingAsync(Log, "level", "warn"));
+        await AssertDeniedAsync("read-settings", () => change.ListSettingsAsync(Log));
+        await change.ChangeSettingAsync(Log, "level", "warn");
+        Assert.AreEqual("warn", (await read.ListSettingsAsync(Log)).Single().Value);
+        foreach (IServices services in new[] { read, change })
+        {
+            await AssertDeniedAsync("control", () => services.StartAsync(Log));
+            await AssertDeniedAsync("power", () => services.RebootAsync());
+        }
+        Assert.IsEmpty(machine.Harness.Launcher.Processes);
+        Assert.IsEmpty(machine.Ended);
+
+        IServices Open(params string[] permissions) => machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, permissions)));
+
+        static async Task AssertDeniedAsync(string permission, Func<Task> call)
+        {
+            JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(call);
+            Assert.AreEqual((JsonRpcErrorCodes.Denied, $"melody.services/{permission}"), (exception.Code, exception.Permission));
+        }
+    }
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
@@ -613,33 +652,31 @@ public sealed class ConnectionBrokerTests
     {
         await using var machine = new Machine(isReal);
         FakeLauncher launcher = machine.Harness.Launcher;
-        IServices services = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, [])));
+        IServices services = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["change-settings", "control", "read-settings"])));
         Assert.AreEqual(new ServiceSetting("level", "info", "default", "What is stored."), (await services.ListSettingsAsync(Log)).Single());
-        Assert.AreEqual(JsonRpcErrorCodes.Denied, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => services.ChangeSettingAsync(Log, "level", "warn"))).Code);
 
         // A service that nobody needs does not start for this.
-        IServices control = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["control"])));
-        await control.ChangeSettingAsync(Log, "level", "warn");
+        await services.ChangeSettingAsync(Log, "level", "warn");
         Assert.AreEqual(new ServiceSetting("level", "warn", "machine", "What is stored."), (await services.ListSettingsAsync(Log)).Single());
         Assert.IsEmpty(launcher.Processes);
 
-        await control.StartAsync(Log);
-        await control.ChangeSettingAsync(Log, "level", "warn");
+        await services.StartAsync(Log);
+        await services.ChangeSettingAsync(Log, "level", "warn");
         Assert.HasCount(1, launcher.Processes);
-        await control.ChangeSettingAsync(Log, "level", null);
+        await services.ChangeSettingAsync(Log, "level", null);
         Assert.HasCount(2, launcher.Processes);
 
         // The caller hears that the service does not like the value, and can correct it at once.
         launcher.Prepare = static process => process.OnStart = static () => FakeProcess.Fail("There is no such level.");
-        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => control.ChangeSettingAsync(Log, "level", "nonsense"));
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => services.ChangeSettingAsync(Log, "level", "nonsense"));
         Assert.AreEqual(ServicesErrorCodes.StartFailed, exception.Code);
         Assert.AreEqual("There is no such level.", exception.Message);
         Assert.AreEqual("nonsense", (await services.ListSettingsAsync(Log)).Single().Value);
         launcher.Prepare = null;
         await machine.Harness.ProcessAsync(Log, static process => process.End(exitCode: 1));
-        await control.ChangeSettingAsync(Log, "level", "debug");
+        await services.ChangeSettingAsync(Log, "level", "debug");
         Assert.AreEqual(ServiceState.Ready, (await services.ListAsync()).Single().State);
-        await control.StopAsync(Log);
+        await services.StopAsync(Log);
     }
 
     [TestMethod]

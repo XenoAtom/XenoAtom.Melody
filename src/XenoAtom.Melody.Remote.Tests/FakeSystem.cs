@@ -55,7 +55,7 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     public Task<BootTrace> GetBootTraceAsync(CancellationToken cancellationToken) => Task.FromResult(new BootTrace("normal", [new("test.good", "boot", "normal", 100_000, 150_000, 400_000)]));
 
-    public Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken) => Task.FromResult<ContractInfo[]>([new("melody.services", "1.0", "melody.system", ["control", "power"]), .. Contracts]);
+    public Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken) => Task.FromResult<ContractInfo[]>([new("melody.services", "1.0", "melody.system", ["change-settings", "control", "power", "read-settings"]), .. Contracts]);
 
     public async Task StartAsync(string service, CancellationToken cancellationToken)
     {

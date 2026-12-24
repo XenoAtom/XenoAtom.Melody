@@ -231,7 +231,7 @@ public sealed class BootConfig
     public IReadOnlyList<BootSetting> Settings { get; }
 
     /// <summary>
-    /// Gets each <c>melody.name</c> and <c>melody.set</c> that cannot be used, as it is on the command line. Somebody should hear about them.
+    /// Gets each <c>melody.name</c> and <c>melody.set</c> that cannot be used. Somebody should hear about them, so a <c>melody.set</c> is here without what may be its value.
     /// </summary>
     public IReadOnlyList<string> IgnoredParameters { get; }
 
@@ -465,7 +465,7 @@ public sealed class BootConfig
                     }
                     else
                     {
-                        ignored.Add(token);
+                        ignored.Add(BootSetting.DescribeInvalid(value));
                     }
 
                     break;
