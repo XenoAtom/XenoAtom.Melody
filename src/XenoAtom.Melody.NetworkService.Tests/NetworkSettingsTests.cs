@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Services;
 using static XenoAtom.Melody.NetworkService.Tests.DhcpServer;
 
 namespace XenoAtom.Melody.NetworkService.Tests;
@@ -11,75 +12,39 @@ namespace XenoAtom.Melody.NetworkService.Tests;
 public sealed class NetworkSettingsTests
 {
     [TestMethod]
-    public void Without_settings_DHCP_is_used()
+    [DataRow("192.168.1.50/24", null)]
+    [DataRow("192.168.1.50/24", "192.168.1.1")]
+    [DataRow("192.168.1.50/32", "10.0.0.1")]
+    [DataRow("10.0.0.0/31", "10.0.0.1")]
+    public void An_address_and_its_router_are_used(string address, string? gateway)
     {
-        NetworkSettings settings = Read();
-        Assert.IsNull(settings.Address);
-        Assert.IsEmpty(settings.DnsServers);
-        Assert.IsNull(settings.Problem);
+        FixedAddress card = new() { Address = address, Gateway = gateway };
+        Assert.IsEmpty(Check(card));
+        Assert.AreEqual(address, $"{card.GetAddress().Address}/{card.GetAddress().PrefixLength}");
+        Assert.AreEqual(gateway, card.GetGateway()?.ToString());
     }
 
-    [TestMethod]
-    public void All_settings_are_read()
-    {
-        NetworkSettings settings = Read(address: " 192.168.1.50/24 ", gateway: "192.168.1.1", dns: "192.168.1.1, 2606:4700:4700::1111");
-        Assert.AreEqual(Ip("192.168.1.50"), settings.Address);
-        Assert.AreEqual(24, settings.PrefixLength);
-        Assert.AreEqual(Ip("192.168.1.1"), settings.Gateway);
-        CollectionAssert.AreEqual(new[] { "192.168.1.1", "2606:4700:4700::1111" }, settings.DnsServers);
-        Assert.IsNull(settings.Problem);
-    }
-
-    [TestMethod]
-    [DataRow("192.168.1.50")]
-    [DataRow("192.168.1.50/0")]
-    [DataRow("192.168.1.50/33")]
-    [DataRow("192.168.1.50/+24")]
-    [DataRow("192.168.1.0/24")]
-    [DataRow("192.168.1.255/24")]
-    [DataRow("127.0.0.1/8")]
-    [DataRow("1/24")]
-    [DataRow("fd00::1/64")]
-    [DataRow("dhcp")]
-    public void A_wrong_address_is_reported(string address)
-    {
-        NetworkSettings settings = Read(address: address, gateway: "192.168.1.1");
-        Assert.IsNull(settings.Address);
-        Assert.IsNull(settings.Gateway);
-        Assert.Contains($"'{address}'", settings.Problem!);
-    }
-
+    /// <summary>System has checked the format of each text before.</summary>
     [TestMethod]
     [DataRow("192.168.1.50")]
     [DataRow("192.168.1.255")]
-    [DataRow("router")]
-    public void A_wrong_router_is_reported_and_the_address_is_used(string gateway)
+    [DataRow("192.168.1.0")]
+    [DataRow("0.0.0.0")]
+    [DataRow("127.0.0.1")]
+    [DataRow("224.0.0.1")]
+    public void What_cannot_be_the_router_of_the_card_is_refused(string gateway)
     {
-        NetworkSettings settings = Read(address: "192.168.1.50/24", gateway: gateway);
-        Assert.IsNotNull(settings.Address);
-        Assert.IsNull(settings.Gateway);
-        Assert.Contains($"'{gateway}'", settings.Problem!);
+        SettingProblem problem = Check(new FixedAddress { Address = "192.168.1.50/24", Gateway = gateway }).Single();
+        Assert.AreEqual("cards/52:54:00:12:34:56/gateway", problem.Path);
+        Assert.DoesNotContain(gateway, problem.Text);
     }
 
-    [TestMethod]
-    public void A_router_without_an_address_is_reported() => Assert.Contains("no effect", Read(gateway: "192.168.1.1").Problem!);
-
-    [TestMethod]
-    public void Only_addresses_go_into_the_file_for_names()
+    private static SettingProblem[] Check(FixedAddress card)
     {
-        NetworkSettings settings = Read(dns: "1.1.1.1,options debug\nnameserver 6.6.6.6,fe80::1%eth0,8.8.8.8,9.9.9.9,9.9.9.10");
-        CollectionAssert.AreEqual(new[] { "1.1.1.1", "8.8.8.8", "9.9.9.9" }, settings.DnsServers);
-        Assert.Contains("fe80::1%eth0", settings.Problem!);
-        Assert.Contains("more than 3", settings.Problem!);
+        var problems = new SettingProblems();
+        new NetworkSettings { Cards = { ["52:54:00:12:34:02"] = new FixedAddress { Address = "10.0.2.15/24" }, ["52:54:00:12:34:56"] = card } }.Check(problems);
+        return problems.ToArray();
     }
-
-    private static NetworkSettings Read(string? address = null, string? gateway = null, string? dns = null) => NetworkSettings.Read(name => name switch
-    {
-        "address" => address,
-        "gateway" => gateway,
-        "dns" => dns,
-        _ => throw new ArgumentException(name),
-    });
 }
 
 [TestClass]

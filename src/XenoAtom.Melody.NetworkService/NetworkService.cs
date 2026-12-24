@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using XenoAtom.Melody.Contracts;
@@ -19,10 +20,7 @@ namespace XenoAtom.Melody.NetworkService;
 [UseKernelRight(KernelRight.ManageNetwork)]
 [UseStateDirectory]
 [SetsCondition(AddressCondition)]
-[UseSetting(NetworkSettings.AddressName, "A fixed address for the first network card, such as 192.168.1.50/24. Empty: an address from DHCP.", Default = "")]
-[UseSetting(NetworkSettings.GatewayName, "The address of the router, for a fixed address.", Default = "")]
-[UseSetting(NetworkSettings.DnsName, "The addresses of up to three name servers, separated by commas. Empty: those of DHCP.", Default = "")]
-internal sealed class NetworkService(ServiceContext context, TimeProvider time) : INetwork, IServiceStart
+internal sealed class NetworkService(NetworkSettings settings, ServiceContext context, TimeProvider time) : INetwork, IServiceStart
 {
     /// <summary>The condition that is true while a card reaches other networks.</summary>
     internal const string AddressCondition = "network.address";
@@ -31,6 +29,9 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
     internal const string ResolverFileName = "resolv.conf";
 
     private static readonly TimeSpan s_afterError = TimeSpan.FromSeconds(1);
+
+    // The kernel finds some cards only a moment after the start of the machine.
+    private static readonly TimeSpan s_cardGrace = TimeSpan.FromSeconds(10);
 
     // These delays are only against a flood: of events by a loose cable or many routers, and of packets by a stranger. So they are not measured with the clock of a test.
     private static readonly TimeSpan s_afterEvent = TimeSpan.FromMilliseconds(50);
@@ -45,7 +46,6 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
     private readonly List<ManagedCard> _cards = [];
     private readonly Dictionary<ManagedCard, IDhcpSocket> _sockets = [];
     private readonly Dictionary<string, string> _reports = [];
-    private NetworkSettings _settings = null!;
     private LeaseFile _leases = null!;
     private ITimer _timer = null!;
     private KernelNetwork _network = KernelNetwork.Empty;
@@ -66,8 +66,6 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        _settings = NetworkSettings.Read(context.GetSetting);
-        if (_settings.Problem is not null) context.Log.Warn(_settings.Problem);
         _leases = new LeaseFile(Path.Combine(context.StateDirectory, "leases.json"));
         if (_leases.Load() is { } failure) context.Log.Warn($"The last addresses cannot be read, so the cards may get others: {failure.Message}");
 
@@ -137,12 +135,12 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
     private void UpdateCards(TimeSpan now)
     {
         RtLink[] links = [.. _network.Links.Where(ManagedCard.IsManaged).OrderBy(static link => link.Index)];
-        int fixedIndex = _settings.Address is not null && links.Length > 0 ? links[0].Index : 0;
+        Dictionary<string, int> addresses = links.GroupBy(static link => ManagedCard.Format(link.HardwareAddress)).ToDictionary(static same => same.Key, static same => same.Count());
 
         for (int i = _cards.Count - 1; i >= 0; i--)
         {
             ManagedCard card = _cards[i];
-            if (links.Any(link => link.Index == card.Index && link.HardwareAddress.Equals(card.HardwareAddress)) && card.Dhcp is null == (card.Index == fixedIndex)) continue;
+            if (links.Any(link => link.Index == card.Index && link.HardwareAddress.Equals(card.HardwareAddress)) && card.FixedAddress == FindFixedAddress(card.HardwareAddress)) continue;
             _cards.RemoveAt(i);
             card.Dispose();
             if (_sockets.Remove(card, out IDhcpSocket? socket)) socket.Dispose();
@@ -152,7 +150,28 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
         foreach (RtLink link in links)
         {
             if (_cards.Any(card => card.Index == link.Index)) continue;
-            _cards.Add(link.Index == fixedIndex ? new ManagedCard(link, Kernel, _settings, dhcp: null, context.Log) : new ManagedCard(link, Kernel, settings: null, CreateDhcpClient(link, now), context.Log));
+            FixedAddress? fixedAddress = FindFixedAddress(link.HardwareAddress);
+            _cards.Add(new ManagedCard(link, Kernel, fixedAddress, fixedAddress is null ? CreateDhcpClient(link, now) : null, context.Log));
+        }
+        ReportSettings(addresses, now);
+
+        // Two cards with the same address on one cable reach nobody.
+        FixedAddress? FindFixedAddress(PhysicalAddress card) => ManagedCard.Format(card) is var address && addresses[address] == 1 ? settings.Cards.GetValueOrDefault(address) : null;
+    }
+
+    /// <summary>Tells which fixed addresses are not used.</summary>
+    /// <param name="addresses">How many cards have each hardware address.</param>
+    /// <param name="now">The time.</param>
+    private void ReportSettings(Dictionary<string, int> addresses, TimeSpan now)
+    {
+        // The log has only the cards of the machine: who reads it may not have the right to read the settings.
+        int missing = settings.Cards.Keys.Count(address => !addresses.ContainsKey(address));
+        if (missing == 0) Report("settings", null);
+        else if (now >= s_cardGrace) Report("settings", $"Fixed addresses for cards that the machine does not have: {missing}. The cards of the machine: {(addresses.Count == 0 ? "none" : string.Join(", ", addresses.Keys))}.");
+        foreach (ManagedCard card in _cards)
+        {
+            string address = ManagedCard.Format(card.HardwareAddress);
+            card.SettingProblem = addresses[address] > 1 && settings.Cards.ContainsKey(address) ? "Another card has the same hardware address, so the fixed address of the settings is not used." : null;
         }
     }
 
@@ -249,7 +268,7 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
         // Nobody reaches the servers of a cable that is not there, and another card may have better ones.
         IEnumerable<ManagedCard> cards = _cards.Any(static card => card.IsConnected) ? _cards.Where(static card => card.IsConnected) : _cards;
         DhcpLease[] leases = [.. cards.Select(static card => card.Dhcp?.Lease).OfType<DhcpLease>()];
-        string[] dnsServers = _settings.DnsServers.Length > 0 ? _settings.DnsServers : GetServers(static lease => lease.DnsServers, DhcpLease.MaxDnsServers);
+        string[] dnsServers = settings.NameServers.Length > 0 ? settings.NameServers : GetServers(static lease => lease.DnsServers, DhcpLease.MaxDnsServers);
         WriteResolver(dnsServers);
 
         // After the file, so that who hears that the network is there can use names.
@@ -319,6 +338,9 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
     private void Schedule()
     {
         TimeSpan? next = _cards.Min(static card => card.NextStep);
+
+        // A card that is missing is only reported after a while.
+        if (Now < s_cardGrace && !(next < s_cardGrace) && settings.Cards.Keys.Any(address => !_cards.Exists(card => ManagedCard.Format(card.HardwareAddress) == address))) next = s_cardGrace;
 
         // The events went with the read that failed, so perhaps no other one comes.
         if (_isNetworkOld && !(next < Now + s_afterError)) next = Now + s_afterError;

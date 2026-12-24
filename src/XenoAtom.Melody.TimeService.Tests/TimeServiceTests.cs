@@ -660,26 +660,23 @@ public sealed class TimeServiceTests
     // Servers and names.
 
     [TestMethod]
-    public async Task Setting_WinsOverDhcpAndLeavesOutWrongEntries()
+    public async Task Setting_WinsOverDhcp()
     {
         FakeServer own = _platform.AddServer(A, s_start);
         FakeServer dhcp = _platform.AddServer(B, s_start);
-        await StartAsync($"http://wrong, {A}:1123,, {A}:1123");
+        await StartAsync($"{A}:1123", $"{A}:1123");
         await SynchronizeAsync(B);
         Assert.IsNotEmpty(own.Questions);
         Assert.IsEmpty(dhcp.Questions);
         Assert.AreEqual($"{A}:1123", (await _time.GetStateAsync()).Server);
-        AssertLogged("'http://wrong' in the setting 'servers' is not a time server");
     }
 
     [TestMethod]
-    [DataRow("")]
-    [DataRow("::::")]
-    public async Task WithoutAServer_TheDefaultOneIsUsed(string setting)
+    public async Task WithoutAServer_TheDefaultOneIsUsed()
     {
         _platform.Names["time.cloudflare.com"] = [A];
         _platform.AddServer(A, s_start);
-        await StartAsync(setting);
+        await StartAsync();
         await ChangeNetworkAsync(true);
         await AdvanceUntilAsync(() => _machine.GetCondition(Condition));
         Assert.AreEqual("time.cloudflare.com", (await _time.GetStateAsync()).Server);
@@ -710,7 +707,7 @@ public sealed class TimeServiceTests
         // The lookup of the first one never ends, and the one of the second one fails.
         _platform.Names["missing.example.com"] = [];
         _platform.AddServer(A, s_start);
-        await StartAsync($"slow.example.com, missing.example.com, {A}");
+        await StartAsync("slow.example.com", "missing.example.com", A);
         await ChangeNetworkAsync(true);
         await AdvanceAsync(TimeSpan.FromSeconds(14), TimeSpan.FromSeconds(1));
         Assert.IsFalse(_machine.GetCondition(Condition));
@@ -773,7 +770,7 @@ public sealed class TimeServiceTests
         _platform = new FakePlatform(_clock);
     }
 
-    private async Task StartAsync(string? servers = null)
+    private async Task StartAsync(params string[] servers)
     {
         var options = new TestMachineOptions
         {
@@ -781,14 +778,14 @@ public sealed class TimeServiceTests
             Provide = [_network],
             Time = _clock,
             StateDirectory = _directory,
-            Settings = servers is null ? new Dictionary<string, string>() : new() { ["servers"] = servers },
+            Groups = [new TimeSettings { Servers = servers }],
             Output = _output.Enqueue,
         };
         _machine = await TestMachine.StartAsync(options, context =>
         {
             _seenNetwork = new SeenNetwork(context.Melody.Open<INetwork>());
             _serviceClock = new ServiceClock(context.Time);
-            return new TimeService(context, _serviceClock, _seenNetwork) { Platform = _platform };
+            return new TimeService(context.GetSettings<TimeSettings>(), context, _serviceClock, _seenNetwork) { Platform = _platform };
         });
         _time = _machine.Open<ITime>();
     }

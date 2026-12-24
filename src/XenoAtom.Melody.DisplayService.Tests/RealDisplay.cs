@@ -39,7 +39,7 @@ internal sealed class RealDisplay : IAsyncDisposable
     internal IDisplay All { get; private set; } = null!;
 
     /// <summary>Starts the service. It draws with the CPU where a real one uses a GPU.</summary>
-    internal static async Task<RealDisplay> StartAsync(string? way = null)
+    internal static async Task<RealDisplay> StartAsync(bool useGpu = true)
     {
         ScreenInfo screen;
         using (var virtualScreen = new VirtualScreen()) screen = virtualScreen.Screen.Info;
@@ -47,9 +47,9 @@ internal sealed class RealDisplay : IAsyncDisposable
         display.Machine = await TestMachine.StartAsync(
             new TestMachineOptions
             {
-                Provide = [display.Input, display._devices], Output = display.Log.Enqueue, Settings = way is null ? [] : new Dictionary<string, string> { [DisplayService.WaySetting] = way },
+                Provide = [display.Input, display._devices], Output = display.Log.Enqueue, Groups = [new DisplaySettings { UseGpu = useGpu }],
             },
-            context => DisplayService.Create(context, context.Melody.Open<IInput>(), context.Melody.Open<IDevices>(), display._recorder = new Recorder(display.Cards = new DrmMachine(context, isSoftwareGpuAllowed: true))));
+            context => DisplayService.Create(context, context.Melody.Open<IInput>(), context.Melody.Open<IDevices>(), display._recorder = new Recorder(display.Cards = new DrmMachine(context, context.GetSettings<DisplaySettings>(), isSoftwareGpuAllowed: true))));
         display.All = TestSurface.Open(display.Machine, 0, "melody.display/capture");
         await display.All.GetFormatsAsync();
         display._reader = ScreenCard.Take(Pictures.Copy(display._recorder.Card!.Descriptor), DrmNodeDiscovery.DiscoverNodes())!;

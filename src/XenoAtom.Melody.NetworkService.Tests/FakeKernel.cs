@@ -73,9 +73,12 @@ internal sealed class FakeKernel(TimeProvider time) : INetworkKernel
     }
 
     /// <summary>Adds a card, which is still off.</summary>
-    public void AddCard(int index, bool hasCable = true) => Change(() =>
+    /// <param name="index">Its index in the kernel.</param>
+    /// <param name="hasCable">Whether it is connected.</param>
+    /// <param name="hardwareAddress">The last byte of its hardware address, or 0 for the index.</param>
+    public void AddCard(int index, bool hasCable = true, byte hardwareAddress = 0) => Change(() =>
     {
-        _links.Add(new RtLink(index, $"eth{index - 2}", RtLink.Ethernet, new PhysicalAddress([0x52, 0x54, 0, 0x12, 0x34, (byte)index]), InterfaceFlags.None, 1500));
+        _links.Add(new RtLink(index, $"eth{index - 2}", RtLink.Ethernet, new PhysicalAddress([0x52, 0x54, 0, 0x12, 0x34, hardwareAddress == 0 ? (byte)index : hardwareAddress]), InterfaceFlags.None, 1500));
         if (hasCable) _cables.Add($"eth{index - 2}");
     });
 

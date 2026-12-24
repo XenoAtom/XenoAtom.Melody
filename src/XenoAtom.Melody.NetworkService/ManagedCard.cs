@@ -18,10 +18,10 @@ namespace XenoAtom.Melody.NetworkService;
 /// </summary>
 /// <param name="link">The card.</param>
 /// <param name="kernel">The kernel.</param>
-/// <param name="settings">The fixed address, or <see langword="null"/> when DHCP gives one.</param>
+/// <param name="fixedAddress">The fixed address, or <see langword="null"/> when DHCP gives one.</param>
 /// <param name="dhcp">The client for DHCP, or <see langword="null"/> with a fixed address.</param>
 /// <param name="log">Where refused changes are reported.</param>
-internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, NetworkSettings? settings, DhcpClient? dhcp, Logger log) : IDisposable
+internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddress? fixedAddress, DhcpClient? dhcp, Logger log) : IDisposable
 {
     // A cable that is out for a moment, or a switch that starts again, does not change anything.
     private static readonly TimeSpan s_cableGrace = TimeSpan.FromSeconds(10);
@@ -52,6 +52,12 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, NetworkSet
 
     /// <summary>Gets the client for DHCP, or <see langword="null"/> with a fixed address.</summary>
     public DhcpClient? Dhcp => dhcp;
+
+    /// <summary>Gets the fixed address, or <see langword="null"/> when DHCP gives one.</summary>
+    public FixedAddress? FixedAddress => fixedAddress;
+
+    /// <summary>Gets or sets why the settings of the card are not used, or <see langword="null"/>.</summary>
+    public string? SettingProblem { get; set; }
 
     /// <summary>Gets whether something is connected to the card.</summary>
     public bool HasCable { get; private set; }
@@ -104,7 +110,7 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, NetworkSet
         RtAddress[] addresses = [.. network.Addresses.Where(address => address.LinkIndex == Index && (address.Flags & (RtAddressFlags.Tentative | RtAddressFlags.Duplicate)) == 0)];
         bool hasIPv4 = addresses.Any(static address => address.Address.AddressFamily == AddressFamily.InterNetwork);
         RtRoute? route = GetDefaultRoutes(network, AddressFamily.InterNetwork).MinBy(static route => route.Metric);
-        string[] problems = [.. new[] { _refusal, dhcp?.Problem, settings?.Problem }.OfType<string>()];
+        string[] problems = [.. new[] { _refusal, dhcp?.Problem, SettingProblem }.OfType<string>()];
         return new NetworkCard(
             Name,
             Format(HardwareAddress),
@@ -174,7 +180,11 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, NetworkSet
 
     private Wanted? GetWanted(TimeSpan now)
     {
-        if (settings?.Address is { } address) return new Wanted(address, settings.PrefixLength, DhcpLease.Forever, settings.Gateway, 0, RtProtocol.Static);
+        if (fixedAddress is not null)
+        {
+            (IPv4 address, int prefixLength) = fixedAddress.GetAddress();
+            return new Wanted(address, prefixLength, DhcpLease.Forever, fixedAddress.GetGateway(), 0, RtProtocol.Static);
+        }
         if (dhcp?.Lease is not { } lease) return null;
         uint seconds = dhcp.GetRemainingSeconds(now);
         return seconds == 0 ? null : new Wanted(lease.Address, lease.PrefixLength, seconds, lease.Gateway, lease.Mtu, RtProtocol.Dhcp);

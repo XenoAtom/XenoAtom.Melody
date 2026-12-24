@@ -64,9 +64,9 @@ public sealed class DrmCardTests
     }
 
     [TestMethod]
-    public async Task WayCopy_TakesOnlySharedMemory_AndLoadsNoDriver()
+    public async Task WithoutGpu_TakesOnlySharedMemory_AndLoadsNoDriver()
     {
-        await using RealDisplay display = await RealDisplay.StartAsync(way: "copy");
+        await using RealDisplay display = await RealDisplay.StartAsync(useGpu: false);
         ImageFormats formats = await display.All.GetFormatsAsync();
         Assert.IsNull(formats.RenderNode);
         Assert.IsEmpty(formats.DmaBuf);
@@ -75,7 +75,7 @@ public sealed class DrmCardTests
         using VirtualBuffer buffer = gpu.CreateBuffer(display.Width, display.Height, static (_, _) => 0);
         await using TestSurface app = await TestSurface.CreateAsync(display.Machine, 1);
         JsonRpcException refused = await Assert.ThrowsAsync<JsonRpcException>(() => app.AttachAsync(buffer.Describe()));
-        Assert.Contains("The setting 'way' is 'copy'.", refused.Message);
+        Assert.Contains("The settings of the display turn the GPU off.", refused.Message);
         await using TestSurface shared = await display.ShowAsync(2, CreateShared(2, display.Width, display.Height));
         AssertPicture(2, display.Read(), display.Width);
         Assert.IsFalse(display.Log.Any(static line => line.Contains("GPU")));

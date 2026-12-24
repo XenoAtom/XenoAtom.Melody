@@ -16,7 +16,7 @@ namespace XenoAtom.Melody.DisplayService;
 /// <summary>The cards of the kernel (<c>/dev/dri</c>), and its descriptors.</summary>
 /// <param name="context">The service.</param>
 /// <param name="isSoftwareGpuAllowed">Whether the display also draws with a driver that uses the CPU. Only tests do it, because a copy is faster.</param>
-internal sealed class DrmMachine(ServiceContext context, bool isSoftwareGpuAllowed = false) : DisplayMachine
+internal sealed class DrmMachine(ServiceContext context, DisplaySettings settings, bool isSoftwareGpuAllowed = false) : DisplayMachine
 {
     /// <summary>Gets or sets how long the GPU of the display can need for one image. A good one needs less than a refresh.</summary>
     internal TimeSpan DrawTimeout { get; set; } = TimeSpan.FromSeconds(2);
@@ -114,7 +114,7 @@ internal sealed class DrmMachine(ServiceContext context, bool isSoftwareGpuAllow
     {
         try
         {
-            return await Task.Run(open) is { } card ? new DrmCard(context, this, card) : null;
+            return await Task.Run(open) is { } card ? new DrmCard(context, this, card, onlyCopies: !settings.UseGpu) : null;
         }
         catch (InvalidOperationException exception)
         {

@@ -20,7 +20,7 @@ internal sealed class FakeMachine(ServiceContext context, TestDisplay test) : Di
     private static readonly ConcurrentDictionary<int, long[]> s_positions = [];
     private static int s_number = 10_000;
 
-    private readonly DrmMachine _kernel = new(context);
+    private readonly DrmMachine _kernel = new(context, new DisplaySettings());
 
     /// <summary>Creates a descriptor. On Linux it has to be a real one, because each message copies it.</summary>
     internal static OwnedFd CreateDescriptor() => LinuxRuntimeInfo.IsSupportedLinuxTarget ? MemFd.Create("test"u8, MemFdFlags.CloExec).ThrowIfError("memfd") : OwnedFd.CreateForTesting(Interlocked.Increment(ref s_number), static _ => 0);
