@@ -337,6 +337,20 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
       <tr><td>Another default</td><td class="good">Allowed, and named: each machine that never set the value changes its behavior</td></tr>
     </tbody>
   </table></div>
+
+  <h3 id="replace">When a setting needs another type</h3>
+  <p>A new version of the time service needs more than a list of servers. It declares <code>sources</code> beside <code>servers</code>, and says how one becomes the other.</p>
+<pre class="code" tabindex="0"><code data-lang="csharp">/// &lt;summary&gt;The time servers. The sources replace them.&lt;/summary&gt;
+[ReplacedBy(nameof(Sources)), MaxCount(8), TextFormat(TextFormat.HostAndPort)]
+public string[] Servers { get; init; } = [];
+
+// The argument has only the old values that somebody has set. The result has the new values for them.
+public static TimeSettings Replace(TimeSettings old) =&gt; new() { Sources = … };</code></pre>
+  <ul class="list">
+    <li><strong>The old value goes on counting.</strong> System converts it at each start, until somebody sets the new one. Nobody types a value again after an update.</li>
+    <li><strong>The conversion changes no file.</strong> So it cannot fail halfway, and after going back, the older version still finds its value.</li>
+    <li><strong>The old setting goes away later</strong>, after a year at least. Pages show only the new one, and say when its value still comes from the old one. A machine where nobody has set the new one until then loses the value.</li>
+  </ul>
 </section>
 
 <section id="layers">
@@ -505,7 +519,7 @@ Saved as revision 13. "melody settings undo melody.network" brings the values of
     </div>
     <div>
       <h3>Both copies of the system use the same files</h3>
-      <p>A copy ignores what it does not know, keeps it in the file, and refuses a change that would lose it. So a newer setting is still there when the newer copy runs again. There are no migrations.</p>
+      <p>A copy ignores what it does not know, keeps it in the file, and refuses a change that would lose it. So a newer setting is still there when the newer copy runs again. No update rewrites the values: <a href="#replace">a replaced setting</a> is converted when it is read.</p>
     </div>
   </div>
 </section>
@@ -524,7 +538,7 @@ Saved as revision 13. "melody settings undo melody.network" brings the values of
 </section>
 
 <section id="road">
-  <h2>Six steps, each useful alone</h2>
+  <h2>Seven steps, each useful alone</h2>
   <div class="scroll"><table>
     <thead><tr><th scope="col"></th><th scope="col">Step</th><th scope="col">Done when</th></tr></thead>
     <tbody>
@@ -534,6 +548,7 @@ Saved as revision 13. "melody settings undo melody.network" brings the values of
       <tr><td class="letter">4</td><td><strong>The machine itself</strong>: name and time zone, export and apply, one page with all settings</td><td>After <code>melody setup</code>, the machine still has the settings that it had on the stick</td></tr>
       <tr><td class="letter">5</td><td><strong>Passwords</strong>, and changes by the service itself</td><td>A password is in its file and in its service, and nowhere else</td></tr>
       <tr><td class="letter">6</td><td><strong>Live changes</strong>, and the settings page on the screen</td><td>A setting of the display changes, and all windows stay open</td></tr>
+      <tr><td class="letter">7</td><td><strong>Replaced settings</strong>: the old value counts for a new setting. This comes right after step 3.</td><td>A service gets a setting with another type, and nobody has to type a value again, neither after the update nor after going back</td></tr>
     </tbody>
   </table></div>
   <p class="block">Step 3 is the first goal. Wi-Fi comes after step 5, with a plan of its own.</p>
@@ -547,6 +562,7 @@ Saved as revision 13. "melody settings undo melody.network" brings the values of
       <tr><td><strong>A narrow right belongs to the contract of the service</strong></td><td>System never has to know what a network is</td></tr>
       <tr><td><strong>A change that does not work is always undone</strong></td><td>Today it stays saved, and waits for the next start</td></tr>
       <tr><td><strong>An agent changes only what its user allows</strong></td><td>It gets the right to ask, not the right to change. So an MCP server of the system can come later, without a change of the contract.</td></tr>
+      <tr><td><strong>An old value is converted on reading</strong>, and never rewritten by an update</td><td>A rewrite can fail halfway, and going back would have to rewrite it again</td></tr>
       <tr><td><strong>Reading needs a right</strong></td><td>The names of Wi-Fi networks tell where somebody lives</td></tr>
       <tr><td><strong>A password is saved before the disk can be encrypted</strong></td><td>A machine with Wi-Fi alone would not come back after a power cut</td></tr>
       <tr><td><strong>The rescue mode ignores the settings of the machine</strong></td><td>A wrong value can never block the way back. In a network without DHCP, somebody then needs the command line of the kernel.</td></tr>
@@ -573,7 +589,7 @@ Saved as revision 13. "melody settings undo melody.network" brings the values of
       <tr><th scope="row">GNOME, VS Code</th><td>The description comes first. The checks and <a href="https://github.com/microsoft/vscode-docs/blob/main/api/references/contribution-points.md">the settings page</a> are made from it.</td></tr>
       <tr><th scope="row">Windows</th><td>The registry does not know what a value means, so descriptions had to be <a href="https://learn.microsoft.com/en-us/windows/client-management/mdm/configuration-service-provider-ddf">added beside it</a> later</td></tr>
       <tr><th scope="row">Junos, netplan, Talos</th><td>A change that nobody <a href="https://www.juniper.net/documentation/us/en/software/junos/cli/topics/topic-map/junos-configuration-commit.html">confirms</a> goes back by itself</td></tr>
-      <tr><th scope="row">NixOS</th><td>A new configuration can run <a href="https://github.com/NixOS/nixpkgs/blob/master/nixos/doc/manual/installation/changing-config.chapter.md">without being kept</a> for the next boot</td></tr>
+      <tr><th scope="row">NixOS</th><td>A new configuration can run <a href="https://github.com/NixOS/nixpkgs/blob/master/nixos/doc/manual/installation/changing-config.chapter.md">without being kept</a> for the next boot. An option with another type has <a href="https://github.com/NixOS/nixpkgs/blob/master/lib/modules.nix">a function that converts the old value</a>.</td></tr>
       <tr><th scope="row">Android</th><td>Each setting says <a href="https://developer.android.com/reference/android/service/settings/preferences/SettingsPreferenceMetadata">how sensitive a change is</a>. The storage went from SQLite to files, behind the same interface.</td></tr>
       <tr><th scope="row">illumos</th><td>The right to change a setting is <a href="https://illumos.org/man/7/smf_security">not the right to restart</a> the service. One database for all is one point of failure.</td></tr>
       <tr><th scope="row">Fuchsia</th><td>Settings are <a href="https://fuchsia.dev/fuchsia-src/contribute/governance/rfcs/0127_structured_configuration">constant while a component runs</a>. A store for everything was <a href="https://fuchsia.dev/fuchsia-src/contribute/governance/rfcs/0206_deprecate_stash">removed again</a>.</td></tr>
