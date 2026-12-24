@@ -12,7 +12,7 @@ public sealed class MaintenanceHostTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
-    private readonly StringWriter _console = new();
+    private readonly LockedWriter _console = new();
     private volatile string _screens = "0 simpledrmdrmfb\n";
 
     [TestMethod]
@@ -82,4 +82,20 @@ public sealed class MaintenanceHostTests
         await Task.Yield();
         return prepareDisk(disk);
     }, () => _screens);
+
+    /// <summary>A console that the test can read while the host writes.</summary>
+    private sealed class LockedWriter : StringWriter
+    {
+        private readonly Lock _gate = new();
+
+        public override void WriteLine(string? value)
+        {
+            lock (_gate) base.WriteLine(value);
+        }
+
+        public override string ToString()
+        {
+            lock (_gate) return base.ToString();
+        }
+    }
 }
