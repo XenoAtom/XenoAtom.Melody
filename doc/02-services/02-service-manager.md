@@ -59,21 +59,48 @@ What these rights are in the kernel is in [Sandbox of a Service](../01-design/04
 
 ### Settings
 
-A service [declares its settings](01-writing-a-service.md#settings). The last one of these values wins:
+A service [declares its settings](01-writing-a-service.md#settings) in groups. The name of a group is the id of its service, such as `melody.network`, or this id and one more word. In the group, each setting has a path, such as `servers`, or `cards/52:54:00:12:34:56/address` for a member of an entry.
+
+The last one of these sources that has a value wins:
 
 | Source | Where |
 | :--- | :--- |
-| `default` | `Default` of `[UseSetting]`, in the service |
-| `image` | `[assembly: Setting("melody.time", "servers", "time.example.com")]`, in the project of the image |
-| `machine` | `/melody/state/settings.json`, which only System writes, when somebody calls `ChangeSettingAsync`. From the PC: `melody services set melody.time servers time.example.com` |
-| `command-line` | `melody.set=melody.time:servers=10.0.2.2:1123`, one kernel parameter for each setting. It is for tests, and for a machine that nobody can reach. A value with spaces is in quotes: `melody.set="sample.clock:text=good morning"` |
+| `default` | The record of the service |
+| `image` | `[assembly: Setting("melody.time", "servers", "time.example.com")]`, in the project of the image: the group, the path and the value |
+| `machine` | The files in `/melody/state/settings/`, which only System writes, when somebody calls `ChangeSettingAsync`. From the PC: `melody services set melody.time servers time.example.com` |
+| `command-line` | `melody.set=melody.time:servers=10.0.2.2:1123`, one kernel parameter for each setting. It is for tests, and for a machine that nobody can reach. A value with spaces is in quotes: `melody.set="sample.lamp:text=good morning"` |
 
-- `ChangeSettingAsync` of `IServices` saves the value and starts the service again, if it runs and gets another value. The call fails with the reason when the service does not start with it. The value stays saved, and the next call can correct it.
+- **A list comes from one source as a whole, and so does an entry of a dictionary.** So a router of the image never meets an address of the machine. A kernel parameter that sets only the address of a card also hides the router that the machine has for it.
+- **A wrong value does not count, and the value of the source before it does.** System checks the types, the limits and the formats. Then the process of the service checks what the types cannot say, before the service starts. `melody services settings` shows what is wrong with a value, and the log names the setting.
+- `ChangeSettingAsync` of `IServices` refuses a value that the setting cannot have. Any other value is saved, and the service starts again if it runs and gets another value. The call fails with the reason when the service does not start with the value, or refuses it. The value stays saved, and the next call can correct it.
 - Listing settings and changing them require [separate permissions](../01-design/04-capabilities-and-security.md#services-and-their-settings). The permission to start a service (`melody.services/control`) grants neither.
-- When a setting changes, System logs who changed which setting. It omits the value.
-- A wrong name on the command line has no effect, and is a warning in the log.
-- A file that System cannot read is an error in the log, and the services start without it. The next change moves it to `settings.json.bad`.
-- A value stays in the file when the image does not have the setting, because the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) can have it.
+- When a setting changes, System logs who changed which setting. It omits the value, and the key of an entry.
+- A kernel parameter for a group or a setting that the machine does not have has no effect, and is a warning in the log.
+- A version of a service that was [deployed from the PC](04-from-the-pc.md#what-a-deployment-does) gets the settings of the installed one. Nobody can change them until the installed version is back.
+
+Each group has a file of its own, such as `melody.network/main.json` for `melody.network` and `melody.network/wifi.json` for `melody.network.wifi`:
+
+- The last ten versions of the file are in the folder `earlier/` beside it.
+- A damaged file costs only its own group. The service starts with the values of the other sources, and the log and the list of the settings tell why. The next change keeps the damaged file in `earlier/`, with a name such as `main.12.bad`.
+- A value stays in the file when the service does not have the setting, because the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) can have it.
+- The files of a package go away when somebody removes it with its data.
+
+#### Settings of an earlier version
+
+An earlier version of Melody has saved the settings of all services in one file, `/melody/state/settings.json`. System reads it and never changes it, because the other copy of the system can be such a version. A value in it counts until its group has a file of its own:
+
+| Before | Now | The old value |
+| :--- | :--- | :--- |
+| `servers` of `melody.time` | The same | Counts |
+| `dns` of `melody.network` | `nameServers` | Counts |
+| `way=copy` of `melody.display` | `useGpu=false` | Counts |
+| `address` and `gateway` of `melody.network` | `cards/<hardware address>/address` and `…/gateway` | Does not count. The address was for the first card, and System cannot know which one that was. |
+| `strict` and `test-stop` of `melody.update` | The [kernel parameters](../01-design/02-boot-and-self-hosting.md#failures-of-pid-1) `melody.strict=1` and `melody.test_crash=package-<step>` | Does not count |
+
+The log has a warning for each value that does not count.
+
+> [!WARNING]
+> A machine with a fixed address uses DHCP after the update to a version with groups. `melody update` says so before the update, and shows the kernel parameters that keep the address.
 
 ### Time of the Image
 
@@ -92,13 +119,13 @@ It is not the time of the build, because the same source has to give the same im
 | Code | What is wrong |
 | :--- | :--- |
 | `PLAN001` | A service needs a contract that nobody offers |
-| `PLAN002` | Two services offer the same major version of a contract, or set the same condition |
+| `PLAN002` | Two services offer the same major version of a contract, set the same condition, or have the same group of settings |
 | `PLAN003` | Services wait for each other |
 | `PLAN004` | A service asks for something that the image does not grant |
 | `PLAN005` | A service needs a version of a contract that the image does not have: another major version, or a higher minor version of the same one |
 | `PLAN006` | A service waits for a condition that nobody sets |
 | `PLAN007` | A target or a grant is wrong: a service that does not exist, a user that two services have, or `gpu` or `display` only to read |
-| `PLAN008` | The image sets something that the service does not have, or to a value that no setting can have |
+| `PLAN008` | The image sets something that no service has, or to a value that the setting cannot have. Or another version of a service says that a change of its settings has another risk than before. |
 
 The result is a part of the generation, `/melody/bin/gen-<id>/`, and goes into its id:
 
@@ -208,7 +235,7 @@ On the PC, `melody services why <service>` [answers this question](04-from-the-p
 | `ExplainAsync` | Why it was started and by whom, what it waits for, how many clients wait for it, its last failure, and when it starts again |
 | `GetBootTraceAsync` | When each service was asked for, started and ready |
 | `StartAsync`, `StopAsync`, `RestartAsync` | Need the permission `melody.services/control`. A start by hand forgets the earlier failures |
-| `ListSettingsAsync` | The [settings](#settings) of a service, their values, and where each value comes from. Needs the permission `melody.services/read-settings` |
+| `ListSettingsAsync` | The [settings](#settings) of a group, their values, where each value comes from, and why a wrong one does not count. Needs the permission `melody.services/read-settings` |
 | `ChangeSettingAsync` | Changes a [setting](#settings). Needs the permission `melody.services/change-settings` |
 | `PowerOffAsync`, `RebootAsync` | Need the permission `melody.services/power` |
 | `StartGenerationAsync` | Starts another [generation](../01-design/02-boot-and-self-hosting.md#generations-and-recovery) of the image, or the last one that worked, without a restart of the machine. In the [rescue mode](../01-design/02-boot-and-self-hosting.md#setup-and-rescue-mode), it goes back to the normal system. Needs `melody.services/power` |

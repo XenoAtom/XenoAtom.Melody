@@ -298,7 +298,8 @@ They count until a system works. An orderly end of the rescue mode also erases t
 | `melody.report_sec=N` | How long a PC has time to connect before a machine that runs from a stick writes its [report](#a-stick-for-a-real-machine) (60 seconds by default) |
 | `melody.target=<name>` | The [target](../02-services/02-service-manager.md#targets) whose services start, instead of the default one of the image |
 | `melody.name=<name>` | The name of the machine, which its DHCP server shows: up to 63 letters, digits and hyphens (`melody` by default). System gives it to the kernel before the first service starts |
-| `melody.set=<service>:<name>=<value>` | The value of a [setting](../02-services/02-service-manager.md#settings) of a service, once for each setting |
+| `melody.set=<group>:<path>=<value>` | The value of a [setting](../02-services/02-service-manager.md#settings) of a service, once for each setting, such as `melody.set=melody.time:servers=10.0.2.2:1123` |
+| `melody.strict=1` | A development image treats [packages](../02-services/05-packages-and-updates.md#who-may-install-what) as a release image does: it runs none from the paired PC |
 | `melody.max_attempts=N` | How often this boot starts a generation that fails, 1 to 10 (3 by default). The [failures in a row](#generations-and-recovery) are counted across boots, the limit is not stored |
 | `melody.recovery=1` | Start the [rescue mode](#setup-and-rescue-mode) once per boot instead of the normal system |
 | `melody.recovery=console` | Open the console of PID 1 once per boot, after mounting `/melody` and before starting Stage 2. `retry` continues |
@@ -316,10 +317,11 @@ They count until a system works. An orderly end of the rescue mode also erases t
 | `melody.test_crash=system-ready` | Crash Stage 2 on purpose one second after it is ready, once per boot, to test its restart and the [crash reports](#crash-reports) |
 | `melody.test_crash=system-ready-always` | The same after each start, also in the rescue mode |
 | `melody.test_crash=update-N` | Stop an [update](#writing-the-other-copy) for ever after its step N, or after the order with `update-6`, to cut the power there |
+| `melody.test_crash=package-<step>` | In a development image, hold each change of the [installed packages](../02-services/05-packages-and-updates.md#who-may-install-what) after the step `extracted`, `stored`, `applied` or `named`, to cut the power there |
 | `melody.test_crash=services` | Kill the [log](#log-service), [crash](#crash-reports) and [devices](#devices-service) services one second after Stage 2 is ready, once per boot, to test that nothing is lost until they run again |
 | `melody.test_crash=service-signals` | Let a boot test choose which service dies or hangs, and when: the service `test.granted` of the test image creates a file such as `melody.time.kill` or `melody.network.stop` in its state directory, and Stage 2 sends `SIGKILL` or `SIGSTOP` to that service. For `melody.time.usage`, it logs how much processor time and memory the service has used, with the peak that counts for its memory limit, and for `melody.system.usage` its own |
 
-With `,<generation>` after `system-start`, `system-start-normal`, `system-ready`, `system-ready-always`, `system-freeze`, `services`, `kernel` or `kernel-start`, only the Stage 2 of that generation follows it. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
+With `,<generation>` after `system-start`, `system-start-normal`, `system-ready`, `system-ready-always`, `system-freeze`, `package-<step>`, `services`, `kernel` or `kernel-start`, only the Stage 2 of that generation follows it. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
 
 In these switches, Stage 2 is ready when it has told PID 1 so. The setup mode only follows `system-start`, `system-hang` and `kernel-start`, because it ends by itself.
 

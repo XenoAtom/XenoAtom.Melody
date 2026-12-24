@@ -172,7 +172,7 @@ Every client of `melody.services` can see [which services run and why](../02-ser
 
 - **The permissions are independent.** The dashboard can start a service but cannot list or change its settings.
 - **In a development image,** `melody.devlink` has all four permissions. Each [paired PC](#access-from-the-pc) uses them through this service.
-- **When a setting changes,** System logs the caller, the service and the name of the setting. It omits the value. For a change from a PC, the caller is `melody.devlink`.
+- **When a setting changes,** System logs the caller, the group and the name of the setting. It omits the value, and the key of an entry. For a change from a PC, the caller is `melody.devlink`.
 - **Settings are not secrets.** The kernel logs its command line, including `melody.set`. A service can also report what it uses. For example, `melody.network` logs the addresses of the cards.
 
 ### Screen and Keys
@@ -238,7 +238,7 @@ A [package](../02-services/05-packages-and-updates.md) brings a service that the
 
 | Layer | Rule |
 | :--- | :--- |
-| Source | The signature of nuget.org names the owners of the package. The image trusts an owner with a level (`[TrustedOwner]`); a development image also takes unsigned packages from the paired PC, unless `melody.update:strict` is 1 |
+| Source | The signature of nuget.org names the owners of the package. The image trusts an owner with a level (`[TrustedOwner]`); a development image also takes unsigned packages from the paired PC, unless the machine has started with `melody.strict=1` |
 | Rights | `RightLevels` gives each right a level, and is the only place that does. A right above `Normal` needs the word of a person, and one above the level of the owner is refused. A new version that asks for more asks again |
 | Reader | `melody.update` reads what comes from outside, without root, and checks the signature before anything else of the file |
 | System | It believes no result of `melody.update` that it can check itself: it reads each `service.json` without following a link, computes the rights again, checks the source against the image, the signature of an image, and refuses `pc` in a release image |

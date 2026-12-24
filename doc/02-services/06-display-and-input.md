@@ -22,7 +22,7 @@ For each image it takes the first way that is possible:
 
 The log says why when the way changes. `ListSurfacesAsync` tells the way and its reason for each surface, and how many images the screen has shown until when: two calls tell how fast an app draws.
 
-The setting `way=copy` of `melody.display` allows only the last one, for a machine whose graphics driver has a fault. Then the display does not load a driver at all. It also copies when the card has no [cursor](#the-cursor) of its own, or refuses one. If it refuses one while apps show images of a GPU, their surfaces end, and `AppSurface` creates them again with shared memory.
+The setting `useGpu=false` of `melody.display` allows only the last one, for a machine whose graphics driver has a fault. Then the display does not load a driver at all. It also copies when the card has no [cursor](#the-cursor) of its own, or refuses one. If it refuses one while apps show images of a GPU, their surfaces end, and `AppSurface` creates them again with shared memory.
 
 The display loads the driver of a GPU when an app first creates a surface, and only if the card has a GPU. The card of a virtual machine says itself whether the host gives it one with Vulkan.
 
