@@ -87,6 +87,10 @@ internal sealed partial class SettingsManager
     }
 
     /// <summary>Lets the process that runs convert the old settings of a candidate, and leaves out again what the service refuses now. Without a process, the old settings stay pending.</summary>
+    /// <param name="group">The group.</param>
+    /// <param name="settings">The candidate.</param>
+    /// <param name="check">Asks the process.</param>
+    /// <param name="names">The newer settings that count here, or <see langword="null"/> for all.</param>
     /// <exception cref="JsonRpcException">See <see cref="ServiceCheck.AskAsync"/>.</exception>
     private async Task ConvertAsync(Group group, MergedSettings settings, ServiceCheck check, string[]? names = null)
     {
@@ -100,23 +104,17 @@ internal sealed partial class SettingsManager
         }
     }
 
-    /// <summary>Completes what counts now for a group. Clients see all results together, with one new view.</summary>
+    /// <summary>Completes what counts now for a group. Clients see all results together, with one new view. Before that, they see nothing of it, also when another request has done a part.</summary>
     /// <param name="loaded">The service.</param>
     /// <param name="group">The group.</param>
-    /// <param name="convert">Does the conversions of the values that it gets. When it fails, the results until then count.</param>
+    /// <param name="convert">Does the conversions of the values that it gets, as far as there is a process.</param>
     private async Task CompleteAsync(Loaded loaded, Group group, Func<MergedSettings, Task> convert)
     {
         MergedSettings current = group.Merged;
         if (current.Pending.Count == 0) return;
         var complete = new MergedSettings(current);
-        try
-        {
-            await convert(complete);
-        }
-        finally
-        {
-            if (group.Merged == current && ReferenceEquals(FindLoaded(loaded.Service), loaded)) Use(group, complete);
-        }
+        await convert(complete);
+        if (complete.Pending.Count == 0 && group.Merged == current && ReferenceEquals(FindLoaded(loaded.Service), loaded)) Use(group, complete);
     }
 
     /// <summary>Replaces all that this machine sets.</summary>
@@ -141,22 +139,28 @@ internal sealed partial class SettingsManager
         // A reset in rescue mode is for the next normal boot. No machine overrides count now.
         string[] hidden = [];
         MergedSettings? later = null;
-        if (Mode != SettingsMode.Rescue && SettingsLayers.FindChanged(group.Schema, group.Overrides, overrides).Exists(target => after.FindNames(SettingsLayers.CommandLine, [target[0]]) is not null))
+        string[] names = Mode == SettingsMode.Rescue ? [] : [.. SettingsLayers.FindChanged(group.Schema, group.Overrides, overrides).Where(target => after.FindNames(SettingsLayers.CommandLine, [target[0]]) is not null)
+            .Select(target => group.Schema.Root.Find(target[0])?.ReplacedBy ?? target[0]).Distinct()];
+        if (names.Length > 0)
         {
-            MergedSettings unmasked = await MergeAgainAsync(overrides, upTo: SettingsLayers.Machine);
-            MergedSettings earlier = await MergeAgainAsync(group.Overrides, upTo: SettingsLayers.Machine);
-            JsonObject below = (await MergeAgainAsync(overrides, upTo: SettingsLayers.Image)).Values;
+            // Only these settings need their conversions now. Another one that hangs must not stand in the way.
+            MergedSettings unmasked = await MergeAgainAsync(overrides, upTo: SettingsLayers.Machine, names);
+            MergedSettings earlier = await MergeAgainAsync(group.Overrides, upTo: SettingsLayers.Machine, names);
+            MergedSettings below = await MergeAgainAsync(overrides, upTo: SettingsLayers.Image, names);
 
             // The first change of a converted dictionary writes all of its entries, and an undo takes them away again. So this compares the entries, whichever of the two names the file has.
-            hidden = [.. SettingsLayers.FindChanged(group.Schema,
-                    SettingsLayers.WriteConverted(group.Schema, group.Overrides, earlier.GetConverted(SettingsLayers.Machine), below),
-                    SettingsLayers.WriteConverted(group.Schema, overrides, unmasked.GetConverted(SettingsLayers.Machine), below))
+            hidden = [.. SettingsLayers.FindChanged(group.Schema, WriteConverted(group.Overrides, earlier), WriteConverted(overrides, unmasked))
                 .Select(target => after.FindNames(SettingsLayers.CommandLine, target)).OfType<string>().Distinct().Take(SettingProblems.MaxCount)];
             if (hidden.Length > 0)
             {
+                await ConvertAsync(group, unmasked, check);
+                await ConvertAsync(group, earlier, check);
                 later = unmasked;
                 problems.AddRange(FindNew(later, earlier).Except(problems));
             }
+
+            JsonObject WriteConverted(JsonObject values, MergedSettings merged) =>
+                SettingsLayers.WriteConverted(group.Schema, values, merged.GetConverted(SettingsLayers.Machine), below.Values, name => merged.Pending.Any(conversion => conversion.Name == name));
         }
         return new Candidate(overrides, after, Bound(problems))
         {
@@ -164,10 +168,10 @@ internal sealed partial class SettingsManager
             Later = later,
         };
 
-        async Task<MergedSettings> MergeAgainAsync(JsonObject values, string upTo)
+        async Task<MergedSettings> MergeAgainAsync(JsonObject values, string upTo, string[]? names = null)
         {
             MergedSettings merged = Merge(service, group, values, upTo);
-            await ConvertAsync(group, merged, check);
+            await ConvertAsync(group, merged, check, names);
             return merged;
         }
 

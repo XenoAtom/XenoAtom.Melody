@@ -404,12 +404,13 @@ internal sealed partial class SettingsManager : ISettings
         {
             // Only the end of the process tells whether it is lost, and it can come before or after this.
             isConnected = false;
+            if (!isTrial) _manager.DoubtConversion(loaded.Service, process);
             throw;
         }
         catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.DeadlineExceeded)
         {
             // Also for a client that has not waited until now. The process can go on, so this alone does not lose it.
-            if (!isTrial) loaded.Find(schema.Name).Converted.Fail(conversion, DescribeHang(conversion));
+            if (!isTrial && IsWanted(loaded, process)) loaded.Find(schema.Name).Converted.Fail(conversion, DescribeHang(conversion));
             throw;
         }
         catch (JsonRpcException exception) when (!cancellationToken.IsCancellationRequested)
@@ -424,12 +425,15 @@ internal sealed partial class SettingsManager : ISettings
         }
     }
 
+    /// <summary>Gets whether what a process does, or does not do, says something about the next one.</summary>
+    private bool IsWanted(Loaded loaded, IMelodyProcess process) => _manager.IsWanted(loaded.Service, process) && ReferenceEquals(FindLoaded(loaded.Service), loaded);
+
     private static string DescribeHang(SettingConversion conversion) => $"The service has not converted this to '{conversion.Name}' within {CheckTimeout.TotalSeconds:0} seconds.";
 
     /// <summary>A process has hung at its start or has ended, and nobody has asked for that. The next one does not get the same old values.</summary>
     private void LoseConversion(Loaded loaded, IMelodyProcess process, SettingsSchema schema, SettingConversion conversion, string problem)
     {
-        if (!_manager.HasEndedItself(loaded.Service, process) || !ReferenceEquals(FindLoaded(loaded.Service), loaded)) return;
+        if (!IsWanted(loaded, process)) return;
         loaded.Find(schema.Name).Converted.Fail(conversion, problem);
 
         // A process that hangs is ended after that.

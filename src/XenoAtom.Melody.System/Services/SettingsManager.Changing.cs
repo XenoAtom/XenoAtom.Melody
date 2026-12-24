@@ -543,7 +543,14 @@ internal sealed partial class SettingsManager
             Group group = trial.Loaded.Groups[i];
             if (group == trial.Group)
             {
-                await ConvertAtStartAsync(trial.Loaded, all[i], process, isTrial: true, since, isOver);
+                if (all[i].Pending.Count == 0) continue;
+
+                // Clients see the values on trial. They get all results together, too.
+                var complete = new MergedSettings(all[i]);
+                await ConvertAtStartAsync(trial.Loaded, complete, process, isTrial: true, since, isOver);
+                all[i] = complete;
+                trial.Candidate = trial.Candidate with { Merged = complete };
+                Renew(group);
                 continue;
             }
 
@@ -734,7 +741,8 @@ internal sealed partial class SettingsManager
 
         internal Group Group => group;
 
-        internal Candidate Candidate => candidate;
+        /// <summary>Gets or sets what the group has after the change. The process on trial can convert old settings of it.</summary>
+        internal Candidate Candidate { get; set; } = candidate;
 
         internal SettingsAuthor Author => author;
 

@@ -457,7 +457,9 @@ public sealed class SettingsReplacingTests
     }
 
     [TestMethod]
-    public async Task AStoppedProcess_CannotLeaveItsPreviewForTheNextOne()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AStoppedProcess_CannotLeaveItsPreviewForTheNextOne(bool hangs)
     {
         await using SettingsMachine machine = Create("""{"label":"machine"}""", """{"label1":"image"}""");
         await machine.StartAsync();
@@ -465,7 +467,11 @@ public sealed class SettingsReplacingTests
         machine.Replace = (_, _) => answer.Task;
         Task preview = await machine.Harness.RunAsync(_ => machine.Settings.CheckAsync(Clock, [Reset("label")]));
         await machine.StopAsync();
-        await machine.Harness.RunAsync(_ => answer.SetResult("""{"label":"stale"}"""));
+        await machine.Harness.RunAsync(_ =>
+        {
+            if (hangs) answer.SetException(new JsonRpcException(JsonRpcErrorCodes.DeadlineExceeded, "There was no answer in time."));
+            else answer.SetResult("""{"label":"stale"}""");
+        });
         await RefusedAsync(JsonRpcErrorCodes.WrongState, () => preview);
 
         machine.Replace = static (_, old) => Task.FromResult(ReplacedSettings.Convert(old));
@@ -581,6 +587,26 @@ public sealed class SettingsReplacingTests
         machine.Replace = static (_, old) => Task.FromResult(ReplacedSettings.Convert(old));
         foreach (string name in names) Assert.IsEmpty(await client.CheckAsync(Clock, [Reset(name)]));
         Assert.AreEqual(ServiceState.Ready, await machine.Harness.GetStateAsync(Clock));
+    }
+
+    [TestMethod]
+    public async Task AProcessThatStillAnswersAfterAFailedCall_DoesNotEndBecauseOfIt()
+    {
+        await using SettingsMachine machine = Create("""{"label":"m"}""", """{"label1":"a"}""");
+        await machine.StartAsync();
+        machine.Replace = static (_, _) => throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "This is what the process says.");
+        ISettings client = machine.OpenEditor();
+        await RefusedAsync(JsonRpcErrorCodes.WrongState, () => client.CheckAsync(Clock, [Reset("label")]));
+
+        // System asks each process every few seconds whether it still works.
+        await machine.Harness.AdvanceAsync(6);
+        Assert.AreEqual(ServiceState.Ready, await machine.Harness.GetStateAsync(Clock));
+        await machine.Harness.ProcessAsync(Clock, static process => process.End(signal: 11));
+        await machine.Harness.AdvanceAsync(2);
+        Assert.AreEqual(ServiceState.Ready, await machine.Harness.GetStateAsync(Clock));
+        machine.Replace = static (_, old) => Task.FromResult(ReplacedSettings.Convert(old));
+        Assert.IsEmpty(await client.CheckAsync(Clock, [Reset("label")]));
+        Assert.HasCount(2, machine.Conversions);
     }
 
     [TestMethod]
@@ -830,15 +856,7 @@ public sealed class SettingsReplacingTests
     {
         await using SettingsMachine machine = Create("""{"servers1":["a"],"label":"bad"}""");
         await machine.ReadAsync();
-        machine.Harness.Launcher.Prepare = static process =>
-        {
-            process.OnPing = static () => throw new JsonRpcException(JsonRpcErrorCodes.InternalError, "It does not work.");
-        };
-        await machine.Harness.RunAsync(static manager => manager.Request(Clock, StartReason.Demand, "test"));
-        for (int i = 0; i < 60 && await machine.Harness.GetStateAsync(Clock) != ServiceState.Failed; i++) await machine.Harness.AdvanceAsync(1);
-        Assert.AreEqual(ServiceState.Failed, await machine.Harness.GetStateAsync(Clock));
-        Assert.IsEmpty(machine.Conversions);
-        machine.Harness.Launcher.Prepare = null;
+        await FailAsync(machine);
         await ChangeAsync(machine, machine.OpenEditor(), Set("label", "\"good\""));
         AssertJson("""{"label":"good","sources":{"a":{"order":1}}}""", GetStartSettings(machine));
         Assert.HasCount(1, machine.Conversions);
@@ -853,10 +871,7 @@ public sealed class SettingsReplacingTests
         await using var machine = new SettingsMachine(_folder, hasDisplay: true, members: ReplacedSettings.Members);
         machine.Store("""{"label1":"a","host1":"b"}""");
         await machine.ReadAsync();
-        machine.Harness.Launcher.Prepare = static process => process.OnPing = static () => throw new JsonRpcException(JsonRpcErrorCodes.InternalError, "It does not work.");
-        await machine.Harness.RunAsync(static manager => manager.Request(Clock, StartReason.Demand, "test"));
-        for (int i = 0; i < 60 && await machine.Harness.GetStateAsync(Clock) != ServiceState.Failed; i++) await machine.Harness.AdvanceAsync(1);
-        machine.Harness.Launcher.Prepare = null;
+        await FailAsync(machine);
         SettingsState before = await machine.ReadAsync();
 
         var second = new TaskCompletionSource<string>();
@@ -866,8 +881,11 @@ public sealed class SettingsReplacingTests
         await UntilAsync(client, id, "starting");
         for (int i = 0; i < 100 && machine.Conversions.Count < 2; i++) await machine.Harness.AdvanceAsync(0.01);
         Assert.HasCount(2, machine.Conversions, "The first conversion is done, and the second one waits.");
-        SettingsState meanwhile = await machine.ReadAsync();
-        Assert.AreEqual((before.View, Describe(before), before.Notice), (meanwhile.View, Describe(meanwhile), meanwhile.Notice));
+        await AssertUnchangedAsync();
+
+        // A preview has no process now, and must not take a part of the results either.
+        Assert.IsEmpty(await client.CheckAsync(Clock, [Set("other", "true")]));
+        await AssertUnchangedAsync();
 
         await machine.Harness.RunAsync(_ => second.SetResult("""{"hosts":["b"]}"""));
         await EndAsync(machine, client, id);
@@ -875,6 +893,50 @@ public sealed class SettingsReplacingTests
         Assert.AreNotEqual(before.View, after.View);
         Assert.AreEqual("label=a@machine hosts=b@machine", Describe(after));
         AssertJson("""{"label":"a","hosts":["b"]}""", GetStartSettings(machine));
+
+        async Task AssertUnchangedAsync()
+        {
+            SettingsState meanwhile = await machine.ReadAsync();
+            Assert.AreEqual((before.View, Describe(before), before.Notice), (meanwhile.View, Describe(meanwhile), meanwhile.Notice));
+        }
+    }
+
+    [TestMethod]
+    public async Task ATrial_ShowsItsOwnConversionsTogether()
+    {
+        await using SettingsMachine machine = Create("""{"label1":"a","host1":"b"}""");
+        await machine.ReadAsync();
+        await FailAsync(machine);
+        var second = new TaskCompletionSource<string>();
+        machine.Replace = (_, old) => old.Contains("host1", StringComparison.Ordinal) ? second.Task : Task.FromResult(ReplacedSettings.Convert(old));
+        ISettings client = machine.OpenEditor();
+        string id = await BeginAsync(client, Set("other", "true"));
+        await UntilAsync(client, id, "starting");
+        for (int i = 0; i < 100 && machine.Conversions.Count < 2; i++) await machine.Harness.AdvanceAsync(0.01);
+        Assert.HasCount(2, machine.Conversions, "The first conversion is done, and the second one waits.");
+        SettingsState meanwhile = await machine.ReadAsync();
+        Assert.AreEqual("other=true@machine", Describe(meanwhile));
+        Assert.Contains("'label' replaces 'label1', which this machine sets. The service has not converted this yet", meanwhile.Notice!);
+
+        await machine.Harness.RunAsync(_ => second.SetResult("""{"hosts":["b"]}"""));
+        await UntilAsync(client, id, "watching");
+        SettingsState converted = await machine.ReadAsync();
+        Assert.AreNotEqual(meanwhile.View, converted.View);
+        Assert.AreEqual("label=a@machine hosts=b@machine other=true@machine", Describe(converted));
+        await EndAsync(machine, client, id);
+        AssertJson("""{"label":"a","hosts":["b"],"other":true}""", GetStartSettings(machine));
+        Assert.HasCount(2, machine.Conversions);
+    }
+
+    /// <summary>The service fails until System gives it up. No process has converted anything.</summary>
+    private static async Task FailAsync(SettingsMachine machine)
+    {
+        machine.Harness.Launcher.Prepare = static process => process.OnPing = static () => throw new JsonRpcException(JsonRpcErrorCodes.InternalError, "It does not work.");
+        await machine.Harness.RunAsync(static manager => manager.Request(Clock, StartReason.Demand, "test"));
+        for (int i = 0; i < 60 && await machine.Harness.GetStateAsync(Clock) != ServiceState.Failed; i++) await machine.Harness.AdvanceAsync(1);
+        Assert.AreEqual(ServiceState.Failed, await machine.Harness.GetStateAsync(Clock));
+        Assert.IsEmpty(machine.Conversions);
+        machine.Harness.Launcher.Prepare = null;
     }
 
     [TestMethod]
@@ -1066,6 +1128,32 @@ public sealed class SettingsReplacingTests
         var edit = new SettingEdit(path, kind);
         if (hidden) await RefusedAsync(SettingsErrorCodes.Hidden, () => client.CheckAsync(Clock, [edit]));
         else Assert.IsEmpty(await client.CheckAsync(Clock, [edit]));
+    }
+
+    [TestMethod]
+    [DataRow("a", true)]
+    [DataRow("b", false)]
+    public async Task AnOldValueThatCannotBeConverted_HidesNothing(string key, bool hidden)
+    {
+        await using SettingsMachine machine = Create("""{"servers1":["a"]}""", commandLine: [new(Clock, $"sources/{key}/order", "9")], risk: SettingRisk.LosesConnection);
+        machine.Replace = static (_, _) => Task.FromResult("{}");
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        if (hidden) await RefusedAsync(SettingsErrorCodes.Hidden, () => client.CheckAsync(Clock, [Set("sources/a/order", "2")]));
+        else Assert.IsEmpty(await client.CheckAsync(Clock, [Set("sources/a/order", "2")]));
+    }
+
+    [TestMethod]
+    [DataRow("a", true)]
+    [DataRow("b", false)]
+    public async Task WhatTheCommandLineHides_NeedsNoOtherConversion(string key, bool hidden)
+    {
+        await using SettingsMachine machine = Create("""{"label":"m","sources":{"a":{}}}""", """{"label1":"image"}""", [new(Clock, $"sources/{key}/order", "9")], SettingRisk.LosesConnection);
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        if (hidden) await RefusedAsync(SettingsErrorCodes.Hidden, () => client.CheckAsync(Clock, [Set("sources/a/order", "2")]));
+        else Assert.IsEmpty(await client.CheckAsync(Clock, [Set("sources/a/order", "2")]));
+        Assert.IsEmpty(machine.Conversions);
     }
 
     [TestMethod]

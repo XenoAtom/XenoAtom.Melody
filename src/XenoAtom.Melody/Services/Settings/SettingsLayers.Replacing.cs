@@ -133,7 +133,8 @@ internal static partial class SettingsLayers
     /// <param name="overrides">The values of the source as they are stored. They are not changed.</param>
     /// <param name="converted">The dictionaries that the service has converted from old settings of this source.</param>
     /// <param name="below">The values that count without this source.</param>
-    internal static JsonObject WriteConverted(SettingsSchema schema, JsonObject overrides, JsonObject converted, JsonObject below)
+    /// <param name="isPending">Tells whether the conversion to a newer setting is not done yet.</param>
+    internal static JsonObject WriteConverted(SettingsSchema schema, JsonObject overrides, JsonObject converted, JsonObject below, Func<string, bool> isPending)
     {
         JsonObject result = overrides.DeepClone().AsObject();
         foreach ((string name, JsonNode? entries) in converted)
@@ -141,8 +142,11 @@ internal static partial class SettingsLayers
             if (HasOnlyOld(schema, result, name)) WriteConverted(result, name, entries!.AsObject(), below);
         }
 
-        // An old setting beside the newer one has no effect.
-        foreach (SettingMember old in schema.Root.Members.Where(member => member.ReplacedBy is { } name && result.ContainsKey(name))) result.Remove(old.Name);
+        // An old setting has no effect beside the newer one, and without entries when the service cannot convert it.
+        foreach (SettingMember old in schema.Root.Members)
+        {
+            if (old.ReplacedBy is { } name && (result.ContainsKey(name) || (schema.Root.Find(name)!.Type.Shape == SettingShape.Dictionary && !isPending(name)))) result.Remove(old.Name);
+        }
         return result;
     }
 
