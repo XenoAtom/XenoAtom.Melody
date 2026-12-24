@@ -57,6 +57,23 @@ public sealed class SettingsCommandTests
         Assert.StartsWith("There is no group 'test.other'.\n'melody settings' lists the groups", error);
     }
 
+    [TestMethod]
+    public async Task AnOldSetting_LeadsToTheNewOne()
+    {
+        const string overrides = """{"adapters":{"52:54:00:12:34:56":{"ip":"10.0.2.15"},"52:54:00:00:00:01":null}}""", notice = "'cards' replaces 'adapters', which this machine sets, and has the converted value.";
+        await using ToolHome home = await ToolHome.StartAsync();
+        home.Settings.Values = ([new($"{Card}/address", "\"10.0.2.15/24\"", "machine")], []);
+        home.Settings.More = new SettingsState("", 0, "", overrides, [], [], Notice: notice);
+        (int exitCode, string output, string error) = await ToolHome.RunAsync(["settings", "get", Network]);
+        Assert.AreEqual(0, exitCode);
+        Assert.EndsWith($"\n\nSaved on this machine: {overrides}\n\n{notice}", output);
+
+        (exitCode, output, error) = await ToolHome.RunAsync(["settings", "set", Network, "adapters/52:54:00:12:34:56/ip=10.0.2.16"]);
+        Assert.AreEqual((1, ""), (exitCode, output));
+        Assert.StartsWith("Nothing was changed.\nadapters/52:54:00:12:34:56/ip: 'cards' replaces this setting. Change 'cards' instead.", error);
+        Assert.IsEmpty(home.Settings.Requests);
+    }
+
     /// <summary>The old way to change a setting has no way back, so nothing uses it in place of the new one.</summary>
     [TestMethod]
     public async Task AnOlderMachine_HasNoSettings()

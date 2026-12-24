@@ -92,5 +92,7 @@
   <Project Path="XenoAtom.Melody.ProbeService/XenoAtom.Melody.ProbeService.csproj" />
   <Project Path="XenoAtom.Melody.GrantedProbeService/XenoAtom.Melody.GrantedProbeService.csproj" />
   <Project Path="XenoAtom.Melody.FailingService/XenoAtom.Melody.FailingService.csproj" />
+  <Project Path="XenoAtom.Melody.EarlierTimesService/XenoAtom.Melody.EarlierTimesService.csproj" />
+  <Project Path="XenoAtom.Melody.LaterTimesService/XenoAtom.Melody.LaterTimesService.csproj" />
   <Project Path="XenoAtom.Melody.VmTests/XenoAtom.Melody.VmTests.csproj" />
 </Solution>

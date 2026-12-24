@@ -159,8 +159,8 @@ internal static partial class ToolText
         return type?.Description ?? "";
     }
 
-    /// <summary>Finds the entries that this machine removes. They are not among the values.</summary>
+    /// <summary>Finds the entries that this machine removes. They are not among the values. Nobody can change those of an old setting.</summary>
     private static string[] FindRemoved(SettingsSchema? schema, string overrides) => JsonNode.Parse(overrides) is not JsonObject settings ? [] :
-        [.. settings.Where(setting => schema?.Root.Find(setting.Key)?.Type.Shape == SettingShape.Dictionary && setting.Value is JsonObject)
+        [.. settings.Where(setting => schema?.Root.Find(setting.Key) is { ReplacedBy: null, Type.Shape: SettingShape.Dictionary } && setting.Value is JsonObject)
             .SelectMany(static setting => setting.Value!.AsObject().Where(static entry => entry.Value is null).Select(entry => SettingPath.Join([setting.Key, entry.Key])))];
 }

@@ -37,10 +37,10 @@ internal sealed partial class SettingsManager
             operation => AcceptAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason), CreateFrom(request)), cancellationToken);
 
     /// <summary>Reads the version of a request when it is checked. From then on, only its values count, and not its number.</summary>
-    private Func<Loaded, Group, Task<Candidate>> CreateFrom(UndoRequest request) => async (loaded, group) =>
+    private Func<Loaded, Group, ServiceCheck, Task<Candidate>> CreateFrom(UndoRequest request) => async (loaded, group, check) =>
     {
         if (Mode == SettingsMode.Rescue) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
-        return CreateUndo(loaded, group, await FindVersionAsync(loaded, group, request.Earlier));
+        return await CreateUndoAsync(loaded, group, await FindVersionAsync(loaded, group, request.Earlier), check);
     };
 
     /// <summary>Finds a version of what this machine has set for a group.</summary>
@@ -50,14 +50,14 @@ internal sealed partial class SettingsManager
         ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"There is no version {revision} of the settings of {group.Schema.Name} that can be used. The history lists those that are there.");
 
     /// <summary>Replaces all that this machine sets by an earlier version. The other sources are those of today, and so is the schema.</summary>
-    private Candidate CreateUndo(Loaded loaded, Group group, StoredRevision version)
+    private async Task<Candidate> CreateUndoAsync(Loaded loaded, Group group, StoredRevision version, ServiceCheck check)
     {
         // Edits keep what this version of Melody does not know. Here, everything would be replaced.
         if (SettingsLayers.FindUnknownDifference(group.Schema.Root, group.Overrides, version.Values) is { } unknown)
             return new Candidate(group.Overrides, group.Merged, [new SettingProblem(string.Empty, $"The version {version.Revision} has something else for '{unknown}', which this version of Melody does not know. The other copy of the system can bring it back.")]);
         var problems = new List<SettingProblem>();
         SettingsLayers.CheckChanges(group.Schema, group.Overrides, version.Values, problems);
-        return problems.Count == 0 ? CreateCandidate(loaded, group, version.Values) : new Candidate(group.Overrides, group.Merged, Bound(problems));
+        return problems.Count == 0 ? await CreateCandidateAsync(loaded, group, version.Values, check) : new Candidate(group.Overrides, group.Merged, Bound(problems));
     }
 
     private async Task<StoredRevision[]> LoadHistoryAsync(Loaded loaded, Group group)

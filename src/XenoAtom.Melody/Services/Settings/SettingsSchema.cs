@@ -32,6 +32,9 @@ internal sealed class SettingsSchema
     // XenoAtom.JsonRpc marks its own schemas with this keyword.
     private const string Marker = "x-jsonrpc-schema";
 
+    // The mark of its attribute [ReplacedBy]
+    private const string Deprecated = "deprecated", ReplacedBy = "x-replaced-by";
+
     private SettingsSchema(string name, SettingRisk risk, SettingNode root)
     {
         Name = name;
@@ -69,7 +72,9 @@ internal sealed class SettingsSchema
 
             // Without this feature, the setting would only look as if it were live.
             if (keywords.Find("x-live") is not null) throw keywords.Fail("is live, which this version of Melody does not support yet");
-            return new SettingsSchema(name, risk, ReadRecord(keywords, string.Empty, level: 1));
+            SettingNode root = ReadRecord(keywords, string.Empty, level: 1);
+            VerifyReplacements(root);
+            return new SettingsSchema(name, risk, root);
         }
         catch (InvalidOperationException exception)
         {
@@ -114,6 +119,19 @@ internal sealed class SettingsSchema
         return new SettingNode(SettingShape.Record, keywords.GetDescription()) { Members = [.. members] };
     }
 
+    /// <summary>Checks which settings are replaced. The build of the service does this too, but a package can come from somewhere else.</summary>
+    private static void VerifyReplacements(SettingNode root)
+    {
+        foreach (SettingMember member in root.Members)
+        {
+            if (member.ReplacedBy is not { } name) continue;
+            string subject = $"'{member.Name}' is replaced by";
+            if (name == member.Name) throw new InvalidDataException($"{subject} itself");
+            if (root.Find(name) is not { } replacement) throw new InvalidDataException($"{subject} '{name}', which the group does not have");
+            if (replacement.ReplacedBy is not null) throw new InvalidDataException($"{subject} '{name}', which is replaced too");
+        }
+    }
+
     private static SettingMember ReadMember(JsonElement schema, string path, string name, bool isRequired, int level)
     {
         SettingNode type = ReadValue(schema, path, level, isMember: true);
@@ -129,7 +147,17 @@ internal sealed class SettingsSchema
             // System writes each other value like this, so a service sees only one spelling.
             if (json.ValueKind == JsonValueKind.String && json.GetString() != usual!.GetValue<string>()) throw new InvalidDataException($"the default value of '{path}' has another spelling than the usual one: {usual.ToJsonString()}");
         }
-        return new SettingMember(name, type, value);
+        return new SettingMember(name, type, value) { ReplacedBy = ReadReplacement(schema, path) };
+    }
+
+    /// <summary>Reads the mark of a setting that a newer one replaces. Only <see cref="ReadValue"/> knows whether it can be there.</summary>
+    private static string? ReadReplacement(JsonElement schema, string path)
+    {
+        bool isDeprecated = schema.TryGetProperty(Deprecated, out JsonElement deprecated);
+        if (isDeprecated != schema.TryGetProperty(ReplacedBy, out JsonElement name)) throw new InvalidDataException($"'{path}' has only one of '{Deprecated}' and '{ReplacedBy}'");
+        if (!isDeprecated) return null;
+        if (deprecated.ValueKind != JsonValueKind.True) throw new InvalidDataException($"'{path}' has a '{Deprecated}' that is not true");
+        return name.ValueKind == JsonValueKind.String ? name.GetString() : throw new InvalidDataException($"'{path}' has a '{ReplacedBy}' that is not a text");
     }
 
     private static SettingNode ReadValue(JsonElement schema, string path, int level, bool isMember)
@@ -146,7 +174,8 @@ internal sealed class SettingsSchema
             "object" when isMember => ["additionalProperties", "maxProperties", "x-key-format"],
             _ => throw new InvalidDataException($"{subject} has the type '{type}', which is not possible there"),
         };
-        Keywords keywords = Keywords.Read(schema, subject, isMember ? ["type", "description", "default", .. known] : ["type", .. known]);
+        string[] common = !isMember ? ["type"] : level > 1 ? ["type", "description", "default"] : ["type", "description", "default", Deprecated, ReplacedBy];
+        Keywords keywords = Keywords.Read(schema, subject, [.. common, .. known]);
         string description = isMember ? keywords.GetDescription() : string.Empty;
         switch (type)
         {

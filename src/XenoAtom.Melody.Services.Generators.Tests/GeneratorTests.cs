@@ -82,7 +82,12 @@ public sealed class GeneratorTests
             namespace Sample;
 
             [MelodySettings("sample.clock", SettingRisk.None, Json = typeof(Json))] internal sealed record ClockSettings;
-            [MelodySettings("sample.clock.display", SettingRisk.LosesScreen, Json = typeof(Outer.Json))] internal sealed record DisplaySettings;
+            [MelodySettings("sample.clock.display", SettingRisk.LosesScreen, Json = typeof(Outer.Json))] internal sealed record DisplaySettings : IReplaceSettings<DisplaySettings>
+            {
+                [ReplacedBy(nameof(New))] public string Old { get; init; } = "";
+                public string New { get; init; } = "";
+                public static DisplaySettings Replace(DisplaySettings old) => new() { New = old.Old };
+            }
             [MelodyService("sample.clock")] internal sealed class ClockService(DisplaySettings display, ServiceContext context, ClockSettings? settings) { public object[] All => [display, context, settings!]; }
 
             internal sealed class Json : System.Text.Json.Serialization.JsonSerializerContext
@@ -107,7 +112,7 @@ public sealed class GeneratorTests
         StringAssert.Contains(code, """
                 public override global::System.Collections.Generic.IReadOnlyList<global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo> Settings => field ??=
                 [
-                    new global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo<global::Sample.DisplaySettings>("sample.clock.display", global::Sample.Outer.Json.Default),
+                    new global::XenoAtom.Melody.Services.Generated.MelodyReplacedSettingsInfo<global::Sample.DisplaySettings>("sample.clock.display", global::Sample.Outer.Json.Default),
                     new global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo<global::Sample.ClockSettings>("sample.clock", global::Sample.Json.Default),
                 ];
 

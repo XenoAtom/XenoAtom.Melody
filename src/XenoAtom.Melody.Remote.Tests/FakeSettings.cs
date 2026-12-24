@@ -154,6 +154,10 @@ internal sealed class FakeSettings : ISettings
                 "description": "A card.", "type": "object", "additionalProperties": false, "required": ["address"],
                 "properties": { "address": { "description": "Its address.", "type": "string", "x-format": "IPv4Prefix" } }
               }
+            },
+            "adapters": {
+              "description": "The cards of an earlier version.", "type": "object", "x-key-format": "HardwareAddress", "default": {}, "deprecated": true, "x-replaced-by": "cards",
+              "additionalProperties": { "description": "A card.", "type": "object", "additionalProperties": false, "properties": { "ip": { "description": "Its address.", "type": "string", "default": "" } } }
             }
           },
           "additionalProperties": false, "x-risk": "LosesConnection"

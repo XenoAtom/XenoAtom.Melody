@@ -10,7 +10,11 @@ namespace XenoAtom.Melody.Services;
 /// <summary>The values that one source gives to a group.</summary>
 /// <param name="Source">One of the names in <see cref="SettingsLayers"/>.</param>
 /// <param name="Values">The values, as <see cref="SettingsChecker.Read"/> returns them for a layer.</param>
-internal sealed record SettingsLayer(string Source, JsonObject Values);
+internal sealed record SettingsLayer(string Source, JsonObject Values)
+{
+    /// <summary>Gets the old settings of the source that have no effect, see <see cref="SettingsLayers.RemoveIgnored"/>.</summary>
+    internal string[] Ignored { get; init; } = [];
+}
 
 /// <summary>A value that counts.</summary>
 /// <param name="Path">The setting, or a member of an entry.</param>
@@ -22,7 +26,7 @@ internal sealed record LayeredValue(string Path, JsonNode? Value, string Source)
 /// Puts the values of several sources together, and changes the ones of this machine. The last source that has a setting wins. A setting comes from one source as a whole, and so does an entry of a
 /// dictionary: a router of the image never meets an address of the machine.
 /// </summary>
-internal static class SettingsLayers
+internal static partial class SettingsLayers
 {
     /// <summary>The sources, from the weakest to the strongest: the record of the service, the image, the file of this machine, and the kernel command line.</summary>
     internal const string Default = "default", Image = "image", Machine = "machine", CommandLine = "command-line";
@@ -47,11 +51,11 @@ internal static class SettingsLayers
         return result;
     }
 
-    /// <summary>Lists each value that counts, also the defaults, with its source. A dictionary without an entry has none.</summary>
+    /// <summary>Lists each value that counts, also the defaults, with its source. A dictionary without an entry has none, and neither has a setting that a newer one replaces.</summary>
     internal static List<LayeredValue> List(SettingsSchema schema, params ReadOnlySpan<SettingsLayer> layers)
     {
         var values = new List<LayeredValue>();
-        foreach (SettingMember member in schema.Root.Members)
+        foreach (SettingMember member in schema.Root.Members.Where(static member => member.ReplacedBy is null))
         {
             string path = SettingPath.Append(string.Empty, member.Name);
             if (member.Type.Shape == SettingShape.Dictionary)
@@ -150,7 +154,7 @@ internal static class SettingsLayers
         foreach ((Target target, string text) in last.Values)
         {
             int count = problems.Count;
-            if (CreateEdit(target, text, problems) is { } edit && ApplyOne(result, below: [], target, edit.Path, edit, problems) is { } refused) problems.Add(new SettingProblem(edit.Path, refused));
+            if (CreateEdit(target, text, problems) is { } edit && ApplyOne(schema, result, below: [], converted: null, target, edit.Path, edit, problems) is { } refused) problems.Add(new SettingProblem(edit.Path, refused));
             if (problems.Count > count && target.Names.Length > 1) wrong.Add(target.Names);
         }
         foreach (string[] names in wrong)
@@ -170,7 +174,13 @@ internal static class SettingsLayers
     /// <returns>The change for <see cref="Apply"/>, or <see langword="null"/> when something is wrong.</returns>
     internal static SettingEdit? CreateEdit(SettingsSchema schema, string path, string text, List<SettingProblem> problems)
     {
-        if (FindTarget(schema, path, out string? problem) is { } target) return CreateEdit(target, text, problems);
+        Target? target = FindTarget(schema, path, out string? problem);
+        if (target is not null)
+        {
+            problem = FindReplacement(schema, target);
+            if (problem is null) return CreateEdit(target, text, problems);
+            path = SettingPath.Join(target.Names);
+        }
         problems.Add(new SettingProblem(path, problem!));
         return null;
     }
@@ -189,12 +199,14 @@ internal static class SettingsLayers
     /// <param name="below">The values that count without this source, see <see cref="Merge"/>. A change of one member takes the other ones of the entry from here when the source does not have it.</param>
     /// <param name="edits">The changes.</param>
     /// <param name="problems">Gets what is wrong with the changes. What was wrong before is not among it.</param>
+    /// <param name="converted">The dictionaries that the service has converted from old settings of this source, as they count now. A change of an entry needs them.</param>
     /// <returns>The new values of the source, or <see langword="null"/> when something is wrong.</returns>
-    internal static JsonObject? Apply(SettingsSchema schema, JsonObject overrides, JsonObject below, IReadOnlyList<SettingEdit> edits, List<SettingProblem> problems)
+    internal static JsonObject? Apply(SettingsSchema schema, JsonObject overrides, JsonObject below, IReadOnlyList<SettingEdit> edits, List<SettingProblem> problems, JsonObject? converted = null)
     {
         int count = problems.Count;
         JsonObject result = overrides.DeepClone().AsObject();
         var paths = new List<string[]>();
+        var emptied = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (SettingEdit edit in edits)
         {
             if (FindTarget(schema, edit.Path, out string? unknown) is not { } target)
@@ -203,16 +215,27 @@ internal static class SettingsLayers
                 continue;
             }
 
-            string path = SettingPath.Join(target.Names);
+            string path = SettingPath.Join(target.Names), name = target.Names[0];
+            bool wasEmpty = IsEmpty(name);
             if (paths.Exists(other => IsPrefix(other, target.Names) || IsPrefix(target.Names, other))) problems.Add(new SettingProblem(path, "Another edit changes the same."));
-            else if (ApplyOne(result, below, target, path, edit, problems) is { } problem) problems.Add(new SettingProblem(path, problem));
+            else if ((FindReplacement(schema, target) ?? ApplyOne(schema, result, below, converted, target, path, edit, problems)) is { } problem) problems.Add(new SettingProblem(path, problem));
+            if (!wasEmpty && IsEmpty(name)) emptied[name] = path;
             paths.Add(target.Names);
+        }
+        if (problems.Count > count) return null;
+
+        // The reset of the last entry resets the whole setting, unless another edit has added an entry.
+        foreach ((string name, string path) in emptied)
+        {
+            if (IsEmpty(name) && Reset(schema, result, name) is { } problem) problems.Add(new SettingProblem(path, problem));
         }
         if (problems.Count > count) return null;
 
         // The machine can have something wrong already, for example of another version. It does not stand in the way of a change elsewhere.
         CheckChanges(schema, overrides, result, problems);
         return problems.Count > count ? null : result;
+
+        bool IsEmpty(string name) => result[name] is JsonObject { Count: 0 };
     }
 
     /// <summary>Checks an edit or an undo. A problem can stay only when the value that causes it stays too.</summary>
@@ -359,7 +382,7 @@ internal static class SettingsLayers
     private static bool IsPrefix(string[] first, string[] second) => first.Length <= second.Length && first.AsSpan().SequenceEqual(second.AsSpan(0, first.Length));
 
     /// <returns>What is wrong, or <see langword="null"/>.</returns>
-    private static string? ApplyOne(JsonObject result, JsonObject below, Target target, string path, SettingEdit edit, List<SettingProblem> problems)
+    private static string? ApplyOne(SettingsSchema schema, JsonObject result, JsonObject below, JsonObject? converted, Target target, string path, SettingEdit edit, List<SettingProblem> problems)
     {
         (string[] names, SettingNode[] types) = (target.Names, target.Types);
         SettingNode type = types[^1];
@@ -383,10 +406,17 @@ internal static class SettingsLayers
         if (names.Length == 1)
         {
             if (edit.Kind == SettingEditKind.Remove) return "Only an entry can be removed. A reset brings back the value of the image or the default.";
-            if (result.TryGetPropertyValue(names[0], out JsonNode? old) && FindUnknown(type, old) is { } unknown) return WouldLose(unknown);
-            if (edit.Kind == SettingEditKind.Set) result[names[0]] = value;
-            else result.Remove(names[0]);
+            if (edit.Kind == SettingEditKind.Reset) return Reset(schema, result, names[0]);
+            if (FindUnknown(type, result[names[0]]) is { } unknown) return WouldLose(unknown);
+            result[names[0]] = value;
             return null;
+        }
+
+        if (converted?[names[0]] is JsonObject complete && HasOnlyOld(schema, result, names[0]))
+        {
+            // An entry hidden by the converted dictionary also belongs to this layer. Resetting it reveals the entry below.
+            if (names.Length == 2 && edit.Kind == SettingEditKind.Reset && !complete.ContainsKey(names[1]) && (below[names[0]] as JsonObject)?.ContainsKey(names[1]) != true) return null;
+            WriteConverted(result, names[0], complete, below);
         }
 
         // Somebody has written something else there. It counts for nothing, but it is not ours to remove.
@@ -410,9 +440,7 @@ internal static class SettingsLayers
             entries[key] = record;
         }
 
-        // Without an entry, the machine has set nothing.
-        if (entries.Count == 0) result.Remove(names[0]);
-        else if (entries.Parent is null) result[names[0]] = entries;
+        if (entries.Parent is null) result[names[0]] = entries;
         return null;
     }
 

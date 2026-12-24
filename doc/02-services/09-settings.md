@@ -58,8 +58,46 @@ The last one of these sources that has a value wins:
 - **At a normal start, a wrong value does not count.** System checks types, limits and formats. The service checks the remaining values before it starts. System falls back to the source below for a setting or entry that the service refuses. After three retries it uses the defaults for that group. `melody settings get` shows the problems. During a trial a refusal ends the trial instead.
 - When the same path occurs more than once in the image or on the command line, only the last value in that source counts. An invalid last value leaves the choice to the source below.
 - A kernel parameter for a group or a setting that the machine does not have has no effect, and is a warning in the log.
-- A service has five seconds to finish its checks. If it does not answer, the start fails. If the groups do not fit into the start message, System uses the defaults for the largest group and checks the size again.
+- A service has five seconds to finish its checks. If it does not answer, the start fails. If the groups do not fit into the start message, System drops the largest converted value first. If there are no more converted values to drop, it uses the defaults for the largest group and checks the size again.
 - A version [deployed from the PC](04-from-the-pc.md#what-a-deployment-does) reads the settings of the installed service. Without an installed version it uses only its defaults. While such a version runs, its settings cannot be changed.
+
+## Replaced Settings
+
+A published setting keeps its name and type. A service that needs a different name or type [declares a new setting beside the old one](01-writing-a-service.md#changes-of-a-setting) and converts the old value. You need not enter the value again after an update or a rollback.
+
+In this section, `sources` replaces `servers`. **Each source of values counts with one of the two names, never with both:**
+
+| What a source has | What counts |
+| :--- | :--- |
+| Neither | The source below. |
+| `sources` | Its value. `servers` in the same source has no effect, and `melody settings get` says so. |
+| Only `servers` | The converted value, also when it is empty. It hides `sources` of the sources below as a whole. |
+| Only `servers`, and the service cannot convert it | The source below. The value stays in the file, and `melody settings get` shows the problem. |
+
+A value that somebody has set counts even when it is empty, `null` or equal to the default. The default alone never needs a conversion. When several sources have the old setting, System merges them as usual, and the service converts the result.
+
+**Only `sources` can change:**
+
+| Change on the machine | What System does |
+| :--- | :--- |
+| Set, remove or reset something in `servers` | It refuses the change, and names `sources`. |
+| Set a newer setting that is a single value or a list | It writes the new value beside the old one. |
+| Set or remove one entry of `sources` | When the machine has only `servers`, it first writes all converted entries, and a `null` for each entry that they hide. So nothing changes but this entry. |
+| Reset `sources`, or reset its last entry | It removes the old value too. Otherwise the old value would take effect again. |
+| Undo | It brings back what was stored, whichever of the two names it has. |
+
+All edits of one request count together. When a request resets the last entry and adds another one, the old value stays for the earlier version. A reset of an entry that the converted value hides brings back the entry of the image.
+
+In the rescue mode, a machine that has only `servers` can only reset `sources` as a whole.
+
+- **An update changes no file.** After a rollback, the earlier version finds its own value. The new value stays in the file for the next update. Then `sources` counts again, even if someone changed `servers` in the meantime.
+- **Reading does not start the service.** Until the service converts a value, `melody settings get` reports the pending conversion. Start the service before editing an entry. After conversion, the command shows the value with its original source and names the old setting below the table.
+- **The service has five seconds for conversion and checks together.** System remembers each result, including a failure, until System starts again, or the service gets another version or another owner. It discards late answers.
+- **A failed conversion costs only its own source.** When the process hangs or ends during a conversion at its start, the next process starts without this value. After three processes that hang or end so, System asks for no other conversion any more, for as long as it remembers the results. A preview or a trial is refused instead, so that nobody gets another value without noticing.
+- An old name in the image or on the kernel command line still works. The image builder and the system log warn about old names and give their replacements.
+
+> [!WARNING]
+> An old setting stays for at least a year and for one release. **When a version without it comes, each machine that still uses the old value loses it**, because no update has written the newer one. The value stays in the file, and `melody settings get` shows it as a problem. To keep a value, set the newer setting once before such an update. No later setting can have the old name.
 
 ## What a Change Does
 

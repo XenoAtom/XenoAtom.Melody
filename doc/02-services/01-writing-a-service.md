@@ -434,7 +434,34 @@ From then on, the build compares the record with this file:
 | Change | Result |
 | :--- | :--- |
 | A new setting, a new value of an enum, a wider limit, another default | `JRPC102`, until you publish again. Look at a new default with care: it changes each machine where nobody has set the value. |
-| A setting is removed or renamed, or has another type, a tighter limit or another format | `JRPC101`. A value on a machine would be lost, so keep the old setting, or give the new one another name. |
+| A setting gets or loses `[ReplacedBy]`, or a published setting with this mark is removed | `JRPC102`, until you publish again. Without the old setting, each machine that still uses it [loses the value](09-settings.md#replaced-settings). |
+| Another setting is removed or renamed, or a setting has another type, a tighter limit or another format | `JRPC101`. A value on a machine would be lost, so keep the setting, and let a newer one replace it. |
+
+A setting that needs another name or another type stays as it is. Declare a newer one beside it, and convert the old value:
+
+```csharp
+internal sealed record ClockSettings : IReplaceSettings<ClockSettings>
+{
+    /// <summary>The time servers. The sources replace them.</summary>
+    [ReplacedBy(nameof(Sources)), MaxCount(8)]
+    public string[] Servers { get; init; } = [];
+
+    /// <summary>The time sources, by their address.</summary>
+    [MaxCount(8)]
+    public Dictionary<string, ClockSource> Sources { get; init; } = [];
+
+    public static ClockSettings Replace(ClockSettings old) =>
+        new() { Sources = old.Servers.Distinct().ToDictionary(static server => server, static _ => new ClockSource()) };
+}
+```
+
+- **The service uses only the new setting.** The old setting has its default when the service starts. System [finds the old values](09-settings.md#replaced-settings) and asks the process to convert them. Reading does not change the file.
+- System calls `Replace` separately for each new setting that needs a conversion. The argument contains only the old values for that setting. All other properties have their defaults. Return a record with the new value. System checks that value against the schema and ignores the rest of the result.
+- `Replace` follows the rules of `Check`, and `Check` gets its result with the other values. If `Replace` throws, the old value does not count, and the service starts with the value of the source below.
+- Several old settings can name the same newer one. One old setting cannot become several, because nobody could say what a reset of one of them does.
+- When something replaces `Sources` later, `Servers` names this newest setting too.
+- Keep an old setting for at least a year and for one release. Never use its name for something else.
+- To test the conversion, give the old settings to the [test machine](#testing). A record cannot distinguish an explicit default from an omitted property. For an old setting or its replacement, `TestMachine` treats only a value that differs from its default as set. A failed conversion fails the test.
 
 ## Files That Stay
 
@@ -790,6 +817,7 @@ surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
 | `MEL008` | A helper in the project of a contract calls a method of it that needs a permission. The build of a service does not see this call, so the helper belongs to a project of its own. |
 | `MEL009` | The name of a group of settings does not belong to the service. It is the id of the service, or this id and one more word. |
 | `MEL010` | The constructor gets two groups of settings with the same name |
+| `MEL011` | A record has a setting with `[ReplacedBy]` and does not implement `IReplaceSettings<T>`, or the reverse |
 | `MEL101` | The project has the output type `MelodyService` or `MelodyApp`, and neither a class with `[MelodyService]` nor an `[assembly: MelodyApp]` |
 | `MEL102` | An attribute has an impossible value, such as the port 70000 |
 | `MEL103` | A contract has no description, or a group of settings no schema, because its project does not use the SDK |

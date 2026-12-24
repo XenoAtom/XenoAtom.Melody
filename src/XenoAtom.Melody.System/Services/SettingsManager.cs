@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
@@ -30,6 +31,9 @@ internal sealed partial class SettingsManager : ISettings
 
     /// <summary>How often a process checks the values of a group: the first time, and three times after something was left out.</summary>
     internal const int MaxChecks = 4;
+
+    /// <summary>How many processes of a version can hang or end during a conversion. After that, no process gets old values any more, so the service starts before the manager gives it up.</summary>
+    internal const int MaxLostProcesses = 3;
 
     private static readonly Logger Log = LogManager.GetLogger("services");
 
@@ -76,8 +80,8 @@ internal sealed partial class SettingsManager : ISettings
     }
 
     /// <summary>
-    /// Gets the settings for a process whose service has not started yet. The process checks them first. What it refuses is left out, so that the value of the source below counts, and at the end the
-    /// default. It stays in the file, and <see cref="WatchAsync"/> tells what is wrong.
+    /// Gets the settings for a process whose service has not started yet. The process converts old settings and checks all values first. What it cannot convert and what it refuses is left out, so that the
+    /// value of the source below counts, and at the end the default. It stays in the file, and <see cref="WatchAsync"/> tells what is wrong.
     /// </summary>
     /// <param name="service">The service.</param>
     /// <param name="process">Its process.</param>
@@ -87,11 +91,11 @@ internal sealed partial class SettingsManager : ISettings
     internal async Task<Dictionary<string, string>> GetForStartAsync(ServiceEntry service, IMelodyProcess process)
     {
         Loaded loaded = await LoadAsync(service);
-        ThrowIfStopped(service, process);
+        VerifyStart(loaded, process);
         MergedSettings[] all = MergeAll();
-        if (Array.Exists(all, static settings => settings.Values.Count > 0))
+        if (Array.Exists(all, static settings => settings.NeedsCheck))
         {
-            await WaitUntilItAnswersAsync(service, process);
+            await WaitUntilItAnswersAsync(loaded, process);
             long since = _time.GetTimestamp();
             using var isOver = new CancellationTokenSource(CheckTimeout, _time);
             try
@@ -101,7 +105,9 @@ internal sealed partial class SettingsManager : ISettings
                 {
                     before = GetCurrent();
                     all = MergeAll();
-                    foreach (MergedSettings settings in all) await CheckAsync(service, settings, all, process, since, isOver.Token);
+
+                    // A group can lose something to another one that needs more space, and has to be checked again then.
+                    while (Array.Find(all, static settings => settings.NeedsCheck) is { } settings) await CheckAsync(loaded, settings, all, process, since, isOver.Token);
                 }
                 while (!before.AsSpan().SequenceEqual(GetCurrent())); // Meanwhile, somebody has saved the same values from another source, or the file has changed.
             }
@@ -180,6 +186,10 @@ internal sealed partial class SettingsManager : ISettings
         {
             if (group.Stored.Problem is { } problem) Log.Warn($"The settings of this machine for {group.Schema.Name}: {problem}");
             group.Merged = Merge(service, group);
+
+            // This machine cannot use the newer name before somebody changes the setting. The other sources are written by hand.
+            foreach ((SettingMember old, string source) in group.Merged.Old.Where(static item => item.Source != SettingsLayers.Machine))
+                Log.Warn($"'{old.Name}' of {group.Schema.Name}, which {Describe(source)} sets, is an old setting. Use '{old.ReplacedBy}' there instead.");
             Renew(group);
         }
 
@@ -217,12 +227,16 @@ internal sealed partial class SettingsManager : ISettings
     private MergedSettings Merge(ServiceEntry service, Group group) => Merge(service, group, group.Overrides);
 
     /// <summary>Merges the values of a group, without what its schema refuses. Whoever needs the values of a group gets them from here.</summary>
-    private MergedSettings Merge(ServiceEntry service, Group group, JsonObject overrides, bool hasCommandLine = true)
+    /// <param name="service">The service.</param>
+    /// <param name="group">The group.</param>
+    /// <param name="overrides">What this machine sets.</param>
+    /// <param name="upTo">The strongest source that counts.</param>
+    private MergedSettings Merge(ServiceEntry service, Group group, JsonObject overrides, string upTo = SettingsLayers.CommandLine)
     {
         var leftOut = new List<LeftOutSetting>();
-        IEnumerable<SettingsLayer> layers = ReadLayers(service, group, overrides, leftOut);
-        if (hasCommandLine) return new MergedSettings(group.Schema, layers, leftOut);
-        return new MergedSettings(group.Schema, layers.Where(static layer => layer.Source != SettingsLayers.CommandLine), leftOut.Where(static item => item.Source != SettingsLayers.CommandLine));
+        SettingsLayer[] layers = ReadLayers(service, group, overrides, leftOut);
+        layers = layers[..(Array.FindIndex(layers, layer => layer.Source == upTo) + 1)];
+        return new MergedSettings(group.Schema, layers, leftOut.Where(item => Array.Exists(layers, layer => layer.Source == item.Source)), group.Converted);
     }
 
     private SettingsLayer[] ReadLayers(ServiceEntry service, Group group, JsonObject overrides, List<LeftOutSetting> leftOut)
@@ -230,41 +244,51 @@ internal sealed partial class SettingsManager : ISettings
         // A deployment without an installed version has no owner. A kernel parameter for an absent service stays unused.
         if (_findOwner(service.Id).Signer is null) return [];
         SettingsSchema schema = group.Schema;
+        JsonElement image = service.Settings.GetValueOrDefault(schema.Name);
+        BootSetting[] commandLine = [.. _commandLine.Where(setting => setting.Group == schema.Name)];
         return
         [
-            Read(SettingsLayers.Image, problems => service.Settings.TryGetValue(schema.Name, out var values) ? SettingsChecker.Read(schema, values, isLayer: true, problems) : []),
-            Read(SettingsLayers.Machine, problems => Mode == SettingsMode.Normal ? SettingsChecker.Read(schema, SettingsLayers.ToElement(overrides), isLayer: true, problems) : []),
-            Read(SettingsLayers.CommandLine, problems => SettingsLayers.Assemble(schema, _commandLine.Where(setting => setting.Group == schema.Name).Select(static setting => (setting.Path, setting.Text)), problems)),
+            Read(SettingsLayers.Image, problems => image.ValueKind == JsonValueKind.Undefined ? [] : SettingsChecker.Read(schema, image, isLayer: true, problems),
+                name => image.ValueKind == JsonValueKind.Object && image.TryGetProperty(name, out _)),
+            Read(SettingsLayers.Machine, problems => Mode == SettingsMode.Normal ? SettingsChecker.Read(schema, SettingsLayers.ToElement(overrides), isLayer: true, problems) : [], overrides.ContainsKey),
+            Read(SettingsLayers.CommandLine, problems => SettingsLayers.Assemble(schema, commandLine.Select(static setting => (setting.Path, setting.Text)), problems),
+                name => Array.Exists(commandLine, setting => SettingPath.Parse(setting.Path)?[0] == name)),
         ];
 
-        SettingsLayer Read(string source, Func<List<SettingProblem>, JsonObject> read)
+        SettingsLayer Read(string source, Func<List<SettingProblem>, JsonObject> read, Func<string, bool> isNamed)
         {
             var problems = new List<SettingProblem>();
             JsonObject values = read(problems);
 
             // A damaged file can have any number of them, and a client gets all.
             leftOut.AddRange(problems.Take(SettingProblems.MaxCount).Select(problem => new LeftOutSetting(problem.Path, problem.Text, source, IsFromService: false)));
-            return new SettingsLayer(source, values);
+            return new SettingsLayer(source, values) { Ignored = SettingsLayers.RemoveIgnored(schema, values, isNamed) };
         }
     }
 
     private static int MessageSize(IEnumerable<MergedSettings> groups) =>
         SettingsChecker.GetMessageSize(groups.Select(static settings => (settings.Schema.Name, settings.Values.ToJsonString())));
 
-    /// <summary>All groups of a service travel in one message. The largest one gives way, until the rest fits.</summary>
+    /// <summary>All groups of a service travel in one message. What comes from a conversion gives way first, because the old values did fit. Then the largest group does, until the rest fits.</summary>
     private static void FitIntoMessage(MergedSettings[] all)
     {
+        string reason = $"All settings of the service together have more than the {SettingsChecker.MaxBytes} bytes that it can get at its start.";
         while (MessageSize(all) > SettingsChecker.MaxBytes)
-            all.MaxBy(static settings => SettingsChecker.GetSizeInMessage(settings.Values))!.UseDefaults($"All settings of the service together have more than the {SettingsChecker.MaxBytes} bytes that it can get at its start.");
+        {
+            MergedSettings converted = all.MaxBy(static settings => settings.ConvertedSize)!;
+            if (converted.ConvertedSize > 0) converted.LeaveOutConverted(reason);
+            else all.MaxBy(static settings => SettingsChecker.GetSizeInMessage(settings.Values))!.UseDefaults(reason);
+        }
     }
 
-    private void ThrowIfStopped(ServiceEntry service, IMelodyProcess process)
+    private void VerifyStart(Loaded loaded, IMelodyProcess process)
     {
-        if (!_manager.IsStarting(service, process)) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{service.Id} has stopped while checking its settings.");
+        if (!_manager.IsStarting(loaded.Service, process)) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{loaded.Service.Id} has stopped while checking its settings.");
+        if (!ReferenceEquals(FindLoaded(loaded.Service), loaded)) throw new JsonRpcException(SettingsErrorCodes.OldRevision, $"{loaded.Service.Id} belongs to another owner now, and so do its settings.");
     }
 
     /// <summary>The time for checks begins with the first answer. A process that is not ready in time is stopped by the manager.</summary>
-    private async Task WaitUntilItAnswersAsync(ServiceEntry service, IMelodyProcess process)
+    private async Task WaitUntilItAnswersAsync(Loaded loaded, IMelodyProcess process)
     {
         try
         {
@@ -272,50 +296,154 @@ internal sealed partial class SettingsManager : ISettings
         }
         catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.DeadlineExceeded)
         {
-            ThrowIfStopped(service, process);
+            VerifyStart(loaded, process);
             await process.PingAsync(CancellationToken.None);
         }
-        ThrowIfStopped(service, process);
+        VerifyStart(loaded, process);
     }
 
-    private async Task<SettingProblem[]?> AskAtStartAsync(ServiceEntry service, MergedSettings settings, IMelodyProcess process, long since, CancellationToken isOver)
+    /// <summary>Asks a process that starts for something. All its questions together have <see cref="CheckTimeout"/>.</summary>
+    private async Task<T> AskAtStartAsync<T>(Loaded loaded, IMelodyProcess process, Func<Task<T>> ask, long since, CancellationToken isOver)
     {
-        ThrowIfStopped(service, process);
+        VerifyStart(loaded, process);
         if (_time.GetElapsedTime(since) >= CheckTimeout) throw CreateCheckTimeout();
-        SettingProblem[]? problems = await process.CheckSettingsAsync(settings.Schema.Name, settings.Values.ToJsonString(), isOver).WaitAsync(isOver);
-        ThrowIfStopped(service, process);
+        T answer = await ask().WaitAsync(isOver);
+        VerifyStart(loaded, process);
         if (_time.GetElapsedTime(since) >= CheckTimeout) throw CreateCheckTimeout();
-        return problems;
+        return answer;
     }
 
-    private async Task CheckAsync(ServiceEntry service, MergedSettings settings, MergedSettings[] all, IMelodyProcess process, long since, CancellationToken isOver)
-    {
-        // Nobody sets anything, and the service knows its defaults.
-        for (int i = 0; i < MaxChecks && settings.Values.Count > 0; i++)
+    private Task<SettingProblem[]?> CheckAtStartAsync(Loaded loaded, MergedSettings settings, IMelodyProcess process, long since, CancellationToken isOver) =>
+        AskAtStartAsync(loaded, process, async () =>
         {
-            SettingProblem?[]? problems;
             try
             {
-                problems = await AskAtStartAsync(service, settings, process, since, isOver);
+                return (SettingProblem[]?)await process.CheckSettingsAsync(settings.Schema.Name, settings.Values.ToJsonString(), isOver);
             }
             catch (JsonRpcException exception)
             {
-                throw CreateCheckFailure(exception);
+                // A failed start goes to the log. The message of the process can repeat a value or a key.
+                throw new JsonRpcException(exception.Code, exception.Code == JsonRpcErrorCodes.NotFound ? "The program has no such settings." : "The process could not check its settings.");
             }
-            if (problems is { Length: 0 }) return;
+        }, since, isOver);
+
+    private async Task CheckAsync(Loaded loaded, MergedSettings settings, MergedSettings[] all, IMelodyProcess process, long since, CancellationToken isOver)
+    {
+        for (int i = 0; i < MaxChecks && settings.NeedsCheck; i++)
+        {
+            // What is left out, or does not fit, can make the old value of the source below count.
+            while (Array.Exists(all, static other => other.Pending.Count > 0))
+            {
+                foreach (MergedSettings other in all) await ConvertAtStartAsync(loaded, other, process, isTrial: false, since, isOver);
+
+                // The new values can be larger.
+                FitIntoMessage(all);
+            }
+            if (settings.Values.Count == 0) return;
+
+            SettingProblem?[]? problems = await CheckAtStartAsync(loaded, settings, process, since, isOver);
+            if (problems is { Length: 0 })
+            {
+                settings.Accept();
+                return;
+            }
             settings.Refuse(problems ?? []);
 
             // The values of the source below can be larger.
             FitIntoMessage(all);
         }
-        if (settings.Values.Count > 0) settings.UseDefaults("The service refuses these values too.");
+        if (settings.NeedsCheck) settings.UseDefaults("The service refuses these values too.");
+    }
+
+    /// <summary>Lets a process that starts convert the old settings of a group. What it cannot convert does not count, and then the source below can need a conversion.</summary>
+    /// <param name="loaded">The service.</param>
+    /// <param name="settings">The values of the group.</param>
+    /// <param name="process">The process.</param>
+    /// <param name="isTrial">Whether it tries a change. When it hangs or ends, the change is undone, and that says nothing about the next start.</param>
+    /// <param name="since">When the first question was asked.</param>
+    /// <param name="isOver">Tells when the time is over.</param>
+    /// <exception cref="TimeoutException">The process hangs. Its next one does not get the same old values any more, and starts without them.</exception>
+    /// <exception cref="JsonRpcException">The process has ended. The same counts when it did so by itself.</exception>
+    private async Task ConvertAtStartAsync(Loaded loaded, MergedSettings settings, IMelodyProcess process, bool isTrial, long since, CancellationToken isOver)
+    {
+        ConvertedSettings results = loaded.Find(settings.Schema.Name).Converted;
+        while (settings.Pending is [var conversion, ..])
+        {
+            try
+            {
+                var result = await AskAtStartAsync(loaded, process, () => ConvertAsync(loaded, process, settings.Schema, conversion, isOver, isTrial), since, isOver);
+                results.Add(conversion, result);
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or TimeoutException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
+            {
+                if (!isTrial) LoseConversion(loaded, process, settings.Schema, conversion, DescribeHang(conversion));
+                throw CreateCheckTimeout();
+            }
+            settings.Refresh();
+        }
+    }
+
+    /// <summary>Asks for a conversion. Only the caller knows whether the answer is still in time and from the right process.</summary>
+    /// <exception cref="JsonRpcException">The process hangs, or it has ended.</exception>
+    private async Task<(JsonNode? Value, string? Problem)> ConvertAsync(Loaded loaded, IMelodyProcess process, SettingsSchema schema, SettingConversion conversion, CancellationToken cancellationToken, bool isTrial = false)
+    {
+        // Another request can have finished while this one waited for the process.
+        if (loaded.Find(schema.Name).Converted.TryGet(conversion, out JsonNode? value, out string? problem)) return (value, problem);
+        if (loaded.LostProcesses >= MaxLostProcesses) return (null, $"The service has hung or ended {MaxLostProcesses} times while it converted other settings, so it did not get this one.");
+
+        // A trial goes back to the saved settings. At a normal start or during a preview, the next process must not retry a conversion that ended this one.
+        if (!isTrial) _manager.WatchConversion(loaded.Service, process, () => LoseConversion(loaded, process, schema, conversion, $"The service has ended while it converted this to '{conversion.Name}'."));
+        bool isConnected = true;
+        try
+        {
+            string answer = await process.ReplaceSettingsAsync(schema.Name, conversion.Values, cancellationToken);
+            problem = SettingsLayers.ReadConverted(schema, conversion.Name, answer, out value);
+            return (value, problem);
+        }
+        catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Unavailable)
+        {
+            // Only the end of the process tells whether it is lost, and it can come before or after this.
+            isConnected = false;
+            if (!isTrial) _manager.DoubtConversion(loaded.Service, process);
+            throw;
+        }
+        catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.DeadlineExceeded)
+        {
+            // Also for a client that has not waited until now. The process can go on, so this alone does not lose it.
+            if (!isTrial && IsWanted(loaded, process)) loaded.Find(schema.Name).Converted.Fail(conversion, DescribeHang(conversion));
+            throw;
+        }
+        catch (JsonRpcException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // A program that was built with an older SDK does not have the method.
+            return (null, exception.Code is JsonRpcErrorCodes.MethodNotFound or JsonRpcErrorCodes.NotFound ? $"The program has no conversion to '{conversion.Name}'."
+                : $"The service could not convert this to '{conversion.Name}'. Its log can have more.");
+        }
+        finally
+        {
+            if (!isTrial && isConnected) _manager.WatchConversion(loaded.Service, process, null);
+        }
+    }
+
+    /// <summary>Gets whether what a process does, or does not do, says something about the next one.</summary>
+    private bool IsWanted(Loaded loaded, IMelodyProcess process) => _manager.IsWanted(loaded.Service, process) && ReferenceEquals(FindLoaded(loaded.Service), loaded);
+
+    private static string DescribeHang(SettingConversion conversion) => $"The service has not converted this to '{conversion.Name}' within {CheckTimeout.TotalSeconds:0} seconds.";
+
+    /// <summary>A process has hung at its start or has ended, and nobody has asked for that. The next one does not get the same old values.</summary>
+    private void LoseConversion(Loaded loaded, IMelodyProcess process, SettingsSchema schema, SettingConversion conversion, string problem)
+    {
+        if (!IsWanted(loaded, process)) return;
+        loaded.Find(schema.Name).Converted.Fail(conversion, problem);
+
+        // A process that hangs is ended after that.
+        if (loaded.LastLost == process) return;
+        loaded.LastLost = process;
+        loaded.LostProcesses++;
+        Log.Warn($"{loaded.Service.Id} did not convert the old settings {conversion.Old} of {schema.Name}. It starts again without them.");
     }
 
     private static TimeoutException CreateCheckTimeout() => new($"It has not checked its settings within {CheckTimeout.TotalSeconds:0} seconds.");
-
-    // A failed start goes to the log. The message of the process can repeat a value or a key.
-    private static JsonRpcException CreateCheckFailure(JsonRpcException exception) =>
-        new(exception.Code, exception.Code == JsonRpcErrorCodes.NotFound ? "The program has no such settings." : "The process could not check its settings.");
 
     /// <summary>Writes into the log what does not count. It has no value, no key of an entry, and no text of the service.</summary>
     private static void Report(MergedSettings settings)
@@ -323,7 +451,8 @@ internal sealed partial class SettingsManager : ISettings
         foreach (LeftOutSetting item in settings.LeftOut.DistinctBy(static item => (item.Source, GetFirstName(item.Path), item.IsFromService)))
         {
             string name = GetFirstName(item.Path);
-            Log.Warn($"What {Describe(item.Source)} sets for {(name.Length == 0 ? settings.Schema.Name : $"'{name}' of {settings.Schema.Name}")} does not count. {(item.IsFromService ? "The service refuses it." : item.Text)}");
+            string subject = name.Length == 0 ? settings.Schema.Name : $"{(item.Conversion?.Name == name ? item.Conversion.Old : $"'{name}'")} of {settings.Schema.Name}";
+            Log.Warn($"What {Describe(item.Source)} sets for {subject} does not count. {(item.IsFromService ? "The service refuses it." : item.Text)}");
         }
     }
 
@@ -340,6 +469,12 @@ internal sealed partial class SettingsManager : ISettings
     /// <summary>The settings of a service, as long as the plan has the same version of it.</summary>
     private sealed record Loaded(ServiceEntry Service, SettingsOwner Owner, Group[] Groups)
     {
+        /// <summary>Gets or sets how many processes have hung or ended while they converted old settings.</summary>
+        internal int LostProcesses { get; set; }
+
+        /// <summary>Gets or sets the last one of them.</summary>
+        internal IMelodyProcess? LastLost { get; set; }
+
         internal Group Find(string name) => Array.Find(Groups, group => group.Schema.Name == name)!;
     }
 
@@ -349,6 +484,9 @@ internal sealed partial class SettingsManager : ISettings
     private sealed class Group(SettingsSchema schema, StoredSettings stored, JsonObject earlier)
     {
         internal SettingsSchema Schema => schema;
+
+        /// <summary>Gets what the service has converted from old settings.</summary>
+        internal ConvertedSettings Converted { get; } = new();
 
         /// <summary>Gets or sets what the disk has.</summary>
         internal StoredSettings Stored { get; set; } = stored;

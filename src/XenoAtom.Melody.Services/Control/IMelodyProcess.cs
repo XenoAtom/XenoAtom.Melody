@@ -26,6 +26,14 @@ public interface IMelodyProcess
     [Deadline(5)]
     Task<SettingProblem[]> CheckSettingsAsync(string group, string values, CancellationToken cancellationToken);
 
+    /// <summary>Converts the values of replaced settings, see <see cref="IReplaceSettings{T}"/>. It runs before <see cref="CheckSettingsAsync"/>, which gets the result. A service that was built before this method has no replaced settings.</summary>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="values">The old settings that one newer setting replaces, as a JSON object. System has checked them against the schema of the group.</param>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    /// <returns>The group with the newer setting, as a JSON object. System checks this setting, and ignores all others.</returns>
+    [Deadline(5)]
+    Task<string> ReplaceSettingsAsync(string group, string values, CancellationToken cancellationToken);
+
     /// <summary>Tells a process that tries settings (<see cref="StartInfo.IsTrial"/>) that they are saved now. It goes on with them.</summary>
     /// <param name="cancellationToken">Not used, because there is no answer.</param>
     /// <returns>A task that ends when the message is sent.</returns>

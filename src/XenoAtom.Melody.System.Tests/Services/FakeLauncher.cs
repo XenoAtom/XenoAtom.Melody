@@ -93,6 +93,9 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     /// <summary>Gets or sets the answer to the check of a group of settings. By default, nothing is wrong.</summary>
     internal Func<string, string, Task<SettingProblem[]>> OnCheckSettings { get; set; } = static (_, _) => Task.FromResult<SettingProblem[]>([]);
 
+    /// <summary>Gets or sets the answer to the conversion of old settings. By default, the service has none.</summary>
+    internal Func<string, string, Task<string>> OnReplaceSettings { get; set; } = static (group, _) => throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The settings '{group}' have none that is replaced.");
+
     internal Func<Task> OnPing { get; set; } = static () => Task.CompletedTask;
 
     /// <summary>Gets or sets the answer to the stop. The default is an answer and the end of the process.</summary>
@@ -222,6 +225,12 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     {
         Verify();
         return OnCheckSettings(group, values);
+    }
+
+    public Task<string> ReplaceSettingsAsync(string group, string values, CancellationToken cancellationToken)
+    {
+        Verify();
+        return OnReplaceSettings(group, values);
     }
 
     public Task KeepSettingsAsync(CancellationToken cancellationToken)

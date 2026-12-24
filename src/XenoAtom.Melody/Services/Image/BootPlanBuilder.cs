@@ -61,7 +61,11 @@ public sealed record PlanError(string Code, string Message)
 /// <param name="Plan">The plan, or <see langword="null"/> after an error.</param>
 /// <param name="Policy">The policy, or <see langword="null"/> after an error.</param>
 /// <param name="Errors">All mistakes that were found.</param>
-public sealed record BootPlanResult(BootPlan? Plan, ServicePolicy? Policy, PlanError[] Errors);
+public sealed record BootPlanResult(BootPlan? Plan, ServicePolicy? Policy, PlanError[] Errors)
+{
+    /// <summary>Gets what the image should do in another way although it works, such as an old setting that a newer one replaces. No text has a value.</summary>
+    public string[] Warnings { get; init => field = value ?? []; } = [];
+}
 
 /// <summary>Makes the plan and the policy of an image from what it declares and from what its services say, and finds the mistakes in them.</summary>
 public static class BootPlanBuilder
@@ -89,7 +93,8 @@ public static class BootPlanBuilder
         foreach (ServiceEntry reserved in entries.Where(static service => IsReserved(service.Id)))
             errors.Add(new(PlanError.WrongDeclaration, $"No service can have the id {reserved.Id}. It belongs to the system.") { Services = [reserved.Id] });
         entries = [.. entries.DistinctBy(static service => service.Id)];
-        entries = AddSettings(image.Settings, entries, errors);
+        var warnings = new List<string>();
+        entries = AddSettings(image.Settings, entries, errors, warnings);
 
         (string defaultTarget, SortedDictionary<string, PlannedTarget> targets) = BuildTargets(image.Targets, entries, errors);
         var plan = new BootPlan { IsDevelopment = image.IsDevelopment, DefaultTarget = defaultTarget, Targets = targets, Services = entries };
@@ -100,11 +105,11 @@ public static class BootPlanBuilder
         {
             if (policy.Find(entry.Id) is { } rule) CheckRights(plan, entry.Manifest, rule, errors);
         }
-        return errors.Count == 0 ? new BootPlanResult(plan, policy, []) : new BootPlanResult(null, null, [.. errors]);
+        return (errors.Count == 0 ? new BootPlanResult(plan, policy, []) : new BootPlanResult(null, null, [.. errors])) with { Warnings = [.. warnings] };
     }
 
     /// <summary>Adds the values that the image declares to those that the services have already, and checks all of them.</summary>
-    private static ServiceEntry[] AddSettings(ImageSetting[] settings, ServiceEntry[] services, List<PlanError> errors)
+    private static ServiceEntry[] AddSettings(ImageSetting[] settings, ServiceEntry[] services, List<PlanError> errors, List<string> warnings)
     {
         foreach (IGrouping<string, string> shared in BootPlan.FindSharedSettings(services))
             errors.Add(new(PlanError.TwoProviders, $"{string.Join(" and ", shared)} have the same settings {shared.Key}.") { Services = [.. shared] });
@@ -131,7 +136,9 @@ public static class BootPlanBuilder
                 foreach (SettingProblem problem in problems) Add(ServiceEntry.DescribeProblem(schema.Name, problem.Path, problem.Text));
             }
             ServiceEntry result = service with { Settings = values };
-            foreach (string problem in result.FindSettingsProblems()) Add(problem);
+            string[] wrong = [.. result.FindSettingsProblems()];
+            foreach (string problem in wrong) Add(problem);
+            if (wrong.Length == 0) warnings.AddRange(result.FindOldSettings());
             return result;
 
             void Add(string problem) => errors.Add(new(PlanError.WrongSetting, problem) { Services = [service.Id] });

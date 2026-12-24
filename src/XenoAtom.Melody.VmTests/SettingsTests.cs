@@ -350,33 +350,25 @@ public sealed class SettingsTests : VmTest
         ModuleFramework framework = await TestPackages.GetFrameworkAsync(vm.Device);
         string first = TestPackages.Create(probe, "1.1.0", framework), next = TestPackages.Create(probe, "1.2.0", framework);
 
-        await InstallAsync(first);
+        await InstallAsync(vm, first);
         await AssertLabelAsync(0, null);
         SettingsOutcome outcome = await vm.Device.ChangeSettingsAsync(Group, (await vm.Device.GetSettingsAsync(Group)).View, [new("label", SettingEditKind.Set, "\"kept\"")]);
         Assert.AreEqual(SettingsResult.Saved, outcome.Change?.Result, outcome.Change?.Error);
         await AssertLabelAsync(1, "kept");
 
         // An update, its undo, and a new installation after the end of the package find the settings.
-        await InstallAsync(next);
+        await InstallAsync(vm, next);
         await AssertLabelAsync(1, "kept");
         Assert.AreEqual(DeploymentResult.Done, (await vm.Device.UndoPackagesAsync()).Result);
         await AssertLabelAsync(1, "kept");
         await RemoveAsync(deleteState: false);
-        await InstallAsync(next);
+        await InstallAsync(vm, next);
         await AssertLabelAsync(1, "kept");
 
         // Only the person who deletes the data of the package deletes them.
         await RemoveAsync(deleteState: true);
-        await InstallAsync(first);
+        await InstallAsync(vm, first);
         await AssertLabelAsync(0, null);
-
-        async Task InstallAsync(string path)
-        {
-            PackageCandidate candidate = await vm.Device.CheckPackageAsync(path);
-            Assert.IsEmpty(candidate.Check.Errors, string.Join(' ', candidate.Check.Errors));
-            UpdateState state = await vm.Device.InstallPackageAsync(candidate.Sha256, [.. candidate.Check.Rights.Where(static right => right.NeedsAcceptance).Select(static right => right.Name)]);
-            Assert.AreEqual(DeploymentResult.Done, state.Result, state.Error);
-        }
 
         async Task RemoveAsync(bool deleteState)
         {
@@ -389,6 +381,87 @@ public sealed class SettingsTests : VmTest
             Assert.AreEqual(revision, (await vm.Device.GetSettingsAsync(Group)).Revision);
             Assert.AreEqual(label, await RetryAsync("the probe", async cancellationToken => (true, (await vm.Open<IProbe>().GetVersionAsync(cancellationToken)).Label)));
         }
+    }
+
+    /// <summary>An update gives settings another name and another type. Nobody types a value again, neither after it nor after going back, and only a change writes the file.</summary>
+    [TestMethod]
+    public async Task Replaced_settings_survive_an_update_and_the_way_back()
+    {
+        const string Group = "test.times";
+        const string Old = """{"servers":["a.example","b.example"],"label":"Hall"}""";
+        const string Both = """{"servers":["a.example","b.example"],"label":"Hall","sources":{"a.example":{"order":1},"b.example":{"order":7}}}""";
+        const string Later = """{"servers":["c.example"],"label":"Hall","sources":{"a.example":{"order":1},"b.example":{"order":7}}}""";
+        string earlier = BuiltService.GetOutput("XenoAtom.Melody.EarlierTimesService"), later = BuiltService.GetOutput("XenoAtom.Melody.LaterTimesService");
+        using var disk = await VmDisk.CreatePreparedAsync();
+        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.BuildAsync("update"), Disk = disk, IsLongTest = true });
+        await vm.Console.WaitForAsync("Confirmed active generation");
+        ModuleFramework framework = await TestPackages.GetFrameworkAsync(vm.Device);
+
+        await InstallAsync(vm, TestPackages.Create(earlier, "1.1.0", framework));
+        await ChangeAsync(new SettingEdit("servers", SettingEditKind.Set, """["a.example","b.example"]"""), new SettingEdit("label", SettingEditKind.Set, "\"Hall\""));
+        await AssertAsync("the first version", 1, Old, """{"servers":["a.example","b.example"],"label":"Hall"}""");
+
+        // The process has other values, and the file has the same.
+        await InstallAsync(vm, TestPackages.Create(later, "1.2.0", framework));
+        const string Converted = """{"servers":[],"label":"","sources":{"a.example":{"order":1},"b.example":{"order":2}},"title":"Hall"}""";
+        SettingsState state = await AssertAsync("the update", 1, Old, Converted);
+        Assert.AreEqual("machine", state.Values.Single(static value => value.Path == "sources/b.example/order").Source);
+        Assert.Contains("'sources' replaces 'servers', which this machine sets, and has the converted value.", state.Notice!);
+        Assert.IsEmpty(state.Problems);
+
+        // Without the memory of System, only the disk has them.
+        await vm.ResetAsync();
+        await vm.Console.WaitForAsync("Confirmed active generation");
+        await AssertAsync("a loss of power", 1, Old, Converted);
+        // A connection from before the reset looks alive until its first call. A change cannot be sent twice, so each contract gets a call that can.
+        await vm.Open<IDevlink>().GetDeviceAsync(TestContext.CancellationToken);
+        Assert.AreEqual((Group, "1.2.0"), (await vm.Device.ListPackagesAsync(TestContext.CancellationToken)).Single() is { } package ? (package.Id, package.Version) : default);
+
+        await ChangeAsync(new SettingEdit("sources/b.example/order", SettingEditKind.Set, "7"));
+        const string Changed = """{"servers":[],"label":"","sources":{"a.example":{"order":1},"b.example":{"order":7}},"title":"Hall"}""";
+        await AssertAsync("a change of one entry", 2, Both, Changed);
+
+        Assert.AreEqual(DeploymentResult.Done, (await vm.Device.UndoPackagesAsync()).Result);
+        await AssertAsync("the way back", 2, Both, """{"servers":["a.example","b.example"],"label":"Hall"}""");
+        await ChangeAsync(new SettingEdit("servers", SettingEditKind.Set, """["c.example"]"""));
+        await AssertAsync("a change of the old setting", 3, Later, """{"servers":["c.example"],"label":"Hall"}""");
+
+        // The newer setting counts again, whatever the earlier version has done.
+        await InstallAsync(vm, TestPackages.Create(later, "1.3.0", framework));
+        state = await AssertAsync("the second update", 3, Later, Changed);
+        Assert.Contains("'servers', which this machine sets, has no effect, because 'sources' is set there too.", state.Notice!);
+
+        await ChangeAsync(new SettingEdit("sources", SettingEditKind.Reset));
+        await AssertAsync("a reset", 4, """{"label":"Hall"}""", """{"servers":[],"label":"","sources":{},"title":"Hall"}""");
+        SettingsOutcome undone = await vm.Device.UndoSettingsAsync(Group, (await vm.Device.GetSettingsAsync(Group)).View, 1);
+        Assert.AreEqual(SettingsResult.Saved, undone.Change?.Result, undone.Change?.Error);
+        await AssertAsync("an undo", 5, Old, Converted);
+        Assert.AreEqual(DeploymentResult.Done, (await vm.Device.UndoPackagesAsync()).Result);
+        await AssertAsync("the last way back", 5, Old, """{"servers":["a.example","b.example"],"label":"Hall"}""");
+
+        async Task ChangeAsync(params SettingEdit[] edits)
+        {
+            SettingsOutcome outcome = await vm.Device.ChangeSettingsAsync(Group, (await vm.Device.GetSettingsAsync(Group)).View, edits);
+            Assert.AreEqual(SettingsResult.Saved, outcome.Change?.Result, $"{outcome.Change?.Error}{string.Join(' ', outcome.Problems.AsEnumerable())}");
+        }
+
+        // System reads the file again for each version of the service.
+        async Task<SettingsState> AssertAsync(string after, int revision, string stored, string values)
+        {
+            string process = await RetryAsync("the settings of the process", async cancellationToken => (true, await vm.Open<ITimesProbe>().GetSettingsAsync(cancellationToken)));
+            Assert.AreEqual(values, process, $"The process after {after}");
+            SettingsState state = await vm.Device.GetSettingsAsync(Group);
+            Assert.AreEqual((revision, stored), (state.Revision, state.Overrides), $"The file after {after}");
+            return state;
+        }
+    }
+
+    private static async Task InstallAsync(MelodyVm vm, string path)
+    {
+        PackageCandidate candidate = await vm.Device.CheckPackageAsync(path);
+        Assert.IsEmpty(candidate.Check.Errors, string.Join(' ', candidate.Check.Errors));
+        UpdateState state = await vm.Device.InstallPackageAsync(candidate.Sha256, [.. candidate.Check.Rights.Where(static right => right.NeedsAcceptance).Select(static right => right.Name)]);
+        Assert.AreEqual(DeploymentResult.Done, state.Result, state.Error);
     }
 
     private static async Task<SettingsChange> ReadToEndAsync(IAsyncEnumerator<SettingsChange> changes)

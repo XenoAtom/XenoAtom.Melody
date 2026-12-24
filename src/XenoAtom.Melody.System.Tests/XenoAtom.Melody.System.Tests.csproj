@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <Compile Include="..\XenoAtom.Melody.Tests\TestLog.cs" Link="TestLog.cs" />
+    <Compile Include="..\XenoAtom.Melody.Tests\Services\Settings\ReplacedSettings.cs" Link="ReplacedSettings.cs" />
     <Compile Include="..\XenoAtom.Melody.Tests\LandlockedThread.cs" Link="LandlockedThread.cs" />
   </ItemGroup>
 

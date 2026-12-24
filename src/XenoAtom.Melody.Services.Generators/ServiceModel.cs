@@ -50,7 +50,8 @@ internal readonly record struct ContractModel(string TypeName, string Name, int 
 /// <param name="TypeName">The record, with <c>global::</c>.</param>
 /// <param name="Name">The name of the group.</param>
 /// <param name="JsonName">The JSON context, with <c>global::</c>.</param>
-internal readonly record struct GroupModel(string TypeName, string Name, string JsonName);
+/// <param name="HasReplaced">Whether newer settings replace some of its settings.</param>
+internal readonly record struct GroupModel(string TypeName, string Name, string JsonName, bool HasReplaced);
 
 /// <summary>A list that compares by its items.</summary>
 internal readonly struct ValueList<T>(ImmutableArray<T> items) : IEquatable<ValueList<T>> where T : IEquatable<T>

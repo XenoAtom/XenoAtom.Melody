@@ -213,6 +213,38 @@ public sealed class AnalyzerTests
     }
 
     [TestMethod]
+    [DataRow("record S { [ReplacedBy(nameof(New))] public string Old { get; init; } = \"\"; public string New { get; init; } = \"\"; }", DisplayName = "A property")]
+    [DataRow("record S([ReplacedBy(\"New\")] string Old = \"\", string New = \"\");", DisplayName = "A parameter")]
+    [DataRow("record S([property: ReplacedBy(\"New\")] string Old = \"\", string New = \"\");", DisplayName = "The property of a parameter")]
+    [DataRow("record S : Base<S>; record Base<T> where T : Base<T> { [ReplacedBy(nameof(New))] public string Old { get; init; } = \"\"; public string New { get; init; } = \"\"; }", DisplayName = "An inherited property")]
+    [DataRow("record S : Base; record Base : IReplaceSettings<Base> { [ReplacedBy(nameof(New))] public string Old { get; init; } = \"\"; public string New { get; init; } = \"\"; public static Base Replace(Base old) => old; }", DisplayName = "Only the base record is converted")]
+    public async Task MEL011_ReplacedSettingWithoutAConversion(string record)
+    {
+        (string id, string code, string message) = Assert.ContainsSingle(await Compiler.AnalyzeAsync($$"""[MelodyService("a.b")] class C { public C(S settings) { } } {{Json}} [MelodySettings("a.b", SettingRisk.None, Json = typeof(Json))] {{record}}"""));
+        Assert.AreEqual(("MEL011", "settings"), (id, code));
+        Assert.AreEqual("The record 'S' has a setting with [ReplacedBy], but it does not implement IReplaceSettings<S>. A machine that has a value for the old setting needs this conversion.", message);
+    }
+
+    [TestMethod]
+    public async Task MEL011_ConversionWithoutAReplacedSetting()
+    {
+        (string id, string code, string message) = Assert.ContainsSingle(await Compiler.AnalyzeAsync($$"""
+            [MelodySettings("a.b", SettingRisk.None, Json = typeof(Json))] record S : IReplaceSettings<S> { public string New { get; init; } = ""; public static S Replace(S old) => old; }
+            [MelodyService("a.b")] class C { public C(S settings) { } }
+            {{Json}}
+            """));
+        Assert.AreEqual(("MEL011", "settings"), (id, code));
+        Assert.AreEqual("The record 'S' implements IReplaceSettings<S>, but none of its settings has a [ReplacedBy]. Mark the old setting, or remove the interface.", message);
+    }
+
+    [TestMethod]
+    public async Task ReplacedSettingWithAConversion_IsRight() => Assert.IsEmpty(await Compiler.AnalyzeAsync($$"""
+        [MelodySettings("a.b", SettingRisk.None, Json = typeof(Json))] record S : IReplaceSettings<S> { [ReplacedBy(nameof(New))] public string Old { get; init; } = ""; public string New { get; init; } = ""; public static S Replace(S old) => new() { New = old.Old }; }
+        [MelodyService("a.b")] class C { public C(S settings) { } }
+        {{Json}}
+        """));
+
+    [TestMethod]
     public async Task SettingsByReference_AreNoParameter()
     {
         (string id, string code, _) = Assert.ContainsSingle(await Compiler.AnalyzeAsync($$"""[MelodySettings("a.b", SettingRisk.None, Json = typeof(Json))] record S; [MelodyService("a.b")] class C { public C(in S settings) { } } {{Json}}"""));

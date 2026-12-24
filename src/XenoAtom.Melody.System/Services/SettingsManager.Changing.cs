@@ -113,10 +113,10 @@ internal sealed partial class SettingsManager
             operation => AcceptAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason), CreateFrom(request)), cancellationToken);
 
     /// <summary>Applies the edits of a request when it is checked.</summary>
-    private Func<Loaded, Group, Task<Candidate>> CreateFrom(SettingsRequest request) => (loaded, group) =>
+    private Func<Loaded, Group, ServiceCheck, Task<Candidate>> CreateFrom(SettingsRequest request) => (loaded, group, check) =>
     {
         if (Mode == SettingsMode.Rescue && !Array.TrueForAll(request.Edits, static edit => edit is { Kind: SettingEditKind.Reset })) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
-        return Task.FromResult(CreateCandidate(loaded, group, request.Edits));
+        return CreateCandidateAsync(loaded, group, request.Edits, check);
     };
 
     /// <summary>Gets whether a client follows a question with an id, and not a change of its own. It needs another permission then.</summary>
@@ -233,7 +233,7 @@ internal sealed partial class SettingsManager
     /// <param name="author">Who changes it.</param>
     /// <param name="create">Creates the new values.</param>
     /// <param name="question">The question that the client has allowed for a person, or <see langword="null"/> when it changes something directly.</param>
-    private async Task<SettingProblem[]> AcceptAsync(Operation operation, string name, string view, SettingsAuthor author, Func<Loaded, Group, Task<Candidate>> create, Question? question = null)
+    private async Task<SettingProblem[]> AcceptAsync(Operation operation, string name, string view, SettingsAuthor author, Func<Loaded, Group, ServiceCheck, Task<Candidate>> create, Question? question = null)
     {
         if (Mode == SettingsMode.InMemory) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
         ServiceEntry service = FindService(name) ?? throw NotFound(name);
@@ -284,11 +284,12 @@ internal sealed partial class SettingsManager
     /// <param name="waits">Whether to wait for the end of another check in the service, instead of a refusal.</param>
     /// <param name="throwIfOld">Fails when the request does not fit to the machine any more. It is called after each wait.</param>
     /// <returns>The new values, or what is wrong with them.</returns>
-    private async Task<Candidate> CheckChangeAsync(Loaded loaded, Group group, SettingsAuthor author, Func<Loaded, Group, Task<Candidate>> create, bool waits, Action throwIfOld)
+    private async Task<Candidate> CheckChangeAsync(Loaded loaded, Group group, SettingsAuthor author, Func<Loaded, Group, ServiceCheck, Task<Candidate>> create, bool waits, Action throwIfOld)
     {
         (string service, string name) = (loaded.Service.Id, group.Schema.Name);
         if (loaded.Owner.IsTemporary || loaded.Owner.Signer is not { } signer) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeTemporary(service));
-        Candidate candidate = await create(loaded, group);
+        using var check = new ServiceCheck(this, loaded, waits, throwIfOld);
+        Candidate candidate = await create(loaded, group, check);
         throwIfOld();
         if (candidate.Problems.Length > 0) return candidate;
         if (candidate.Hidden is { } hidden && FindRisk(loaded.Service, group.Schema) != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
@@ -296,12 +297,10 @@ internal sealed partial class SettingsManager
         bool isEffective = IsEffective(group, candidate);
         if (!isEffective && candidate.Later is null) return candidate;
 
-        IServiceProcess? process = _manager.GetReadyProcess(service);
-
         // One that has failed can have failed because of its settings. Its next process checks the new ones.
         bool hasFailed = isEffective && candidate.Later is null && _manager.Explain(service, 0).Status.State is ServiceState.Failed or ServiceState.Backoff;
-        if (process is null) return hasFailed ? candidate : throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} is not ready, so it cannot try other settings. Start it first.");
-        SettingProblem[] problems = await CheckInServiceAsync(loaded.Service, process, candidate, waits);
+        if (check.Process is null) return hasFailed ? candidate : throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} is not ready, so it cannot try other settings. Start it first.");
+        SettingProblem[] problems = await CheckInServiceAsync(candidate, check);
         throwIfOld();
         return problems.Length == 0 ? candidate : candidate with { Problems = problems };
     }
@@ -334,6 +333,9 @@ internal sealed partial class SettingsManager
         {
             _trial = null;
             pass.Dispose();
+
+            // The process on trial can have converted old settings that count again. As long as one is missing, clients see none of them.
+            if (trial.Group.Merged.Pending.Count > 0 && new MergedSettings(trial.Group.Merged) is { Pending.Count: 0 } complete) trial.Group.Merged = complete;
             Renew(trial.Group);
         }
 
@@ -504,23 +506,20 @@ internal sealed partial class SettingsManager
     private async Task<Dictionary<string, string>> GetForTrialAsync(Trial trial, IMelodyProcess process)
     {
         MergedSettings[] all = Array.ConvertAll(trial.Loaded.Groups, group => group == trial.Group ? trial.Candidate.Merged : group.Merged);
-        await WaitUntilItAnswersAsync(trial.Service, process);
+        await WaitUntilItAnswersAsync(trial.Loaded, process);
         long since = _time.GetTimestamp();
         using var isOver = new CancellationTokenSource(CheckTimeout, _time);
+        await ConvertForTrialAsync(trial, all, process, since, isOver.Token);
         foreach (MergedSettings settings in all.Where(static settings => settings.Values.Count > 0))
         {
             SettingProblem[] problems;
             try
             {
-                problems = ReadAnswer(settings.Schema, await AskAtStartAsync(trial.Service, settings, process, since, isOver.Token));
+                problems = ReadAnswer(settings.Schema, await CheckAtStartAsync(trial.Loaded, settings, process, since, isOver.Token));
             }
             catch (Exception exception) when (exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
             {
                 throw CreateCheckTimeout();
-            }
-            catch (JsonRpcException exception)
-            {
-                throw CreateCheckFailure(exception);
             }
             if (problems.Length == 0) continue;
 
@@ -530,6 +529,41 @@ internal sealed partial class SettingsManager
             throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"It refuses the settings of {settings.Schema.Name}.");
         }
         return all.ToDictionary(static settings => settings.Schema.Name, static settings => settings.Values.ToJsonString());
+    }
+
+    /// <summary>Converts the old settings that no process has converted yet: the service has failed before the change, so nothing could check it.</summary>
+    /// <exception cref="TimeoutException">The process hangs.</exception>
+    /// <exception cref="JsonRpcException">The process has ended, or the new values cannot be used (<see cref="JsonRpcErrorCodes.InvalidParams"/>).</exception>
+    private async Task ConvertForTrialAsync(Trial trial, MergedSettings[] all, IMelodyProcess process, long since, CancellationToken isOver)
+    {
+        if (!Array.Exists(all, static settings => settings.Pending.Count > 0)) return;
+        int before = trial.Candidate.Merged.LeftOut.Count;
+        for (int i = 0; i < all.Length; i++)
+        {
+            Group group = trial.Loaded.Groups[i];
+            if (group == trial.Group)
+            {
+                if (all[i].Pending.Count == 0) continue;
+
+                // Clients see the values on trial. They get all results together, too.
+                var complete = new MergedSettings(all[i]);
+                await ConvertAtStartAsync(trial.Loaded, complete, process, isTrial: true, since, isOver);
+                all[i] = complete;
+                trial.Candidate = trial.Candidate with { Merged = complete };
+                Renew(group);
+                continue;
+            }
+
+            // What another group has, is not a mistake of this change. A client sees the result there.
+            await CompleteAsync(trial.Loaded, group, settings => ConvertAtStartAsync(trial.Loaded, settings, process, isTrial: true, since, isOver));
+            all[i] = group.Merged;
+        }
+        if (trial.Candidate.Merged.LeftOut.Skip(before).FirstOrDefault() is { } problem)
+            trial.Refusal = $"{trial.Service.Id} cannot use the new settings: {GetFirstName(problem.Path)}: {problem.Text}";
+        else if (MessageSize(all) > SettingsChecker.MaxBytes)
+            trial.Refusal = $"{trial.Service.Id} cannot use the new settings: after the conversion of old ones, they have more than the {SettingsChecker.MaxBytes} bytes that a service can get at its start.";
+        else return;
+        throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"It cannot use the settings of {trial.Group.Schema.Name}.");
     }
 
     /// <summary>Writes the new values, unless they do not work any more at this moment.</summary>
@@ -707,7 +741,8 @@ internal sealed partial class SettingsManager
 
         internal Group Group => group;
 
-        internal Candidate Candidate => candidate;
+        /// <summary>Gets or sets what the group has after the change. The process on trial can convert old settings of it.</summary>
+        internal Candidate Candidate { get; set; } = candidate;
 
         internal SettingsAuthor Author => author;
 

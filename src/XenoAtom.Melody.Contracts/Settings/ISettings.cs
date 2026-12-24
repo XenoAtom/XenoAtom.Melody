@@ -28,11 +28,11 @@ public interface ISettings
     /// <summary>Describes the settings of a group. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when no service of the machine has the group.</summary>
     /// <param name="group">The name of the group, such as <c>melody.network</c>.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>A JSON Schema with the type, the limits, the default and the description of each setting.</returns>
+    /// <returns>A JSON Schema with the type, the limits, the default and the description of each setting. An old setting has <c>x-replaced-by</c> with the name of the newer one, and only this one can change.</returns>
     [Idempotent]
     Task<string> DescribeAsync(string group, CancellationToken cancellationToken = default);
 
-    /// <summary>Finds settings by words of their name or of their description. It has no values.</summary>
+    /// <summary>Finds settings by words of their name or of their description. What fits to an old setting finds the newer one that replaces it. It has no values.</summary>
     /// <param name="words">The words, with spaces between them. A setting has to have all of them, also as parts of other words.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>At most 20 settings, the best ones first.</returns>
@@ -230,7 +230,7 @@ public sealed record SettingsGroup(string Name, string Service, string Descripti
 /// <summary>A setting that <see cref="ISettings.SearchAsync"/> has found.</summary>
 /// <param name="Group">The name of its group.</param>
 /// <param name="Path">Its path. A <c>*</c> stands for the key of an entry, as in <c>cards/*/address</c>.</param>
-/// <param name="Description">What it is for.</param>
+/// <param name="Description">What it is for. When the words fit to an old setting, it also names this one.</param>
 public sealed record SettingMatch(string Group, string Path, string Description);
 
 /// <summary>What counts for a group now.</summary>
@@ -238,10 +238,10 @@ public sealed record SettingMatch(string Group, string Path, string Description)
 /// <param name="Revision">The saved version of what this machine sets, or 0 when it has saved nothing.</param>
 /// <param name="View">The name of this state, for a change. It has another one as soon as something changes, and after a restart of System.</param>
 /// <param name="Overrides">What this machine has saved, as a JSON object. An entry that it removes is <see langword="null"/>. It can have more than what counts, such as a value of another version of the service.</param>
-/// <param name="Values">Each value that counts, also the defaults.</param>
+/// <param name="Values">Each value that counts, also the defaults. An old setting is not among them. The newer one that replaces it has the converted value and the source of the old one, and is missing until the service has converted this.</param>
 /// <param name="Problems">What somebody has set and what does not count, with the reason. An empty path is about the whole group.</param>
 /// <param name="Trial">The change that is tried now, or <see langword="null"/>. <paramref name="Overrides"/> still has what is saved. <paramref name="Values"/> has the values on trial, and the saved ones again as soon as the change is undone.</param>
-/// <param name="Notice">Something else that a person has to know, such as why nothing can be changed now, or <see langword="null"/>.</param>
+/// <param name="Notice">Something else that a person has to know, such as why nothing can be changed now, or that a value comes from an old setting. <see langword="null"/> when there is nothing.</param>
 public sealed record SettingsState(string Group, int Revision, string View, string Overrides, SettingValue[] Values, SettingProblem[] Problems, SettingsTrial? Trial = null, string? Notice = null);
 
 /// <summary>A value of a setting.</summary>

@@ -36,6 +36,7 @@ public sealed class TestMachine : IAsyncDisposable
     private readonly TestMachineOptions _options;
     private readonly Func<ServiceContext, object>? _create;
     private readonly Dictionary<string, string> _settings = [];
+    private readonly Dictionary<string, SettingsSchema> _schemas = [];
     private readonly TestOutput _output;
     private readonly TestDescriptors _descriptors = new();
     private readonly TestPlatform _platform;
@@ -392,7 +393,7 @@ public sealed class TestMachine : IAsyncDisposable
             descriptors = [.. _kept.Select(static kept => new NamedDescriptor(kept.Key, kept.Value))];
             (isTrial, _isTrial) = (_isTrial, false);
         }
-        return process.StartAsync(new StartInfo(_service.Id, _options.Version, _options.IsDevelopment, _stateDirectory, [.. _provided.Keys], descriptors) { Settings = _settings, IsTrial = isTrial, ImageTime = _options.ImageTime });
+        return process.StartAsync(new StartInfo(_service.Id, _options.Version, _options.IsDevelopment, _stateDirectory, [.. _provided.Keys], descriptors) { Settings = _settings, IsTrial = isTrial, ImageTime = _options.ImageTime }, _schemas);
     }
 
     /// <summary>Gives the service the connection of a client, as System does.</summary>
@@ -496,11 +497,19 @@ public sealed class TestMachine : IAsyncDisposable
             object[] given = [.. _options.Settings.Where(settings => settings.GetType() == group.Type)];
             if (given.Length > 1) throw new ArgumentException($"The settings {group.Type.Name} are there twice.", "options");
             _settings.Add(group.Name, given.Length == 0 ? "{}" : Read(schema, group.Write(given[0]), $"A machine does not accept the settings {group.Type.Name}"));
+            _schemas.Add(group.Name, schema);
         }
-        if (SettingsChecker.GetMessageSize(_settings.Select(static group => (group.Key, group.Value))) > SettingsChecker.MaxBytes)
-            throw new ArgumentException($"The settings of '{_service.Id}' do not fit into the {SettingsChecker.MaxBytes} bytes that a service can get at its start.", "options");
+        VerifySize(_service.Id, _settings);
         if (_options.Settings.FirstOrDefault(settings => !_service.Settings.Any(group => group.Type == settings.GetType())) is { } unknown)
             throw new ArgumentException($"The service '{_service.Id}' does not get the settings {unknown.GetType().Name}. {(_service.Settings.Count == 0 ? "It has none." : $"It has: {string.Join(", ", _service.Settings.Select(static group => group.Type.Name))}.")}", "options");
+    }
+
+    /// <summary>Checks that all groups of settings fit into one message.</summary>
+    /// <exception cref="ArgumentException">They do not.</exception>
+    internal static void VerifySize(string service, Dictionary<string, string> settings)
+    {
+        if (SettingsChecker.GetMessageSize(settings.Select(static group => (group.Key, group.Value))) > SettingsChecker.MaxBytes)
+            throw new ArgumentException($"The settings of '{service}' do not fit into the {SettingsChecker.MaxBytes} bytes that a service can get at its start.", "options");
     }
 
     /// <summary>Finds the schema that the build has written for a group. On a machine, it is in <c>service.json</c>.</summary>
@@ -538,7 +547,15 @@ public sealed class TestMachine : IAsyncDisposable
         var problems = new List<SettingProblem>();
         using JsonDocument document = JsonDocument.Parse(values);
         JsonObject result = SettingsChecker.Read(schema, document.RootElement, isLayer: false, problems);
-        return problems.Count == 0 ? result.ToJsonString() : throw new ArgumentException($"{message}: {string.Join(" ", problems)}", "options");
+        if (problems.Count > 0) throw new ArgumentException($"{message}: {string.Join(" ", problems)}", "options");
+
+        // A record has all settings. An old one, or one that replaces it, is there for a machine only when somebody has set it.
+        foreach (SettingMember member in schema.Root.Members.Where(member => member.ReplacedBy is not null || SettingsLayers.GetOld(schema, member.Name).Any()))
+        {
+            if (JsonNode.DeepEquals(result[member.Name], JsonNode.Parse(member.Default!.Value.GetRawText()))) result.Remove(member.Name);
+        }
+        SettingsLayers.RemoveIgnored(schema, result, result.ContainsKey);
+        return result.ToJsonString();
     }
 
     private void AddProvided(object service)

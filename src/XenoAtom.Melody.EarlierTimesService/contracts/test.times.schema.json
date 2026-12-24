@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "test.times",
+  "x-jsonrpc-schema": true,
+  "description": "Where the times come from.",
+  "type": "object",
+  "properties": {
+    "servers": {
+      "description": "The servers, the best one first.",
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "label": {
+      "description": "The name of the clock.",
+      "type": "string",
+      "maxLength": 20,
+      "default": ""
+    }
+  },
+  "additionalProperties": false,
+  "x-risk": "None"
+}

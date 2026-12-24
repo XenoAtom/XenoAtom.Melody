@@ -169,6 +169,21 @@ public sealed record ServiceEntry
             yield return string.Create(CultureInfo.InvariantCulture, $"The values of the image for {Id} have {size} bytes in the message that a service gets at its start, and at most {SettingsChecker.MaxBytes} are possible.");
     }
 
+    /// <summary>Finds the settings of the image that a newer one of the service replaces.</summary>
+    /// <returns>A sentence about each one, without its value.</returns>
+    internal IEnumerable<string> FindOldSettings()
+    {
+        foreach (SettingsSchema schema in Manifest.ReadSettings())
+        {
+            if (!Settings.TryGetValue(schema.Name, out JsonElement values) || values.ValueKind != JsonValueKind.Object) continue;
+            foreach (SettingMember old in schema.Root.Members.Where(member => member.ReplacedBy is not null && values.TryGetProperty(member.Name, out _)))
+            {
+                yield return values.TryGetProperty(old.ReplacedBy!, out _) ? $"The image sets the old setting '{old.Name}' of {schema.Name}, which has no effect beside '{old.ReplacedBy}'. Remove it."
+                    : $"The image sets the old setting '{old.Name}' of {schema.Name}. Use '{old.ReplacedBy}' instead.";
+            }
+        }
+    }
+
     /// <summary>Describes a wrong value of the image.</summary>
     internal static string DescribeProblem(string group, string path, string text) => path.Length == 0 ? $"The values of the image for {group} are not possible. {text}" : $"The value of the image for '{path}' of {group} is not possible. {text}";
 

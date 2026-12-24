@@ -65,6 +65,12 @@ internal sealed partial class ServiceManager
         /// <summary>Why it has failed, as soon as this is known.</summary>
         internal string? Failure;
 
+        /// <summary>A conversion in progress must fail even when the process ends before its call does.</summary>
+        internal Action? ConversionLost;
+
+        /// <summary>The call of the conversion has lost its connection. When the process still answers after that, it does not end because of the conversion.</summary>
+        internal bool IsConversionInDoubt;
+
         /// <summary>Its end is wanted, so it is not a failure.</summary>
         internal bool IsStopWanted;
 
@@ -242,6 +248,30 @@ internal sealed partial class ServiceManager
         !IsStopping && _byId.GetValueOrDefault(service.Id) is { State: ServiceState.Starting, Instance: { } instance } found
         && ReferenceEquals(found.Entry, service) && instance.Process.Control == process;
 
+    /// <summary>Registers a conversion until its call ends. The process can end first, before System hears about the lost connection.</summary>
+    internal void WatchConversion(ServiceEntry service, IMelodyProcess process, Action? lost)
+    {
+        if (_byId.GetValueOrDefault(service.Id)?.Instance is not { } instance || instance.Process.Control != process) return;
+        instance.ConversionLost = lost;
+        instance.IsConversionInDoubt = false;
+    }
+
+    /// <summary>The call of the registered conversion has lost its connection. The end of the process follows, or its next answer shows that it still works.</summary>
+    internal void DoubtConversion(ServiceEntry service, IMelodyProcess process)
+    {
+        if (_byId.GetValueOrDefault(service.Id)?.Instance is { } instance && instance.Process.Control == process) instance.IsConversionInDoubt = true;
+    }
+
+    /// <summary>The process has answered another question after that, so a conversion in doubt does not end it.</summary>
+    internal void TrustConversion(ServiceEntry service, IMelodyProcess process)
+    {
+        if (_byId.GetValueOrDefault(service.Id)?.Instance is { IsConversionInDoubt: true } instance && instance.Process.Control == process) instance.ConversionLost = null;
+    }
+
+    /// <summary>Gets whether a process is the current one of its service, and nobody has asked it to stop. On the loop.</summary>
+    internal bool IsWanted(ServiceEntry service, IMelodyProcess process) =>
+        !IsStopping && _byId.GetValueOrDefault(service.Id) is { Instance: { IsStopWanted: false } instance } found && ReferenceEquals(found.Entry, service) && instance.Process.Control == process;
+
     private void OnReady(Instance instance)
     {
         Service service = instance.Service;
@@ -284,6 +314,7 @@ internal sealed partial class ServiceManager
         }
         else if (failure is null)
         {
+            TrustConversion(service.Entry, instance.Process.Control);
             service.FailuresInARow = 0;
             TimeSpan rest = s_pingInterval - _time.GetElapsedTime(instance.PingSent);
             service.Timer?.Cancel();
@@ -453,6 +484,8 @@ internal sealed partial class ServiceManager
     private void OnEnded(Instance instance, ServiceExit exit)
     {
         Service service = instance.Service;
+
+        instance.ConversionLost?.Invoke();
 
         // What the main process has started must not outlive it, and must not meet the next one.
         Try(instance, static process => process.Kill());

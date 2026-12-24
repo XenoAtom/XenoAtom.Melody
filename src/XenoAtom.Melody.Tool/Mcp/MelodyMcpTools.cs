@@ -172,14 +172,14 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         });
 
     [McpServerTool(Name = "settings_search", ReadOnly = true)]
-    [Description("Finds settings of the machine by words of their name or description. Without words, it lists the groups of settings, with what a wrong value can break: the 'risk'. settings_get shows the values of a group.")]
+    [Description("Finds settings of the machine by words of their name or description. The name of an old setting finds the one that replaces it. Without words, it lists the groups of settings, with what a wrong value can break: the 'risk'. settings_get shows the values of a group.")]
     public Task<CallToolResult> SearchSettingsAsync([Description("The words, such as 'name server'. A setting has to have all of them.")] string? words = null, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         UseSettingsAsync(device, cancellationToken, async machine => Give(machine.Name, string.IsNullOrWhiteSpace(words)
             ? new McpSettings(null, await machine.ListSettingsGroupsAsync(cancellationToken))
             : new McpSettings(await machine.Open<ISettings>().SearchAsync(words, cancellationToken), null), ToolJson.Lines.McpSettings));
 
     [McpServerTool(Name = "settings_get", ReadOnly = true)]
-    [Description("Shows a group of settings: in 'schema' the type, the limits, the default and the description of each one, and in 'state' the values that count. The later one of these sources wins: default, image, machine, command-line. 'problems' tells what was set and does not count. A change needs the 'view' of the state.")]
+    [Description("Shows a group of settings: in 'schema' the type, the limits, the default and the description of each one, and in 'state' the values that count. The later one of these sources wins: default, image, machine, command-line. 'problems' tells what was set and does not count. A setting with 'x-replaced-by' in the schema is an old one: change the one that it names instead. A change needs the 'view' of the state.")]
     public Task<CallToolResult> GetSettingsAsync([Description(GroupHelp)] string group, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         UseSettingsAsync(device, cancellationToken, async machine => Give(machine.Name, await SettingsCommand.ReadAsync(machine, group, cancellationToken), ToolJson.Lines.SettingsView));
 

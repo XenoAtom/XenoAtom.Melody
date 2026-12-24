@@ -46,7 +46,7 @@ public sealed class ServiceAnalyzer : DiagnosticAnalyzer
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
     [
         Diagnostics.SeveralServices, Diagnostics.WrongParameter, Diagnostics.Blocks, Diagnostics.ContractNotDeclared, Diagnostics.ConditionNotDeclared, Diagnostics.InvalidName, Diagnostics.NotAService,
-        Diagnostics.CallBesideContract, Diagnostics.WrongGroupName, Diagnostics.GroupTwice,
+        Diagnostics.CallBesideContract, Diagnostics.WrongGroupName, Diagnostics.GroupTwice, Diagnostics.WrongReplacement,
     ];
 
     /// <inheritdoc />

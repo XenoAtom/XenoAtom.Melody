@@ -50,8 +50,9 @@ internal sealed class AppHost(ServiceLoop loop, IJsonRpcTransport control, Servi
         return Task.CompletedTask;
     }
 
-    public override Task<SettingProblem[]> CheckSettingsAsync(string group, string values, CancellationToken cancellationToken) =>
-        throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The app '{Id}' has no settings.");
+    public override Task<SettingProblem[]> CheckSettingsAsync(string group, string values, CancellationToken cancellationToken) => throw HasNoSettings();
+
+    public override Task<string> ReplaceSettingsAsync(string group, string values, CancellationToken cancellationToken) => throw HasNoSettings();
 
     public override async Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken)
     {
@@ -66,6 +67,8 @@ internal sealed class AppHost(ServiceLoop loop, IJsonRpcTransport control, Servi
         CancelStopping();
         return Task.CompletedTask;
     }
+
+    private JsonRpcException HasNoSettings() => new(JsonRpcErrorCodes.NotFound, $"The app '{Id}' has no settings.");
 
     internal override string DescribeMissing(Type type, JsonRpcContractInfo contract) => Platform.DescribeMissing(Id, isApp: true, type, contract);
 

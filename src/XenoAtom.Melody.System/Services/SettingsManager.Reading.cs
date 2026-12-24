@@ -63,14 +63,20 @@ internal sealed partial class SettingsManager
     {
         string[] all = words.Length <= MaxWordsLength ? words.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) : [];
         if (all.Length == 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"A search needs one or more words, with at most {MaxWordsLength} characters together.");
-        var matches = new List<(int Score, SettingMatch Match)>();
-        foreach ((_, SettingsSchema schema) in GetGroups()) AddMembers(schema, schema.Root, string.Empty);
-        return Task.FromResult(matches.OrderByDescending(static item => item.Score).ThenBy(static item => item.Match.Group, StringComparer.Ordinal).ThenBy(static item => item.Match.Path, StringComparer.Ordinal)
+        var matches = new Dictionary<(string Group, string Path), (int Score, SettingMatch Match)>();
+        foreach ((_, SettingsSchema schema) in GetGroups())
+        {
+            AddMembers(schema, schema.Root.Members.Where(static member => member.ReplacedBy is null), string.Empty, old: null);
+
+            // Whoever looks for an old setting finds the newer one.
+            foreach (SettingMember old in schema.Root.Members.Where(static member => member.ReplacedBy is not null)) AddMembers(schema, [old], string.Empty, old);
+        }
+        return Task.FromResult(matches.Values.OrderByDescending(static item => item.Score).ThenBy(static item => item.Match.Group, StringComparer.Ordinal).ThenBy(static item => item.Match.Path, StringComparer.Ordinal)
             .Take(MaxMatches).Select(static item => item.Match).ToArray());
 
-        void AddMembers(SettingsSchema schema, SettingNode record, string path)
+        void AddMembers(SettingsSchema schema, IEnumerable<SettingMember> members, string path, SettingMember? old)
         {
-            foreach (SettingMember member in record.Members)
+            foreach (SettingMember member in members)
             {
                 SettingNode type = member.Type;
                 string own = SettingPath.Append(path, member.Name);
@@ -88,9 +94,16 @@ internal sealed partial class SettingsManager
                         break;
                     }
                 }
-                if (score > 0) matches.Add((score, new SettingMatch(schema.Name, own, SettingProblems.Shorten(type.Description, SettingProblems.MaxTextLength))));
-                if (type is { Shape: SettingShape.Dictionary, Element: { } entry }) AddMembers(schema, entry, $"{own}/*");
+                if (score > 0) Add(score, old is null ? new SettingMatch(schema.Name, own, type.Description)
+                    : new SettingMatch(schema.Name, SettingPath.Append(string.Empty, old.ReplacedBy!), $"This replaces '{old.Name}'. {schema.Root.Find(old.ReplacedBy!)!.Type.Description}"));
+                if (type is { Shape: SettingShape.Dictionary, Element: { } entry }) AddMembers(schema, entry.Members, $"{own}/*", old);
             }
+        }
+
+        void Add(int score, SettingMatch match)
+        {
+            if (matches.TryGetValue((match.Group, match.Path), out var other) && other.Score >= score) return;
+            matches[(match.Group, match.Path)] = (score, match with { Description = SettingProblems.Shorten(match.Description, SettingProblems.MaxTextLength) });
         }
     }
 
@@ -138,7 +151,25 @@ internal sealed partial class SettingsManager
     private SettingsState CreateState(Loaded loaded, Group group, JsonObject overrides, MergedSettings merged) => new(group.Schema.Name, group.Stored.Current?.Revision ?? 0, group.View, overrides.ToJsonString(),
         [.. merged.List().Select(static value => new SettingValue(value.Path, value.Value?.ToJsonString() ?? "null", value.Source))],
         [.. DescribeProblems(group.Uncertainty ?? group.Stored.Problem, merged).OrderBy(static problem => problem.Key, StringComparer.Ordinal).Select(static problem => new SettingProblem(problem.Key, problem.Value))],
-        Notice: Mode != SettingsMode.Normal ? DescribeMode() : loaded.Owner.IsTemporary ? DescribeTemporary(loaded.Service.Id) : null);
+        Notice: string.Join(' ', DescribeState(loaded).Concat(DescribeOld(merged))) is { Length: > 0 } notice ? notice : null);
+
+    private IEnumerable<string> DescribeState(Loaded loaded)
+    {
+        if (Mode != SettingsMode.Normal) yield return DescribeMode();
+        else if (loaded.Owner.IsTemporary) yield return DescribeTemporary(loaded.Service.Id);
+    }
+
+    /// <summary>Tells what the old settings do. They are not among the values.</summary>
+    private static IEnumerable<string> DescribeOld(MergedSettings merged)
+    {
+        IEnumerable<string> texts =
+        [
+            .. merged.Pending.Select(static conversion => $"'{conversion.Name}' replaces {conversion.Old}, which {Describe(conversion.Source)} sets. The service has not converted this yet, so the value of '{conversion.Name}' is known after its next start."),
+            .. merged.Converted.Select(static conversion => $"'{conversion.Name}' replaces {conversion.Old}, which {Describe(conversion.Source)} sets, and has the converted value."),
+            .. merged.Old.Where(item => merged.Ignored.Contains((item.Member.Name, item.Source))).Select(static item => $"'{item.Member.Name}', which {Describe(item.Source)} sets, has no effect, because '{item.Member.ReplacedBy}' is set there too."),
+        ];
+        return texts.Take(SettingProblems.MaxCount);
+    }
 
     private static int GetSize(SettingsState state) => GetMessageSize(state, SettingsJson.Default.SettingsState);
 
@@ -150,7 +181,7 @@ internal sealed partial class SettingsManager
         foreach (var items in merged.LeftOut.OrderByDescending(static item => item.IsFromService).GroupBy(static item => item.Path, StringComparer.Ordinal))
         {
             if (problems.Count == SettingProblems.MaxCount && !problems.ContainsKey(items.Key)) continue;
-            string text = string.Join(' ', items.Select(static item => $"What {Describe(item.Source)} sets does not count: {item.Text}").Distinct());
+            string text = string.Join(' ', items.Select(static item => $"What {Describe(item.Source)} sets{(item.Conversion is { } made && GetFirstName(item.Path) == made.Name ? $" with {made.Old}" : string.Empty)} does not count: {item.Text}").Distinct());
             if (problems.TryGetValue(items.Key, out string? other)) text = $"{other} {text}";
             problems[items.Key] = SettingProblems.Shorten(text, SettingProblems.MaxTextLength);
         }
