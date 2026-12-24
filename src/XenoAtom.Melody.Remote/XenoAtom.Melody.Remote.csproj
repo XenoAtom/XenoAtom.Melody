@@ -3,6 +3,7 @@
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <TargetFramework>net11.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <UsesContracts>true</UsesContracts>
     <UsesMdns>true</UsesMdns>
     <UsesQmp>true</UsesQmp>
