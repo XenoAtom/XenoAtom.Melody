@@ -34,6 +34,8 @@ internal sealed class FakeSettings : ISettings
 
     internal string View { get; set; } = "1-1";
 
+    internal string NetworkRisk { get; set; } = "LosesConnection";
+
     /// <summary>Gets or sets what else a client reads of a group, such as its problems. The version, the view and the values are not from here.</summary>
     internal SettingsState More { get; set; } = new("", 0, "", "{}", [], []);
 
@@ -67,7 +69,7 @@ internal sealed class FakeSettings : ISettings
 
     public Task<SettingsGroup[]> ListAsync(string? after, CancellationToken cancellationToken) => Task.FromResult<SettingsGroup[]>(after switch
     {
-        null => [new(Display, Display, "The screen.", "LosesScreen", false), new(Network, Network, "The network.", "LosesConnection", false)],
+        null => [new(Display, Display, "The screen.", "LosesScreen", false), new(Network, Network, "The network.", NetworkRisk, false)],
         Network => [new(Time, Time, "The time.", "None", false)],
         _ => [],
     });

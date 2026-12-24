@@ -79,6 +79,7 @@ internal sealed partial class SettingsManager
         if (Mode == SettingsMode.InMemory) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
         Loaded loaded = await LoadAsync(group);
         Group found = loaded.Find(group);
+        if (_trial?.Group == found) throw new JsonRpcException(SettingsErrorCodes.Busy, $"A change of {group} is on trial. Wait for it to end before previewing another change.");
         if (found.Uncertainty is { } uncertainty) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, uncertainty);
         string view = found.View;
         Candidate candidate = await CheckChangeAsync(loaded, found, CreateAuthor(caller, null), CreateFrom(overrides), waits: false, ThrowIfOld).WaitAsync(cancellationToken);

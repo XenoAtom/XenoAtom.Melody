@@ -7,6 +7,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.Unicode;
 
 namespace XenoAtom.Melody.Services;
 
@@ -35,12 +36,17 @@ internal sealed record SettingsFile(int Format, Dictionary<string, JsonObject> G
     {
         // Editors of Windows can write this mark at the beginning.
         if (json.Span.StartsWith("\uFEFF"u8)) json = json[3..];
-        using JsonDocument document = Parse(json);
+        if (!Utf8.IsValid(json.Span)) throw new InvalidDataException("The file must be UTF-8.");
         try
         {
+            using JsonDocument document = Parse(json);
             if (document.RootElement is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty("format", out JsonElement format) && format.ValueKind == JsonValueKind.Number && !(format.TryGetInt32(out int number) && number == KnownFormat))
-                throw new InvalidDataException($"The file has the format {format.GetRawText()}, and this version of Melody only knows {KnownFormat}.");
-            if (document.Deserialize(SettingsFileJson.Default.SettingsFile) is not { Format: KnownFormat, Groups: { } groups } || groups.Values.Any(static values => values is null))
+            {
+                string version = format.GetRawText();
+                throw new InvalidDataException(version.Length <= 16 ? $"The file has the format {version}, and this version of Melody only knows {KnownFormat}." : Shape);
+            }
+            if (document.Deserialize(SettingsFileJson.Default.SettingsFile) is not { Format: KnownFormat, Groups: { } groups }
+                || groups.Any(static item => !ServiceName.IsValid(item.Key) || item.Value is null))
                 throw new InvalidDataException(Shape);
 
             // JsonObject leaves escaped characters unread until the values are written.

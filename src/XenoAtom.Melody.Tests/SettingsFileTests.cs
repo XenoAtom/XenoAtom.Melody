@@ -58,6 +58,9 @@ public sealed class SettingsFileTests
     [DataRow("""{"format":1}""", Shape)]
     [DataRow("""{"format":1,"groups":null}""", Shape)]
     [DataRow("""{"format":1,"groups":{"secret":null}}""", Shape)]
+    [DataRow("""{"format":1,"groups":{"":{}}}""", Shape)]
+    [DataRow("""{"format":1,"groups":{"../x":{}}}""", Shape)]
+    [DataRow("""{"format":1,"groups":{"a.b":{"\ud800":1}}}""", Shape)]
     [DataRow("""{"format":1,"groups":{"a.b":["secret"]}}""", Shape)]
     [DataRow("""{"format":1,"groups":{},"secret":1}""", Shape)]
     [DataRow("""{"format":1,"groups":{"a.b":{"secret":"\ud800"}}}""", Shape)]
@@ -67,7 +70,19 @@ public sealed class SettingsFileTests
         Assert.AreEqual(message, Assert.ThrowsExactly<InvalidDataException>(() => SettingsFile.Read(Encoding.UTF8.GetBytes(content))).Message);
 
     [TestMethod]
+    public void TheReaderRejectsOtherEncodingsAndExcessiveDepth()
+    {
+        const string json = """{"format":1,"groups":{"a.b":{"text":"x"}}}""";
+        byte[] invalid = Encoding.UTF8.GetBytes(json);
+        invalid[json.LastIndexOf('x')] = 0xff;
+        byte[] deep = Encoding.UTF8.GetBytes(json.Replace("\"x\"", new string('[', 65) + "0" + new string(']', 65)));
+        foreach (byte[] bytes in (byte[][])[invalid, Encoding.Unicode.GetBytes(json), Encoding.BigEndianUnicode.GetBytes(json), deep])
+            Assert.ThrowsExactly<InvalidDataException>(() => SettingsFile.Read(bytes));
+    }
+
+    [TestMethod]
     [DataRow("""{"format":1,"groups":{"a.b":{"x":1,"x":2}}}""")]
+    [DataRow("""{"format":1,"groups":{"a.b":{"x":{"ab":1,"a\u0062":2}}}}""")]
     [DataRow("""{"format":1,"groups":{"a.b":{},"a.b":{}}}""")]
     public void ANameThatIsThereTwice_IsRefused(string content) =>
         Assert.AreEqual("The file has a name twice in the same object.", Assert.ThrowsExactly<InvalidDataException>(() => SettingsFile.Read(Encoding.UTF8.GetBytes(content))).Message);

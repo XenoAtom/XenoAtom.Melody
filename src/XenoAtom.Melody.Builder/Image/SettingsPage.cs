@@ -69,7 +69,7 @@ internal static class SettingsPage
 
             <!-- Do not edit this page. The builder writes it from the schemas in the folders contracts of the projects: {Command} -->
 
-            These are the settings of System and of the services in the image of Melody. [Settings](09-settings.md) explains how to change them, and what the risk of a group means. A group of another service is only in `melody settings get <group>`, which also shows the values of a machine.
+            This page lists the settings of System and the services in the Melody image. [Settings](09-settings.md) explains how to change them and what each risk means. Run `melody settings` to list all groups on your machine, including those from packages. Run `melody settings get <group>` to see the current values.
 
             The default is the value of the service. An image can have another one. A `*` in a path stands for the key of an entry.
 
@@ -90,15 +90,15 @@ internal static class SettingsPage
     {
         foreach (SettingMember member in record.Members)
         {
-            string name = $"{path}{member.Name}";
+            string name = SettingPath.Append(path, member.Name);
             if (member.ReplacedBy is { } replacement)
             {
                 // Nobody can change it any more, so its values and its entries are not here.
-                page.Append(CultureInfo.InvariantCulture, $"| `{name}` | | | `{replacement}` replaces this setting. |\n");
+                page.Append(CultureInfo.InvariantCulture, $"| `{Escape(name)}` | | | `{Escape(SettingPath.Append(path, replacement))}` replaces this setting. |\n");
                 continue;
             }
-            page.Append(CultureInfo.InvariantCulture, $"| `{name}` | {Escape(DescribeValue(member.Type))} | {DescribeDefault(member)} | {Escape(member.Type.Description)} |\n");
-            if (member.Type.Shape == SettingShape.Dictionary) WriteMembers(page, member.Type.Element!, $"{name}/*/");
+            page.Append(CultureInfo.InvariantCulture, $"| `{Escape(name)}` | {Escape(DescribeValue(member.Type))} | {DescribeDefault(member)} | {Escape(member.Type.Description)} |\n");
+            if (member.Type.Shape == SettingShape.Dictionary) WriteMembers(page, member.Type.Element!, $"{name}/*");
         }
     }
 
@@ -124,15 +124,14 @@ internal static class SettingsPage
         SettingShape.Integer => $"a whole number{SettingsChecker.DescribeLimits(type)}",
         SettingShape.Number => $"a number{SettingsChecker.DescribeLimits(type)}",
         SettingShape.Choice => $"one of {string.Join(", ", type.Choices.Select(static choice => $"`{choice.Name}`"))}",
-        _ when type.Format is { } format => TextFormats.Describe(format),
-        _ => SettingsChecker.DescribeLength(type) is { Length: > 0 } length ? $"a text with {length}" : "a text",
+        _ => (type.Format is { } format ? TextFormats.Describe(format) : "a text") + (SettingsChecker.DescribeLength(type) is { Length: > 0 } length ? $" with {length}" : ""),
     };
 
     private static string DescribeCount(SettingNode type, string what) => type.MaxCount is { } count ? string.Create(CultureInfo.InvariantCulture, $" with at most {count} {what}") : "";
 
     private static string DescribeDefault(SettingMember member) => member.Default is not { } value ? "Required"
         : value.ValueKind == JsonValueKind.Null ? "No value"
-        : SettingText.Write(JsonNode.Parse(value.GetRawText())) is { Length: > 0 } text && text != "{}" ? $"`{Escape(text)}`"
+        : value.ValueKind != JsonValueKind.Object && SettingText.Write(JsonNode.Parse(value.GetRawText())) is { Length: > 0 } text ? $"`{Escape(text)}`"
         : "Empty";
 
     /// <summary>Keeps a text inside of its cell, and without HTML.</summary>

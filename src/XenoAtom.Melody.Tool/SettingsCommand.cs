@@ -137,7 +137,7 @@ internal static partial class SettingsCommand
     /// <returns>The error for a person or an agent.</returns>
     internal static async Task<MelodyDeviceException> ExplainAsync(JsonRpcException exception, MelodyDevice device, CancellationToken cancellationToken, bool isQuestion = false)
     {
-        if (exception.Code == JsonRpcErrorCodes.NotFound && !await device.HasContractAsync("melody.settings", cancellationToken))
+        if (exception.Code == JsonRpcErrorCodes.NotFound && !await HasSettingsAsync())
         {
             return new MelodyDeviceException($"The version of Melody on {device.Name} has no melody.settings, so this version of 'melody' can neither show nor change its settings.",
                 $"Install a newer image on it: 'melody update <folder> --device {device.Name}'. 'melody status' shows its version.", exception);
@@ -156,6 +156,18 @@ internal static partial class SettingsCommand
             _ => null,
         };
         return nextStep is null ? device.Explain(exception) : new MelodyDeviceException(exception.Message, nextStep, exception);
+
+        async Task<bool> HasSettingsAsync()
+        {
+            try
+            {
+                return await device.HasContractAsync("melody.settings", cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return true; // The error is known, also when nobody waits for a better reason.
+            }
+        }
     }
 
     private static async Task<int> RunAsync(ToolRun run, Func<MelodyDevice, Task<int>> command)

@@ -100,19 +100,23 @@ public sealed class RealMachineTests : VmTest
             await using var lines = new LineWriter(line =>
             {
                 TestContext.WriteLine(line);
-                if (line.Contains(UpdateSteps.Verifying, StringComparison.Ordinal)) verifying.TrySetResult();
+                if (line.Trim() == UpdateSteps.Verifying) verifying.TrySetResult();
             });
             using var end = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
             await using var run = new ToolRun(lines, lines, new StringReader(answers), new ToolOptions(), end.Token);
             Task<int> setup = SetupCommand.RunAsync(run, () => Task.FromResult(vm.Device));
-            await Task.WhenAny(setup, verifying.Task);
-            Assert.IsFalse(setup.IsCompleted, "The installation has ended before the power went.");
-            await vm.DisposeAsync();
+            await Task.WhenAny(setup, verifying.Task).WaitAsync(TestContext.CancellationToken);
+            Assert.IsFalse(setup.IsCompleted, "The installation ended before the power cut.");
+            await vm.CutPowerAsync();
             await end.CancelAsync();
             await ((Task)setup).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
         Assert.IsNull(await disk.ReadEspFileAsync($"{SystemDiskLayout.GetCopyFolder('A')}/{SystemDiskLayout.BootConfigFileName}"));
-        Assert.IsNotNull(await disk.ReadEspFileAsync(SystemDiskLayout.SettingsFile));
+        byte[]? transfer = await disk.ReadEspFileAsync(SystemDiskLayout.SettingsFile);
+        Assert.IsNotNull(transfer);
+        JsonElement groups = JsonElement.Parse(transfer).GetProperty("groups");
+        Assert.AreEqual("first-machine", groups.GetProperty("melody.machine").GetProperty("name").GetString());
+        Assert.AreEqual("first.example", groups.GetProperty("melody.time").GetProperty("servers")[0].GetString());
         Assert.IsTrue(await disk.EspContainsAsync("first.example"));
 
         disk.Speed = null;
@@ -264,11 +268,15 @@ public sealed class RealMachineTests : VmTest
     private async Task<string> ChooseNewDiskAsync(MelodyVm vm)
     {
         await WaitForFrontAsync(vm, Dashboard);
-        DiskInfo[] disks = await vm.Open<IStorage>().ListDisksAsync(TestContext.CancellationToken);
+        DiskInfo[] disks = await RetryAsync("the stick and the installation disk", async cancellationToken =>
+        {
+            DiskInfo[] found = await vm.Open<IStorage>().ListDisksAsync(cancellationToken);
+            return (found.Any(static disk => disk.IsBootDisk) && found.Any(static disk => disk.Path == NewDisk), found);
+        });
         foreach (DiskInfo info in disks) TestContext.WriteLine($"{info}");
         Assert.IsTrue(disks.Single(static info => info.IsBootDisk).Path.StartsWith("/dev/sd", StringComparison.Ordinal), "The machine runs from the stick.");
         int index = Array.FindIndex(disks, static info => info.Path == NewDisk);
-        return $"{index + 1}\n{disks[index].Model}\ny\n";
+        return FormattableString.Invariant($"{index + 1}\n{disks[index].Model}\ny\n");
     }
 
     /// <summary>Changes the group of System and the one of a service.</summary>
@@ -296,8 +304,11 @@ public sealed class RealMachineTests : VmTest
 
         async Task AssertGroupAsync(string group, string overrides)
         {
-            SettingsState state = await vm.Device.GetSettingsAsync(group);
+            SettingsState state = await vm.Device.GetSettingsAsync(group, TestContext.CancellationToken);
             Assert.AreEqual((1, overrides), (state.Revision, state.Overrides), group);
+            Assert.IsEmpty(state.Problems, group);
+            foreach (JsonProperty property in JsonElement.Parse(overrides).EnumerateObject())
+                Assert.Contains(new SettingValue(property.Name, property.Value.GetRawText(), "machine"), state.Values, group);
             SettingsRevision last = await vm.Open<ISettings>().GetHistoryAsync(group, TestContext.CancellationToken).FirstAsync(TestContext.CancellationToken);
             Assert.AreEqual("Taken along by melody setup", last.Reason, group);
         }
@@ -306,8 +317,9 @@ public sealed class RealMachineTests : VmTest
     /// <summary>Checks that the first partition, which everybody can read, does not have the keys and the settings any more. The machine has both, because this PC has reached it.</summary>
     private static async Task AssertHasNoPrivateFilesAsync(VmDisk disk, params string[] texts)
     {
-        foreach (string name in (string[])[SystemDiskLayout.PairingFile, SystemDiskLayout.SettingsFile]) Assert.IsNull(await disk.ReadEspFileAsync(name), name);
-        foreach (string text in (string[])[Convert.ToBase64String(VmTestFolder.Current.Pair().MachineKey), .. texts]) Assert.IsFalse(await disk.EspContainsAsync(text), $"'{text}' is still in the free space of the partition.");
+        foreach (string name in (string[])[SystemDiskLayout.PairingFile, SystemDiskLayout.SettingsFile]) Assert.IsTrue(await disk.ReadEspFileAsync(name) is null, name);
+        Assert.IsFalse(await disk.EspContainsAsync(Convert.ToBase64String(VmTestFolder.Current.Pair().MachineKey)), "The pairing key is still in the free space of the partition.");
+        foreach (string text in texts) Assert.IsFalse(await disk.EspContainsAsync(text), $"'{text}' is still in the free space of the partition.");
     }
 
     /// <summary>Runs <c>melody setup</c>, with a person who answers its questions.</summary>

@@ -72,6 +72,18 @@ public sealed class SettingsPageTests
     }
 
     [TestMethod]
+    public void APathCanBeUsedAsPrinted_AndAFormattedTextHasALengthToo()
+    {
+        string page = SettingsPage.Write([Parse("sample.all", """
+            "a/b~c": { "description": "A name.", "type": "string", "x-format": "MachineName", "maxLength": 8, "default": "lab" },
+            "text": { "description": "Some text.", "type": "string", "default": "{}" }
+            """)]);
+        Assert.Contains("| `a~1b~0c` |", page);
+        Assert.Contains("at most 8 characters", page);
+        Assert.Contains("| `text` | A text. | `{}` |", page);
+    }
+
+    [TestMethod]
     public void TwoGroupsWithOneName_AreRefused()
     {
         SettingsSchema schema = Parse("sample.a", "\"x\": { \"description\": \"One.\", \"type\": \"string\", \"default\": \"\" }");

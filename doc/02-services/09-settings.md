@@ -206,7 +206,7 @@ System owns this group. An image cannot set either value. No service needs to re
 
 | Who | What happens |
 | :--- | :--- |
-| `melody.devlink` | It announces the new name, and withdraws the old one when the network knows the new one. Your PC recognizes the machine by its key. The pairing, open connections and name you use with `--device` stay the same. |
+| `melody.devlink` | It announces the new name. It keeps the old announcement until the new one is visible or five seconds have passed. Your PC recognizes the machine by its key. The pairing, open connections and name you use with `--device` stay the same. |
 | `melody.dashboard` | It shows all times in the new time zone at once. |
 | `melody.network` | The DHCP server hears of the new name after the next start of the service. |
 | Each other service | A process gets both values at its start and keeps them: `Environment.MachineName` and `TimeZoneInfo.Local` change with its next start. |
@@ -243,18 +243,21 @@ melody settings apply rack.json --device other
 
 - **The file has only what the machine sets**, exactly as it is saved. Values of the image, of the services and of the kernel command line are not in it. A `null` for an entry means that the machine removes it. For a [replaced setting](#replaced-settings), the file has the old name, the new name or both, as the machine has.
 - **Without the name of a group**, the file has each group for which the machine sets something. A group that you name is always in the file. It is `{}` when the machine sets nothing for it.
-- **An export fails when the machine cannot read a group**, for example because its file is damaged. Otherwise the file would say that the machine sets nothing.
+- **An export fails when it is not certain what the machine has saved**, for example when the file of a group is damaged and an [earlier version](#files) counts instead. With `--output`, the command replaces the destination with a private file only after it has collected all the groups.
+- **The file must be UTF-8 JSON.** A UTF-8 byte order mark is optional. Each name can occur only once in an object. The command checks the file format and group names before trying any changes.
 
 `melody settings apply` replaces all that the machine sets for each group in the file. What the file does not have for such a group is reset, so `{}` resets the whole group. Groups that are not in the file stay as they are.
 
 - **Each group is one change**, which System checks and tries [like any other](#what-a-change-does). It goes back when it does not work. The history has the reason that you give with `--reason`.
-- **The command reports each group.** One group that fails does not stop the others. When the machine does not answer any more, or somebody else has claimed it, the command says which groups it has not tried. It ends with the code 0 only when all groups are saved.
-- **Groups that can cut the connection come last**, so the others are saved before.
-- **You can apply the same file again.** A group that has these settings already gets no new version.
-- A machine refuses a group with a setting that it does not know, and it does not replace what [another version of Melody](#files) has saved for such a setting.
+- **The command reports each group.** A rejected change does not stop the others. If the connection is lost, another PC holds the claim, the last result is unknown or you press Ctrl+C, the report marks the remaining groups as not tried. The command returns 0 only if every change succeeded.
+- **Groups that can cut the connection come last.** This includes groups whose risk the command does not recognize.
+- **You can apply the same file again.** Reordering object members does not create a revision. The order of a list matters. A first reset writes an empty group so that a later installation retry cannot restore the old settings.
+- A machine refuses to add, change or remove an unknown setting. The same value can stay in the file for [another version of Melody](#files).
 - `--dry-run` asks the machine what would change, and the running service checks the values too. It does not tell whether the change needs [another person](#ask-a-person).
 
-`melody settings edit <group>` opens the file for one group in the editor of the variable `VISUAL` or `EDITOR`, otherwise in `vi`, or in Notepad on Windows. The editor has to wait until you close the file, as `code --wait` does. After a mistake, the command offers to open your text again. If somebody else changes the group while you edit it, the machine refuses your text, and the command tells where it still is.
+`melody settings edit <group>` opens a private temporary file for one group. It uses `VISUAL`, then `EDITOR`, then `vi` or Notepad on Windows. The editor must wait until you close the file, as `code --wait` does.
+
+After a mistake, the command offers to reopen the file. It always uses the view from before the first edit. If another change intervenes, the machine refuses your edit. If the change fails or you press Ctrl+C, the command keeps your saved edits and reports the path. Delete the file when you no longer need it.
 
 A program uses `ApplyAsync`, `PreviewAsync` and `ProposeApplyAsync` of `ISettings`.
 
@@ -344,7 +347,8 @@ The log has a warning for each value of a setting that has no new name, such as 
 
 | What | Limit |
 | :--- | :--- |
-| The file and the state of a group, and all groups together in a start message | 48 KiB each, including JSON escapes |
+| A file for `export`, `apply` or `edit` | 16 MiB, at most 64 levels of JSON nesting |
+| The file and the state of a group, the overrides in a request and all groups together in a start message | 48 KiB each, including JSON escapes |
 | Edits in one request | 64 |
 | Results of a search | 20 |
 | The reason of a change | One line of 200 characters |

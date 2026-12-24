@@ -101,7 +101,8 @@ public interface ISettings
     [RequiresPermission("change", PermissionLevel.Restricted)]
     Task<SettingProblem[]> ApplyAsync(ApplyRequest request, CancellationToken cancellationToken = default);
 
-    /// <summary>Tells what <see cref="ApplyAsync"/> would change now, and changes nothing. A service that runs checks the values too. The call fails as <see cref="ApplyAsync"/>, but not because only a person can allow the change.</summary>
+    /// <summary>Shows what <see cref="ApplyAsync"/> would change without starting a trial. A running service checks the values. A preview needs only read permission and does not reserve the change.</summary>
+    /// <exception cref="XenoAtom.JsonRpc.JsonRpcException">The group is missing, on trial, unavailable for changes or changed during the preview. The caller may also lack read permission.</exception>
     /// <param name="group">The name of the group.</param>
     /// <param name="overrides">All that this machine would set, as in <see cref="ApplyRequest.Overrides"/>.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
@@ -280,7 +281,8 @@ public sealed record SettingMatch(string Group, string Path, string Description)
 /// <param name="Problems">What somebody has set and what does not count, with the reason. An empty path is about the whole group.</param>
 /// <param name="Trial">The change that is tried now, or <see langword="null"/>. <paramref name="Overrides"/> still has what is saved. <paramref name="Values"/> has the values on trial, and the saved ones again as soon as the change is undone.</param>
 /// <param name="Notice">Something else that a person has to know, such as why nothing can be changed now, or that a value comes from an old setting. <see langword="null"/> when there is nothing.</param>
-public sealed record SettingsState(string Group, int Revision, string View, string Overrides, SettingValue[] Values, SettingProblem[] Problems, SettingsTrial? Trial = null, string? Notice = null);
+/// <param name="IsUncertain">Whether this machine can have saved something else than <paramref name="Overrides"/>, for example because its file is damaged and an earlier version counts. <paramref name="Problems"/> tells why. It is <see langword="false"/> when the values are known and only do not count.</param>
+public sealed record SettingsState(string Group, int Revision, string View, string Overrides, SettingValue[] Values, SettingProblem[] Problems, SettingsTrial? Trial = null, string? Notice = null, bool IsUncertain = false);
 
 /// <summary>A value of a setting.</summary>
 /// <param name="Path">The path, such as <c>nameServers</c>, or <c>cards/52:54:00:12:34:56/address</c> for a member of an entry.</param>

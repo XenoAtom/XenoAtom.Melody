@@ -95,6 +95,64 @@ public sealed class SettingsApplyTests
         Assert.HasCount(1, machine.Harness.Launcher.Processes);
     }
 
+    [TestMethod]
+    public async Task ReorderingEntriesOrTheirMembers_DoesNotChangeTheFile()
+    {
+        const string saved = $$$$"""{"cards":{"{{{{Card}}}}":{"address":"10.0.0.1/8","gateway":"10.0.0.2"},"{{{{Other}}}}":null}}""";
+        const string reordered = $$$$"""{"cards":{"{{{{Other}}}}":null,"{{{{Card}}}}":{"gateway":"10.0.0.2","address":"10.0.0.1/8"}}}""";
+        await using SettingsMachine machine = new(_folder);
+        machine.Store(saved);
+        ISettings client = machine.OpenEditor();
+        await machine.StartAsync();
+        Assert.AreEqual("", Describe(await PreviewAsync(client, reordered)));
+        string id = CreateId();
+        Assert.IsEmpty(await ApplyAsync(client, id, reordered));
+        Assert.AreEqual(1, (await machine.EndAsync(client, id)).Revision);
+        Assert.AreEqual((1, saved), machine.ReadFile());
+        Assert.HasCount(1, machine.Harness.Launcher.Processes);
+    }
+
+    [TestMethod]
+    public async Task AReplacementCannotChangeAnIntegerToADecimalSpelling()
+    {
+        await using SettingsMachine machine = new(_folder, members: ReplacedSettings.Members);
+        machine.Store("""{"sources":{"one":{"order":1}}}""");
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        Assert.IsNotEmpty(await ApplyAsync(client, CreateId(), """{"sources":{"one":{"order":1.0}}}"""));
+        Assert.AreEqual(1, machine.ReadFile()!.Value.Revision);
+    }
+
+    [TestMethod]
+    public async Task ATrial_BlocksAnotherReplacementAndItsPreview()
+    {
+        await using SettingsMachine machine = new(_folder);
+        ISettings client = machine.OpenEditor();
+        await machine.StartAsync();
+        string id = CreateId();
+        Assert.IsEmpty(await ApplyAsync(client, id, """{"zone":"Rome"}"""));
+        await UntilAsync(client, id, "watching");
+        await RefusedAsync(SettingsErrorCodes.Busy, () => ApplyAsync(client, CreateId(), "{}"));
+        await RefusedAsync(SettingsErrorCodes.Busy, () => PreviewAsync(client, "{}"));
+        await machine.Harness.AdvanceAsync(3);
+        Assert.AreEqual(SettingsResult.Saved, (await machine.EndAsync(client, id)).Result);
+    }
+
+    [TestMethod]
+    public async Task AReplacedNameOnTheCommandLine_CanHideAReplacement()
+    {
+        await using SettingsMachine machine = new(_folder, members: ReplacedSettings.Members, risk: SettingRisk.LosesConnection, commandLine: [new BootSetting(Clock, "label1", "kernel")])
+        {
+            Replace = static (_, values) => Task.FromResult(ReplacedSettings.Convert(values)),
+        };
+        ISettings client = machine.OpenEditor();
+        await machine.StartAsync();
+        const string file = """{"label1":"old","label":"new"}""";
+        await RefusedAsync(SettingsErrorCodes.Hidden, () => PreviewAsync(client, file));
+        await RefusedAsync(SettingsErrorCodes.Hidden, () => ApplyAsync(client, CreateId(), file));
+        Assert.IsNull(machine.ReadFile());
+    }
+
     /// <summary>No edit can write the old name of a setting, but a copy of what another machine has saved needs it: another version of the service can still read only this one.</summary>
     [TestMethod]
     public async Task OldAndNewNames_ArriveAsTheyWereSaved()
@@ -117,6 +175,7 @@ public sealed class SettingsApplyTests
     [DataRow("[]", "This is not a JSON object with each name only once.")]
     [DataRow("null", "This is not a JSON object with each name only once.")]
     [DataRow("""{"zone":"a","zone":"b"}""", "This is not a JSON object with each name only once.")]
+    [DataRow("""{"\ud800":"a"}""", "This is not a JSON object with each name only once.")]
     [DataRow("""{"zone":"\ud800"}""", "This is not a JSON object with each name only once.")]
     [DataRow("""{"color":"red"}""", "This version of Melody does not know 'color'. It can neither set it nor replace what this machine has for it.")]
     [DataRow("""{"zone":"012345678901234567890"}""", "zone: This must have at most 20 characters.")]
@@ -161,6 +220,8 @@ public sealed class SettingsApplyTests
             await RefusedAsync(JsonRpcErrorCodes.NotFound, () => client.ApplyAsync(new ApplyRequest(CreateId(), "sample.none", "old", "{}")));
             await RefusedAsync(JsonRpcErrorCodes.NotFound, () => client.PreviewAsync("sample.none", "{}"));
 
+            await RefusedAsync(JsonRpcErrorCodes.Denied, () => ApplyAsync(machine.OpenAsker(), CreateId(), "{}"));
+            await RefusedAsync(JsonRpcErrorCodes.Denied, () => machine.Open(permissions: "propose").ProposeApplyAsync(new ApplyRequest(CreateId(), Clock, "old", "{}")));
             ISettings reader = machine.Open(permissions: "read");
             await RefusedAsync(JsonRpcErrorCodes.Denied, () => ApplyAsync(reader, CreateId(), "{}"));
             Assert.AreEqual("""set:place=->"there" """.TrimEnd(), Describe(await PreviewAsync(reader, """{"place":"there"}""")));

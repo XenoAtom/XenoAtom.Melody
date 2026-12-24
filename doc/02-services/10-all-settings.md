@@ -2,7 +2,7 @@
 
 <!-- Do not edit this page. The builder writes it from the schemas in the folders contracts of the projects: dotnet run --project src/XenoAtom.Melody.Builder -- settings-page -->
 
-These are the settings of System and of the services in the image of Melody. [Settings](09-settings.md) explains how to change them, and what the risk of a group means. A group of another service is only in `melody settings get <group>`, which also shows the values of a machine.
+This page lists the settings of System and the services in the Melody image. [Settings](09-settings.md) explains how to change them and what each risk means. Run `melody settings` to list all groups on your machine, including those from packages. Run `melody settings get <group>` to see the current values.
 
 The default is the value of the service. An image can have another one. A `*` in a path stands for the key of an entry.
 

@@ -35,6 +35,10 @@ public sealed class DevlinkAnnouncementTests
         foreach (string name in (string[])["3d-printer", "lab-1", "lab-1", "paired"]) system.Names.Writer.TryWrite(name);
         await WaitForNameAsync("paired");
 
+        // There is no announcement to withdraw without a card. Do not spend five seconds waiting for each name.
+        foreach (int i in Enumerable.Range(1, 8)) system.Names.Writer.TryWrite(FormattableString.Invariant($"office-{i}"));
+        await WaitForNameAsync("office-8");
+
         // A new System has begun, and the service asks it again.
         Channel<string> next = system.Restart();
         next.Writer.TryWrite("lab-2");

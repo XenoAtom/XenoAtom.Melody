@@ -420,8 +420,11 @@ public sealed class MelodyVm : IAsyncDisposable
         return await QemuCursor.ReadAsync(stream, timeout.Token);
     }
 
+    /// <summary>Cuts power before cleanup. Taking a final screenshot and closing the connections first could let an installation finish.</summary>
+    internal Task CutPowerAsync() => _runner.StopAsync(TimeSpan.FromSeconds(30));
+
     /// <summary>
-    /// Ends the machine at once, like a power cut.
+    /// Ends the machine and releases its resources.
     /// </summary>
     public async ValueTask DisposeAsync()
     {

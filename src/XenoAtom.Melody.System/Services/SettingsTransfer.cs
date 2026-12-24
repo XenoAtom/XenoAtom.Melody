@@ -87,11 +87,7 @@ internal static class SettingsTransfer
         {
             if (transferred.Remove(schema.Name, out JsonObject? values)) isSaved &= TrySave(store, service, schema.Name, values);
         }
-        foreach (string unknown in transferred.Keys)
-        {
-            // A malformed name can contain private text. Only log names that an image could declare.
-            Log.Warn(ServiceName.IsValid(unknown) ? $"The image has no settings group named '{unknown}'." : "The installation contains an invalid settings group name.");
-        }
+        foreach (string unknown in transferred.Keys) Log.Warn($"The image has no settings group named '{unknown}'.");
 
         if (hasSettings && isSaved)
         {

@@ -523,7 +523,24 @@ internal static partial class SettingsLayers
     }
 
     private static bool IsDifferent(JsonObject first, JsonObject second, string name) =>
-        first.TryGetPropertyValue(name, out JsonNode? one) != second.TryGetPropertyValue(name, out JsonNode? other) || one?.ToJsonString() != other?.ToJsonString();
+        first.TryGetPropertyValue(name, out JsonNode? one) != second.TryGetPropertyValue(name, out JsonNode? other) || !SameValue(one, other);
+
+    // Object members have no order. Array elements do. JsonNode.DeepEquals would also equate 1 and 1.0, but only one spelling fits an integer setting.
+    private static bool SameValue(JsonNode? first, JsonNode? second)
+    {
+        if (first is JsonObject a && second is JsonObject b)
+            return a.Count == b.Count && a.All(item => b.TryGetPropertyValue(item.Key, out JsonNode? other) && SameValue(item.Value, other));
+        if (first is JsonArray left && second is JsonArray right)
+        {
+            if (left.Count != right.Count) return false;
+            for (int i = 0; i < left.Count; i++)
+            {
+                if (!SameValue(left[i], right[i])) return false;
+            }
+            return true;
+        }
+        return first?.ToJsonString() == second?.ToJsonString();
+    }
 
     private static JsonElement? Parse(string? json)
     {

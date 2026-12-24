@@ -46,9 +46,16 @@ public sealed class PublishedSettingsTests
 
     private static IEnumerable<string> FindProblems(string project, string[] groups, string hint)
     {
+        string folder = Path.Combine(Path.GetDirectoryName(project)!, "contracts");
+        // The settings page reads every published schema, including one left behind after a group was removed.
+        foreach (string file in Directory.Exists(folder) ? Directory.EnumerateFiles(folder, $"*{Extension}") : [])
+        {
+            if (!groups.Contains(Path.GetFileName(file)[..^Extension.Length], StringComparer.Ordinal))
+                yield return $"'{file}' is published, but '{project}' declares no such group. Check whether the schema should be removed.";
+        }
         foreach (string group in groups)
         {
-            string file = $"{group}{Extension}", published = Path.Combine(Path.GetDirectoryName(project)!, "contracts", file);
+            string file = $"{group}{Extension}", published = Path.Combine(folder, file);
             string? problem = !File.Exists(published) ? "is missing" : Read(published) != Read(Path.Combine(GetGenerated(project), file)) ? "is not the schema of the record" : null;
             if (problem is not null) yield return $"'{published}' {problem}. Look at the change, and publish it: dotnet build {project} -p:UpdateContracts=true{hint}";
         }

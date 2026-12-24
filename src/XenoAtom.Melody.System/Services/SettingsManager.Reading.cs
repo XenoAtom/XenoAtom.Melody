@@ -141,14 +141,15 @@ internal sealed partial class SettingsManager
         if (GetSize(state) <= MaxStateBytes) return state;
 
         // No change of System leads here, but a file can come from elsewhere. A client can still reset what it does not see.
-        return state with { Overrides = "{}", Values = [], Problems = [new SettingProblem(string.Empty, $"The settings have more than the {MaxStateBytes} bytes that an answer can have, so they are not shown. Reset some of them.")] };
+        return state with { Overrides = "{}", Values = [], IsUncertain = true, Problems = [new SettingProblem(string.Empty, $"The settings have more than the {MaxStateBytes} bytes that an answer can have, so they are not shown. Reset some of them.")] };
     }
 
     /// <summary>Describes what would count for a group with other values.</summary>
     private SettingsState CreateState(Loaded loaded, Group group, JsonObject overrides, MergedSettings merged) => new(group.Schema.Name, group.Stored.Current?.Revision ?? 0, group.View, overrides.ToJsonString(),
         [.. merged.List().Select(static value => new SettingValue(value.Path, value.Value?.ToJsonString() ?? "null", value.Source))],
         [.. DescribeProblems(group.Uncertainty ?? group.Stored.Problem, merged).OrderBy(static problem => problem.Key, StringComparer.Ordinal).Select(static problem => new SettingProblem(problem.Key, problem.Value))],
-        Notice: string.Join(' ', DescribeState(loaded).Concat(DescribeOld(merged))) is { Length: > 0 } notice ? notice : null);
+        Notice: string.Join(' ', DescribeState(loaded).Concat(DescribeOld(merged))) is { Length: > 0 } notice ? notice : null,
+        IsUncertain: (group.Uncertainty ?? group.Stored.Problem) is not null);
 
     private IEnumerable<string> DescribeState(Loaded loaded)
     {

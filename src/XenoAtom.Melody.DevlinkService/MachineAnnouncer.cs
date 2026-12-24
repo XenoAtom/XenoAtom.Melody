@@ -88,9 +88,10 @@ internal sealed class MachineAnnouncer : IAsyncDisposable
             _announcement = added = Add(name);
         }
 
-        // The old name stays until the network knows the new one, so a PC that looks for the machine always finds one of them. When the wait ends without that, nobody hears of either name.
-        using (var limit = CancellationTokenSource.CreateLinkedTokenSource(stopping))
+        // Keep a visible name until the new one is announced. With no card there is nothing to withdraw, so do not delay the next name.
+        if (old.IsAnnounced)
         {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopping);
             limit.CancelAfter(s_maxAnnouncement);
             await added.WaitUntilAnnouncedAsync(limit.Token).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
         }

@@ -124,7 +124,8 @@ public sealed class LocalNetworkTests : VmTest
         var pc = new WirePc(wire);
         using VmDisk disk = await VmDisk.CreatePreparedAsync();
         await using MelodyVm vm = await MelodyVm.StartAsync(new() { Disk = disk, Cards = ["virtio-net-pci", "virtio-net-pci"], Wire = wire });
-        await WaitForPacketAsync(vm, pc, "the first name", null, static packet => packet.IsUdp(MulticastDns, MulticastDns) && DnsText.Read(packet.Payload).Answers.Contains($"PTR {Type} 4500 shared test-vm.{Type}"));
+        WirePacket first = await WaitForPacketAsync(vm, pc, "the first name", null, packet => packet.IsUdp(MulticastDns, MulticastDns) && DnsText.Read(packet.Payload).Answers.Contains($"PTR {Type} 4500 shared {pairing.Name}.{Type}"));
+        AssertIdentity(DnsText.Read(first.Payload), pairing.Name);
 
         await ChangeSettingsAsync(vm, "melody.machine", new SettingEdit("name", SettingEditKind.Set, "\"lab-7\""));
         bool isNewKnown = false;
@@ -133,8 +134,12 @@ public sealed class LocalNetworkTests : VmTest
             if (!packet.IsUdp(MulticastDns, MulticastDns)) return false;
             DnsText message = DnsText.Read(packet.Payload);
             TestContext.WriteLine(message.ToString());
-            isNewKnown |= message.Answers.Contains($"PTR {Type} 4500 shared lab-7.{Type}");
-            return message.Answers.Contains($"PTR {Type} 0 shared test-vm.{Type}");
+            if (message.Answers.Contains($"PTR {Type} 4500 shared lab-7.{Type}"))
+            {
+                AssertIdentity(message, "lab-7");
+                isNewKnown = true;
+            }
+            return message.Answers.Contains($"PTR {Type} 0 shared {pairing.Name}.{Type}");
         });
         Assert.IsTrue(isNewKnown, "For a moment, the machine had no name.");
 
@@ -145,6 +150,14 @@ public sealed class LocalNetworkTests : VmTest
         Assert.AreSequenceEqual([$"PTR {Type} 4500 shared lab-7.{Type}"], records.Answers);
         Assert.Contains($"SRV lab-7.{Type} 120 only 0 0 {Port} {host}", records.More);
         Assert.ContainsSingle(records.More.Where(record => record.StartsWith($"TXT lab-7.{Type} 4500 only key={key} ", StringComparison.Ordinal)));
+
+        // A name alone would not let a paired PC find this machine during the handover.
+        void AssertIdentity(DnsText message, string name)
+        {
+            string[] all = [.. message.Answers, .. message.More];
+            Assert.Contains($"SRV {name}.{Type} 120 only 0 0 {Port} {host}", all);
+            Assert.ContainsSingle(all.Where(record => record.StartsWith($"TXT {name}.{Type} 4500 only key={key} ", StringComparison.Ordinal)));
+        }
     }
 
     /// <summary>Waits for a packet, and asks again when no answer comes, as every program does.</summary>
