@@ -1,0 +1,466 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Services;
+
+namespace XenoAtom.Melody.SystemHost;
+
+/// <summary>What the disk has for a group.</summary>
+/// <param name="Current">The version that counts, or <see langword="null"/> when this machine has set nothing.</param>
+/// <param name="Problem">What is wrong with the file, or <see langword="null"/>. It never has a value of a setting.</param>
+internal sealed record StoredSettings(StoredRevision? Current, string? Problem);
+
+/// <summary>A version that was saved.</summary>
+/// <param name="Revision">The new version.</param>
+/// <param name="Notice">Why it is not certain that a power cut leaves this version on the disk, or <see langword="null"/>.</param>
+internal sealed record SavedSettings(StoredRevision Revision, string? Notice);
+
+/// <summary>Who changes a group.</summary>
+/// <param name="By">The service that asks System, such as <c>melody.devlink</c>.</param>
+/// <param name="For">For whom it asks, such as the name of a PC, or <see langword="null"/>.</param>
+/// <param name="Reason">The reason in the words of who asks, or <see langword="null"/>.</param>
+internal sealed record SettingsAuthor(string By, string? For = null, string? Reason = null);
+
+/// <summary>The steps of <see cref="SettingsStore.Save"/>, so that a test can let each of them fail.</summary>
+internal enum SettingsSaveStep
+{
+    /// <summary>Before the folders are created.</summary>
+    Folders,
+
+    /// <summary>Before the old version gets its place among the earlier ones.</summary>
+    Archive,
+
+    /// <summary>Before the new version replaces the old one.</summary>
+    Write,
+
+    /// <summary>After the new version has its name, and before the disk has confirmed that.</summary>
+    Written,
+
+    /// <summary>Before the disk is asked again.</summary>
+    Flush,
+
+    /// <summary>Before the oldest versions are deleted.</summary>
+    Prune,
+}
+
+/// <summary>
+/// The files with what this machine sets. Each group has a file of its own, so a damaged one costs one group only, and the last ten versions before it. Only System uses them, and no service sees them.
+/// </summary>
+/// <param name="root">The folder for all groups, <see cref="Folder"/>. The folder of its parent has to be there.</param>
+/// <param name="time">Gives the time of a version.</param>
+/// <param name="onStep">Is called at each step of <see cref="Save"/>. It is for tests.</param>
+/// <remarks>
+/// <para>The group <c>melody.network</c> is in <c>melody.network/main.json</c>, and <c>melody.network.wifi</c> in <c>melody.network/wifi.json</c>. The version 12 of the first one goes to
+/// <c>melody.network/earlier/main.12.json</c>, with the same bytes.</para>
+/// <para>Both copies of the system use these files. So a value that the schema does not know stays in them, and a file with a newer format is never replaced.</para>
+/// <para>Nothing of it runs on the loop of the manager, and only one call runs at a time.</para>
+/// </remarks>
+internal sealed class SettingsStore(string root, TimeProvider time, Action<SettingsSaveStep>? onStep = null)
+{
+    /// <summary>The folder on a machine. A new format gets another folder.</summary>
+    internal const string Folder = "/melody/state/settings";
+
+    /// <summary>How many earlier versions of a group stay.</summary>
+    internal const int MaxEarlier = 10;
+
+    /// <summary>The most bytes of a file.</summary>
+    internal const int MaxLength = SettingsChecker.MaxBytes;
+
+    private const string EarlierFolder = "earlier";
+    private const string DeletingPrefix = ".deleting-";
+
+    private static readonly Logger Log = LogManager.GetLogger("services");
+
+    // The groups whose last version has its name, while the disk did not confirm it.
+    private readonly HashSet<string> _uncertain = new(StringComparer.Ordinal);
+
+    /// <summary>Reads what this machine sets for a group. A damaged file is only a problem in the result, because the machine has to start.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="owner">Who vouches for the service, see <see cref="ServiceRule.Signer"/>. What another owner has saved under the same name does not count.</param>
+    /// <exception cref="ArgumentException">The group cannot belong to the service.</exception>
+    internal StoredSettings Load(string service, string group, string owner)
+    {
+        string name = GetFileName(service, group);
+        try
+        {
+            if (!Directory.Exists(Path.Combine(root, service))) return new StoredSettings(null, null);
+            using var all = new SecureDirectory(root);
+            using SecureDirectory folder = all.OpenDirectory(service);
+            Found found = Read(folder, name, owner);
+            return new StoredSettings(found.Current, found.Problem);
+        }
+        catch (Exception exception) when (IsFailure(exception))
+        {
+            return new StoredSettings(null, $"The settings of this machine cannot be read, so they do not count: {exception.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Saves a new version of what this machine sets for a group. First the old version goes to the earlier ones, then the new one replaces it. After a power cut, the file has one of both.
+    /// </summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="owner">Who vouches for the service, see <see cref="ServiceRule.Signer"/>.</param>
+    /// <param name="values">All that this machine sets.</param>
+    /// <param name="author">Who changes it.</param>
+    /// <param name="initial">What this machine has set before its first version. It becomes the version 0.</param>
+    /// <returns>The new version, which has replaced the old one.</returns>
+    /// <exception cref="ArgumentException">The group cannot belong to the service.</exception>
+    /// <exception cref="InvalidDataException">The new version is too large, or the file has a newer format. The old version stays.</exception>
+    /// <exception cref="IOException">The new version cannot be written. The old version stays, unless the message says that this is not known.</exception>
+    /// <exception cref="UnauthorizedAccessException">The new version cannot be written. The old version stays.</exception>
+    /// <exception cref="LinuxException">The new version cannot be written. The old version stays.</exception>
+    internal SavedSettings Save(string service, string group, string owner, JsonObject values, SettingsAuthor author, JsonObject initial)
+    {
+        string name = GetFileName(service, group);
+        onStep?.Invoke(SettingsSaveStep.Folders);
+        string state = Path.GetDirectoryName(root)!;
+        using var top = new SecureDirectory(Path.GetDirectoryName(state)!);
+        using SecureDirectory states = top.CreateDirectory(Path.GetFileName(state));
+        using SecureDirectory all = states.CreateDirectory(Path.GetFileName(root), isPrivate: true);
+        using SecureDirectory folder = all.CreateDirectory(service, isPrivate: true);
+        using SecureDirectory earlier = folder.CreateDirectory(EarlierFolder, isPrivate: true);
+        if (_uncertain.Contains(group))
+        {
+            Flush(folder);
+            _uncertain.Remove(group);
+        }
+
+        Found found = Read(folder, name, owner);
+        if (found.State == FileState.Newer) throw new InvalidDataException($"{found.Problem} So this version of Melody cannot change them.");
+        var revision = new StoredRevision
+        {
+            Revision = found.Highest + 1,
+            Time = time.GetUtcNow(),
+            By = author.By,
+            For = author.For,
+            Reason = author.Reason,
+            Owner = owner,
+            Values = values,
+        };
+        byte[] content = revision.ToJson();
+        if (content.Length > MaxLength) throw new InvalidDataException($"The settings of this machine for {group} would have {content.Length} bytes, and at most {MaxLength} are possible.");
+
+        onStep?.Invoke(SettingsSaveStep.Archive);
+        string file = name + ".json";
+        switch (found.State)
+        {
+            case FileState.Good:
+                // A save that has failed after this step has left the same file.
+                string archived = string.Create(CultureInfo.InvariantCulture, $"{name}.{found.FileRevision}.json");
+                if (!HasContent(earlier, archived, found.Content!)) earlier.WriteAtomically(archived, found.Content, isPrivate: true);
+                break;
+            case FileState.Damaged:
+                // A power cut from here on leaves no file. Then the latest earlier version counts, as it does now.
+                File.Move(Path.Combine(folder.AccessPath, file), Path.Combine(earlier.AccessPath, string.Create(CultureInfo.InvariantCulture, $"{name}.{revision.Revision}.bad")), overwrite: true);
+                earlier.Flush();
+                folder.Flush();
+                break;
+            case FileState.Missing when found.Highest == 0:
+                earlier.WriteAtomically($"{name}.0.json", (revision with { Revision = 0, By = SystemContracts.Provider, For = null, Reason = null, Values = initial }).ToJson(), isPrivate: true);
+                break;
+        }
+
+        string? notice = Write(folder, group, file, content);
+        Prune(folder, earlier, name);
+        return new SavedSettings(revision, notice);
+    }
+
+    /// <summary>Deletes all groups of a service, with their earlier versions.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <returns><see langword="false"/> if there were none.</returns>
+    /// <exception cref="ArgumentException">This is not the id of a service.</exception>
+    /// <exception cref="IOException">Something cannot be deleted.</exception>
+    /// <exception cref="UnauthorizedAccessException">Something cannot be deleted.</exception>
+    /// <exception cref="LinuxException">Something cannot be deleted.</exception>
+    internal bool Delete(string service)
+    {
+        if (!ServiceName.IsValid(service)) throw new ArgumentException($"'{service}' is not the id of a service.", nameof(service));
+        if (!Directory.Exists(root)) return false;
+        using var all = new SecureDirectory(root);
+
+        // Away from its name first, so that a new service with this id never finds half of it.
+        string path = Path.Combine(all.AccessPath, service);
+        bool exists = Directory.Exists(path);
+        if (exists)
+        {
+            Directory.Move(path, Path.Combine(all.AccessPath, $"{DeletingPrefix}{service}-{Guid.NewGuid():N}"));
+            all.Flush();
+            _uncertain.RemoveWhere(group => SettingsGroupName.FindWord(service, group) is not null);
+        }
+
+        // Also what a power cut has left of an earlier time.
+        foreach (string deleting in Directory.GetDirectories(all.AccessPath, DeletingPrefix + "*")) Directory.Delete(deleting, recursive: true);
+        return exists;
+    }
+
+    /// <returns>Why a power cut can bring the old version back, or <see langword="null"/>.</returns>
+    private string? Write(SecureDirectory folder, string group, string file, byte[] content)
+    {
+        try
+        {
+            onStep?.Invoke(SettingsSaveStep.Write);
+            folder.WriteAtomically(file, content, isPrivate: true);
+            onStep?.Invoke(SettingsSaveStep.Written);
+            return null;
+        }
+        catch (Exception exception) when (IsFailure(exception))
+        {
+            bool isWritten;
+            try
+            {
+                isWritten = HasContent(folder, file, content);
+            }
+            catch (Exception other) when (IsFailure(other))
+            {
+                // Nobody knows which version is there. The next change asks the disk again before it does anything.
+                _uncertain.Add(group);
+                throw new IOException($"{exception.Message} The file cannot be read either, so it is not known which version it has.", exception);
+            }
+            if (!isWritten) throw;
+
+            // The new version has its name, so it counts from now on. Whether it is also on the disk is another question.
+            try
+            {
+                Flush(folder);
+                return null;
+            }
+            catch (Exception other) when (IsFailure(other))
+            {
+                Log.Error(other, $"The disk does not confirm the settings of this machine for {group}.");
+                _uncertain.Add(group);
+                return $"The disk does not confirm the new version, so a power cut can bring the old one back: {other.Message}";
+            }
+        }
+    }
+
+    private void Flush(SecureDirectory folder)
+    {
+        onStep?.Invoke(SettingsSaveStep.Flush);
+        folder.Flush();
+    }
+
+    /// <summary>Deletes the oldest versions, and what a power cut has left. The new version is saved, so a failure is only a message in the log.</summary>
+    private void Prune(SecureDirectory folder, SecureDirectory earlier, string name)
+    {
+        try
+        {
+            onStep?.Invoke(SettingsSaveStep.Prune);
+            (int Number, string File)[] versions = [.. FindEarlier(earlier, name)];
+            int[] numbers = [.. versions.Select(static version => version.Number).Distinct().OrderDescending()];
+            if (numbers.Length > MaxEarlier)
+            {
+                foreach ((int number, string file) in versions)
+                {
+                    if (number < numbers[MaxEarlier - 1]) File.Delete(Path.Combine(earlier.AccessPath, file));
+                }
+            }
+            foreach (SecureDirectory directory in (SecureDirectory[])[folder, earlier])
+            {
+                foreach (string left in Directory.GetFiles(directory.AccessPath, $".{name}.*")) File.Delete(left);
+            }
+        }
+        catch (Exception exception) when (IsFailure(exception))
+        {
+            Log.Warn(exception, $"Old versions of the settings in {folder.PathName} cannot be deleted.");
+        }
+    }
+
+    private enum FileState
+    {
+        /// <summary>There is no file.</summary>
+        Missing,
+
+        /// <summary>The file can be used, perhaps by another owner only.</summary>
+        Good,
+
+        /// <summary>The file cannot be used, so an earlier version counts.</summary>
+        Damaged,
+
+        /// <summary>A newer version of Melody has written the file, so an earlier version counts, and nothing replaces the file.</summary>
+        Newer,
+    }
+
+    /// <param name="State">Whether the file can be used.</param>
+    /// <param name="Current">The version that counts.</param>
+    /// <param name="Content">The bytes of a good file.</param>
+    /// <param name="FileRevision">The number in a good file.</param>
+    /// <param name="Highest">The highest number of all versions.</param>
+    /// <param name="Problem">What is wrong.</param>
+    private sealed record Found(FileState State, StoredRevision? Current, byte[]? Content, int FileRevision, int Highest, string? Problem);
+
+    private static Found Read(SecureDirectory folder, string name, string owner)
+    {
+        string file = name + ".json";
+        using SecureDirectory? earlier = Directory.Exists(Path.Combine(folder.AccessPath, EarlierFolder)) ? folder.OpenDirectory(EarlierFolder) : null;
+        (int Number, string File)[] versions = earlier is null ? [] : [.. FindEarlier(earlier, name).OrderByDescending(static version => version.Number)];
+        int highest = versions.Length == 0 ? 0 : versions[0].Number;
+
+        var state = FileState.Missing;
+        string problem = "The file with the settings of this machine is gone.";
+        if (File.Exists(Path.Combine(folder.AccessPath, file)))
+        {
+            try
+            {
+                byte[] content = ReadFile(folder, file);
+                StoredRevision revision = StoredRevision.Parse(content);
+                highest = Math.Max(highest, revision.Revision);
+                return revision.Owner == owner
+                    ? new Found(FileState.Good, revision, content, revision.Revision, highest, null)
+                    : new Found(FileState.Good, null, content, revision.Revision, highest, $"The settings that this machine has under this name belong to a service from '{revision.Owner}'. They do not count for the one from '{owner}'.");
+            }
+            catch (NewerSettingsException exception)
+            {
+                state = FileState.Newer;
+                problem = exception.Message;
+            }
+            catch (Exception exception) when (IsFailure(exception))
+            {
+                state = FileState.Damaged;
+                problem = $"The file with the settings of this machine cannot be used: {exception.Message}";
+            }
+        }
+        else if (highest == 0)
+        {
+            // Nothing was ever saved, or a power cut came before the first version.
+            return new Found(FileState.Missing, null, null, 0, 0, null);
+        }
+
+        StoredRevision? backup = versions.Select(version => TryReadEarlier(earlier!, version, owner)).FirstOrDefault(static version => version is not null);
+        problem += backup is null ? " No earlier version can be used either, so this machine sets nothing." : string.Create(CultureInfo.InvariantCulture, $" The earlier version {backup.Revision} counts instead.");
+        return new Found(state, backup, null, 0, highest, problem);
+    }
+
+    private static StoredRevision? TryReadEarlier(SecureDirectory earlier, (int Number, string File) version, string owner)
+    {
+        if (!version.File.EndsWith(".json", StringComparison.Ordinal)) return null;
+        try
+        {
+            StoredRevision revision = StoredRevision.Parse(ReadFile(earlier, version.File));
+            return revision.Revision == version.Number && revision.Owner == owner ? revision : null;
+        }
+        catch (Exception exception) when (IsFailure(exception))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Finds the files of the earlier versions of a group, such as <c>main.12.json</c>, and those that were damaged, such as <c>main.13.bad</c>.</summary>
+    private static IEnumerable<(int Number, string File)> FindEarlier(SecureDirectory earlier, string name)
+    {
+        foreach ((string file, bool isDirectory) in earlier.Entries())
+        {
+            string extension = Path.GetExtension(file);
+            if (isDirectory || extension is not (".json" or ".bad") || !file.StartsWith(name + ".", StringComparison.Ordinal) || file.Length <= name.Length + 1 + extension.Length) continue;
+            if (int.TryParse(file.AsSpan()[(name.Length + 1)..^extension.Length], NumberStyles.None, CultureInfo.InvariantCulture, out int number) && number <= StoredRevision.MaxRevision) yield return (number, file);
+        }
+    }
+
+    // At most a length, and nothing that a link points to.
+    private static byte[] ReadFile(SecureDirectory folder, string name)
+    {
+        using FileStream file = folder.OpenRead(name);
+        var content = new byte[MaxLength + 1];
+        int length = file.ReadAtLeast(content, content.Length, throwOnEndOfStream: false);
+        return length <= MaxLength ? content[..length] : throw new InvalidDataException($"It has more than {MaxLength} bytes.");
+    }
+
+    private static bool HasContent(SecureDirectory folder, string name, byte[] content)
+    {
+        if (!File.Exists(Path.Combine(folder.AccessPath, name))) return false;
+        try
+        {
+            return ReadFile(folder, name).AsSpan().SequenceEqual(content);
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    private static string GetFileName(string service, string group) =>
+        SettingsGroupName.FindWord(service, group) ?? throw new ArgumentException($"The group '{group}' cannot belong to {service}. {SettingsGroupName.Rule}.", nameof(group));
+
+    private static bool IsFailure(Exception exception) => exception is IOException or UnauthorizedAccessException or InvalidDataException or LinuxException;
+}
+
+/// <summary>A newer version of Melody has written the settings of this machine.</summary>
+internal sealed class NewerSettingsException(string message) : IOException(message);
+
+/// <summary>One version of what this machine sets for a group: the content of its file.</summary>
+internal sealed record StoredRevision
+{
+    /// <summary>The highest number that a file can have. No machine gets there, but a damaged file can.</summary>
+    internal const int MaxRevision = 1_000_000_000;
+
+    private const int KnownFormat = 1;
+
+    /// <summary>Gets the version of this description.</summary>
+    public int Format { get; init; } = KnownFormat;
+
+    /// <summary>Gets the number of this version. The first change makes the version 1.</summary>
+    public required int Revision { get; init; }
+
+    /// <summary>Gets when it was saved.</summary>
+    public required DateTimeOffset Time { get; init; }
+
+    /// <summary>Gets the service that has asked for it.</summary>
+    public required string By { get; init; }
+
+    /// <summary>Gets for whom the service has asked, such as the name of a PC.</summary>
+    public string? For { get; init; }
+
+    /// <summary>Gets the reason in the words of who has asked.</summary>
+    public string? Reason { get; init; }
+
+    /// <summary>Gets who vouches for the service, see <see cref="ServiceRule.Signer"/>.</summary>
+    public required string Owner { get; init; }
+
+    /// <summary>Gets all that this machine sets, also what this version of Melody does not know. Nobody changes this object.</summary>
+    public required JsonObject Values { get; init; }
+
+    /// <summary>Reads a file.</summary>
+    /// <exception cref="NewerSettingsException">The file has a newer format.</exception>
+    /// <exception cref="InvalidDataException">The content cannot be used. The message has no value of a setting.</exception>
+    internal static StoredRevision Parse(byte[] json)
+    {
+        StoredRevision? revision;
+        try
+        {
+            // First, because another format can have anything.
+            using (JsonDocument document = JsonDocument.Parse(json))
+            {
+                if (document.RootElement.ValueKind != JsonValueKind.Object || !document.RootElement.TryGetProperty("format", out JsonElement value)
+                    || value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int format) || format < KnownFormat)
+                    throw new InvalidDataException("It has no format.");
+                if (format > KnownFormat) throw new NewerSettingsException($"The file with the settings of this machine has the format {format}, and this version of Melody reads the format {KnownFormat}.");
+            }
+
+            // A JsonObject would only complain about a name that is there twice when somebody looks at it.
+            using JsonDocument strict = JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false });
+            revision = strict.Deserialize(StoredRevisionJson.Default.StoredRevision);
+        }
+        catch (JsonException)
+        {
+            // Its message can have a key, and a key can be private.
+            throw new InvalidDataException("It is not the JSON that System writes.");
+        }
+        return revision!.Revision is >= 0 and <= MaxRevision ? revision : throw new InvalidDataException("It has a number that no version has.");
+    }
+
+    /// <summary>Gets the content of the file.</summary>
+    internal byte[] ToJson() => JsonSerializer.SerializeToUtf8Bytes(this, StoredRevisionJson.Default.StoredRevision);
+}
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, RespectNullableAnnotations = true)]
+[JsonSerializable(typeof(StoredRevision))]
+internal sealed partial class StoredRevisionJson : JsonSerializerContext;
