@@ -65,6 +65,9 @@ internal sealed partial class ServiceManager
         /// <summary>Why it has failed, as soon as this is known.</summary>
         internal string? Failure;
 
+        /// <summary>A conversion in progress must fail even when the process ends before its call does.</summary>
+        internal Action? ConversionLost;
+
         /// <summary>Its end is wanted, so it is not a failure.</summary>
         internal bool IsStopWanted;
 
@@ -242,7 +245,13 @@ internal sealed partial class ServiceManager
         !IsStopping && _byId.GetValueOrDefault(service.Id) is { State: ServiceState.Starting, Instance: { } instance } found
         && ReferenceEquals(found.Entry, service) && instance.Process.Control == process;
 
-    /// <summary>Gets whether a process that was starting ends, and nobody has asked for that. On the loop.</summary>
+    /// <summary>Registers a conversion until its call ends. The process can end first, before System hears about the lost connection.</summary>
+    internal void WatchConversion(ServiceEntry service, IMelodyProcess process, Action? lost)
+    {
+        if (_byId.GetValueOrDefault(service.Id)?.Instance is { } instance && instance.Process.Control == process) instance.ConversionLost = lost;
+    }
+
+    /// <summary>Gets whether the failed call belongs to the current process and nobody has asked it to stop. On the loop.</summary>
     internal bool HasEndedItself(ServiceEntry service, IMelodyProcess process) =>
         !IsStopping && _byId.GetValueOrDefault(service.Id) is { Instance: { IsStopWanted: false } instance } found && ReferenceEquals(found.Entry, service) && instance.Process.Control == process;
 
@@ -457,6 +466,8 @@ internal sealed partial class ServiceManager
     private void OnEnded(Instance instance, ServiceExit exit)
     {
         Service service = instance.Service;
+
+        instance.ConversionLost?.Invoke();
 
         // What the main process has started must not outlive it, and must not meet the next one.
         Try(instance, static process => process.Kill());

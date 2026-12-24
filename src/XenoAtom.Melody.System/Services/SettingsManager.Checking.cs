@@ -26,11 +26,17 @@ internal sealed partial class SettingsManager
         Group found = loaded.Find(group);
         string view = found.View;
         SettingProblem[] problems = await CheckAsync().WaitAsync(cancellationToken);
-        return FindService(group) is { } service && ReferenceEquals(FindLoaded(service), loaded) && found.View == view ? problems : throw CreateOldRevision(group);
+        ThrowIfOld();
+        return problems;
+
+        void ThrowIfOld()
+        {
+            if (found.View != view || FindService(group) is not { } service || !ReferenceEquals(FindLoaded(service), loaded)) throw CreateOldRevision(group);
+        }
 
         async Task<SettingProblem[]> CheckAsync()
         {
-            using var check = new ServiceCheck(this, loaded.Service, waits: false);
+            using var check = new ServiceCheck(this, loaded, waits: false, ThrowIfOld);
             Candidate candidate = await CreateCandidateAsync(loaded, found, edits, check);
             if (candidate.Problems.Length > 0) return candidate.Problems;
             if (candidate.Hidden is { } hidden && FindRisk(loaded.Service, found.Schema) != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
@@ -61,17 +67,18 @@ internal sealed partial class SettingsManager
         if (edits.Length is 0 or > MaxEdits || Array.IndexOf(edits, null) >= 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"A change has 1 to {MaxEdits} edits.");
         var problems = new List<SettingProblem>();
 
-        // Only the entries of a dictionary need the result of a conversion: all of them when the machine has only old settings, and otherwise the entry of the image when one of its members changes.
+        // An entry can change only when its dictionary is known. Unrelated settings of a weaker source can stay hidden.
         string[] converted = [.. edits.Select(static edit => SettingPath.Parse(edit.Path)).OfType<string[]>()
-            .Where(names => SettingsLayers.GetOld(group.Schema, names[0]).Any() && (names.Length > 2 || (names.Length > 1 && SettingsLayers.HasOnlyOld(group.Schema, group.Overrides, names[0])))).Select(static names => names[0]).Distinct()];
+            .Where(names => names.Length > 1 && group.Schema.Root.Find(names[0])?.Type.Shape == SettingShape.Dictionary && SettingsLayers.GetOld(group.Schema, names[0]).Any())
+            .Select(static names => names[0]).Distinct()];
         if (Mode == SettingsMode.Rescue && Array.Find(converted, name => SettingsLayers.HasOnlyOld(group.Schema, group.Overrides, name)) is { } whole)
             return Refuse([new SettingProblem(whole, "This machine sets this with an old setting. In the rescue mode, it can only be reset as a whole.")]);
         MergedSettings below = Merge(loaded.Service, group, group.Overrides, upTo: SettingsLayers.Image), own = Merge(loaded.Service, group, group.Overrides, upTo: SettingsLayers.Machine);
         if (converted.Length > 0)
         {
-            await ConvertAsync(group, below, check);
-            await ConvertAsync(group, own, check);
-            if (below.Pending.Concat(own.Pending).FirstOrDefault(conversion => converted.Contains(conversion.Name)) is { } pending)
+            await ConvertAsync(group, below, check, converted);
+            await ConvertAsync(group, own, check, converted);
+            if (check.Process is null && below.Pending.Concat(own.Pending).Concat(group.Merged.Pending).FirstOrDefault(conversion => converted.Contains(conversion.Name)) is { } pending)
                 throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{loaded.Service.Id} has not converted its old settings {pending.Old} yet, so an entry of '{pending.Name}' cannot change. Start it first.");
         }
         return SettingsLayers.Apply(group.Schema, group.Overrides, below.Values, edits, problems, own.GetConverted(SettingsLayers.Machine)) is { } overrides ? await CreateCandidateAsync(loaded, group, overrides, check) : Refuse(problems);
@@ -81,19 +88,24 @@ internal sealed partial class SettingsManager
 
     /// <summary>Lets the process that runs convert the old settings of a candidate, and leaves out again what the service refuses now. Without a process, the old settings stay pending.</summary>
     /// <exception cref="JsonRpcException">See <see cref="ServiceCheck.AskAsync"/>.</exception>
-    private async Task ConvertAsync(Group group, MergedSettings settings, ServiceCheck check)
+    private async Task ConvertAsync(Group group, MergedSettings settings, ServiceCheck check, string[]? names = null)
     {
         settings.RefuseAgain(group.Merged);
-        while (settings.Pending is [var conversion, ..] && check.Process is not null)
+        bool hasChanged = false;
+        try
         {
-            await check.AskAsync(async process =>
+            while (settings.Pending.FirstOrDefault(item => names is null || names.Contains(item.Name)) is { } conversion && check.Process is not null)
             {
-                await ConvertAsync(process, group.Schema, conversion, group.Converted, CancellationToken.None);
-                return true;
-            });
-            settings.Refresh();
-            settings.RefuseAgain(group.Merged);
-            if (settings == group.Merged) Renew(group);
+                var result = await check.AskAsync(process => ConvertAsync(check.Loaded, process, group.Schema, conversion, CancellationToken.None));
+                group.Converted.Add(conversion, result);
+                hasChanged |= settings.Refresh();
+                settings.RefuseAgain(group.Merged);
+            }
+        }
+        finally
+        {
+            // Only at the end: the next question would refuse the request because of its old view, and the client had to ask again for each conversion.
+            if (hasChanged && settings == group.Merged) Renew(group);
         }
     }
 
@@ -117,24 +129,31 @@ internal sealed partial class SettingsManager
             problems.Add(new SettingProblem(string.Empty, $"With this change, the settings would not fit into the {MaxStateBytes} bytes that an answer can have."));
 
         // A reset in rescue mode is for the next normal boot. No machine overrides count now.
-        (string[] Target, string Names)[] hidden = Mode == SettingsMode.Rescue ? [] : [.. SettingsLayers.FindChanged(group.Schema, group.Overrides, overrides)
-            .Select(target => (target, after.FindNames(SettingsLayers.CommandLine, target)!)).Where(static item => item.Item2 is not null)];
+        List<string[]> changed = Mode == SettingsMode.Rescue ? [] : SettingsLayers.FindChanged(group.Schema, group.Overrides, overrides);
+        string[] hidden = [];
         MergedSettings? later = null;
-        if (hidden.Length > 0)
+        if (changed.Any(target => after.FindNames(SettingsLayers.CommandLine, IsConvertedEntry(target) ? [target[0]] : target) is not null))
         {
-            later = await MergeAgainAsync(overrides, upTo: SettingsLayers.Machine);
+            MergedSettings unmasked = await MergeAgainAsync(overrides, upTo: SettingsLayers.Machine);
             MergedSettings earlier = await MergeAgainAsync(group.Overrides, upTo: SettingsLayers.Machine);
 
-            // The first edit of a converted dictionary writes all of its entries. Only the edited ones change something.
-            hidden = [.. hidden.Where(item => !SettingsLayers.HasOnlyOld(group.Schema, group.Overrides, item.Target[0]) || item.Target.Length == 1 || later.Find(item.Target) != earlier.Find(item.Target))];
-            if (hidden.Length == 0) later = null;
-            else problems.AddRange(FindNew(later, earlier).Except(problems));
+            // The first edit writes every converted entry except the ones it resets. Undo reverses this.
+            // A changed entry can be absent from both files, and a copied entry can be unchanged.
+            hidden = [.. changed.Where(target => !IsConvertedEntry(target) || unmasked.Find(target) != earlier.Find(target))
+                .Concat(earlier.FindChanged(unmasked)).Select(target => after.FindNames(SettingsLayers.CommandLine, target)).OfType<string>().Distinct().Take(SettingProblems.MaxCount)];
+            if (hidden.Length > 0)
+            {
+                later = unmasked;
+                problems.AddRange(FindNew(later, earlier).Except(problems));
+            }
         }
         return new Candidate(overrides, after, Bound(problems))
         {
-            Hidden = hidden.Length == 0 ? null : $"The kernel command line of this start sets {string.Join(" and ", hidden.Select(static item => item.Names).Distinct().Take(SettingProblems.MaxCount))}, so the change counts only after a start without it.",
+            Hidden = hidden.Length == 0 ? null : $"The kernel command line of this start sets {string.Join(" and ", hidden)}, so the change counts only after a start without it.",
             Later = later,
         };
+
+        bool IsConvertedEntry(string[] target) => target.Length > 1 && (SettingsLayers.HasOnlyOld(group.Schema, group.Overrides, target[0]) || SettingsLayers.HasOnlyOld(group.Schema, overrides, target[0]));
 
         async Task<MergedSettings> MergeAgainAsync(JsonObject values, string upTo)
         {
@@ -189,7 +208,7 @@ internal sealed partial class SettingsManager
     }
 
     /// <summary>All problems of an answer fit into a message.</summary>
-    private static SettingProblem[] Bound(IEnumerable<SettingProblem> problems) => 
+    private static SettingProblem[] Bound(IEnumerable<SettingProblem> problems) =>
         [.. problems.Take(SettingProblems.MaxCount).Select(static problem => new SettingProblem(SettingProblems.Shorten(problem.Path, MergedSettings.MaxPathLength), SettingProblems.Shorten(problem.Text, SettingProblems.MaxTextLength)))];
 
     private static JsonRpcException CreateOldRevision(string group) => new(SettingsErrorCodes.OldRevision, $"The settings of {group} have changed since they were read. Read them again.");
@@ -198,9 +217,10 @@ internal sealed partial class SettingsManager
     /// What one request of a client needs from the process that runs. The questions of one request come one after the other, with one time limit for all of them, and no other request asks the same service meanwhile.
     /// </summary>
     /// <param name="manager">The settings.</param>
-    /// <param name="service">The service.</param>
+    /// <param name="loaded">The settings and the owner of the service that received the request.</param>
     /// <param name="waits">Whether to wait for the end of another request, instead of a refusal.</param>
-    private sealed class ServiceCheck(SettingsManager manager, ServiceEntry service, bool waits) : IDisposable
+    /// <param name="throwIfOld">Throws when the request does not count any more: another view, another owner, or a missing permission or proposal.</param>
+    private sealed class ServiceCheck(SettingsManager manager, Loaded loaded, bool waits, Action throwIfOld) : IDisposable
     {
         private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private IServiceProcess? _process;
@@ -208,8 +228,13 @@ internal sealed partial class SettingsManager
         private Task _answer = Task.CompletedTask;
         private long _since;
 
+        private ServiceEntry Service => Loaded.Service;
+
+        /// <summary>Gets the settings of the service version and owner that received the request.</summary>
+        internal Loaded Loaded { get; } = loaded;
+
         /// <summary>Gets the process, or <see langword="null"/> when there is none that is ready. All questions go to the first one.</summary>
-        internal IServiceProcess? Process => _process ??= manager._manager.GetReadyProcess(service.Id);
+        internal IServiceProcess? Process => _process ??= manager._manager.GetReadyProcess(Service.Id);
 
         /// <summary>Asks the process for something. The answer can come after the end of the time, and then nobody gets it.</summary>
         /// <param name="ask">Sends the question.</param>
@@ -229,7 +254,7 @@ internal sealed partial class SettingsManager
             }
             catch (Exception exception) when (exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
             {
-                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service.Id} has not checked the values within {CheckTimeout.TotalSeconds:0} seconds.");
+                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{Service.Id} has not checked the values within {CheckTimeout.TotalSeconds:0} seconds.");
             }
             catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Unavailable)
             {
@@ -241,23 +266,24 @@ internal sealed partial class SettingsManager
         {
             _since = manager._time.GetTimestamp();
             _isOver = new CancellationTokenSource(CheckTimeout, manager._time);
-            while (manager._checks.TryGetValue(service.Id, out (IServiceProcess Process, Task Done) other) && other.Process == process)
+            while (manager._checks.TryGetValue(Service.Id, out (IServiceProcess Process, Task Done) other) && other.Process == process)
             {
-                if (!waits) throw new JsonRpcException(SettingsErrorCodes.Busy, $"{service.Id} still checks other values. Try again.");
+                if (!waits) throw new JsonRpcException(SettingsErrorCodes.Busy, $"{Service.Id} still checks other values. Try again.");
                 await other.Done.WaitAsync(_isOver.Token);
                 VerifyProcess(process);
             }
-            manager._checks[service.Id] = (process, _done.Task);
+            manager._checks[Service.Id] = (process, _done.Task);
         }
 
         private void VerifyProcess(IServiceProcess process)
         {
             // A completed task can win WaitAsync even when the time is already over.
             if (manager._time.GetElapsedTime(_since) >= CheckTimeout) throw new OperationCanceledException(_isOver!.Token);
-            if (manager._manager.IsStopping || !ReferenceEquals(manager._manager.Plan.Find(service.Id), service) || manager._manager.GetReadyProcess(service.Id) != process) throw CreateEnded();
+            if (manager._manager.IsStopping || !ReferenceEquals(manager._manager.Plan.Find(Service.Id), Service) || manager._manager.GetReadyProcess(Service.Id) != process) throw CreateEnded();
+            throwIfOld();
         }
 
-        private JsonRpcException CreateEnded() => new(JsonRpcErrorCodes.WrongState, $"{service.Id} has ended while it checked the values.");
+        private JsonRpcException CreateEnded() => new(JsonRpcErrorCodes.WrongState, $"{Service.Id} has ended while it checked the values.");
 
         public void Dispose()
         {
@@ -270,7 +296,7 @@ internal sealed partial class SettingsManager
         private async Task ReleaseAsync()
         {
             await _answer.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
-            if (manager._checks.TryGetValue(service.Id, out (IServiceProcess Process, Task Done) own) && own.Done == _done.Task) manager._checks.Remove(service.Id);
+            if (manager._checks.TryGetValue(Service.Id, out (IServiceProcess Process, Task Done) own) && own.Done == _done.Task) manager._checks.Remove(Service.Id);
             _done.SetResult();
         }
     }

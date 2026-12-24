@@ -141,6 +141,86 @@ public sealed class SettingsReplacingTests
     }
 
     [TestMethod]
+    public async Task OnlyTheNewSettings_HaveDefaults()
+    {
+        await using SettingsMachine machine = Create();
+        Assert.AreEqual("{}", await machine.StartAsync());
+        SettingsState state = await machine.ReadAsync();
+        CollectionAssert.AreEqual(new SettingValue[] { new("label", "\"new\"", "default"), new("hosts", "[]", "default"), new("other", "false", "default") }, state.Values);
+        Assert.IsEmpty(machine.Conversions);
+        Assert.IsEmpty(state.Problems);
+        Assert.IsNull(state.Notice);
+    }
+
+    [TestMethod]
+    [DataRow("image", false)]
+    [DataRow("image", true)]
+    [DataRow("machine", false)]
+    [DataRow("machine", true)]
+    [DataRow("command-line", false)]
+    [DataRow("command-line", true)]
+    public async Task ASourceWithNewSettings_NeedsNoConversion(string source, bool hasOld)
+    {
+        const string Values = """{"label":"new","hosts":["h"],"sources":{"s":{"order":3}},"nets":{"n":{"address":"2"}}}""";
+        string layer = hasOld ? Values[..^1] + "," + AllOld[1..] : Values;
+        BootSetting[] kernel = [new(Clock, "label", "new"), new(Clock, "hosts", "h"), new(Clock, "sources/s/order", "3"), new(Clock, "nets/n/address", "2")];
+        if (hasOld) kernel = [.. kernel, .. OldKernelSettings()];
+        await using SettingsMachine machine = source switch
+        {
+            "image" => Create(image: layer),
+            "machine" => Create(layer),
+            _ => Create(commandLine: kernel),
+        };
+        AssertJson(Values, await machine.StartAsync());
+        SettingsState state = await machine.ReadAsync();
+        Assert.AreEqual($"label=new@{source} hosts=h@{source} sources/s/order=3@{source} nets/n/address=2@{source}", Describe(state));
+        Assert.IsEmpty(machine.Conversions);
+        Assert.IsEmpty(state.Problems);
+        if (!hasOld) Assert.IsNull(state.Notice);
+        else foreach (string old in new[] { "label1", "host1", "servers1", "last1", "cards1" }) Assert.Contains($"'{old}'", state.Notice!);
+    }
+
+    [TestMethod]
+    public async Task TheKernelWarning_NamesSettingsButNotEntriesOrValues()
+    {
+        using var logs = new TestLog();
+        await using SettingsMachine machine = Create(commandLine: [new(Clock, "cards1/private-key/ip", "private-value")]);
+        await machine.StartAsync();
+        string[] messages = [.. logs.Entries.Select(static entry => entry.Message)];
+        Assert.Contains("'cards1' of sample.clock, which the kernel command line sets, is an old setting. Use 'nets' there instead.", messages);
+        Assert.DoesNotContain(static message => message.Contains("private-key", StringComparison.Ordinal) || message.Contains("private-value", StringComparison.Ordinal), messages);
+    }
+
+    private static BootSetting[] OldKernelSettings() =>
+        [new(Clock, "label1", "a"), new(Clock, "host1", "b"), new(Clock, "servers1", "c"), new(Clock, "last1", "d"), new(Clock, "cards1/e/ip", "1")];
+
+    private const string AllOld = """{"label1":"a","host1":"b","servers1":["c"],"last1":"d","cards1":{"e":{"ip":"1"}}}""";
+    private const string AllConverted = """{"label":"a","hosts":["b"],"sources":{"c":{"order":1},"d":{"order":9}},"nets":{"e":{"address":"1"}}}""";
+
+    [TestMethod]
+    [DataRow("image")]
+    [DataRow("machine")]
+    [DataRow("command-line")]
+    public async Task FailedConversions_LeaveTheWeakerValuesAlone(string source)
+    {
+        const string Weaker = """{"label":"w","hosts":["w"],"sources":{"w":{}},"nets":{"w":{"address":"2"}}}""";
+        await using SettingsMachine machine = source switch
+        {
+            "image" => Create(image: AllOld),
+            "machine" => Create(AllOld, Weaker),
+            _ => Create(Weaker, commandLine: OldKernelSettings()),
+        };
+        machine.Replace = static (_, _) => Task.FromResult("""{"other":true}""");
+        string files = Directory.Exists(machine.Root) ? ReadFiles(machine) : "";
+        AssertJson(source == "image" ? "{}" : Weaker, await machine.StartAsync());
+        SettingsState state = await machine.ReadAsync();
+        CollectionAssert.AreEquivalent(new[] { "label1", "host1", "servers1", "last1", "cards1" }, state.Problems.Select(static problem => problem.Path).ToArray());
+        Assert.AreEqual(source switch { "image" => "default", "machine" => "image", _ => "machine" }, state.Values.Single(static item => item.Path == "label").Source);
+        Assert.HasCount(4, machine.Conversions);
+        Assert.AreEqual(files, Directory.Exists(machine.Root) ? ReadFiles(machine) : "");
+    }
+
+    [TestMethod]
     public async Task WithoutAnOldValue_NothingIsConverted()
     {
         // A program that was built before does not even have the method.
@@ -266,7 +346,8 @@ public sealed class SettingsReplacingTests
     [TestMethod]
     public async Task AServiceWhoseConversionsAllEndIt_StillStarts()
     {
-        await using SettingsMachine machine = Create("""{"servers1":["a"],"label1":"a","host1":"a","cards1":{"a":{"ip":"1"}},"other":true}""");
+        await using SettingsMachine machine = Create("""{"label1":"earlier"}""");
+        machine.Store("""{"servers1":["a"],"label1":"a","host1":"a","cards1":{"a":{"ip":"1"}},"other":true}""");
         await machine.ReadAsync();
         machine.Replace = static (process, _) =>
         {
@@ -279,6 +360,12 @@ public sealed class SettingsReplacingTests
         Assert.HasCount(SettingsManager.MaxLostProcesses, machine.Conversions);
         Assert.AreEqual("""{"other":true}""", GetStartSettings(machine));
         Assert.HasCount(4, (await machine.ReadAsync()).Problems);
+
+        // A client cannot make the next process try another old value either.
+        ISettings client = machine.OpenEditor();
+        SettingProblem[] problems = await client.UndoAsync(new UndoRequest(CreateId(), Clock, (await ReadAsync(client)).View, 1));
+        Assert.Contains("3 times", Assert.ContainsSingle(problems).Text);
+        Assert.HasCount(SettingsManager.MaxLostProcesses, machine.Conversions);
         await machine.StopAsync();
     }
 
@@ -325,6 +412,147 @@ public sealed class SettingsReplacingTests
         await machine.Harness.RunAsync(_ => answer.SetResult("""{"label":"b"}"""));
         Assert.HasCount(1, machine.Conversions, "Nobody asks a stopped process for the next conversion.");
         Assert.IsNull(machine.Harness.Launcher.Last(Clock).StartSettings);
+
+        machine.Replace = static (_, old) => Task.FromResult(ReplacedSettings.Convert(old));
+        AssertJson("""{"label":"a","hosts":["b"]}""", await machine.StartAsync());
+        Assert.HasCount(3, machine.Conversions);
+    }
+
+    [TestMethod]
+    public async Task AConversionThatFinishesAfterTheBudget_DoesNotCount()
+    {
+        await using SettingsMachine machine = Create("""{"label1":"a","other":true}""");
+        await machine.ReadAsync();
+        machine.Replace = (_, old) =>
+        {
+            machine.Harness.Time.DelayTimers(SettingsManager.CheckTimeout);
+            return Task.FromResult(ReplacedSettings.Convert(old));
+        };
+        await machine.Harness.RunAsync(static manager => manager.Request(Clock, StartReason.Demand, "test"));
+        await machine.Harness.AdvanceAsync(2);
+        Assert.AreEqual("""{"other":true}""", GetStartSettings(machine));
+        Assert.Contains("within 5 seconds", (await machine.ReadAsync()).Problems.Single().Text);
+        Assert.HasCount(1, machine.Conversions);
+    }
+
+    [TestMethod]
+    public async Task AProcessCanEndBeforeTheConversionCallFails()
+    {
+        await using SettingsMachine machine = Create("""{"label1":"a","other":true}""");
+        await machine.ReadAsync();
+        var answer = new TaskCompletionSource<string>();
+        machine.Replace = (process, _) =>
+        {
+            process.End(signal: 11);
+            return answer.Task;
+        };
+        await machine.Harness.RunAsync(static manager => manager.Request(Clock, StartReason.Demand, "test"));
+        Assert.AreEqual(ServiceState.Backoff, await machine.Harness.GetStateAsync(Clock));
+        await machine.Harness.RunAsync(_ => answer.SetException(new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The connection has ended.")));
+        machine.Replace = static (_, old) => Task.FromResult(ReplacedSettings.Convert(old));
+        await machine.Harness.AdvanceAsync(2);
+        Assert.AreEqual("""{"other":true}""", GetStartSettings(machine));
+        Assert.HasCount(1, machine.Conversions);
+        Assert.Contains("has ended", (await machine.ReadAsync()).Problems.Single().Text);
+    }
+
+    [TestMethod]
+    public async Task AStoppedProcess_CannotLeaveItsPreviewForTheNextOne()
+    {
+        await using SettingsMachine machine = Create("""{"label":"machine"}""", """{"label1":"image"}""");
+        await machine.StartAsync();
+        var answer = new TaskCompletionSource<string>();
+        machine.Replace = (_, _) => answer.Task;
+        Task preview = await machine.Harness.RunAsync(_ => machine.Settings.CheckAsync(Clock, [Reset("label")]));
+        await machine.StopAsync();
+        await machine.Harness.RunAsync(_ => answer.SetResult("""{"label":"stale"}"""));
+        await RefusedAsync(JsonRpcErrorCodes.WrongState, () => preview);
+
+        machine.Replace = static (_, old) => Task.FromResult(ReplacedSettings.Convert(old));
+        await machine.StartAsync();
+        await ChangeAsync(machine, machine.OpenEditor(), Reset("label"));
+        Assert.AreEqual("""{"label":"image"}""", GetStartSettings(machine));
+        Assert.HasCount(2, machine.Conversions);
+    }
+
+    [TestMethod]
+    public async Task AProcessLostDuringAPreview_DoesNotGetTheSameOldValueAgain()
+    {
+        await using SettingsMachine machine = Create("""{"label":"machine"}""", """{"label1":"image"}""");
+        await machine.StartAsync();
+        machine.Replace = static (process, _) =>
+        {
+            process.End(signal: 11);
+            throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The connection has ended.");
+        };
+        ISettings client = machine.OpenEditor();
+        await RefusedAsync(JsonRpcErrorCodes.WrongState, () => client.CheckAsync(Clock, [Reset("label")]));
+        await machine.Harness.AdvanceAsync(2);
+        Assert.AreEqual(ServiceState.Ready, await machine.Harness.GetStateAsync(Clock));
+
+        machine.Replace = static (_, old) => Task.FromResult(ReplacedSettings.Convert(old));
+        SettingProblem problem = Assert.ContainsSingle(await client.CheckAsync(Clock, [Reset("label")]));
+        Assert.AreEqual("label1", problem.Path);
+        Assert.Contains("has ended", problem.Text);
+        Assert.HasCount(1, machine.Conversions);
+        Assert.AreEqual((1, """{"label":"machine"}"""), machine.ReadFile());
+    }
+
+    [TestMethod]
+    public async Task APreviewThatFinishesSeveralConversions_RefusesTheOldViewOnce()
+    {
+        await using SettingsMachine machine = Create("""{"label1":"a","host1":"b","servers1":["c"]}""");
+        await machine.StartAsync();
+
+        // Another owner had the service meanwhile. System reads the file again, and the process has not converted its values yet.
+        machine.Owner = machine.Owner with { IsTemporary = true };
+        await machine.ReadAsync();
+        machine.Owner = machine.Owner with { IsTemporary = false };
+        machine.Conversions.Clear();
+        ISettings client = machine.OpenEditor();
+        string view = (await ReadAsync(client)).View;
+
+        await RefusedAsync(SettingsErrorCodes.OldRevision, () => client.CheckAsync(Clock, [Set("other", "true")]));
+        Assert.HasCount(3, machine.Conversions);
+        SettingsState state = await ReadAsync(client);
+        Assert.AreNotEqual(view, state.View);
+        Assert.AreEqual("label=a@machine hosts=b@machine sources/c/order=1@machine", Describe(state));
+        Assert.IsEmpty(await client.CheckAsync(Clock, [Set("other", "true")]));
+        Assert.HasCount(3, machine.Conversions);
+    }
+
+    [TestMethod]
+    public async Task AStartThatLosesItsOwner_CannotUseTheConversion()
+    {
+        await using SettingsMachine machine = Create("""{"label1":"a"}""");
+        await machine.ReadAsync();
+        var answer = new TaskCompletionSource<string>();
+        machine.Replace = (_, _) => answer.Task;
+        await machine.Harness.RunAsync(static manager => manager.Request(Clock, StartReason.Demand, "test"));
+        machine.Owner = machine.Owner with { IsTemporary = true };
+        await machine.Harness.RunAsync(_ => answer.SetResult("""{"label":"stale"}"""));
+        FakeProcess process = machine.Harness.Launcher.Last(Clock);
+        await machine.Harness.ProcessAsync(Clock, static current => current.End(exitCode: 0));
+        Assert.IsNull(process.StartSettings);
+        Assert.IsEmpty(machine.Checks);
+    }
+
+    [TestMethod]
+    public async Task APreviewThatLosesItsOwner_CannotKeepTheConversion()
+    {
+        await using SettingsMachine machine = Create("""{"label":"machine"}""", """{"label1":"image"}""");
+        await machine.StartAsync();
+        var answer = new TaskCompletionSource<string>();
+        machine.Replace = (_, _) => answer.Task;
+        Task preview = await machine.Harness.RunAsync(_ => machine.Settings.CheckAsync(Clock, [Reset("label")]));
+        machine.Owner = machine.Owner with { IsTemporary = true };
+        await machine.Harness.RunAsync(_ => answer.SetResult("""{"label":"stale"}"""));
+        await RefusedAsync(SettingsErrorCodes.OldRevision, () => preview);
+
+        machine.Owner = machine.Owner with { IsTemporary = false };
+        machine.Replace = static (_, old) => Task.FromResult(ReplacedSettings.Convert(old));
+        await ChangeAsync(machine, machine.OpenEditor(), Reset("label"));
+        Assert.AreEqual("""{"label":"image"}""", GetStartSettings(machine));
     }
 
     [TestMethod]
@@ -352,12 +580,38 @@ public sealed class SettingsReplacingTests
     }
 
     [TestMethod]
+    public async Task RefusingEveryConvertedEntry_RestoresTheWeakerDictionary()
+    {
+        await using SettingsMachine machine = Create("""{"cards1":{"a":{"ip":"1"},"b":{"ip":"2"}}}""", """{"nets":{"i":{"address":"3"}}}""");
+        machine.Check = static (_, values) => values.Contains("\"a\":", StringComparison.Ordinal) ? [new("nets/a", "No."), new("nets/b", "No.")] : [];
+        const string Expected = """{"nets":{"i":{"address":"3"}}}""";
+        AssertJson(Expected, await machine.StartAsync());
+        Assert.HasCount(2, (await machine.ReadAsync()).Problems);
+        await ChangeAsync(machine, machine.OpenEditor(), Set("other", "true"));
+        AssertJson("""{"nets":{"i":{"address":"3"}},"other":true}""", GetStartSettings(machine));
+        Assert.HasCount(1, machine.Conversions);
+    }
+
+    [TestMethod]
     public async Task AResultThatIsTooLarge_CostsOnlyItsSource()
     {
         await using SettingsMachine machine = Create("""{"host1":"a","label":"b","other":true}""");
         machine.Replace = static (_, _) => Task.FromResult(new JsonObject { ["hosts"] = new JsonArray([.. Enumerable.Range(0, 20).Select(static _ => JsonValue.Create(new string('x', 3000)))]) }.ToJsonString());
         AssertJson("""{"label":"b","other":true}""", await machine.StartAsync());
         Assert.Contains("to more than the 49152 bytes", (await machine.ReadAsync()).Problems.Single().Text);
+    }
+
+    [TestMethod]
+    public async Task WhenTheStartMessageIsTooLarge_ConvertedValuesGiveWayFirst()
+    {
+        await using SettingsMachine machine = Create("""{"host1":"a","label":"retained","other":true}""");
+        var hosts = new JsonArray(new string('x', SettingsChecker.MaxBytes - 80));
+        Assert.IsTrue(SettingsChecker.GetSizeInMessage(hosts) < SettingsChecker.MaxBytes);
+        machine.Replace = (_, _) => Task.FromResult(new JsonObject { ["hosts"] = hosts }.ToJsonString());
+        AssertJson("""{"label":"retained","other":true}""", await machine.StartAsync());
+        SettingProblem problem = Assert.ContainsSingle((await machine.ReadAsync()).Problems);
+        Assert.AreEqual("host1", problem.Path);
+        Assert.Contains("All settings of the service together", problem.Text);
     }
 
     // The second table of the plan.
@@ -446,6 +700,37 @@ public sealed class SettingsReplacingTests
     }
 
     [TestMethod]
+    public async Task AnEntryEdit_ConvertsTheSameImageValueOnlyOnce()
+    {
+        await using SettingsMachine machine = Create(image: """{"servers1":["image"]}""", commandLine: [new(Clock, "servers1", "kernel")]);
+        await machine.StartAsync();
+        machine.Conversions.Clear();
+        Assert.IsEmpty(await machine.OpenEditor().CheckAsync(Clock, [Set("sources/image/order", "2")]));
+        Assert.AreEqual("""{"servers1":["image"]}""", Assert.ContainsSingle(machine.Conversions));
+    }
+
+    [TestMethod]
+    public async Task AnEntryEdit_DoesNotConvertAnUnrelatedHiddenSetting()
+    {
+        await using SettingsMachine machine = Create("""{"label":"machine","servers1":["a"]}""", """{"label1":"image"}""");
+        await machine.StartAsync();
+        await ChangeAsync(machine, machine.OpenEditor(), Set("sources/b/order", "2"));
+        Assert.AreEqual("""{"servers1":["a"]}""", Assert.ContainsSingle(machine.Conversions));
+    }
+
+    [TestMethod]
+    [DataRow("image")]
+    [DataRow("command-line")]
+    public async Task AnEntryEdit_WaitsForTheOtherSourcesToo(string source)
+    {
+        await using SettingsMachine machine = source == "image" ? Create(image: """{"servers1":["a"]}""") : Create(commandLine: [new(Clock, "servers1", "a")]);
+        ISettings client = machine.OpenEditor();
+        foreach (SettingEdit edit in new[] { Set("sources/b", "{}"), new SettingEdit("sources/b", SettingEditKind.Remove), Reset("sources/b") })
+            await RefusedAsync(JsonRpcErrorCodes.WrongState, () => client.CheckAsync(Clock, [edit]));
+        Assert.IsEmpty(machine.Harness.Launcher.Processes);
+    }
+
+    [TestMethod]
     public async Task AnEntry_CannotChangeBeforeTheConversion()
     {
         await using SettingsMachine machine = Create("""{"servers1":["a"]}""");
@@ -500,6 +785,74 @@ public sealed class SettingsReplacingTests
     }
 
     [TestMethod]
+    [DataRow("default")]
+    [DataRow("image")]
+    [DataRow("machine")]
+    [DataRow("command-line")]
+    public async Task MachineEditsAndUndo_KeepTheOtherSources(string source)
+    {
+        await using SettingsMachine machine = source switch
+        {
+            "default" => Create("{}"),
+            "image" => Create("{}", AllOld),
+            "machine" => Create(AllOld),
+            _ => Create("{}", commandLine: OldKernelSettings()),
+        };
+        string original = source == "machine" ? AllOld : "{}";
+        string initial = source == "default" ? "{}" : AllConverted;
+        AssertJson(initial, await machine.StartAsync());
+        ISettings client = machine.OpenEditor();
+        foreach ((string old, string value, string replacement) in new[]
+        {
+            ("label1", "\"x\"", "label"), ("host1", "null", "hosts"), ("servers1", "[]", "sources"), ("last1", "null", "sources"), ("cards1/e", """{"ip":"2"}""", "nets"),
+        })
+        {
+            foreach (SettingEdit edit in new[] { Set(old, value), new SettingEdit(old, SettingEditKind.Remove), Reset(old) })
+            {
+                SettingProblem problem = Assert.ContainsSingle(await client.CheckAsync(Clock, [edit]));
+                Assert.AreEqual($"'{replacement}' replaces this setting. Change '{replacement}' instead.", problem.Text);
+            }
+        }
+        foreach (string dictionary in new[] { "sources", "nets" })
+            Assert.AreEqual("This has entries. Set each of them for itself.", Assert.ContainsSingle(await client.CheckAsync(Clock, [Set(dictionary, "{}")])).Text);
+
+        // Entries of the image count without being copied. Entries converted from this machine are written beside the old names.
+        await SaveAsync(await BeginAsync(client, Set("label", "\"x\""), Set("hosts", "[\"y\"]"), Set("sources/c/order", "4"), Set("nets/e/address", "\"2\"")));
+        const string Edited = """{"label":"x","hosts":["y"],"sources":{"c":{"order":4}},"nets":{"e":{"address":"2"}}}""";
+        const string WithLast = """{"label":"x","hosts":["y"],"sources":{"c":{"order":4},"d":{"order":9}},"nets":{"e":{"address":"2"}}}""";
+        string stored = source == "machine" ? AllOld[..^1] + "," + WithLast[1..] : Edited;
+        AssertJson(stored, machine.ReadFile()!.Value.Values);
+        AssertJson(source switch { "default" => Edited, "command-line" => initial, _ => WithLast }, GetStartSettings(machine));
+
+        await SaveAsync(await BeginAsync(client, new SettingEdit("sources/c", SettingEditKind.Remove), new SettingEdit("nets/e", SettingEditKind.Remove)));
+        JsonObject removed = JsonNode.Parse(stored)!.AsObject();
+        removed["sources"]!["c"] = null;
+        removed["nets"]!["e"] = null;
+        AssertJson(removed.ToJsonString(), machine.ReadFile()!.Value.Values);
+        await SaveAsync(await BeginAsync(client, Reset("label"), Reset("hosts"), Reset("sources"), Reset("nets/e")));
+        AssertJson("{}", machine.ReadFile()!.Value.Values);
+        AssertJson(source == "machine" ? "{}" : initial, GetStartSettings(machine));
+
+        foreach ((int revision, string overrides) in new[] { (2, stored), (1, original) })
+        {
+            string id = CreateId();
+            Assert.IsEmpty(await client.UndoAsync(new UndoRequest(id, Clock, (await ReadAsync(client)).View, revision)));
+            await SaveAsync(id);
+            AssertJson(overrides, machine.ReadFile()!.Value.Values);
+        }
+        AssertJson(initial, GetStartSettings(machine));
+        Assert.HasCount(source == "default" ? 0 : 4, machine.Conversions);
+
+        async Task SaveAsync(string id)
+        {
+            await AdvanceUntilEndAsync(machine, client, id);
+            SettingsChange end = await machine.EndAsync(client, id);
+            Assert.AreEqual(SettingsResult.Saved, end.Result, end.Error);
+            Assert.AreEqual(source == "command-line", end.Notice?.Contains("kernel command line", StringComparison.Ordinal) == true);
+        }
+    }
+
+    [TestMethod]
     public async Task Undo_BringsBackWhatWasStored()
     {
         await using SettingsMachine machine = Create("""{"servers1":["a"]}""");
@@ -520,6 +873,21 @@ public sealed class SettingsReplacingTests
             AssertJson(values, GetStartSettings(machine));
         }
         Assert.HasCount(1, machine.Conversions);
+    }
+
+    [TestMethod]
+    public async Task UndoCannotRestoreAnOldValueThatFailsConversion()
+    {
+        await using SettingsMachine machine = Create(AllOld);
+        machine.Store("""{"label":"good"}""");
+        await machine.StartAsync();
+        string files = ReadFiles(machine);
+        machine.Replace = static (_, _) => Task.FromResult("{}");
+        ISettings client = machine.OpenEditor();
+        SettingProblem[] problems = await client.UndoAsync(new UndoRequest(CreateId(), Clock, (await ReadAsync(client)).View, 1));
+        CollectionAssert.AreEquivalent(new[] { "label1", "host1", "servers1", "last1", "cards1" }, problems.Select(static problem => problem.Path).ToArray());
+        Assert.AreEqual(files, ReadFiles(machine));
+        Assert.AreEqual(1, machine.Harness.Launcher.Count(Clock));
     }
 
     [TestMethod]
@@ -563,6 +931,7 @@ public sealed class SettingsReplacingTests
 
     [TestMethod]
     [DataRow("label1", "a", "label", "\"b\"", "'label1'")]
+    [DataRow("host1", "a", "hosts", "[]", "'host1'")]
     [DataRow("servers1", "[\"a\"]", "sources/b/order", "5", "'servers1'")]
     [DataRow("cards1/a/ip", "1", "nets", null, "'cards1'")]
     public async Task AnOldNameOnTheKernelCommandLine_HidesAChange(string path, string text, string changed, string? json, string expected)
@@ -573,6 +942,43 @@ public sealed class SettingsReplacingTests
         SettingEdit edit = json is null ? Reset(changed) : Set(changed, json);
         JsonRpcException exception = await RefusedAsync(SettingsErrorCodes.Hidden, () => client.CheckAsync(Clock, [edit]));
         Assert.Contains($"The kernel command line of this start sets {expected},", exception.Message);
+    }
+
+    [TestMethod]
+    public async Task TheCommandLineCanHideAResetOfOneConvertedEntry()
+    {
+        await using SettingsMachine machine = Create("""{"servers1":["a","b"]}""", commandLine: [new(Clock, "sources/a/order", "9")], risk: SettingRisk.LosesConnection);
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+
+        // The first edit writes every remaining entry. The entry that is reset is not among them.
+        Assert.IsEmpty(await client.CheckAsync(Clock, [Reset("sources/b")]));
+        await RefusedAsync(SettingsErrorCodes.Hidden, () => client.CheckAsync(Clock, [Reset("sources/a")]));
+        await RefusedAsync(SettingsErrorCodes.Hidden, () => BeginAsync(client, Reset("sources/a")));
+        Assert.AreEqual((1, """{"servers1":["a","b"]}"""), machine.ReadFile());
+    }
+
+    [TestMethod]
+    [DataRow("a", true)]
+    [DataRow("b", false)]
+    public async Task UndoChecksWhichConvertedEntryTheCommandLineHides(string key, bool hidden)
+    {
+        await using SettingsMachine machine = Create("""{"servers1":["a","b"]}""", commandLine: [new(Clock, $"sources/{key}/order", "9")], risk: SettingRisk.LosesConnection);
+        machine.Store("""{"servers1":["a","b"],"sources":{"b":{"order":2}}}""");
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        string id = CreateId();
+        var request = new UndoRequest(id, Clock, (await ReadAsync(client)).View, 1);
+        if (hidden) await RefusedAsync(SettingsErrorCodes.Hidden, () => client.UndoAsync(request));
+        else
+        {
+            Assert.IsEmpty(await client.UndoAsync(request));
+            await UntilAsync(client, id, "watching");
+            await machine.Harness.AdvanceAsync(3);
+            await UntilAsync(client, id, "confirming");
+            await client.ConfirmAsync(id);
+            Assert.AreEqual(SettingsResult.Saved, (await machine.EndAsync(client, id)).Result);
+        }
     }
 
     [TestMethod]

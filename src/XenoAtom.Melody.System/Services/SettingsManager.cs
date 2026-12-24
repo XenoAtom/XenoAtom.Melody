@@ -91,11 +91,11 @@ internal sealed partial class SettingsManager : ISettings
     internal async Task<Dictionary<string, string>> GetForStartAsync(ServiceEntry service, IMelodyProcess process)
     {
         Loaded loaded = await LoadAsync(service);
-        ThrowIfStopped(service, process);
+        VerifyStart(loaded, process);
         MergedSettings[] all = MergeAll();
         if (Array.Exists(all, static settings => settings.NeedsCheck))
         {
-            await WaitUntilItAnswersAsync(service, process);
+            await WaitUntilItAnswersAsync(loaded, process);
             long since = _time.GetTimestamp();
             using var isOver = new CancellationTokenSource(CheckTimeout, _time);
             try
@@ -281,13 +281,14 @@ internal sealed partial class SettingsManager : ISettings
         }
     }
 
-    private void ThrowIfStopped(ServiceEntry service, IMelodyProcess process)
+    private void VerifyStart(Loaded loaded, IMelodyProcess process)
     {
-        if (!_manager.IsStarting(service, process)) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{service.Id} has stopped while checking its settings.");
+        if (!_manager.IsStarting(loaded.Service, process)) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{loaded.Service.Id} has stopped while checking its settings.");
+        if (!ReferenceEquals(FindLoaded(loaded.Service), loaded)) throw new JsonRpcException(SettingsErrorCodes.OldRevision, $"{loaded.Service.Id} belongs to another owner now, and so do its settings.");
     }
 
     /// <summary>The time for checks begins with the first answer. A process that is not ready in time is stopped by the manager.</summary>
-    private async Task WaitUntilItAnswersAsync(ServiceEntry service, IMelodyProcess process)
+    private async Task WaitUntilItAnswersAsync(Loaded loaded, IMelodyProcess process)
     {
         try
         {
@@ -295,25 +296,25 @@ internal sealed partial class SettingsManager : ISettings
         }
         catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.DeadlineExceeded)
         {
-            ThrowIfStopped(service, process);
+            VerifyStart(loaded, process);
             await process.PingAsync(CancellationToken.None);
         }
-        ThrowIfStopped(service, process);
+        VerifyStart(loaded, process);
     }
 
     /// <summary>Asks a process that starts for something. All its questions together have <see cref="CheckTimeout"/>.</summary>
-    private async Task<T> AskAtStartAsync<T>(ServiceEntry service, IMelodyProcess process, Func<Task<T>> ask, long since, CancellationToken isOver)
+    private async Task<T> AskAtStartAsync<T>(Loaded loaded, IMelodyProcess process, Func<Task<T>> ask, long since, CancellationToken isOver)
     {
-        ThrowIfStopped(service, process);
+        VerifyStart(loaded, process);
         if (_time.GetElapsedTime(since) >= CheckTimeout) throw CreateCheckTimeout();
         T answer = await ask().WaitAsync(isOver);
-        ThrowIfStopped(service, process);
+        VerifyStart(loaded, process);
         if (_time.GetElapsedTime(since) >= CheckTimeout) throw CreateCheckTimeout();
         return answer;
     }
 
-    private Task<SettingProblem[]?> CheckAtStartAsync(ServiceEntry service, MergedSettings settings, IMelodyProcess process, long since, CancellationToken isOver) =>
-        AskAtStartAsync(service, process, async () => (SettingProblem[]?)await process.CheckSettingsAsync(settings.Schema.Name, settings.Values.ToJsonString(), isOver), since, isOver);
+    private Task<SettingProblem[]?> CheckAtStartAsync(Loaded loaded, MergedSettings settings, IMelodyProcess process, long since, CancellationToken isOver) =>
+        AskAtStartAsync(loaded, process, async () => (SettingProblem[]?)await process.CheckSettingsAsync(settings.Schema.Name, settings.Values.ToJsonString(), isOver), since, isOver);
 
     private async Task CheckAsync(Loaded loaded, MergedSettings settings, MergedSettings[] all, IMelodyProcess process, long since, CancellationToken isOver)
     {
@@ -332,7 +333,7 @@ internal sealed partial class SettingsManager : ISettings
             SettingProblem?[]? problems;
             try
             {
-                problems = await CheckAtStartAsync(loaded.Service, settings, process, since, isOver);
+                problems = await CheckAtStartAsync(loaded, settings, process, since, isOver);
             }
             catch (JsonRpcException exception)
             {
@@ -365,56 +366,62 @@ internal sealed partial class SettingsManager : ISettings
         ConvertedSettings results = loaded.Find(settings.Schema.Name).Converted;
         while (settings.Pending is [var conversion, ..])
         {
-            if (loaded.LostProcesses >= MaxLostProcesses)
+            try
             {
-                results.Fail(conversion, $"The service has hung or ended {MaxLostProcesses} times while it converted other settings, so it did not get this one.");
+                var result = await AskAtStartAsync(loaded, process, () => ConvertAsync(loaded, process, settings.Schema, conversion, isOver, isTrial), since, isOver);
+                results.Add(conversion, result);
             }
-            else
+            catch (Exception exception) when (exception is OperationCanceledException or TimeoutException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
             {
-                try
-                {
-                    await AskAtStartAsync(loaded.Service, process, async () =>
-                    {
-                        await ConvertAsync(process, settings.Schema, conversion, results, isOver);
-                        return true;
-                    }, since, isOver);
-                }
-                catch (Exception exception) when (exception is OperationCanceledException or TimeoutException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
-                {
-                    if (!isTrial) Lose($"The service has not converted this to '{conversion.Name}' within {CheckTimeout.TotalSeconds:0} seconds.");
-                    throw CreateCheckTimeout();
-                }
-                catch (JsonRpcException)
-                {
-                    if (!isTrial && _manager.HasEndedItself(loaded.Service, process)) Lose($"The service has ended while it converted this to '{conversion.Name}'.");
-                    throw;
-                }
+                if (!isTrial) LoseConversion(loaded, process, settings.Schema, conversion, $"The service has not converted this to '{conversion.Name}' within {CheckTimeout.TotalSeconds:0} seconds.");
+                throw CreateCheckTimeout();
             }
             settings.Refresh();
-
-            void Lose(string problem)
-            {
-                if (!results.Fail(conversion, problem)) return;
-                loaded.LostProcesses++;
-                Log.Warn($"{loaded.Service.Id} did not convert the old settings {conversion.Old} of {settings.Schema.Name}. It starts again without them.");
-            }
         }
     }
 
-    /// <summary>Lets a process convert old settings, and keeps the result.</summary>
+    /// <summary>Asks for a conversion. Only the caller knows whether the answer is still in time and from the right process.</summary>
     /// <exception cref="JsonRpcException">The process hangs, or it has ended.</exception>
-    private static async Task ConvertAsync(IMelodyProcess process, SettingsSchema schema, SettingConversion conversion, ConvertedSettings results, CancellationToken cancellationToken)
+    private async Task<(JsonNode? Value, string? Problem)> ConvertAsync(Loaded loaded, IMelodyProcess process, SettingsSchema schema, SettingConversion conversion, CancellationToken cancellationToken, bool isTrial = false)
     {
+        // Another request can have finished while this one waited for the process.
+        if (loaded.Find(schema.Name).Converted.TryGet(conversion, out JsonNode? value, out string? problem)) return (value, problem);
+        if (loaded.LostProcesses >= MaxLostProcesses) return (null, $"The service has hung or ended {MaxLostProcesses} times while it converted other settings, so it did not get this one.");
+
+        // A trial goes back to the saved settings. At a normal start or during a preview, the next process must not retry a conversion that ended this one.
+        if (!isTrial) _manager.WatchConversion(loaded.Service, process, Ended);
         try
         {
-            results.Add(schema, conversion, await process.ReplaceSettingsAsync(schema.Name, conversion.Values, cancellationToken));
+            string answer = await process.ReplaceSettingsAsync(schema.Name, conversion.Values, cancellationToken);
+            problem = SettingsLayers.ReadConverted(schema, conversion.Name, answer, out value);
+            return (value, problem);
         }
-        catch (JsonRpcException exception) when (exception.Code is not (JsonRpcErrorCodes.DeadlineExceeded or JsonRpcErrorCodes.Unavailable) && !cancellationToken.IsCancellationRequested)
+        catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Unavailable)
+        {
+            if (!isTrial) Ended();
+            throw;
+        }
+        catch (JsonRpcException exception) when (exception.Code != JsonRpcErrorCodes.DeadlineExceeded && !cancellationToken.IsCancellationRequested)
         {
             // A program that was built with an older SDK does not have the method.
-            results.Fail(conversion, exception.Code is JsonRpcErrorCodes.MethodNotFound or JsonRpcErrorCodes.NotFound ? $"The program has no conversion to '{conversion.Name}'."
+            return (null, exception.Code is JsonRpcErrorCodes.MethodNotFound or JsonRpcErrorCodes.NotFound ? $"The program has no conversion to '{conversion.Name}'."
                 : $"The service could not convert this to '{conversion.Name}'. Its log can have more.");
         }
+        finally
+        {
+            if (!isTrial) _manager.WatchConversion(loaded.Service, process, null);
+        }
+
+        void Ended() => LoseConversion(loaded, process, schema, conversion, $"The service has ended while it converted this to '{conversion.Name}'.");
+    }
+
+    /// <summary>The end of the process and the failure of its call can arrive in either order. Only the first one counts.</summary>
+    private void LoseConversion(Loaded loaded, IMelodyProcess process, SettingsSchema schema, SettingConversion conversion, string problem)
+    {
+        if (!_manager.HasEndedItself(loaded.Service, process) || !ReferenceEquals(FindLoaded(loaded.Service), loaded)) return;
+        if (!loaded.Find(schema.Name).Converted.Fail(conversion, problem)) return;
+        loaded.LostProcesses++;
+        Log.Warn($"{loaded.Service.Id} did not convert the old settings {conversion.Old} of {schema.Name}. It starts again without them.");
     }
 
     private static TimeoutException CreateCheckTimeout() => new($"It has not checked its settings within {CheckTimeout.TotalSeconds:0} seconds.");

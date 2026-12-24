@@ -32,12 +32,8 @@ internal sealed class ConvertedSettings
         return isKnown;
     }
 
-    /// <summary>Keeps what the service has answered, which can be anything. The first result for the same values stays, so an answer that comes too late changes nothing.</summary>
-    internal void Add(SettingsSchema schema, SettingConversion conversion, string? answer)
-    {
-        string? problem = SettingsLayers.ReadConverted(schema, conversion.Name, answer, out JsonNode? value);
-        _results.TryAdd((conversion.Name, conversion.Values), (value, problem));
-    }
+    /// <summary>Keeps the first checked result. The caller has verified that the process is still the same and answered in time.</summary>
+    internal void Add(SettingConversion conversion, (JsonNode? Value, string? Problem) result) => _results.TryAdd((conversion.Name, conversion.Values), result);
 
     /// <summary>Keeps why the service cannot convert values.</summary>
     /// <param name="conversion">The conversion.</param>

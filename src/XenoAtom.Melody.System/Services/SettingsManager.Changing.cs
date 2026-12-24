@@ -288,7 +288,7 @@ internal sealed partial class SettingsManager
     {
         (string service, string name) = (loaded.Service.Id, group.Schema.Name);
         if (loaded.Owner.IsTemporary || loaded.Owner.Signer is not { } signer) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeTemporary(service));
-        using var check = new ServiceCheck(this, loaded.Service, waits);
+        using var check = new ServiceCheck(this, loaded, waits, throwIfOld);
         Candidate candidate = await create(loaded, group, check);
         throwIfOld();
         if (candidate.Problems.Length > 0) return candidate;
@@ -506,7 +506,7 @@ internal sealed partial class SettingsManager
     private async Task<Dictionary<string, string>> GetForTrialAsync(Trial trial, IMelodyProcess process)
     {
         MergedSettings[] all = Array.ConvertAll(trial.Loaded.Groups, group => group == trial.Group ? trial.Candidate.Merged : group.Merged);
-        await WaitUntilItAnswersAsync(trial.Service, process);
+        await WaitUntilItAnswersAsync(trial.Loaded, process);
         long since = _time.GetTimestamp();
         using var isOver = new CancellationTokenSource(CheckTimeout, _time);
         await ConvertForTrialAsync(trial, all, process, since, isOver.Token);
@@ -515,7 +515,7 @@ internal sealed partial class SettingsManager
             SettingProblem[] problems;
             try
             {
-                problems = ReadAnswer(settings.Schema, await CheckAtStartAsync(trial.Service, settings, process, since, isOver.Token));
+                problems = ReadAnswer(settings.Schema, await CheckAtStartAsync(trial.Loaded, settings, process, since, isOver.Token));
             }
             catch (Exception exception) when (exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
             {
