@@ -228,7 +228,7 @@ internal sealed class SystemServices
     }, _manager);
 
     /// <summary>Sends a signal to the process of a service, to test what happens when it dies or hangs.</summary>
-    /// <param name="service">The id of the service.</param>
+    /// <param name="service">The id of the service, or <c>melody.system</c> for this process.</param>
     /// <param name="signal">The number of the signal.</param>
     internal void SendSignal(string service, int signal) => _manager.Loop.Post(_ =>
     {
@@ -249,7 +249,7 @@ internal sealed class SystemServices
     /// <param name="service">The id of the service, or <c>melody.system</c> for this process.</param>
     internal void LogUsage(string service) => _manager.Loop.Post(_ =>
     {
-        int? processId = service == "melody.system" ? Environment.ProcessId : FindProcess(service);
+        int? processId = FindProcess(service);
         try
         {
             Log.Info(processId is { } id ? $"{service} has used: {ProcessUsage.Read(id).ToString()}." : $"{service} does not run, so it uses nothing.");
@@ -260,7 +260,7 @@ internal sealed class SystemServices
         }
     }, null);
 
-    private int? FindProcess(string service) => Array.Find(_manager.List(), status => status.Id == service)?.ProcessId;
+    private int? FindProcess(string service) => service == "melody.system" ? Environment.ProcessId : Array.Find(_manager.List(), status => status.Id == service)?.ProcessId;
 
     /// <summary>Blocks the loop for ever, to test that PID 1 notices it.</summary>
     internal void Freeze() => _manager.Loop.Post(static _ => Thread.Sleep(Timeout.Infinite), null);
