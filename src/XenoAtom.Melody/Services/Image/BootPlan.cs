@@ -221,6 +221,18 @@ public static class SystemContracts
             Hash = string.Empty,
             Permissions = new(StringComparer.Ordinal) { ["apply"] = PermissionLevel.Restricted },
         },
+        new()
+        {
+            Contract = "melody.settings",
+            Version = new(1, 0),
+            Hash = string.Empty,
+            Permissions = new(StringComparer.Ordinal)
+            {
+                ["read"] = PermissionLevel.Sensitive,
+                ["change"] = PermissionLevel.Restricted,
+                ["propose"] = PermissionLevel.Sensitive,
+            },
+        },
     ];
 
     /// <summary>Gets the contracts that only a development image has besides.</summary>

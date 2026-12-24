@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -79,11 +80,16 @@ internal sealed class SettingsSchema
     }
 
     /// <summary>Gets the size of JSON without white space.</summary>
-    internal static int GetSize(JsonElement element)
+    internal static int GetSize(JsonElement element) => WriteBytes(element).Length;
+
+    /// <summary>Writes a schema without white space, so it has at most <see cref="MaxBytes"/>.</summary>
+    internal static string Write(JsonElement schema) => Encoding.UTF8.GetString(WriteBytes(schema));
+
+    private static byte[] WriteBytes(JsonElement element)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream)) element.WriteTo(writer);
-        return (int)stream.Length;
+        return stream.ToArray();
     }
 
     /// <param name="keywords">The keywords of the record.</param>

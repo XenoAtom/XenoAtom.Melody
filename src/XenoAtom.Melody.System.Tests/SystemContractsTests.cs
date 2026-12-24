@@ -25,7 +25,7 @@ public sealed class SystemContractsTests
     [TestMethod]
     public void Lists_AreWhatTheContractsSay()
     {
-        AssertList(SystemContracts.All, typeof(IServices), typeof(IPackages));
+        AssertList(SystemContracts.All, typeof(IServices), typeof(IPackages), typeof(ISettings));
         AssertList(SystemContracts.Development, typeof(IDeploy), typeof(ISelfHost));
     }
 
@@ -64,7 +64,7 @@ public sealed class SystemContractsTests
                 .Where(static method => method.IsDefined(typeof(IdempotentAttribute)) && method.ReturnType.IsGenericType && method.ReturnType.GetGenericTypeDefinition() == typeof(IAsyncEnumerable<>))
                 .Select(static method => $"{method.DeclaringType!.Name}.{method.Name}").Order(StringComparer.Ordinal),
         ];
-        Assert.AreSequenceEqual(["ICrash.WatchAsync", "IDeploy.WatchAsync", "IDevices.WatchAsync", "IDevlink.WatchSessionsAsync", "IDisplay.WatchScreensAsync", "INetwork.WatchStateAsync", "IServices.WatchAsync", "IStorage.WatchDisksAsync", "ITime.WatchStateAsync", "IUpdate.WatchAsync"], repeated);
+        Assert.AreSequenceEqual(["ICrash.WatchAsync", "IDeploy.WatchAsync", "IDevices.WatchAsync", "IDevlink.WatchSessionsAsync", "IDisplay.WatchScreensAsync", "INetwork.WatchStateAsync", "IServices.WatchAsync", "ISettings.WatchAsync", "ISettings.WatchChangeAsync", "ISettings.WatchProposalsAsync", "IStorage.WatchDisksAsync", "ITime.WatchStateAsync", "IUpdate.WatchAsync"], repeated);
     }
 
     private static void AssertList(ProvidedContract[] list, params Type[] contracts)

@@ -199,13 +199,13 @@ public sealed class BootPlanBuilderTests
 
         BootPlanResult result = BuildForDevelopment(grants, [link, clock]);
         Assert.IsEmpty(result.Errors);
-        CollectionAssert.AreEqual(new[] { "melody.services 1: change-settings control power read-settings", "melody.packages 1: apply", "melody.deploy 1: deploy", "melody.selfhost 1: change", "a.clock 2: ask debug set" }, Describe(GetRights(result, "a.link")));
+        CollectionAssert.AreEqual(new[] { "melody.services 1: change-settings control power read-settings", "melody.packages 1: apply", "melody.settings 1: change propose read", "melody.deploy 1: deploy", "melody.selfhost 1: change", "a.clock 2: ask debug set" }, Describe(GetRights(result, "a.link")));
 
         // The files say it to System, which computes the rights again. Without the word in the plan, the same policy gives nothing.
         BootPlan plan = BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson()));
         ServiceRule rule = ServicePolicy.Parse(Encoding.UTF8.GetBytes(result.Policy!.ToJson())).Find("a.link")!;
         ServiceRights rights = ServiceRights.Compute(plan, plan.Find("a.link")!.Manifest, rule), none = ServiceRights.Compute(plan with { IsDevelopment = false }, plan.Find("a.link")!.Manifest, rule);
-        Assert.HasCount(5, rights.Contracts);
+        Assert.HasCount(6, rights.Contracts);
         Assert.IsTrue(rights.AllContracts);
         Assert.IsEmpty(none.Contracts);
         Assert.IsFalse(none.AllContracts);

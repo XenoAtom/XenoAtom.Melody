@@ -768,7 +768,7 @@ public sealed class ConnectionBrokerTests
             Harness = new ManagerHarness(log);
             _broker = new ConnectionBroker(Harness.Manager, Sockets, Harness.Time);
             Gate = new ChangeGate(Harness.Manager.Loop);
-            var settings = new SettingsManager(() => Harness.Manager.Plan, static _ => new SettingsOwner("image", IsTemporary: false), [], new SettingsStore(Path.Combine(_folder, "state", "settings"), Harness.Time), Path.Combine(_folder, "state", "settings.json"), Harness.Time);
+            var settings = new SettingsManager(Harness.Manager, Gate, static _ => new SettingsOwner("image", IsTemporary: false), [], new SettingsStore(Path.Combine(_folder, "state", "settings"), Harness.Time), Path.Combine(_folder, "state", "settings.json"), Harness.Time);
             Harness.Manager.GetSettings = settings.GetForStartAsync;
             Serve = (connection, _, _) => connection.Serve<ILog>(this);
             Harness.Launcher.Created = process => process.OnAccept = Accept;

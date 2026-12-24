@@ -188,6 +188,38 @@ internal static class SettingsLayers
         }
     }
 
+    /// <summary>Finds what is different between two versions of the values of one source, as they are stored.</summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="before">A version.</param>
+    /// <param name="after">The other version.</param>
+    /// <returns>For each difference the name of the setting, and the key of the entry when it is only one of a dictionary. The key is in its usual spelling if the group can have it.</returns>
+    internal static List<string[]> FindChanged(SettingsSchema schema, JsonObject before, JsonObject after)
+    {
+        var changed = new List<string[]>();
+        foreach (string name in before.Select(static item => item.Key).Union(after.Select(static item => item.Key), StringComparer.Ordinal))
+        {
+            if (!IsDifferent(before, after, name)) continue;
+            SettingNode? type = schema.Root.Find(name)?.Type;
+            if (type?.Shape != SettingShape.Dictionary || before[name] is not (null or JsonObject) || after[name] is not (null or JsonObject))
+            {
+                changed.Add([name]);
+                continue;
+            }
+
+            JsonObject first = before[name] as JsonObject ?? [], second = after[name] as JsonObject ?? [];
+            string[] keys = [.. first.Select(static item => item.Key).Union(second.Select(static item => item.Key), StringComparer.Ordinal).Where(key => IsDifferent(first, second, key))
+                .Select(key => SettingsChecker.NormalizeKey(type, key) ?? key).Distinct(StringComparer.Ordinal)];
+
+            // An empty dictionary is not the same as none in the file.
+            if (keys.Length == 0) changed.Add([name]);
+            foreach (string key in keys) changed.Add([name, key]);
+        }
+        return changed;
+
+        static bool IsDifferent(JsonObject first, JsonObject second, string name) =>
+            first.TryGetPropertyValue(name, out JsonNode? one) != second.TryGetPropertyValue(name, out JsonNode? other) || one?.ToJsonString() != other?.ToJsonString();
+    }
+
     /// <summary>Converts values to what <see cref="SettingsChecker"/> reads.</summary>
     internal static JsonElement ToElement(JsonNode values)
     {

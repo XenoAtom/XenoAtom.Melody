@@ -134,7 +134,7 @@ public interface ISettings
 
     [Idempotent, RequiresPermission("read", PermissionLevel.Sensitive)]
     IAsyncEnumerable<SettingsState> WatchAsync(string group, CancellationToken ct);
-    [Idempotent, RequiresPermission("read", PermissionLevel.Sensitive)]
+    [RequiresPermission("read", PermissionLevel.Sensitive)] // a repeated stream would give the first items twice
     IAsyncEnumerable<SettingsRevision> GetHistoryAsync(string group, CancellationToken ct);
     [Idempotent, RequiresPermission("read", PermissionLevel.Sensitive)]
     Task<SettingProblem[]> CheckAsync(string group, SettingEdit[] edits, CancellationToken ct);
@@ -189,7 +189,7 @@ public sealed record SettingsRevision(int Revision, DateTimeOffset Time, string 
 - **`View`** names the revision under this System, plan, owner and layers. When any of them changes, or a trial begins, the client must read again. Even a failed trial consumes its view, so a late retry cannot start it again.
 - **The client chooses the id** before sending a request: 128 random bits as 32 hexadecimal digits. System joins identical retries by the same caller before checking the view, even during validation. It refuses other uses of a remembered id.
 - **An answer without problems means accepted, not saved.** `WatchChangeAsync` follows the id until the operation ends. For a direct change only the initiating client with both rights can watch and confirm with that id. System omits ids from group watches, history, errors and logs.
-- Methods that change something have no `[Idempotent]`, even when retrying is safe. [melody call](../../src/XenoAtom.Melody.Remote/MelodyDevice.Contracts.cs#L102) takes that attribute to mean read-only.
+- Methods that change something have no `[Idempotent]`, even when retrying is safe. [melody call](../../src/XenoAtom.Melody.Remote/MelodyDevice.Contracts.cs#L102) takes that attribute to mean read-only. The history has none either, although it only reads: a stream is only repeated when each item is the whole state.
 
 ### How a program asks for permission
 
@@ -391,6 +391,7 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
   - System must not change shared settings while a generation or copy is on trial. A set is still on trial after `ApplyAsync` until the updater writes [current](../../src/XenoAtom.Melody.UpdateService/UpdateService.cs#L375). Until it matches the running set, allow the updater to put the old set back but refuse settings writes.
   - Automatic removal of a deployment and [CheckDoors](../../src/XenoAtom.Melody.System/Services/DeploymentManager.Services.cs#L198) must wait too. Clear the fatal state of a failed door at once, as today, so System stays up. When the gate opens, run the deferred checks again.
 - [ ] 3.2 **The contract and reading.** Add `ISettings` with its three permissions to `SystemContracts.All` and [provide it](../../src/XenoAtom.Melody.System/Services/SystemServices.cs#L280) from System. Describe the active plan, including stopped services. End watches when their rights or owner change.
+  - The contract, reading, `CheckAsync` and the rule of `PackagePlan` are done. The proposals follow after step 3.6, because they use the trial and the identity of a PC.
   - `CheckAsync` previews the same edits without taking the gate or starting a service. System allows only one outstanding check per service, bounds and validates the reply and ignores a late answer from an old process.
   - **Proposals.** Use [Watched](../../src/XenoAtom.Melody.Services/Watched.cs#L45) for the open questions and their status. Implement [the approval rules](#how-a-program-asks-for-permission). System calculates the full effect of the batch and takes the descriptions from the schema. It does not display a summary supplied by the caller.
   - Only trusted clients should answer for a person. In [PackagePlan](../../src/XenoAtom.Melody.System/Services/PackagePlan.cs#L189) refuse packages that ask for `melody.settings/change`, directly or through all contracts, or replace the settings page. A package can request `read` and `propose` under the ordinary rules for sensitive rights.
@@ -488,7 +489,7 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
 - [ ] 6.1 **Live groups.** Add `IsLive = true` to the declaration and `IAsyncEnumerable<T> WatchSettings<T>()` to `ServiceContext`. The constructor gets the first values. System sends later snapshots over `IMelodyProcess`. Asking for another value does not prove that the service applied the last one. Require an explicit acknowledgement for this change and this launch within 10 seconds.
   - The trial is the same as for a restart. On failure or expiry, System sends the old snapshot and restarts the service if that fails too. It ignores late replies.
 - [ ] 6.2 **`melody.display` applies `UseGpu` live.** It changes the current cards as well as future ones, renegotiates [GPU surfaces](../../doc/02-services/06-display-and-input.md#L25) without closing windows and acknowledges after showing a frame.
-- [ ] 6.3 **The settings page** is an app, `XenoAtom.Melody.SettingsApp`, with access to the display and `melody.settings/read`, `/propose` and `/change`. The dashboard starts it without getting any settings rights. The page makes editors for simple values and lists from the schemas. It shows dictionaries read-only until there is a UI toolkit.
+- [ ] 6.3 **The settings page** is an app, `XenoAtom.Melody.SettingsApp`, with the id `melody.settings-page`, which no package can have. It gets access to the display and `melody.settings/read`, `/propose` and `/change`. The dashboard starts it without getting any settings rights. The page makes editors for simple values and lists from the schemas. It shows dictionaries read-only until there is a UI toolkit.
   - The page watches proposals and shows the same question as `melody settings allow`. It never answers its own. After a trial starts, "Keep these settings?" has a countdown for both risks. A local app always reaches System, so only the person can say whether the network works.
 - [ ] 6.4 **Tests and docs.** In QEMU use the keyboard to allow and refuse proposals. Keep a `useGpu` change once and let it expire once. Verify the rendering mode, unchanged processes and usable windows. Test failed and late acknowledgements too.
 

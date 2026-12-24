@@ -19,10 +19,11 @@ namespace XenoAtom.Melody.SystemHost;
 internal readonly record struct SettingsOwner(string? Signer, bool IsTemporary);
 
 /// <summary>
-/// The settings of the services: puts together the default of the service, the values of the image, of this machine and of the kernel command line, and saves those of this machine.
+/// The settings of the services: puts together the default of the service, the values of the image, of this machine and of the kernel command line, and saves those of this machine. It offers
+/// <c>melody.settings</c>.
 /// </summary>
 /// <remarks>Everything runs on the loop of the <see cref="ServiceManager"/>, except the files.</remarks>
-internal sealed class SettingsManager
+internal sealed partial class SettingsManager : ISettings
 {
     /// <summary>The time for all checks of a process together.</summary>
     internal static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(5);
@@ -32,7 +33,8 @@ internal sealed class SettingsManager
 
     private static readonly Logger Log = LogManager.GetLogger("services");
 
-    private readonly Func<BootPlan> _getPlan;
+    private readonly ServiceManager _manager;
+    private readonly ChangeGate _gate;
     private readonly Func<string, SettingsOwner> _findOwner;
     private readonly BootSetting[] _commandLine;
     private readonly SettingsStore _store;
@@ -48,15 +50,17 @@ internal sealed class SettingsManager
     internal Func<Task<string?>> FindTrial { get; init; } = static () => Task.FromResult<string?>(null);
 
     /// <summary>Creates the object. It reads no file yet: the settings of a service are read before its first start. The log tells which kernel parameters are for no service.</summary>
-    /// <param name="getPlan">Gets the services of the machine at this moment, with the values of the image. See <see cref="ServiceManager.Plan"/>.</param>
+    /// <param name="manager">Knows the services of the machine, with the values of the image, and their processes.</param>
+    /// <param name="gate">Lets one change run at a time.</param>
     /// <param name="findOwner">Finds out to whom the settings of a service belong.</param>
     /// <param name="commandLine">The values of the kernel command line.</param>
     /// <param name="store">The files with the values of this machine.</param>
     /// <param name="earlierPath">The file with the values that an earlier version of Melody has saved, see <see cref="EarlierSettings"/>.</param>
     /// <param name="time">The clock.</param>
-    internal SettingsManager(Func<BootPlan> getPlan, Func<string, SettingsOwner> findOwner, IEnumerable<BootSetting> commandLine, SettingsStore store, string earlierPath, TimeProvider time)
+    internal SettingsManager(ServiceManager manager, ChangeGate gate, Func<string, SettingsOwner> findOwner, IEnumerable<BootSetting> commandLine, SettingsStore store, string earlierPath, TimeProvider time)
     {
-        _getPlan = getPlan;
+        _manager = manager;
+        _gate = gate;
         _findOwner = findOwner;
         _commandLine = [.. commandLine];
         _store = store;
@@ -64,11 +68,15 @@ internal sealed class SettingsManager
         _time = time;
         foreach (BootSetting setting in _commandLine.Where(setting => FindService(setting.Group) is null).DistinctBy(static setting => (setting.Group, GetFirstName(setting.Path))))
             Log.Warn($"The kernel parameter 'melody.set={setting.Group}:{GetFirstName(setting.Path)}' has no effect. {DescribeUnknown(setting.Group)}");
+
+        // Another plan, or another owner after the end of a deployment.
+        manager.Changed += OnChanged;
+        gate.Opened += OnChanged;
     }
 
     /// <summary>
     /// Gets the settings for a process whose service has not started yet. The process checks them first. What it refuses is left out, so that the value of the source below counts, and at the end the
-    /// default. It stays in the file, and <see cref="ListAsync"/> tells what is wrong.
+    /// default. It stays in the file, and <see cref="WatchAsync"/> tells what is wrong.
     /// </summary>
     /// <param name="service">The service.</param>
     /// <param name="process">Its process.</param>
@@ -78,10 +86,8 @@ internal sealed class SettingsManager
     internal async Task<Dictionary<string, string>> GetForStartAsync(ServiceEntry service, IMelodyProcess process)
     {
         Loaded loaded = await LoadAsync(service);
-        foreach (Group group in loaded.Groups) group.Merged = Merge(service, group);
-
-        // A change replaces them while the process answers, and then the service starts again.
-        MergedSettings[] all = Array.ConvertAll(loaded.Groups, static group => group.Merged);
+        MergedSettings[] before = Array.ConvertAll(loaded.Groups, static group => group.Merged);
+        MergedSettings[] all = Array.ConvertAll(loaded.Groups, group => Merge(service, group));
         FitIntoMessage(all);
         if (Array.Exists(all, static settings => settings.Values.Count > 0))
         {
@@ -96,7 +102,13 @@ internal sealed class SettingsManager
                 throw new TimeoutException($"It has not checked its settings within {CheckTimeout.TotalSeconds:0} seconds.");
             }
         }
-        foreach (MergedSettings settings in all) Report(settings);
+        for (int i = 0; i < all.Length; i++)
+        {
+            Report(all[i]);
+
+            // A change can have replaced them while the process has answered. Then the service starts again.
+            if (loaded.Groups[i].Merged == before[i]) Use(loaded.Groups[i], all[i]);
+        }
         return all.ToDictionary(static settings => settings.Schema.Name, static settings => settings.Values.ToJsonString());
     }
 
@@ -104,22 +116,12 @@ internal sealed class SettingsManager
     /// <param name="name">The name of the group.</param>
     /// <returns>The settings. There are none for the id of a service that has no settings at all.</returns>
     /// <exception cref="JsonRpcException">No service has the group (<see cref="JsonRpcErrorCodes.NotFound"/>).</exception>
-    internal async Task<ServiceSetting[]> ListAsync(string name)
+    internal async Task<ServiceSetting[]> ListSettingsAsync(string name)
     {
-        if (_getPlan().Find(name) is { Manifest.Settings.Count: 0 } && FindService(name) is null) return [];
+        if (_manager.Plan.Find(name) is { Manifest.Settings.Count: 0 } && FindService(name) is null) return [];
         Loaded loaded = await LoadAsync(FindService(name) ?? throw NotFound(name));
         Group group = loaded.Find(name);
-        // Keep the reason for a lost file and a refusal of the service ahead of individual errors in a layer.
-        var problems = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (group.Stored.Problem is { } damage) problems[string.Empty] = SettingProblems.Shorten(damage, SettingProblems.MaxTextLength);
-        foreach (var items in group.Merged.LeftOut.OrderByDescending(static item => item.IsFromService).GroupBy(static item => item.Path, StringComparer.Ordinal))
-        {
-            if (problems.Count == SettingProblems.MaxCount && !problems.ContainsKey(items.Key)) continue;
-            string text = string.Join(' ', items.Select(static item => $"What {Describe(item.Source)} sets does not count: {item.Text}").Distinct());
-            if (problems.TryGetValue(items.Key, out string? other)) text = $"{other} {text}";
-            problems[items.Key] = SettingProblems.Shorten(text, SettingProblems.MaxTextLength);
-        }
-
+        Dictionary<string, string> problems = DescribeProblems(group.Stored.Problem, group.Merged);
         var settings = new List<ServiceSetting>();
         foreach (LayeredValue value in group.Merged.List())
         {
@@ -142,7 +144,7 @@ internal sealed class SettingsManager
     /// <returns>The service that has to start again to get other values, or <see langword="null"/> when they stay, for example because the command line decides.</returns>
     /// <exception cref="JsonRpcException">The group or the setting does not exist (<see cref="JsonRpcErrorCodes.NotFound"/>), the setting cannot have the value (<see cref="JsonRpcErrorCodes.InvalidParams"/>), or it cannot be
     /// saved (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
-    internal async Task<string?> ChangeAsync(string name, string path, string? text, SettingsAuthor author, CancellationToken cancellationToken)
+    internal async Task<string?> ChangeSettingAsync(string name, string path, string? text, SettingsAuthor author, CancellationToken cancellationToken)
     {
         if (await FindTrial() is { } trial) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, trial);
         await _files.WaitAsync(cancellationToken);
@@ -151,7 +153,7 @@ internal sealed class SettingsManager
             ServiceEntry service = FindService(name) ?? throw NotFound(name);
             SettingsOwner owner = _findOwner(service.Id);
             if (owner.IsTemporary || owner.Signer is not { } signer)
-                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The version of {service.Id} that runs was deployed from the PC, and is gone after the next start of the machine. Its settings cannot be saved. Install the service first.");
+                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeTemporary(service.Id));
 
             Loaded loaded = await LoadUnderLockAsync(service);
 
@@ -200,11 +202,13 @@ internal sealed class SettingsManager
                 {
                     group.Stored = reread;
                     group.Merged = Merge(service, group);
+                    Renew(group);
                 }
                 throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The setting was not saved: {exception.Message}");
             }
             group.Stored = new StoredSettings(saved.Revision, saved.Notice);
             group.Merged = after;
+            Renew(group);
 
             // Without the value and without the key of an entry: whoever reads the log may not have the right to read the settings.
             string setting = SettingPath.Parse(edit.Path)![0];
@@ -287,8 +291,9 @@ internal sealed class SettingsManager
     private async Task<Loaded> LoadUnderLockAsync(ServiceEntry service)
     {
         if (FindLoaded(service) is { } known) return known;
-        string? signer = _findOwner(service.Id).Signer;
-        SettingsSchema[] schemas = service.Manifest.ReadSettings();
+        SettingsOwner owner = _findOwner(service.Id);
+        string? signer = owner.Signer;
+        SettingsSchema[] schemas = GetSchemas(service);
         bool knowsEarlier = _earlier is not null;
         Group[] groups = signer is null ? Array.ConvertAll(schemas, static schema => new Group(schema, new StoredSettings(null, null), []))
             : await Task.Run(() =>
@@ -301,6 +306,7 @@ internal sealed class SettingsManager
         {
             if (group.Stored.Problem is { } problem) Log.Warn($"The settings of this machine for {group.Schema.Name}: {problem}");
             group.Merged = Merge(service, group);
+            Renew(group);
         }
 
         // Until somebody has set something with this version.
@@ -309,9 +315,9 @@ internal sealed class SettingsManager
         // Nobody asks for the settings of a service that has none any more.
         if (!knowsEarlier && _earlier is not null)
         {
-            foreach (ServiceEntry other in _getPlan().Services.Where(static other => other.Manifest.Settings.Count == 0)) ReportLost(other.Id);
+            foreach (ServiceEntry other in _manager.Plan.Services.Where(static other => other.Manifest.Settings.Count == 0)) ReportLost(other.Id);
         }
-        return _loaded[service.Id] = new Loaded(service, signer, groups);
+        return _loaded[service.Id] = new Loaded(service, owner, groups);
     }
 
     /// <summary>Tells which values of an earlier version of Melody do not count, without the values.</summary>
@@ -321,27 +327,28 @@ internal sealed class SettingsManager
     }
 
     private Loaded? FindLoaded(ServiceEntry service) =>
-        _loaded.GetValueOrDefault(service.Id) is { } loaded && ReferenceEquals(loaded.Service, service) && loaded.Signer == _findOwner(service.Id).Signer ? loaded : null;
+        _loaded.GetValueOrDefault(service.Id) is { } loaded && ReferenceEquals(loaded.Service, service) && loaded.Owner == _findOwner(service.Id) ? loaded : null;
 
-    private ServiceEntry? FindService(string group) => Array.Find(_getPlan().Services, service => service.Manifest.Settings.ContainsKey(group));
+    private ServiceEntry? FindService(string group) => Array.Find(_manager.Plan.Services, service => service.Manifest.Settings.ContainsKey(group));
 
     private JsonRpcException NotFound(string group) => new(JsonRpcErrorCodes.NotFound, DescribeUnknown(group));
 
     /// <summary>Tells that no service has a group, and which ones the service with this id has.</summary>
     private string DescribeUnknown(string group)
     {
-        string[] others = _getPlan().Find(group) is { } service ? [.. service.Manifest.Settings.Keys] : [];
+        string[] others = _manager.Plan.Find(group) is { } service ? [.. service.Manifest.Settings.Keys] : [];
         return $"No service of this machine has the settings '{group}'.{(others.Length > 0 ? $" {group} has: {string.Join(", ", others)}." : string.Empty)}";
     }
 
     private MergedSettings Merge(ServiceEntry service, Group group) => Merge(service, group, group.Overrides);
 
-    /// <summary>Merges the values of a group, without what its schema refuses.</summary>
-    private MergedSettings Merge(ServiceEntry service, Group group, JsonObject overrides)
+    /// <summary>Merges the values of a group, without what its schema refuses. Whoever needs the values of a group gets them from here.</summary>
+    private MergedSettings Merge(ServiceEntry service, Group group, JsonObject overrides, bool hasCommandLine = true)
     {
         var leftOut = new List<LeftOutSetting>();
-        SettingsLayer[] layers = ReadLayers(service, group, overrides, leftOut);
-        return new MergedSettings(group.Schema, layers, leftOut);
+        IEnumerable<SettingsLayer> layers = ReadLayers(service, group, overrides, leftOut);
+        if (hasCommandLine) return new MergedSettings(group.Schema, layers, leftOut);
+        return new MergedSettings(group.Schema, layers.Where(static layer => layer.Source != SettingsLayers.CommandLine), leftOut.Where(static item => item.Source != SettingsLayers.CommandLine));
     }
 
     private SettingsLayer[] ReadLayers(ServiceEntry service, Group group, JsonObject overrides, List<LeftOutSetting> leftOut)
@@ -441,7 +448,7 @@ internal sealed class SettingsManager
         $"{group}: {string.Join(' ', problems.Take(SettingProblems.MaxCount).Select(static problem => problem with { Text = SettingProblems.Shorten(problem.Text, SettingProblems.MaxTextLength) }))}";
 
     /// <summary>The settings of a service, as long as the plan has the same version of it.</summary>
-    private sealed record Loaded(ServiceEntry Service, string? Signer, Group[] Groups)
+    private sealed record Loaded(ServiceEntry Service, SettingsOwner Owner, Group[] Groups)
     {
         internal Group Find(string name) => Array.Find(Groups, group => group.Schema.Name == name)!;
     }
@@ -458,6 +465,9 @@ internal sealed class SettingsManager
 
         /// <summary>Gets or sets what counts since the last start of the service or the last change.</summary>
         internal MergedSettings Merged { get; set; } = null!;
+
+        /// <summary>Gets or sets the name of this state, see <see cref="SettingsState.View"/>.</summary>
+        internal string View { get; set; } = null!;
 
         /// <summary>Gets what an earlier version of Melody has saved. It counts until the group has a file, also a damaged one.</summary>
         internal JsonObject Earlier => earlier;

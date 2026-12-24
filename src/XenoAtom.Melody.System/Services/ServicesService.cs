@@ -65,13 +65,13 @@ internal sealed class ServicesService : IServices
 
     public Task RestartAsync(string service, CancellationToken cancellationToken) => _manager.RestartAsync(service, ServiceCaller.Current.Component, cancellationToken);
 
-    public Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken) => _settings.ListAsync(service);
+    public Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken) => _settings.ListSettingsAsync(service);
 
     public async Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken)
     {
         string by = ServiceCaller.Current.Component;
         using ChangeGate.Pass pass = _gate.Enter($"A change of the settings by {by} runs. Wait until it has ended, and try again.", ServicesErrorCodes.Busy);
-        if (await _settings.ChangeAsync(service, name, value, new SettingsAuthor(by), cancellationToken) is not { } changed) return;
+        if (await _settings.ChangeSettingAsync(service, name, value, new SettingsAuthor(by), cancellationToken) is not { } changed) return;
         await _manager.RenewAsync(changed, by, cancellationToken);
         _settings.ThrowIfRefused(service, name, changed);
     }

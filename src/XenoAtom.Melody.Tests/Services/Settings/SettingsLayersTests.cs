@@ -274,4 +274,18 @@ public sealed class SettingsLayersTests
         Assert.AreEqual("cards/#1/address: The stored entry is not an object. Reset it first.", Apply("""{"cards":{"#1":5}}""", Set("cards/#1/address", "\"10.0.0.7/8\"")));
         Assert.AreEqual("cards/#1/routes/a/metric: The stored entry has another value there. Reset it first.", Apply("""{"cards":{"#1":{"routes":5}}}""", Set("cards/#1/routes/a/metric", "1")));
     }
+
+    /// <summary>The history and the questions name what a change really changes.</summary>
+    [TestMethod]
+    [DataRow("{}", "{}", "")]
+    [DataRow("""{"level":"High"}""", """{"level":"High"}""", "")]
+    [DataRow("""{"level":"High","retries":2}""", """{"retries":3}""", "level|retries")]
+    [DataRow("""{"nameServers":["10.0.0.1"]}""", """{"nameServers":["10.0.0.1","10.0.0.2"]}""", "nameServers")]
+    [DataRow("""{"cards":{"#1":{"address":"10.0.0.1/8"},"#2":null}}""", """{"cards":{"#1":{"address":"10.0.0.2/8"},"#2":null}}""", "cards/#1")]
+    [DataRow("""{"cards":{"#1":null}}""", """{}""", "cards/#1")]
+    [DataRow("{}", """{"cards":{}}""", "cards")]
+    [DataRow("""{"cards":{"52-54-00-00-00-01":null}}""", """{"cards":{"#1":null}}""", "cards/#1")]
+    [DataRow("""{"new":{"a":1},"cards":5}""", """{"new":{"a":2},"cards":{"#1":null}}""", "new|cards")]
+    public void WhatIsDifferent(string before, string after, string expected) =>
+        Assert.AreEqual(expected, Shorten(string.Join('|', SettingsLayers.FindChanged(TestSchemas.Network, TestSchemas.Object(Expand(before)), TestSchemas.Object(Expand(after))).Select(static path => string.Join('/', path)))));
 }

@@ -32,14 +32,14 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task Sources_WinInTheirOrder()
     {
-        await using (Machine machine = new(this))
+        await using (SettingsMachine machine = new(_folder))
         {
             Assert.AreEqual(("UTC", "default"), await machine.FindAsync("zone"));
             Assert.AreEqual("{}", await machine.StartAsync());
         }
 
         const string Image = """{ "zone": "image", "place": "image" }""";
-        await using (Machine machine = new(this, Image))
+        await using (SettingsMachine machine = new(_folder, Image))
         {
             Assert.AreEqual(("image", "image"), await machine.FindAsync("zone"));
             Assert.AreEqual(Clock, await machine.ChangeAsync("zone", "machine"));
@@ -47,7 +47,7 @@ public sealed class SettingsManagerTests
             Assert.AreEqual("""{"zone":"machine","place":"image"}""", await machine.StartAsync());
         }
 
-        await using (Machine machine = new(this, Image, new BootSetting(Clock, "zone", "kernel")))
+        await using (SettingsMachine machine = new(_folder, Image, new BootSetting(Clock, "zone", "kernel")))
         {
             Assert.AreEqual(("kernel", "command-line"), await machine.FindAsync("zone"));
             Assert.AreEqual("""{"zone":"kernel","place":"image"}""", await machine.StartAsync());
@@ -57,7 +57,7 @@ public sealed class SettingsManagerTests
             Assert.AreEqual(("kernel", "command-line"), await machine.FindAsync("zone"));
         }
 
-        await using (Machine machine = new(this, Image))
+        await using (SettingsMachine machine = new(_folder, Image))
         {
             Assert.AreEqual(("later", "machine"), await machine.FindAsync("zone"));
             Assert.AreEqual(Clock, await machine.ChangeAsync("zone", null));
@@ -74,7 +74,7 @@ public sealed class SettingsManagerTests
     public async Task StoredEntryThatTheServiceRefuses_LeavesTheOneOfTheImage()
     {
         const string Image = $$"""{ "zone": "image", "cards": { "{{Card}}": { "address": "10.0.0.1/8" } } }""";
-        await using Machine machine = new(this, Image);
+        await using SettingsMachine machine = new(_folder, Image);
         await machine.ChangeAsync($"cards/{Card}/address", "10.0.0.2/8");
         await machine.ChangeAsync($"cards/{Card}/gateway", "10.0.0.2");
         await machine.ChangeAsync("place", "here");
@@ -103,7 +103,7 @@ public sealed class SettingsManagerTests
     public async Task ServiceThatRefusesEverything_StartsWithItsDefaults()
     {
         const string Image = $$"""{ "zone": "image", "place": "image", "cards": { "{{Card}}": { "address": "10.0.0.1/8" }, "{{OtherCard}}": { "address": "10.0.0.1/8" } } }""";
-        await using Machine machine = new(this, Image, new BootSetting(Clock, "zone", "kernel"));
+        await using SettingsMachine machine = new(_folder, Image, new BootSetting(Clock, "zone", "kernel"));
         await machine.ChangeAsync("place", "here");
 
         // Without a path, all of the strongest source goes. It is the same for a path that nobody knows, and for an answer that is none.
@@ -137,7 +137,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task DefaultsAlone_AreNotChecked()
     {
-        await using Machine machine = new(this);
+        await using SettingsMachine machine = new(_folder);
         machine.Check = static (_, _) => throw new InvalidOperationException("Nobody has set anything.");
         Assert.AreEqual("{}", await machine.StartAsync());
         Assert.IsEmpty(machine.Harness.Launcher.Last(Clock).Pings);
@@ -147,7 +147,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task ProcessThatNeedsTimeToStart_HasTheWholeTimeForItsChecks()
     {
-        await using Machine machine = new(this, """{ "zone": "image" }""");
+        await using SettingsMachine machine = new(_folder, """{ "zone": "image" }""");
         await machine.ListAsync();
         var started = new TaskCompletionSource();
         var answer = new TaskCompletionSource<SettingProblem[]>();
@@ -169,7 +169,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task ProcessThatDoesNotCheckInTime_IsKilled()
     {
-        await using Machine machine = new(this, $$"""{ "zone": "image" }""", hasDisplay: true, commandLine: [new BootSetting(Display, "place", "x")]);
+        await using SettingsMachine machine = new(_folder, $$"""{ "zone": "image" }""", hasDisplay: true, commandLine: [new BootSetting(Display, "place", "x")]);
         await machine.ListAsync();
 
         // The time is the one of both groups together.
@@ -191,7 +191,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task ProcessThatCannotCheck_DoesNotStart()
     {
-        await using Machine machine = new(this, """{ "zone": "image" }""");
+        await using SettingsMachine machine = new(_folder, """{ "zone": "image" }""");
         await machine.ListAsync();
         machine.Harness.Launcher.Prepare = static process =>
         {
@@ -208,7 +208,7 @@ public sealed class SettingsManagerTests
     public async Task ErrorOfTheCheck_DoesNotGoToTheLog()
     {
         using var logs = new TestLog();
-        await using Machine machine = new(this, """{ "zone": "image" }""");
+        await using SettingsMachine machine = new(_folder, """{ "zone": "image" }""");
         await machine.ListAsync();
         machine.Check = static (_, _) => throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "private-check-text");
         await machine.Harness.RunAsync(static manager => manager.Request(Clock, StartReason.Demand, "test"));
@@ -221,7 +221,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task MissingAnswerOfTheCheck_DoesNotAcceptTheValues()
     {
-        await using Machine machine = new(this, """{ "zone": "image" }""");
+        await using SettingsMachine machine = new(_folder, """{ "zone": "image" }""");
         machine.Check = static (_, _) => null!;
         Assert.AreEqual("{}", await machine.StartAsync());
         Assert.IsNotNull((await machine.ListAsync())[^1].Problem);
@@ -230,7 +230,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task StopDuringTheCheck_StartsNothing()
     {
-        await using Machine machine = new(this, """{ "zone": "image" }""");
+        await using SettingsMachine machine = new(_folder, """{ "zone": "image" }""");
         await machine.ListAsync();
         var answer = new TaskCompletionSource<SettingProblem[]>();
         machine.Harness.Launcher.Prepare = process =>
@@ -249,7 +249,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task ChangeDuringTheCheck_Counts()
     {
-        await using Machine machine = new(this, """{ "zone": "image" }""");
+        await using SettingsMachine machine = new(_folder, """{ "zone": "image" }""");
         await machine.ListAsync();
         var answer = new TaskCompletionSource<SettingProblem[]>();
         machine.Harness.Launcher.Prepare = process => process.OnCheckSettings = (_, _) => answer.Task;
@@ -265,9 +265,9 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task WrongNamesAndValues_ChangeNothing()
     {
-        await using Machine machine = new(this, $$"""{ "cards": { "{{Card}}": { "address": "10.0.0.1/8" } } }""", hasDisplay: true);
+        await using SettingsMachine machine = new(_folder, $$"""{ "cards": { "{{Card}}": { "address": "10.0.0.1/8" } } }""", hasDisplay: true);
         await RefusedAsync("sample.nobody", "zone", "x", JsonRpcErrorCodes.NotFound, "No service of this machine has the settings 'sample.nobody'.");
-        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.RunAsync(settings => settings.ListAsync("sample.nobody")))).Code);
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.RunAsync(settings => settings.ListSettingsAsync("sample.nobody")))).Code);
         await RefusedAsync(Clock, "nothing", "x", JsonRpcErrorCodes.NotFound, "sample.clock: nothing: There is no such setting. There are: zone, place, cards.");
         await RefusedAsync(Clock, "nothing", null, JsonRpcErrorCodes.NotFound, "sample.clock: nothing: There is no such setting.");
         await RefusedAsync(Clock, "zone", new string('x', 21), JsonRpcErrorCodes.InvalidParams, "sample.clock: zone: This must have at most 20 characters.");
@@ -287,7 +287,7 @@ public sealed class SettingsManagerTests
     public async Task EntriesOfAllSourcesTogether_HaveALimit()
     {
         const string Image = $$"""{ "cards": { "{{Card}}": { "address": "10.0.0.1/8" }, "{{OtherCard}}": { "address": "10.0.0.2/8" } } }""";
-        await using Machine machine = new(this, Image);
+        await using SettingsMachine machine = new(_folder, Image);
         await machine.ChangeAsync($"cards/{ThirdCard}/address", "10.0.0.3/8");
         ServiceSetting[] settings = await machine.ListAsync();
         Assert.AreEqual("What this machine sets does not count: This can have at most 2 entries.", settings.Single(static setting => setting.Name == "cards").Problem);
@@ -299,14 +299,14 @@ public sealed class SettingsManagerTests
     {
         // Each quotation mark is an escape in the message.
         string half = new('"', 5000);
-        await using Machine machine = new(this, hasDisplay: true);
+        await using SettingsMachine machine = new(_folder, hasDisplay: true);
         await machine.ChangeAsync("place", half);
         JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.ChangeAsync("place", half, Display));
         Assert.AreEqual((JsonRpcErrorCodes.InvalidParams, "With this value, the settings of sample.clock would not fit into the 49152 bytes that a service can get at its start."), (exception.Code, exception.Message));
 
         // Another version of Melody can have saved them.
         new SettingsStore(machine.Root, TimeProvider.System).Save(Clock, Display, "image", new JsonObject { ["place"] = half + "\"" }, new SettingsAuthor("test"), []);
-        await using Machine later = new(this, hasDisplay: true);
+        await using SettingsMachine later = new(_folder, hasDisplay: true);
         Assert.Contains("\\u0022", await later.StartAsync());
         Assert.AreEqual("{}", later.Harness.Launcher.Last(Clock).StartSettings![Display]);
         Assert.StartsWith("What this machine sets does not count: All settings of the service together", (await later.ListAsync(Display))[^1].Problem!);
@@ -315,7 +315,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task GroupNamesAndQuotes_CountTowardsTheMessageLimit()
     {
-        await using Machine machine = new(this, hasDisplay: true);
+        await using SettingsMachine machine = new(_folder, hasDisplay: true);
         int overhead = SettingsChecker.GetSizeInMessage(new JsonObject { ["place"] = "" });
         JsonRpcException error = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.ChangeAsync("place", new string('x', SettingsChecker.MaxBytes - overhead - 2)));
         Assert.AreEqual(JsonRpcErrorCodes.InvalidParams, error.Code);
@@ -324,7 +324,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task ValueThatCannotBeSaved_DoesNotCount()
     {
-        await using Machine machine = new(this);
+        await using SettingsMachine machine = new(_folder);
         File.WriteAllText(Path.Combine(_folder, "state"), "This is not a folder.");
         JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.ChangeAsync("zone", "new"));
         Assert.AreEqual(JsonRpcErrorCodes.WrongState, exception.Code);
@@ -340,7 +340,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task AReplacedFile_DoesNotLoseWhatTheOtherCopyHasWritten()
     {
-        await using Machine machine = new(this);
+        await using SettingsMachine machine = new(_folder);
         await machine.ChangeAsync("zone", "here");
         string path = Path.Combine(machine.Root, Clock, "main.json");
         JsonNode file = JsonNode.Parse(File.ReadAllBytes(path))!;
@@ -357,9 +357,9 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task ADeploymentDuringTheFirstRead_StopsTheChange()
     {
-        await using Machine machine = new(this);
-        var settings = new SettingsManager(() => machine.Harness.Manager.Plan, FindOwner, [], new SettingsStore(machine.Root, TimeProvider.System), machine.Root + ".json", machine.Harness.Time);
-        JsonRpcException error = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.RunAsync(_ => settings.ChangeAsync(Clock, "zone", "here", new SettingsAuthor("test"), CancellationToken.None)));
+        await using SettingsMachine machine = new(_folder);
+        var settings = new SettingsManager(machine.Harness.Manager, machine.Gate, FindOwner, [], new SettingsStore(machine.Root, TimeProvider.System), machine.Root + ".json", machine.Harness.Time);
+        JsonRpcException error = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.RunAsync(_ => settings.ChangeSettingAsync(Clock, "zone", "here", new SettingsAuthor("test"), CancellationToken.None)));
         Assert.AreEqual(JsonRpcErrorCodes.WrongState, error.Code);
         Assert.IsFalse(Directory.Exists(machine.Root));
 
@@ -375,17 +375,22 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task AReplacementDuringTheWrite_IsNotRestartedForTheOldVersion()
     {
-        await using Machine machine = new(this);
-        BootPlan before = machine.Harness.Manager.Plan;
+        await using SettingsMachine machine = new(_folder);
+        ServiceManager manager = machine.Harness.Manager;
+        BootPlan before = manager.Plan;
         BootPlan after = before with { Services = [before.Services.Single() with { Path = "other" }] };
-        var replaced = new TaskCompletionSource();
         var store = new SettingsStore(machine.Root, TimeProvider.System, step =>
         {
-            if (step == SettingsSaveStep.Written) replaced.SetResult();
+            if (step != SettingsSaveStep.Written) return;
+            manager.Loop.InvokeAsync(() =>
+            {
+                manager.ChangePlan(after, manager.Policy);
+                return Task.CompletedTask;
+            }).GetAwaiter().GetResult();
         });
-        var settings = new SettingsManager(() => replaced.Task.IsCompleted ? after : before, _ => machine.Owner, [], store, machine.Root + ".json", machine.Harness.Time);
+        var settings = new SettingsManager(manager, machine.Gate, _ => machine.Owner, [], store, machine.Root + ".json", machine.Harness.Time);
 
-        string? restart = await machine.RunAsync(_ => settings.ChangeAsync(Clock, "zone", "here", new SettingsAuthor("test"), CancellationToken.None));
+        string? restart = await machine.RunAsync(_ => settings.ChangeSettingAsync(Clock, "zone", "here", new SettingsAuthor("test"), CancellationToken.None));
         Assert.IsNull(restart);
         Assert.AreEqual("here", store.Load(Clock, Clock, "image").Current!.Values["zone"]!.GetValue<string>());
     }
@@ -393,7 +398,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task AFailedSave_DoesNotForgetWhatTheServiceRefusedInAnotherGroup()
     {
-        await using Machine machine = new(this, hasDisplay: true);
+        await using SettingsMachine machine = new(_folder, hasDisplay: true);
         await machine.ChangeAsync("zone", "here");
         machine.Check = static (_, _) => [new SettingProblem("zone", "This zone is not available.")];
         Assert.AreEqual("{}", await machine.StartAsync());
@@ -410,7 +415,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task ARepeatedChange_StillChecksTheFile()
     {
-        await using Machine machine = new(this);
+        await using SettingsMachine machine = new(_folder);
         await machine.ChangeAsync("zone", "here");
         var store = new SettingsStore(machine.Root, TimeProvider.System);
         store.Save(Clock, Clock, "image", new JsonObject { ["zone"] = "there" }, new SettingsAuthor("test"), []);
@@ -426,7 +431,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task AWholeNumber_CanReplaceAnInvalidSpellingWithTheSameValue()
     {
-        await using Machine machine = new(this);
+        await using SettingsMachine machine = new(_folder);
         BootPlan plan = machine.Harness.Manager.Plan;
         ServiceEntry service = plan.Services.Single();
         const string Count = """ "count": { "description": "How many.", "type": "integer", "format": "int32", "default": 1 } """;
@@ -444,9 +449,9 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task DamagedFile_IsAProblemOfTheGroup()
     {
-        await using (Machine machine = new(this)) await machine.ChangeAsync("zone", "new");
+        await using (SettingsMachine machine = new(_folder)) await machine.ChangeAsync("zone", "new");
         File.WriteAllText(Path.Combine(_folder, "state", "settings", Clock, "main.json"), "{");
-        await using Machine later = new(this);
+        await using SettingsMachine later = new(_folder);
         ServiceSetting last = (await later.ListAsync())[^1];
         Assert.AreEqual((string.Empty, "machine"), (last.Name, last.Source));
         Assert.IsFalse(string.IsNullOrEmpty(last.Problem));
@@ -456,7 +461,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task DeployedVersion_ChangesNoFile()
     {
-        await using Machine machine = new(this);
+        await using SettingsMachine machine = new(_folder);
         await machine.ChangeAsync("zone", "installed");
         machine.Owner = new SettingsOwner("image", IsTemporary: true);
         Assert.AreEqual(("installed", "machine"), await machine.FindAsync("zone"));
@@ -476,7 +481,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task AnUninstalledService_DoesNotGetValuesFromTheKernel()
     {
-        await using Machine machine = new(this, "{}", new BootSetting(Clock, "zone", "kernel"));
+        await using SettingsMachine machine = new(_folder, "{}", new BootSetting(Clock, "zone", "kernel"));
         machine.Owner = new SettingsOwner(null, IsTemporary: true);
         Assert.AreEqual("{}", await machine.StartAsync());
         Assert.AreEqual(("UTC", "default"), await machine.FindAsync("zone"));
@@ -486,7 +491,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task AnotherVersionOfTheService_HasItsOwnGroup()
     {
-        await using Machine machine = new(this);
+        await using SettingsMachine machine = new(_folder);
         await machine.ChangeAsync("zone", "stored");
         await machine.ChangeAsync("place", "here");
         BootPlan plan = machine.Harness.Manager.Plan;
@@ -504,7 +509,7 @@ public sealed class SettingsManagerTests
     [TestMethod]
     public async Task Delete_ForgetsTheValues()
     {
-        await using Machine machine = new(this);
+        await using SettingsMachine machine = new(_folder);
         await machine.ChangeAsync("zone", "new");
         Assert.IsTrue(await machine.RunAsync(static settings => settings.DeleteAsync(Clock)));
         Assert.AreEqual(("UTC", "default"), await machine.FindAsync("zone"));
@@ -517,7 +522,7 @@ public sealed class SettingsManagerTests
     {
         const string Value = "7c1e0b52", Other = "e94fa3d6";
         using var logs = new TestLog();
-        await using Machine machine = new(this, $$"""{ "place": "{{Other}}" }""", new BootSetting(Clock, "nothing", Value), new BootSetting(Clock, $"cards/{Card}/address", Value), new BootSetting(Clock, "zone", Value + new string('x', 20)));
+        await using SettingsMachine machine = new(_folder, $$"""{ "place": "{{Other}}" }""", new BootSetting(Clock, "nothing", Value), new BootSetting(Clock, $"cards/{Card}/address", Value), new BootSetting(Clock, "zone", Value + new string('x', 20)));
         await machine.ChangeAsync("zone", Value);
         await machine.ChangeAsync("zone", null);
         await machine.ChangeAsync($"cards/{OtherCard}/address", "10.0.0.2/8");
@@ -543,7 +548,7 @@ public sealed class SettingsManagerTests
     public async Task AServiceCannotRemoveTwoLayersOfOneEntryInOneAnswer()
     {
         const string Image = $$"""{ "cards": { "{{Card}}": { "address": "10.0.0.1/8" } } }""";
-        await using Machine machine = new(this, Image);
+        await using SettingsMachine machine = new(_folder, Image);
         await machine.ChangeAsync($"cards/{Card}/address", "10.0.0.2/8");
         machine.Check = static (_, values) => values.Contains("10.0.0.2/8", StringComparison.Ordinal)
             ? [new("cards", "The dictionary is wrong."), new($"cards/{Card}/address", "The entry is wrong.")]
@@ -556,7 +561,7 @@ public sealed class SettingsManagerTests
     public async Task AnEmptyDictionary_DoesNotCostACheckOrBlameTheWrongSource()
     {
         const string Image = $$"""{ "cards": { "{{Card}}": { "address": "10.0.0.1/8" } } }""";
-        await using Machine machine = new(this, Image);
+        await using SettingsMachine machine = new(_folder, Image);
         new SettingsStore(machine.Root, TimeProvider.System).Save(Clock, Clock, "image", new JsonObject { ["cards"] = new JsonObject() }, new SettingsAuthor("test"), []);
         machine.Check = static (_, _) => [new SettingProblem("cards", "The dictionary is wrong.")];
         Assert.AreEqual("{}", await machine.StartAsync());
@@ -569,7 +574,7 @@ public sealed class SettingsManagerTests
     public async Task ProblemsOfAllSourcesTogether_HaveALimit()
     {
         BootSetting[] wrong = [.. Enumerable.Range(1, SettingProblems.MaxCount + 3).Select(i => new BootSetting(Clock, $"unknown{i}", "value"))];
-        await using Machine machine = new(this, "{}", wrong);
+        await using SettingsMachine machine = new(_folder, "{}", wrong);
         await machine.ChangeAsync("zone", "here");
         machine.Check = static (_, _) => [new SettingProblem("zone", new string('x', 500))];
         Assert.AreEqual("{}", await machine.StartAsync());
@@ -584,7 +589,7 @@ public sealed class SettingsManagerTests
     {
         const string Value = "7c1e0b52";
         using var logs = new TestLog();
-        await using Machine machine = new(this, "{}", hasDisplay: true,
+        await using SettingsMachine machine = new(_folder, "{}", hasDisplay: true,
         [
             new BootSetting("sample.nobody", $"cards/{Card}/address", Value), new BootSetting("sample.nobody", $"cards/{OtherCard}/address", Value),
             new BootSetting($"{Clock}.sound", "volume", Value), new BootSetting(Clock, "zone", "Asia/Tokyo"),
@@ -598,69 +603,5 @@ public sealed class SettingsManagerTests
         }, logs.Entries.Select(static entry => entry.Message).Where(static message => message.Contains("kernel")).ToArray());
         Assert.AreEqual(("Asia/Tokyo", "command-line"), await machine.FindAsync("zone"));
         foreach (string secret in new[] { Value, Card, OtherCard }) Assert.DoesNotContain(secret, SystemLog.FormatRecent());
-    }
-
-    /// <summary>A manager with one service, whose files are in the folder of the test.</summary>
-    private sealed class Machine : IAsyncDisposable
-    {
-        internal Machine(SettingsManagerTests test, string image = "{}", params BootSetting[] commandLine) : this(test, image, false, commandLine)
-        {
-        }
-
-        internal Machine(SettingsManagerTests test, string image = "{}", bool hasDisplay = false, BootSetting[]? commandLine = null)
-        {
-            Root = Path.Combine(test._folder, "state", "settings");
-            ServiceEntry service = ManagerHarness.Service(Clock);
-            string members = $"{TestSettings.Zone}, {TestSettings.Place}, {TestSettings.Cards}";
-            var groups = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal) { [Clock] = TestSettings.Json(TestSettings.Schema(Clock, members)) };
-            if (hasDisplay) groups.Add(Display, TestSettings.Json(TestSettings.Schema(Display, TestSettings.Place)));
-            Harness = new ManagerHarness(service with { Manifest = service.Manifest with { Settings = groups }, Settings = new(StringComparer.Ordinal) { [Clock] = TestSettings.Json(image) } });
-            Settings = new SettingsManager(() => Harness.Manager.Plan, _ => Owner, commandLine ?? [], new SettingsStore(Root, TimeProvider.System), Root + ".json", Harness.Time);
-            Harness.Manager.GetSettings = Settings.GetForStartAsync;
-            Harness.Launcher.Created = process => process.OnCheckSettings = (group, values) =>
-            {
-                Checks.Add(values);
-                return Task.FromResult(Check(group, values));
-            };
-        }
-
-        internal string Root { get; }
-
-        internal ManagerHarness Harness { get; }
-
-        internal SettingsManager Settings { get; }
-
-        internal SettingsOwner Owner { get; set; } = new("image", IsTemporary: false);
-
-        internal List<string> Checks { get; } = [];
-
-        internal Func<string, string, SettingProblem[]> Check { get; set; } = static (_, _) => [];
-
-        internal async Task<T> RunAsync<T>(Func<SettingsManager, Task<T>> action) => await await Harness.RunAsync(_ => action(Settings)).WaitAsync(ManagerHarness.Timeout);
-
-        internal Task<ServiceSetting[]> ListAsync(string group = Clock) => RunAsync(settings => settings.ListAsync(group));
-
-        internal async Task<(string? Value, string Source)> FindAsync(string name)
-        {
-            ServiceSetting setting = (await ListAsync()).Single(setting => setting.Name == name);
-            return (setting.Value, setting.Source);
-        }
-
-        internal Task<string?> ChangeAsync(string path, string? text, string group = Clock) => RunAsync(settings => settings.ChangeAsync(group, path, text, new SettingsAuthor("test"), CancellationToken.None));
-
-        /// <summary>Starts the service, and gets the values of its first group.</summary>
-        internal async Task<string> StartAsync()
-        {
-            await await Harness.RunAsync(static manager => manager.StartAsync(Clock, "test")).WaitAsync(ManagerHarness.Timeout);
-            return Harness.Launcher.Last(Clock).StartSettings![Clock];
-        }
-
-        internal async Task StopAsync() => await await Harness.RunAsync(static manager => manager.StopAsync(Clock)).WaitAsync(ManagerHarness.Timeout);
-
-        public async ValueTask DisposeAsync()
-        {
-            await StopAsync();
-            await Harness.DisposeAsync();
-        }
     }
 }

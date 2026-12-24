@@ -76,7 +76,7 @@ internal sealed class SystemServices
         var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
         var machine = new LinuxDeploymentMachine(_system, message => End(message, SystemContracts.Provider));
         _deployments = new DeploymentManager(_manager, storage, machine, _gate, settings.GenerationId, DeploymentRecord.Folder, time, packages) { Refusal = DescribeRefusal(target) };
-        _settings = new SettingsManager(() => _manager.Plan, _deployments.FindSettingsOwner, config.Settings, new SettingsStore(SettingsStore.Folder, time), EarlierSettings.FilePath, _manager.Loop.Time)
+        _settings = new SettingsManager(_manager, _gate, _deployments.FindSettingsOwner, config.Settings, new SettingsStore(SettingsStore.Folder, time), EarlierSettings.FilePath, _manager.Loop.Time)
         {
             FindTrial = () => _packages!.FindTrialAsync(),
         };
@@ -288,6 +288,7 @@ internal sealed class SystemServices
             FindLeftOut = id => Array.Find(_deployments.Packages.LeftOut, package => package.Id == id)?.Reason,
         });
         _broker.Provide<IPackages>(_packages);
+        _broker.Provide<ISettings>(_settings);
         if (_manager.Plan.IsDevelopment)
         {
             _broker.Provide<IDeploy>(_deployments);

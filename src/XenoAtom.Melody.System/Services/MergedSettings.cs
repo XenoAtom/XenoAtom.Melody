@@ -20,9 +20,11 @@ internal sealed record LeftOutSetting(string Path, string Text, string Source, b
 /// </summary>
 internal sealed class MergedSettings
 {
-    // More than each path that a group can have.
-    private const int MaxPathLength = 1000;
+    /// <summary>More characters than each path that a group can have.</summary>
+    internal const int MaxPathLength = 1000;
 
+    // As the sources give them, and what is left of them.
+    private readonly SettingsLayer[] _sources;
     private readonly List<SettingsLayer> _layers;
     private readonly List<LeftOutSetting> _leftOut;
 
@@ -33,7 +35,8 @@ internal sealed class MergedSettings
     internal MergedSettings(SettingsSchema schema, IEnumerable<SettingsLayer> layers, IEnumerable<LeftOutSetting> leftOut)
     {
         Schema = schema;
-        _layers = [.. layers.Select(static layer => layer with { Values = layer.Values.DeepClone().AsObject() })];
+        _sources = [.. layers];
+        _layers = [.. _sources.Select(static layer => layer with { Values = layer.Values.DeepClone().AsObject() })];
         _leftOut = [.. leftOut];
         Values = Merge();
     }
@@ -62,6 +65,46 @@ internal sealed class MergedSettings
         Values = Merge();
     }
 
+    /// <summary>Leaves out again what the service has refused in earlier values, as far as the same source still sets the same. So a change elsewhere does not try it again.</summary>
+    /// <param name="earlier">The values that the service has now.</param>
+    internal void RefuseAgain(MergedSettings earlier)
+    {
+        bool hasChanged = false;
+        foreach (LeftOutSetting item in earlier._leftOut.Where(static item => item.IsFromService))
+        {
+            string[]? target = FindTarget(item.Path);
+            if (_layers.Find(layer => layer.Source == item.Source) is not { } layer || !TryGet(_sources, out string? now) || !TryGet(earlier._sources, out string? before) || now != before) continue;
+            if (target is null) _layers.Remove(layer);
+            else Remove(layer, target);
+            _leftOut.Add(item);
+            hasChanged = true;
+
+            bool TryGet(SettingsLayer[] sources, out string? text)
+            {
+                text = null;
+                JsonNode? node = Array.Find(sources, source => source.Source == item.Source)?.Values;
+                foreach (string name in target ?? [])
+                {
+                    if (node is not JsonObject members || !members.TryGetPropertyValue(name, out node)) return false;
+                }
+                text = node?.ToJsonString();
+                return true;
+            }
+        }
+        if (hasChanged) Values = Merge();
+    }
+
+    /// <summary>Gets whether a source sets something that counts, unless a stronger one sets it too.</summary>
+    /// <param name="source">The source, such as <see cref="SettingsLayers.CommandLine"/>.</param>
+    /// <param name="target">The name of a setting, and the key of an entry if it is only about this one.</param>
+    internal bool Has(string source, string[] target) => _layers.Find(layer => layer.Source == source) is { } layer && Contains(layer, target);
+
+    /// <summary>Gets whether a client sees the same: the same values from the same sources, with the same problems.</summary>
+    internal bool IsSameAs(MergedSettings other) =>
+        _leftOut.SequenceEqual(other._leftOut) && _layers.Select(Describe).SequenceEqual(other._layers.Select(Describe));
+
+    private static (string Source, string Values) Describe(SettingsLayer layer) => (layer.Source, layer.Values.ToJsonString());
+
     /// <summary>Leaves out everything that somebody has set.</summary>
     /// <param name="reason">Why, in a sentence for a person.</param>
     internal void UseDefaults(string reason)
@@ -87,6 +130,17 @@ internal sealed class MergedSettings
     // An empty dictionary names a setting in the file but contributes no entries to the service.
     private static bool HasValues(SettingsLayer layer) => layer.Values.Any(static item => item.Value is not JsonObject { Count: 0 });
 
+    private static bool Contains(SettingsLayer layer, string[] target) => target.Length == 1
+        ? layer.Values.TryGetPropertyValue(target[0], out JsonNode? value) && value is not JsonObject { Count: 0 }
+        : layer.Values[target[0]] is JsonObject entries && entries.ContainsKey(target[1]);
+
+    private static void Remove(SettingsLayer layer, string[] target)
+    {
+        JsonObject values = layer.Values;
+        if (target.Length == 1) values.Remove(target[0]);
+        else if (values[target[0]] is JsonObject entries && entries.Remove(target[1]) && entries.Count == 0) values.Remove(target[0]);
+    }
+
     private void LeaveOut(List<SettingProblem> problems, bool isFromService)
     {
         // Resolve every path before removing anything. A problem can name an entire dictionary and another one an entry of it.
@@ -94,19 +148,12 @@ internal sealed class MergedSettings
         foreach (SettingProblem problem in problems)
         {
             if (FindTarget(problem.Path) is not { } target) continue;
-            SettingsLayer? layer = _layers.FindLast(layer => target.Length == 1
-                ? layer.Values.TryGetPropertyValue(target[0], out JsonNode? value) && value is not JsonObject { Count: 0 }
-                : layer.Values[target[0]] is JsonObject entries && entries.ContainsKey(target[1]));
+            SettingsLayer? layer = _layers.FindLast(layer => Contains(layer, target));
             if (layer is null) continue;
             removed.Add((layer, target));
             _leftOut.Add(new LeftOutSetting(problem.Path, problem.Text, layer.Source, isFromService));
         }
-        foreach ((SettingsLayer layer, string[] target) in removed)
-        {
-            JsonObject values = layer.Values;
-            if (target.Length == 1) values.Remove(target[0]);
-            else if (values[target[0]] is JsonObject entries && entries.Remove(target[1]) && entries.Count == 0) values.Remove(target[0]);
-        }
+        foreach ((SettingsLayer layer, string[] target) in removed) Remove(layer, target);
         if (removed.Count > 0) return;
 
         // Nothing tells which value it is.

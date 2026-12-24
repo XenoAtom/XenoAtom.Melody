@@ -170,7 +170,7 @@ public sealed class EarlierSettingsTests
                 Create(Display, """ "useGpu": { "description": "Whether it uses the GPU.", "type": "boolean", "default": true } """, """{ "useGpu": false }"""),
                 ManagerHarness.Service(Update));
             string root = Path.Combine(test._folder, "state", "settings");
-            _settings = new SettingsManager(() => _harness.Manager.Plan, _ => new SettingsOwner(owner, IsTemporary: false), [], new SettingsStore(root, TimeProvider.System), test.EarlierPath, _harness.Time);
+            _settings = new SettingsManager(_harness.Manager, new ChangeGate(_harness.Manager.Loop), _ => new SettingsOwner(owner, IsTemporary: false), [], new SettingsStore(root, TimeProvider.System), test.EarlierPath, _harness.Time);
             _harness.Manager.GetSettings = _settings.GetForStartAsync;
 
             static ServiceEntry Create(string id, string members, string image = "{}")
@@ -186,12 +186,12 @@ public sealed class EarlierSettingsTests
 
         internal async Task<(string? Value, string Source)> FindAsync(string group, string path)
         {
-            ServiceSetting setting = (await RunAsync(settings => settings.ListAsync(group))).Single(setting => setting.Name == path);
+            ServiceSetting setting = (await RunAsync(settings => settings.ListSettingsAsync(group))).Single(setting => setting.Name == path);
             Assert.IsNull(setting.Problem);
             return (setting.Value, setting.Source);
         }
 
-        internal Task<string?> ChangeAsync(string group, string path, string? text) => RunAsync(settings => settings.ChangeAsync(group, path, text, s_author, CancellationToken.None));
+        internal Task<string?> ChangeAsync(string group, string path, string? text) => RunAsync(settings => settings.ChangeSettingAsync(group, path, text, s_author, CancellationToken.None));
 
         /// <summary>Gets what the log says when the settings of a service are read for its start.</summary>
         internal async Task<string[]> GetWarningsAsync(string service)
