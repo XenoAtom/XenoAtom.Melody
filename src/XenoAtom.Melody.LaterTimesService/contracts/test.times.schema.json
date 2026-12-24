@@ -1,0 +1,57 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "test.times",
+  "x-jsonrpc-schema": true,
+  "description": "Where the times come from.",
+  "type": "object",
+  "properties": {
+    "servers": {
+      "description": "The servers, the best one first. The sources replace them.",
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "deprecated": true,
+      "x-replaced-by": "sources"
+    },
+    "label": {
+      "description": "The name of the clock. The title replaces it.",
+      "type": "string",
+      "maxLength": 20,
+      "default": "",
+      "deprecated": true,
+      "x-replaced-by": "title"
+    },
+    "sources": {
+      "description": "The sources by their address.",
+      "type": "object",
+      "maxProperties": 4,
+      "additionalProperties": {
+        "description": "A source of the time.",
+        "type": "object",
+        "properties": {
+          "order": {
+            "description": "When it is asked. The lowest number comes first.",
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          }
+        },
+        "additionalProperties": false
+      },
+      "default": {}
+    },
+    "title": {
+      "description": "The title of the clock.",
+      "type": "string",
+      "maxLength": 20,
+      "default": ""
+    }
+  },
+  "additionalProperties": false,
+  "x-risk": "None"
+}
