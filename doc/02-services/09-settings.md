@@ -3,7 +3,7 @@
 A setting is a value that somebody can change without a new version of a service: a name server, a time server, the address of a network card. System keeps the settings of all services, gives each service its own ones at its start, and changes them safely:
 
 > [!IMPORTANT]
-> A change that breaks the service, or that nobody confirms, goes back by itself. Somebody who types a wrong address for a machine in another building loses it for a minute, and not for good.
+> System tries new values before saving them. If the service fails during the trial, or a required confirmation never comes, System starts it again with the saved values. A mistyped network address can interrupt your connection while the trial runs.
 
 ## Change a Setting
 
@@ -18,7 +18,7 @@ melody settings set melody.network \
   --reason "Static address for the test rack"
 ```
 
-These are three changes, and all of them count at the same moment. The command follows the change until its end, and says whether it was saved or undone, and why.
+These three edits form one change. The command follows it until it is saved or undone. If the machine can no longer tell what happened, the command says so instead of guessing.
 
 | Command | Does |
 | :--- | :--- |
@@ -29,11 +29,17 @@ These are three changes, and all of them count at the same moment. The command f
 | `melody settings reset <group> <path> …` | Goes back to the value of the image, or to the default |
 | `melody settings history <group>` | Shows the versions of what this machine has set: when, who and why, but no values |
 | `melody settings undo <group> [<version>]` | Brings everything back that this machine had set in an earlier version. Without a number, it is the one before |
-| `melody settings proposals`, `allow <number>`, `refuse <number>` | Shows and answers the [questions of others](#ask-a-person) |
+| `melody settings proposals` | Lists the [questions waiting for a person](#ask-a-person) |
+| `melody settings allow <number>` | Shows the question and asks for approval at a terminal |
+| `melody settings refuse <number>` | Closes the question without changing the settings |
+
+Use commas to separate the items of a list. An empty value sets an empty list. A change cannot edit the same path twice or edit both an entry and one of its members.
 
 An entry comes from one source as a whole, so a single member of it cannot be reset. Set the member to another value, or reset the entry, such as `cards/52:54:00:12:34:56`.
 
-An agent has tools for the same: `settings_search`, `settings_get`, `settings_change`, `settings_undo` and `settings_confirm` of the [MCP server](04-from-the-pc.md#for-an-agent). A C# program on the PC uses `MelodyDevice`, with `ChangeSettingsAsync` and the methods beside it. A service on the machine uses the contract `ISettings`.
+An agent has tools for the same: `settings_search`, `settings_get`, `settings_change`, `settings_undo` and `settings_confirm` of the [MCP server](04-from-the-pc.md#for-an-agent). Read the group with `settings_get` first. Pass its `view` to `settings_change` or `settings_undo`. The tools cannot submit or answer proposals. Use `settings_confirm` only after a person has seen that the screen still works. A raw call with `melody call` or `contract_call` can only read settings.
+
+A C# program on the PC uses `MelodyDevice`, with `ChangeSettingsAsync` and the methods beside it. A service on the machine uses the contract `ISettings`.
 
 ## Where a Value Comes From
 
@@ -49,7 +55,7 @@ The last one of these sources that has a value wins:
 | `command-line` | `melody.set=melody.time:servers=10.0.2.2:1123`, one kernel parameter for each setting. It is for tests, and for a machine that nobody can reach. A value with spaces is in quotes: `melody.set="sample.lamp:text=good morning"` |
 
 - **A list comes from one source as a whole, and so does an entry of a dictionary.** So a router of the image never meets an address of the machine. A kernel parameter that sets only the address of a card also hides the router that the machine has for it.
-- **A wrong value does not count, and the value of the source before it does.** System checks the types, the limits and the formats. Then the process of the service checks what the types cannot say, before the service starts. `melody settings get` shows what is wrong with a value, and the log names the setting.
+- **At a normal start, a wrong value does not count.** System checks types, limits and formats. The service checks the remaining values before it starts. System falls back to the source below for a setting or entry that the service refuses. After three retries it uses the defaults for that group. `melody settings get` shows the problems. During a trial a refusal ends the trial instead.
 - When the same path occurs more than once in the image or on the command line, only the last value in that source counts. An invalid last value leaves the choice to the source below.
 - A kernel parameter for a group or a setting that the machine does not have has no effect, and is a warning in the log.
 - A service has five seconds to finish its checks. If it does not answer, the start fails. If the groups do not fit into the start message, System uses the defaults for the largest group and checks the size again.
@@ -79,28 +85,30 @@ The service tries the new values before System saves them. What it needs until t
 | Risk | A change is saved |
 | :--- | :--- |
 | `None` | When the service is ready with the new values, and has not failed for 3 seconds |
-| `LosesConnection` | When the PC has reached the machine over a new connection as well, within 60 seconds. The command does this by itself. For a new fixed address, only an answer at this address counts. |
-| `LosesScreen` | When a person has said that the screen still shows something, within 60 seconds. The command asks, so it needs a terminal. |
+| `LosesConnection` | After the same three seconds and confirmation over a new connection within 60 seconds of readiness. The command does this automatically. For a new fixed address, only an answer at that address counts. This does not test DNS. The port of a virtual machine leads only to `10.0.2.15`, so each other fixed address goes back there. |
+| `LosesScreen` | After the same three seconds and confirmation by a person who sees the screen within 60 seconds of readiness. The command needs a terminal and refuses `--json`. |
 | `WeakensSecurity` | As with `None`, but only after a person has [allowed it](#ask-a-person) |
 
-A change of `melody.network` or `melody.devlink` always needs a confirmation, whatever they declare.
+A trial of `melody.network` or `melody.devlink` always needs confirmation, whatever the service declares. System gives trial values to one launch only. It waits up to ten seconds for that process to become ready.
 
 | What happens | What System does |
 | :--- | :--- |
-| A value is wrong, or the service refuses it | It names the setting and the reason. Nothing has started again. |
+| The schema or the running service rejects a change before the trial | System reports the problem without restarting the service. |
 | Somebody has changed the group since the client has read it | It refuses the change, and the client reads the values again. |
 | Another change, a deployment, an installation or an update runs | It refuses the change and says what runs. In the same way, it refuses the others while a change runs. |
-| The service does not get ready within 10 seconds, or fails before the values are saved | The old values come back. |
+| The service is not ready in time or fails before saving begins | The old values come back. |
+| The service fails while System writes the file | System finishes the write and restarts the service with the version that counts on disk. |
 | Nobody confirms in time | The old values come back. |
 | The one who has asked goes away | The change goes on, to be saved or undone. |
-| System ends, or the power goes | The new values are lost. The next System starts the services with the saved ones. |
+| System ends or the power goes | An unsaved trial is lost. The next System starts the services with the settings it finds on disk. |
 | The service would not see a difference, because another source has the same value | It saves the change, and starts nothing again. |
 | The kernel command line hides the change | It refuses the change, because nobody could see whether it works. Only with the risk `None` does it save the change, and says that it counts after a start without the parameter. |
-| The service does not run | It refuses the change. Start the service first, so that it can try the new values. |
+| The service is stopped, waiting or starting | System refuses an effective change. Start the service first or wait for it to be ready. A service that has failed or is waiting to retry after a failure can try new values. |
 
 - **Nobody can start, stop or restart the service** by hand while it tries other settings.
 - **When the old values do not work either**, the result has both reasons, and the service is started again as after [each other failure](02-service-manager.md#the-life-of-a-process).
-- **After a lost connection**, a client can ask what has become of its change. `melody settings` does so. When System has started again meanwhile, nobody knows it any more, and the command shows what counts now. It never repeats a change by itself.
+- **After a lost reply**, the PC can resend the same request with the same id and view. System joins it to the original request. If System has restarted or forgotten the id, the outcome may be unknown. The command shows what counts now if it can read the group. It never applies an edit to a newer view.
+- **While a generation, system copy or package set is on trial**, System refuses settings changes. Wait for confirmation before trying again.
 - **On an older version of Melody** without `melody.settings`, `melody settings` can do nothing, and says that the machine needs a newer image.
 
 > [!NOTE]
@@ -108,7 +116,9 @@ A change of `melody.network` or `melody.devlink` always needs a confirmation, wh
 
 ### The network
 
-`melody.network` says that it is ready only when each card has its new address, its route and its name servers in the kernel. The kernel keeps an address when a service ends, so the service also marks a change that is not confirmed in `/run/melody/network/trial`. A process that finds the mark, with other settings, takes the addresses of the change away.
+During a trial, `melody.network` checks the IPv4 addresses and routes in the kernel and writes the name servers to `resolv.conf`. A connected card that had an IPv4 address must get one again. A missing card does not fail the trial. Neither does a card that cannot be switched on if it had no address and needs no fixed address.
+
+The kernel can keep an address after the process ends. Before changing the network, the service creates `/run/melody/network/trial`. It does not save DHCP leases during the trial. If a new process finds the marker, it reapplies the saved settings and only takes over a saved lease with an expiry time. It removes the marker once the network agrees with the saved settings.
 
 A service whose settings leave something behind in the same way uses `ServiceContext.SettingsSaved`. This task ends when the settings of the process are saved. At an ordinary start, it has already ended.
 
@@ -136,11 +146,11 @@ Everybody who may open the contract `melody.settings` can list the groups, read 
 
 - **No package gets `melody.settings/change`**, because a program that has it can answer for a person.
 - **Each [paired PC](../01-design/04-capabilities-and-security.md#access-from-the-pc)** has all three. `melody.devlink` tells System which PC asks, so the history names the PC, and one PC cannot confirm the change of another one.
-- **Settings are not secrets.** Whoever has `read` sees all values. The log has only the names of the settings that change, without their values and without the key of an entry.
+- **Settings are not secrets.** Whoever has `read` sees all values. System logs the names of the settings that change, not their values or the keys of entries. The [kernel logs its command line](../01-design/04-capabilities-and-security.md#services-and-their-settings), including `melody.set`.
 
 ## Ask a Person
 
-A program with `propose` cannot change a setting, but it can ask. The question waits for ten minutes, and nothing changes meanwhile:
+A program with `read` and `propose` can ask for a change without having `change`. A question stays open for at most ten minutes. It does not restart the service or block other changes:
 
 ```csharp
 SettingsState state = await settings.WatchAsync("melody.time", cancellationToken).FirstAsync(cancellationToken);
@@ -155,15 +165,16 @@ await foreach (SettingsChange change in settings.WatchChangeAsync(id, cancellati
 
 - **Nobody answers their own question.** For a service, this means every process of it, and for a PC every program with the same paired key. So the question of a PC needs another paired PC.
 - **System writes the question** from the change and from the descriptions of the settings. Only the reason is the text of the one who asks, and it is shown as such.
-- **After a yes**, the change runs as each other one. The one who has allowed it confirms it.
+- **After a yes**, System checks both clients and the exact change again. A busy machine leaves the question open. A different result expires the question. The client that allowed the change confirms it if confirmation is needed.
+- **A PC needs no claim to ask.** It claims the machine to apply or allow a change. If a change needs approval, the command releases its claim and offers to ask another PC. Ctrl+C ends the wait, not an open question or an accepted change.
 - **A question ends without a change** when somebody refuses it, after ten minutes, when a value of the group changes in the meantime, when the one who asks loses the right to do so, and when System starts again.
-- Each program and each PC can have one open question, and the machine has 16 at most.
+- Each program and each paired key can have one question. The machine can have 16 in all, including requests it is still checking. Unpairing a PC ends its connections and expires its questions.
 
 System knows which program has answered, and not whether a person has read the question. So only a program that shows it to a person should get `melody.settings/change`.
 
 ## Rescue Mode and Setup
 
-A wrong setting can be the reason why the normal system does not start. So **in the [rescue mode](../01-design/02-boot-and-self-hosting.md#setup-and-rescue-mode), what this machine has set does not count.** The services use the defaults, the image and the kernel command line, so a machine with a wrong address uses DHCP again. `melody settings get` still shows what is saved, and `melody settings reset` takes it away for the next normal start. Nothing else can be changed there, because the service could not try it.
+A wrong setting can be the reason why the normal system does not start. So **in the [rescue mode](../01-design/02-boot-and-self-hosting.md#setup-and-rescue-mode), what this machine has set does not count.** The services use the defaults, the image and the kernel command line. A machine with a wrong fixed address in its settings file uses DHCP again unless the image or kernel command line also sets an address. `melody settings get` still shows what is saved, and `melody settings reset` takes it away for the next normal start. Nothing else can be changed there, because the service could not try it.
 
 **In the setup mode, and when `/melody` is only in memory,** the settings of the machine do not count either, and nothing can be saved.
 
@@ -181,10 +192,10 @@ Each group has a file of its own:
 - Each file names its service, its group and their owner. System does not use a file of another one. The owner of a service of the image is `image`, also when a package replaces the service. For any other service, it is the verified source of its package.
 - When somebody has replaced the file since System read it, System refuses the next change, because it would lose what the new file has. System then reads the file again, and the same change can be repeated.
 - A file that somebody has edited by hand can have two spellings of one key. Neither entry counts, and System refuses to change them until the whole dictionary is reset.
-- The last ten versions of the file are in the folder `earlier/` beside it. `melody settings undo` reads them.
-- When the disk does not take a change, the old values come back. When it is not sure what the disk has, System refuses further changes of the group until it knows.
+- The folder `earlier/` keeps up to ten earlier versions. Version 0 includes any settings inherited from the earlier file. System checks an undo against the current image and kernel command line. If it changes the saved settings, it creates a new revision.
+- After a failed write, System reads the file again. If it finds a readable version, that version counts. Otherwise System keeps the last known values in memory and refuses further changes to the group until the file can be read.
 - A damaged file costs only its own group. The last earlier version that System can read counts instead, or only the other sources when there is none. The log and `melody settings get` tell why. The next change keeps the damaged file in `earlier/`, with a name such as `main.12.bad`.
-- A value stays in the file when the service does not have the setting, because the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) can have it.
+- System keeps members that only the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) understands. It refuses an edit that would discard them and an undo that would change them.
 - The files of a package stay when somebody removes the package, and go away when its data is removed too.
 
 ### Settings of an earlier version
@@ -208,8 +219,8 @@ The log has a warning for each value of a setting that has no new name, such as 
 
 | What | Limit |
 | :--- | :--- |
-| The values of a group, and all groups of a service together | 48 KiB |
-| Changes in one request | 64 |
+| The file and the state of a group, and all groups together in a start message | 48 KiB each, including JSON escapes |
+| Edits in one request | 64 |
 | Results of a search | 20 |
 | The reason of a change | One line of 200 characters |
 | Earlier versions of a group | 10 |
