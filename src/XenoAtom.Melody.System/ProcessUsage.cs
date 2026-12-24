@@ -49,5 +49,5 @@ internal readonly record struct ProcessUsage(TimeSpan ProcessorTime, long Privat
     }
 
     public override string ToString() => string.Create(CultureInfo.InvariantCulture,
-        $"{ProcessorTime.TotalMilliseconds:0} ms of processor time, {PrivateBytes / 1048576.0:0.0} MiB of private memory, {ProportionalBytes / 1048576.0:0.0} MiB with its part of the shared memory{(GroupPeakBytes is { } peak ? $", and at most {peak / 1048576.0:0.0} MiB in its group" : "")}");
+        $"{ProcessorTime.TotalMilliseconds:0} ms of processor time, {PrivateBytes / 1048576.0:0.0} MiB of private memory, {ProportionalBytes / 1048576.0:0.0} MiB with its part of the shared memory{(GroupPeakBytes is { } peak ? string.Create(CultureInfo.InvariantCulture, $", and at most {peak / 1048576.0:0.0} MiB in its group") : "")}");
 }
