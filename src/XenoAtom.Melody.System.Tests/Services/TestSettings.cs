@@ -1,0 +1,35 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Text.Json;
+using XenoAtom.Melody.Services;
+
+namespace XenoAtom.Melody.System.Tests;
+
+/// <summary>Schemas of settings as the generator of XenoAtom.JsonRpc writes them.</summary>
+internal static class TestSettings
+{
+    /// <summary>A setting with a text of at most 20 characters.</summary>
+    internal const string Zone = """ "zone": { "description": "The time zone.", "type": "string", "maxLength": 20, "default": "UTC" } """;
+
+    /// <summary>Another setting.</summary>
+    internal const string Place = """ "place": { "description": "Where it is.", "type": "string", "default": "" } """;
+
+    /// <summary>Writes the schema of a group.</summary>
+    internal static string Schema(string name, string members, SettingRisk risk = SettingRisk.None) =>
+        $$"""{ "$schema": "http://json-schema.org/draft-07/schema#", "title": "{{name}}", "x-jsonrpc-schema": true, "description": "The settings.", "type": "object", "properties": { {{members}} }, "additionalProperties": false, "x-risk": "{{risk}}" }""";
+
+    /// <summary>Writes the settings of a <c>service.json</c> with one group.</summary>
+    internal static string Manifest(string name, string members, SettingRisk risk = SettingRisk.None) => $$""" "settings": { "{{name}}": {{Schema(name, members, risk)}} }""";
+
+    /// <summary>Gives a service a group with the setting <see cref="Zone"/>.</summary>
+    internal static ServiceEntry AddTo(ServiceEntry service, string name, SettingRisk risk = SettingRisk.None) =>
+        service with { Manifest = service.Manifest with { Settings = new(service.Manifest.Settings) { [name] = Json(Schema(name, Zone, risk)) } } };
+
+    internal static JsonElement Json(string json)
+    {
+        using JsonDocument document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+}

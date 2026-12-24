@@ -1124,10 +1124,12 @@ public sealed class RuntimeTests
     [DataRow("melody.set=sample.clock:text=a=b", "sample.clock", "text", "a=b")]
     [DataRow("melody.set=\"sample.clock:text=good morning\"", "sample.clock", "text", "good morning")]
     [DataRow("melody.set=sample.clock:text=\"good  morning\"", "sample.clock", "text", "good  morning")]
-    public void BootConfig_ReadsASetting(string commandLine, string service, string name, string value)
+    [DataRow("melody.set=melody.network:cards/52:54:00:12:34:56/address=10.0.2.50/24", "melody.network", "cards/52:54:00:12:34:56/address", "10.0.2.50/24")]
+    [DataRow("melody.set=melody.network.wifi:networks/a~1b/isHidden=true", "melody.network.wifi", "networks/a~1b/isHidden", "true")]
+    public void BootConfig_ReadsASetting(string commandLine, string group, string path, string text)
     {
         BootConfig config = BootConfig.Parse($"quiet {commandLine} loglevel=3");
-        CollectionAssert.AreEqual(new[] { new BootSetting(service, name, value) }, config.Settings.ToArray());
+        CollectionAssert.AreEqual(new[] { new BootSetting(group, path, text) }, config.Settings.ToArray());
         Assert.IsEmpty(config.IgnoredParameters);
         Assert.AreEqual("3", config.RawParameters["loglevel"]);
     }
@@ -1135,8 +1137,8 @@ public sealed class RuntimeTests
     [TestMethod]
     public void BootConfig_KeepsAllSettingsInTheirOrder()
     {
-        BootConfig config = BootConfig.Parse("melody.set=melody.time:servers=a melody.set=melody.network:address=10.0.2.50/24 melody.set=melody.time:servers=b");
-        BootSetting[] expected = [new("melody.time", "servers", "a"), new("melody.network", "address", "10.0.2.50/24"), new("melody.time", "servers", "b")];
+        BootConfig config = BootConfig.Parse("melody.set=melody.time:servers=a melody.set=melody.network:nameServers=10.0.2.3 melody.set=melody.time:servers=b");
+        BootSetting[] expected = [new("melody.time", "servers", "a"), new("melody.network", "nameServers", "10.0.2.3"), new("melody.time", "servers", "b")];
         CollectionAssert.AreEqual(expected, config.Settings.ToArray());
     }
 
@@ -1148,11 +1150,12 @@ public sealed class RuntimeTests
     [DataRow("melody.set=melody.time:servers", "melody.set")]
     [DataRow("melody.set=melody.time:10.0.2.2", "melody.set")]
     [DataRow("melody.set=time:servers=a", "melody.set=time:servers")]
-    [DataRow("melody.set=../time:servers=a", "melody.set=../time:servers")]
+    [DataRow("melody.set=../time:servers=a", "melody.set=..")]
     [DataRow("melody.set=melody.time:=a", "melody.set=melody.time:")]
-    [DataRow("melody.set=melody.time:Servers=a=b", "melody.set=melody.time:Servers")]
+    [DataRow("melody.set=melody.network:cards//address=a=b", "melody.set=melody.network:cards")]
+    [DataRow("melody.set=melody.network:cards/52:54:00:12:34:56/a~2=a", "melody.set=melody.network:cards")]
     [DataRow("melody.set=melody.time:servers=\"a\tb\"", "melody.set=melody.time:servers")]
-    [DataRow("melody.set=\"sample.clock:Text=good morning\"", "melody.set=sample.clock:Text")]
+    [DataRow("melody.set=\"clock:Text=good morning\"", "melody.set=clock:Text")]
     public void BootConfig_NamesASettingThatCannotBeOne_WithoutItsValue(string parameter, string expected)
     {
         BootConfig config = BootConfig.Parse($"quiet {parameter} melody.set=melody.time:servers=b");

@@ -172,7 +172,7 @@ internal sealed partial class DeploymentManager
         return new DeploymentPlan(next.Plan with { Services = [.. services] }, next.Policy with { Rules = [.. rules.OrderBy(static rule => rule.Id, StringComparer.Ordinal)] }, null);
 
         // The folder of a package has the hash of its content in its name. melody.update owns it, so what System has read of it counts too.
-        static bool IsSame(ServiceEntry old, ServiceEntry service) => ReferenceEquals(old, service) || (old.Path == service.Path && old.Settings.Count == service.Settings.Count && !old.Settings.Except(service.Settings).Any()
+        static bool IsSame(ServiceEntry old, ServiceEntry service) => ReferenceEquals(old, service) || (old.Path == service.Path && old.HasSameSettings(service)
             && old.Manifest.ToJson() == service.Manifest.ToJson());
 
         static bool IsSameRule(ServiceRule old, ServiceRule rule) => ReferenceEquals(old, rule) || new ServicePolicy { Rules = [old] }.ToJson() == new ServicePolicy { Rules = [rule] }.ToJson();

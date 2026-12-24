@@ -21,6 +21,7 @@ internal sealed partial class DeploymentManager
         string folder = await _storage.WriteServiceAsync(deployment.Target, deployment.Number, request.Files, _machine.OpenFileAsync);
         ServiceManifest manifest = ServiceManifest.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, ServiceManifest.FileName)));
         if (DeploymentCheck.FindManifestProblem(request, manifest) is { } mistake) return mistake;
+        if (_installed.Plan.Find(manifest.Id)?.FindRiskProblem(manifest) is { } risk) return new PlanError(PlanError.WrongSetting, risk).ToString();
         if (DeploymentPlan.Create(_installed, Current, new ServiceEntry { Path = folder, Manifest = manifest }) is not { } plan)
             return $"No user is free for a service that the image does not have. There are those from {DeploymentPlan.FirstUid} to {DeploymentPlan.LastUid}. Remove a deployed service, or add this one to the image.";
         deployment.State.Value = deployment.State.Value with { MissingGrant = plan.MissingGrant };

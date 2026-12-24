@@ -159,6 +159,7 @@ public sealed class DeploymentManagerTests
     [DataRow("id", "The service.json is the one of sample.hello, and the request is for sample.clock.")]
     [DataRow("entry", "names the program Other.dll, which is not among the files")]
     [DataRow("grant", "PLAN004: sample.clock asks for the kernel right SetTime")]
+    [DataRow("risk", "PLAN008: A change of the settings sample.clock has the risk LosesScreen in the installed version, and None in sample.clock 2.0.0.")]
     [DataRow("client", "PLAN001: sample.clock uses sample.log 1.0, and no service offers it.")]
     public async Task RefusedDeployment_ChangesNothing(string mistake, string expected)
     {
@@ -170,6 +171,7 @@ public sealed class DeploymentManagerTests
             "id" => machine.CreateRequest(Hello) with { Id = Clock },
             "entry" => machine.CreateRequest(Clock, static manifest => manifest with { Entry = "Other.dll" }),
             "grant" => machine.CreateRequest(Clock, static manifest => manifest with { Use = manifest.Use with { Kernel = [KernelRight.SetTime] } }),
+            "risk" => machine.CreateRequest(Clock, static manifest => manifest with { Settings = new() { [Clock] = TestSettings.Json(TestSettings.Schema(Clock, TestSettings.Zone)) } }),
             "client" => machine.CreateRequest(LogId, static manifest => manifest with { Provides = [] }),
             _ => machine.CreateRequest(Clock),
         };

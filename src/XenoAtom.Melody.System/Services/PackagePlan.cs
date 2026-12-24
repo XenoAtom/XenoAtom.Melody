@@ -206,6 +206,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
                 return Error(PlanError.WrongPackage, $"No package can replace {entry.Id}, because {user.Service} needs it, which the target {user.Target} requires, and System ends when that fails. A new image brings another version of it.");
             if (PackageVersion.Parse(files.Manifest.Version) is not { } version || PackageVersion.Parse(replaced.Manifest.Version) is not { } imageVersion || version.CompareTo(imageVersion) <= 0)
                 return Error(PlanError.WrongPackage, $"The image has {entry.Id} {replaced.Manifest.Version}, which is not older than the package {entry.Version}, so the one of the image runs. Install a newer version, or remove the package.");
+            if (replaced.FindRiskProblem(files.Manifest) is { } risk) return Error(PlanError.WrongSetting, risk);
 
             // The data of the service belongs to its user, so the package keeps it.
             uid = image.Policy.Find(entry.Id)!.Uid;
@@ -215,7 +216,8 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
         {
             Path = files.AppFolder,
             Manifest = files.Manifest,
-            Settings = new(replaced?.Settings.Where(setting => Array.Exists(files.Manifest.OldSettings, known => known.Name == setting.Key)).ToDictionary() ?? new Dictionary<string, string>(), StringComparer.Ordinal),
+            Settings = replaced?.Settings ?? [],
+            OldSettings = new(replaced?.OldSettings.Where(setting => Array.Exists(files.Manifest.OldSettings, known => known.Name == setting.Key)).ToDictionary() ?? new Dictionary<string, string>(), StringComparer.Ordinal),
         };
         candidate = new Candidate(entry, files, service, replaced, trusted, uid);
         return null;

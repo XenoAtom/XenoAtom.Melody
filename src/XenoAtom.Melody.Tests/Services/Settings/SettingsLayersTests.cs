@@ -24,6 +24,13 @@ public sealed class SettingsLayersTests
 
     private static SettingEdit Set(string path, string json) => new(path, SettingEditKind.Set, json);
 
+    private static string Assemble(params (string Path, string Text)[] texts)
+    {
+        var problems = new List<SettingProblem>();
+        JsonObject result = SettingsLayers.Assemble(TestSchemas.Network, texts.Select(static text => (Expand(text.Path), text.Text)), problems);
+        return Shorten(string.Join('|', [result.ToJsonString(), .. problems.Select(static problem => problem.ToString())]));
+    }
+
     private static string Apply(string overrides, params SettingEdit[] edits)
     {
         JsonObject before = TestSchemas.Object(Expand(overrides));
@@ -60,6 +67,31 @@ public sealed class SettingsLayersTests
 
         Assert.AreEqual("""{"label":"img"}""", Merge(image, hidden));
         Assert.AreEqual("""{"cards":{"#1":{"address":"10.0.0.5/8"}},"label":"img"}""", Merge(image, hidden, Layer("command-line", """{"cards":{"#1":{"address":"10.0.0.5/8"}}}""")));
+    }
+
+    [TestMethod]
+    public void TextsTogetherAreOneSource()
+    {
+        Assert.AreEqual("{}", Assemble());
+        Assert.AreEqual("""{"level":"High","nameServers":[]}""", Assemble(("level", "Low"), ("nameServers", ""), ("level", "High")), "The last one counts, and an empty list is a value.");
+        Assert.AreEqual(
+            """{"cards":{"#1":{"gateway":"10.0.0.9","address":"10.0.0.1/8","routes":{"home":{"metric":3}}},"#2":{"address":"10.0.0.2/8"}}}""",
+            Assemble(("cards/#1/gateway", "10.0.0.9"), ("cards/#2/address", "10.0.0.2/8"), ("cards/#1/address", "10.0.0.1/8"), ("cards/#1/routes/home/metric", "3")), "The members of an entry can come in any order.");
+        Assert.AreEqual("""{"delay":4.5}""", Assemble(("delay", "4.5")));
+    }
+
+    /// <summary>A machine would else get an address without its router.</summary>
+    [TestMethod]
+    public void AnEntryWithAWrongTextIsLeftOut()
+    {
+        Assert.AreEqual(
+            """{"level":"High","cards":{"#2":{"address":"10.0.0.2/8"}}}|cards/#1/gateway: This must be an IPv4 address such as 192.168.1.1.""",
+            Assemble(("level", "High"), ("cards/#1/address", "10.0.0.1/8"), ("cards/#1/gateway", "router"), ("cards/#2/address", "10.0.0.2/8")));
+        Assert.AreEqual("""{}|cards/#1/address: This is missing. Each entry needs it.""", Assemble(("cards/#1/gateway", "10.0.0.9")));
+        Assert.AreEqual("""{}|cards/#1: This is an entry with several members. Set one of them: address, gateway, routes.""", Assemble(("cards/#1/address", "10.0.0.1/8"), ("cards/#1", "x")));
+        Assert.AreEqual("""{}|cards: This has entries. Set a member of one of them, with its key in the path.""", Assemble(("cards", "x")));
+        Assert.AreEqual("""{}|servers: There is no such setting. There are: nameServers, cards, level, retries, delay, isQuiet, label.""", Assemble(("servers", "10.0.0.1")));
+        Assert.AreEqual("""{}|retries: This must be a whole number from 1 to 10.""", Assemble(("retries", "11")));
     }
 
     [TestMethod]
@@ -135,12 +167,12 @@ public sealed class SettingsLayersTests
     }
 
     [TestMethod]
-    [DataRow("other", "1", "other: There is no such setting.")]
-    [DataRow("", "1", "There is no such setting.")]
-    [DataRow("level/a", "1", "level/a: There is no such setting.")]
-    [DataRow("nameServers/0", "1", "nameServers/0: There is no such setting.")]
-    [DataRow("cards/a/address", "1", "cards/a/address: There is no such setting.")]
-    [DataRow("cards/#1/mtu", "1", "cards/#1/mtu: There is no such setting.")]
+    [DataRow("other", "1", "other: There is no such setting. There are: nameServers, cards, level, retries, delay, isQuiet, label.")]
+    [DataRow("", "1", "This is not a path. Each name in it has 1 to 64 characters, and no control characters and no '='.")]
+    [DataRow("level/a", "1", "level/a: There is no such setting, because a value has no members.")]
+    [DataRow("nameServers/0", "1", "nameServers/0: There is no such setting, because a value has no members.")]
+    [DataRow("cards/a/address", "1", "cards/a/address: The key must be a hardware address such as 52:54:00:12:34:56.")]
+    [DataRow("cards/#1/mtu", "1", "cards/#1/mtu: An entry has no such member. There are: address, gateway, routes.")]
     [DataRow("cards", "{}", "cards: This has entries. Set each of them for itself.")]
     [DataRow("cards/#1", "null", "cards/#1: This must be an object with the members of the entry.")]
     [DataRow("cards/#1", """{"address":"10.0.0.1/8","address":"10.0.0.2/8"}""", "cards/#1/address: This is there twice.")]
@@ -171,7 +203,7 @@ public sealed class SettingsLayersTests
 
     /// <summary>One wrong edit, and none of them counts.</summary>
     [TestMethod]
-    public void AllOrNothing() => Assert.AreEqual("retries: This must be a whole number from 1 to 10.|other: There is no such setting.", Apply("{}", Set("level", "\"High\""), Set("retries", "11"), Set("other", "1")));
+    public void AllOrNothing() => Assert.AreEqual("retries: This must be a whole number from 1 to 10.|other: There is no such setting. There are: nameServers, cards, level, retries, delay, isQuiet, label.", Apply("{}", Set("level", "\"High\""), Set("retries", "11"), Set("other", "1")));
 
     /// <summary>The other copy of the system can know more settings and more values.</summary>
     [TestMethod]

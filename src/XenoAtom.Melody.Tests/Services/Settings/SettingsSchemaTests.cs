@@ -15,7 +15,7 @@ internal static class TestSchemas
 
     internal const string End = "\"additionalProperties\":false,\"x-risk\":\"LosesConnection\"";
 
-    private const string Members = """
+    internal const string Members = """
         "nameServers": { "description": "The name servers.", "type": "array", "maxItems": 3, "items": { "type": "string", "x-format": "IPAddress" }, "default": [] },
         "cards": {
           "description": "The cards.",

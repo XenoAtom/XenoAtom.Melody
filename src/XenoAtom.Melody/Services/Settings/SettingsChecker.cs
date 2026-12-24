@@ -38,7 +38,8 @@ internal static class SettingsChecker
             if (schema.Root.Find(name) is not { } member) AddUnknown(string.Empty, name, "There is no such setting.", problems);
             else if (member.Type.Shape == SettingShape.Dictionary && value.ValueKind == JsonValueKind.Object)
             {
-                if (ReadEntries(member.Type, value, path, isLayer, problems) is { } entries) result.Add(name, entries);
+                // A dictionary without an entry sets nothing.
+                if (ReadEntries(member.Type, value, path, isLayer, problems) is { Count: > 0 } entries) result.Add(name, entries);
             }
             else if (TryRead(member.Type, value, path, problems, out JsonNode? node)) result.Add(name, node);
         }
@@ -53,6 +54,12 @@ internal static class SettingsChecker
 
     /// <summary>Gets the size of values as JSON without white space.</summary>
     internal static int GetSize(JsonNode values) => System.Text.Encoding.UTF8.GetByteCount(values.ToJsonString());
+
+    /// <summary>Gets the size of values as a text in a message, where each quotation mark is an escape.</summary>
+    internal static int GetSizeInMessage(JsonNode values) => JsonEncodedText.Encode(values.ToJsonString()).EncodedUtf8Bytes.Length;
+
+    /// <summary>Gets the size of values as a text in a message, where each quotation mark is an escape.</summary>
+    internal static int GetSizeInMessage(JsonElement values) => JsonObject.Create(values) is { } node ? GetSizeInMessage(node) : 0;
 
     /// <summary>Reads one value, or a complete entry of a dictionary.</summary>
     /// <param name="type">What it can be.</param>
@@ -133,6 +140,9 @@ internal static class SettingsChecker
         if (!SettingPath.IsName(key)) return null;
         return dictionary.KeyFormat is not { } format ? key : TextFormats.TryNormalize(format, key, out string normalized) ? normalized : null;
     }
+
+    /// <summary>Says which keys a dictionary can have, for error messages.</summary>
+    internal static string DescribeKey(SettingNode dictionary) => dictionary.KeyFormat is { } format ? $"The key must be {TextFormats.Describe(format)}." : $"A key has {SettingPath.NameRule}.";
 
     /// <summary>Says which numbers are possible, for error messages.</summary>
     private static string DescribeLimits(SettingNode type) => (type.Minimum, type.Maximum) switch
@@ -255,7 +265,7 @@ internal static class SettingsChecker
             {
                 if (NormalizeKey(keyFormat, name) is not { } key)
                 {
-                    AddUnknown(path, name, keyFormat.KeyFormat is { } format ? $"The key must be {TextFormats.Describe(format)}." : $"A key has {SettingPath.NameRule}.", problems);
+                    AddUnknown(path, name, DescribeKey(keyFormat), problems);
                     continue;
                 }
                 name = key;

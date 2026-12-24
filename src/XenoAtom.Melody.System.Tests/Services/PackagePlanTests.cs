@@ -16,6 +16,7 @@ namespace XenoAtom.Melody.System.Tests;
 public sealed class PackagePlanTests
 {
     private const string Owner = "nuget.org/XenoAtom";
+    private const string UseLog = """ "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }] }""";
 
     private readonly Dictionary<string, ServiceManifest> _manifests = new(StringComparer.Ordinal);
 
@@ -138,20 +139,45 @@ public sealed class PackagePlanTests
     [TestMethod]
     public void NewerPackage_ReplacesTheServiceOfTheImage_WithItsUserAndItsSettings()
     {
-        PackageEntry clock = Add("sample.clock", """
-            "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }] },
-            "oldSettings": [{ "name": "zone", "description": "x" }]
-            """, version: "1.1.0", accepted: ["replace:sample.clock"]);
+        PackageEntry clock = Add("sample.clock", $"{UseLog}, {TestSettings.Manifest("sample.clock", $"{TestSettings.Zone}, {TestSettings.Place}")}", version: "1.1.0", accepted: ["replace:sample.clock"]);
         DeploymentPlan image = CreateImage();
         PackagePlan plan = Create(image, clock);
 
         Assert.IsEmpty(plan.LeftOut);
         Assert.IsNull(plan.Installed.FindProblem());
         Assert.AreEqual("1.1.0", plan.Installed.Plan.Find("sample.clock")!.Manifest.Version);
-        Assert.AreEqual("Europe/Paris", plan.Installed.Plan.Find("sample.clock")!.Settings["zone"]);
+        Assert.AreEqual("""{"zone":"Europe/Paris"}""", plan.Installed.Plan.Find("sample.clock")!.Settings["sample.clock"].ToString());
         Assert.AreEqual(910, plan.Installed.Policy.Find("sample.clock")!.Uid, "Its data belongs to the user of the image.");
         Assert.AreEqual(1, plan.Installed.Plan.Targets["full"].Services.Count(static id => id == "sample.clock"));
         Assert.AreEqual(PermissionLevel.Restricted, plan.Rights["sample.clock"].Single(static right => right.Name == "replace:sample.clock").Level);
+    }
+
+    /// <summary>The settings of the image would go away without a word, or a change of them would need less care.</summary>
+    [TestMethod]
+    public void NewerPackage_ThatBreaksTheSettingsOfTheImage_IsLeftOut()
+    {
+        AssertLeftOut(TestSettings.Manifest("sample.clock", TestSettings.Place), "PLAN008: The value of the image for 'zone' of sample.clock is not possible. There is no such setting.");
+        AssertLeftOut("\"sets\": []", "PLAN008: The image sets values of sample.clock, and sample.clock 1.1.0 has no settings with this name.");
+        AssertLeftOut(TestSettings.Manifest("sample.clock", TestSettings.Zone), "PLAN008: A change of the settings sample.clock has the risk LosesScreen in the installed version, and None in sample.clock 1.1.0. Another version keeps the risk.", SettingRisk.LosesScreen);
+
+        void AssertLeftOut(string settings, string reason, SettingRisk risk = SettingRisk.None)
+        {
+            PackagePlan plan = Create(CreateImage(clockRisk: risk), Add("sample.clock", $"{UseLog}, {settings}", version: "1.1.0", accepted: ["replace:sample.clock"]));
+            Assert.AreEqual(reason, plan.LeftOut.Single().Reason);
+            Assert.AreEqual("1.0.0", plan.Installed.Plan.Find("sample.clock")!.Manifest.Version);
+        }
+    }
+
+    [TestMethod]
+    public void PackageWithSettingsOfAServiceOfTheImage_IsLeftOut()
+    {
+        DeploymentPlan image = CreateImage();
+        ServiceEntry clock = image.Plan.Find("sample.clock")!;
+        ServiceManifest both = clock.Manifest with { Settings = new(clock.Manifest.Settings) { ["sample.clock.night"] = TestSettings.Json(TestSettings.Schema("sample.clock.night", TestSettings.Zone)) } };
+        image = image with { Plan = image.Plan with { Services = [.. image.Plan.Services.Select(service => service == clock ? service with { Manifest = both } : service)] } };
+
+        PackagePlan plan = Create(image, Add("sample.clock.night", TestSettings.Manifest("sample.clock.night", TestSettings.Zone)));
+        Assert.AreEqual("PLAN002: sample.clock and sample.clock.night have the same settings sample.clock.night.", plan.LeftOut.Single().Reason);
     }
 
     [TestMethod]
@@ -320,10 +346,10 @@ public sealed class PackagePlanTests
     private static string Manifest(string id, string version, string content)
     {
         string start = content.Contains("\"start\"", StringComparison.Ordinal) ? "" : "\"start\": \"demand\",";
-        return $$"""{ "format": 1, "id": "{{id}}", "version": "{{version}}", "entry": "Test.dll", {{start}} {{content}} }""".Replace(", }", " }").Replace(",  }", " }");
+        return $$"""{ "format": 2, "id": "{{id}}", "version": "{{version}}", "entry": "Test.dll", {{start}} {{content}} }""".Replace(", }", " }").Replace(",  }", " }");
     }
 
-    private static DeploymentPlan CreateImage(bool isDevelopment = false, PermissionLevel trust = PermissionLevel.Restricted, string? logNeeds = null)
+    private static DeploymentPlan CreateImage(bool isDevelopment = false, PermissionLevel trust = PermissionLevel.Restricted, string? logNeeds = null, SettingRisk clockRisk = SettingRisk.None)
     {
         var image = new ImageDeclaration
         {
@@ -345,7 +371,7 @@ public sealed class PackagePlanTests
             Entry("sample.log", """ "provides": [{ "contract": "sample.log", "version": "1.0", "hash": "", "permissions": { "read": "sensitive", "tail": "normal" } }]""" + (logNeeds is null ? "" : $", {logNeeds}")),
             Entry("melody.network"),
             Entry("melody.update"),
-            Entry("sample.clock", """ "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }, { "contract": "sample.time", "version": "1.0" }] }, "oldSettings": [{ "name": "zone", "description": "x" }]"""),
+            Entry("sample.clock", $$""" "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }, { "contract": "sample.time", "version": "1.0" }] }, {{TestSettings.Manifest("sample.clock", TestSettings.Zone, clockRisk)}}"""),
             Entry("sample.time", """ "provides": [{ "contract": "sample.time", "version": "1.0", "hash": "" }], "sets": ["time.ready"]"""),
         ]);
         Assert.IsEmpty(result.Errors);

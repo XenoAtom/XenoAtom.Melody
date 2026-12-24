@@ -47,9 +47,9 @@ internal sealed class ServiceSettings
         BootPlan plan = getPlan();
         foreach (BootSetting setting in commandLine)
         {
-            string? problem = plan.Find(setting.Service) is { } service ? service.FindSettingProblem(setting.Name, setting.Value) : $"The image has no service '{setting.Service}'.";
-            if (problem is null) settings._commandLine[(setting.Service, setting.Name)] = setting.Value;
-            else Log.Warn($"The kernel parameter melody.set={setting.Service}:{setting.Name} has no effect. {problem}");
+            string? problem = plan.Find(setting.Group) is { } service ? service.FindSettingProblem(setting.Path, setting.Text) : $"The image has no service '{setting.Group}'.";
+            if (problem is null) settings._commandLine[(setting.Group, setting.Path)] = setting.Text;
+            else Log.Warn($"The kernel parameter melody.set={setting.Group}:{setting.Path} has no effect. {problem}");
         }
 
         try
@@ -140,7 +140,7 @@ internal sealed class ServiceSettings
     {
         if (_commandLine.TryGetValue((service.Id, setting.Name), out string? value)) return (value, "command-line");
         if (_machine.Find(service.Id, setting.Name) is { } own) return (own, "machine");
-        return service.Settings.TryGetValue(setting.Name, out value) ? (value, "image") : (setting.Default, "default");
+        return service.OldSettings.TryGetValue(setting.Name, out value) ? (value, "image") : (setting.Default, "default");
     }
 
     private ServiceEntry Find(string service) => _getPlan().Find(service) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The image has no service '{service}'.");

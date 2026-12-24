@@ -193,7 +193,7 @@ public sealed class ServiceSettingsTests
                 ],
             },
         };
-        if (imageValue is not null) service.Settings.Add("greeting", imageValue);
+        if (imageValue is not null) service.OldSettings.Add("greeting", imageValue);
         return new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = [Clock] } }, Services = [service] };
     }
 }

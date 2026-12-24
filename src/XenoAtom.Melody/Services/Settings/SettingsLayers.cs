@@ -88,6 +88,35 @@ internal static class SettingsLayers
         }
     }
 
+    /// <summary>Puts the values together that a person has written as texts, such as those of the kernel command line.</summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="texts">The path and the text of each value. When there are several ones for the same path, the last one counts.</param>
+    /// <param name="problems">Gets what is wrong. The paths are in the usual spelling as far as the group has them.</param>
+    /// <returns>The values that are right. An entry with something wrong is left out as a whole.</returns>
+    internal static JsonObject Assemble(SettingsSchema schema, IEnumerable<(string Path, string Text)> texts, List<SettingProblem> problems)
+    {
+        var result = new JsonObject();
+        var wrong = new List<string[]>();
+        foreach ((string path, string text) in texts)
+        {
+            if (FindTarget(schema, path, out string? problem) is not { } target)
+            {
+                problems.Add(new SettingProblem(path, problem!));
+                continue;
+            }
+
+            string usual = SettingPath.Join(target.Names);
+            int count = problems.Count;
+            if (!SettingText.TryParse(target.Types[^1], text, out JsonNode? value, out problem)) problems.Add(new SettingProblem(usual, problem!));
+            else if (ApplyOne(result, below: [], target, usual, new SettingEdit(usual, SettingEditKind.Set, value?.ToJsonString() ?? "null"), problems) is { } refused) problems.Add(new SettingProblem(usual, refused));
+            if (problems.Count > count && target.Names.Length > 1) wrong.Add(target.Names);
+        }
+        foreach (string[] names in wrong) (result[names[0]] as JsonObject)?.Remove(names[1]);
+
+        // Only now an entry has all of its members.
+        return SettingsChecker.Read(schema, ToElement(result), isLayer: true, problems);
+    }
+
     /// <summary>Changes the values of one source. All edits count together, or none does.</summary>
     /// <param name="schema">The group.</param>
     /// <param name="overrides">The values of the source as they are stored, also with what this version of Melody does not know. They are not changed.</param>
@@ -102,9 +131,9 @@ internal static class SettingsLayers
         var paths = new List<string[]>();
         foreach (SettingEdit edit in edits)
         {
-            if (FindTarget(schema, edit.Path) is not { } target)
+            if (FindTarget(schema, edit.Path, out string? unknown) is not { } target)
             {
-                problems.Add(new SettingProblem(edit.Path, "There is no such setting."));
+                problems.Add(new SettingProblem(edit.Path, unknown!));
                 continue;
             }
 
@@ -163,16 +192,29 @@ internal static class SettingsLayers
     /// <param name="Types">What each of the names leads to.</param>
     private sealed record Target(string[] Names, SettingNode[] Types);
 
-    private static Target? FindTarget(SettingsSchema schema, string path)
+    /// <summary>Finds what a path leads to.</summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="path">The path as somebody has written it.</param>
+    /// <param name="problem">Why it leads to nothing, in sentences for a person. They have no key, because the log can get them.</param>
+    private static Target? FindTarget(SettingsSchema schema, string path, out string? problem)
     {
-        if (SettingPath.Parse(path) is not { } names) return null;
+        problem = null;
+        if (SettingPath.Parse(path) is not { } names)
+        {
+            problem = $"This is not a path. Each name in it has {SettingPath.NameRule}.";
+            return null;
+        }
         var types = new SettingNode[names.Length];
         SettingNode parent = schema.Root;
         for (int i = 0; i < names.Length; i++)
         {
             if (parent.Shape == SettingShape.Dictionary)
             {
-                if (SettingsChecker.NormalizeKey(parent, names[i]) is not { } key) return null;
+                if (SettingsChecker.NormalizeKey(parent, names[i]) is not { } key)
+                {
+                    problem = SettingsChecker.DescribeKey(parent);
+                    return null;
+                }
                 names[i] = key;
                 parent = parent.Element!;
             }
@@ -182,6 +224,8 @@ internal static class SettingsLayers
             }
             else
             {
+                problem = parent.Shape != SettingShape.Record ? "There is no such setting, because a value has no members."
+                    : $"{(i == 0 ? "There is no such setting" : "An entry has no such member")}. There are: {string.Join(", ", parent.Members.Select(static member => member.Name))}.";
                 return null;
             }
             types[i] = parent;

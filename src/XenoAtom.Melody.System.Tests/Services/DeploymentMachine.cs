@@ -227,7 +227,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
 
     private static ServiceEntry[] CreateServices() =>
     [
-        ManagerHarness.Service(Clock, uses: [LogId], start: ServiceStart.Boot),
+        TestSettings.AddTo(ManagerHarness.Service(Clock, uses: [LogId], start: ServiceStart.Boot), Clock, SettingRisk.LosesScreen),
         ManagerHarness.Service(LogId),
         ManagerHarness.Service(Network, start: ServiceStart.Boot),
         ManagerHarness.Service(Devlink, sets: ["melody.reachable"], start: ServiceStart.Boot),
