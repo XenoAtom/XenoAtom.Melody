@@ -377,8 +377,8 @@ public sealed class VmControlTests
     {
         using Process process = StartProcess();
         await using PairedMachine machine = await PairedMachine.StartAsync();
+        await using MockQmpServer qemu = CreateQemu(process); // Before the machine stops: it could get the port of the machine otherwise, and the PC would call it there.
         await machine.Server.StopAsync(new CancellationToken(canceled: true));
-        await using MockQmpServer qemu = CreateQemu(process);
         await using MelodyDevice device = CreateVm(machine, qemu, process);
         _onPowerButton = () =>
         {
@@ -393,8 +393,8 @@ public sealed class VmControlTests
     {
         using Process process = StartProcess();
         await using PairedMachine machine = await PairedMachine.StartAsync();
+        await using MockQmpServer qemu = CreateQemu(process); // Before the machine stops: it could get the port of the machine otherwise, and the PC would call it there.
         await machine.Server.StopAsync(new CancellationToken(canceled: true));
-        await using MockQmpServer qemu = CreateQemu(process);
         await using MelodyDevice device = CreateVm(machine, qemu, process, maxShutdown: 0.5);
         using (var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken))
         {
