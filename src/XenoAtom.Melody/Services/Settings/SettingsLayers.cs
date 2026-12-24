@@ -300,10 +300,11 @@ internal static class SettingsLayers
         // Somebody has written something else there. It counts for nothing, but it is not ours to remove.
         if (result[names[0]] is not (null or JsonObject)) return "The stored value is not an object with entries. Reset it first.";
         JsonObject entries = result[names[0]] as JsonObject ?? [];
-        string key = entries.Select(static entry => entry.Key).FirstOrDefault(key => SettingsChecker.NormalizeKey(types[0], key) == names[1]) ?? names[1];
+        if (FindKey(entries, types[0], names[1]) is not { } key) return AmbiguousKey;
         bool isStored = entries.TryGetPropertyValue(key, out JsonNode? entry);
         if (names.Length == 2)
         {
+            if (!isStored && edit.Kind == SettingEditKind.Reset) return null;
             if (FindUnknown(type, entry) is { } unknown) return WouldLose(unknown);
             if (edit.Kind == SettingEditKind.Reset) entries.Remove(key);
             else entries[key] = value;
@@ -330,7 +331,8 @@ internal static class SettingsLayers
         JsonObject parent = record;
         for (int i = 2; i < names.Length - 1; i++)
         {
-            string name = types[i - 1].Shape == SettingShape.Dictionary ? FindKey(parent, types[i - 1], names[i]) : names[i];
+            string? name = types[i - 1].Shape == SettingShape.Dictionary ? FindKey(parent, types[i - 1], names[i]) : names[i];
+            if (name is null) return AmbiguousKey;
             if (parent[name] is not JsonObject child)
             {
                 if (parent[name] is not null) return "The stored entry has another value there. Reset it first.";
@@ -341,14 +343,29 @@ internal static class SettingsLayers
 
         SettingNode type = types[^1];
         bool isEntry = types[^2].Shape == SettingShape.Dictionary;
-        string last = isEntry ? FindKey(parent, types[^2], names[^1]) : names[^1];
+        string? last = isEntry ? FindKey(parent, types[^2], names[^1]) : names[^1];
+        if (last is null) return AmbiguousKey;
         if (FindUnknown(type, parent[last]) is { } unknown) return WouldLose(unknown);
         if (kind == SettingEditKind.Remove && !isEntry) return "Only an entry can be removed. Set this member to another value.";
         parent[last] = value;
         return null;
     }
 
-    private static string FindKey(JsonObject entries, SettingNode dictionary, string key) => entries.Select(static entry => entry.Key).FirstOrDefault(other => SettingsChecker.NormalizeKey(dictionary, other) == key) ?? key;
+    private const string AmbiguousKey = "Two stored keys name this entry. Reset the dictionary first.";
+
+    // The reader ignores both copies. Editing the first one could make the other one count.
+    private static string? FindKey(JsonObject entries, SettingNode dictionary, string key)
+    {
+        if (dictionary.KeyFormat is null) return key;
+        string? found = null;
+        foreach ((string name, _) in entries)
+        {
+            if (SettingsChecker.NormalizeKey(dictionary, name) != key) continue;
+            if (found is not null) return null;
+            found = name;
+        }
+        return found ?? key;
+    }
 
     private static string WouldLose(string name) => $"The stored value has '{name}', which this version of Melody does not know and would lose. The other copy of the system can change it.";
 

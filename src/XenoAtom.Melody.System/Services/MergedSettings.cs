@@ -66,7 +66,7 @@ internal sealed class MergedSettings
     /// <param name="reason">Why, in a sentence for a person.</param>
     internal void UseDefaults(string reason)
     {
-        if (_layers.FindLast(static layer => layer.Values.Count > 0) is { } top) _leftOut.Add(new LeftOutSetting(string.Empty, reason, top.Source, IsFromService: false));
+        if (_layers.FindLast(HasValues) is { } top) _leftOut.Add(new LeftOutSetting(string.Empty, reason, top.Source, IsFromService: false));
         _layers.Clear();
         Values = Merge();
     }
@@ -84,6 +84,9 @@ internal sealed class MergedSettings
         }
     }
 
+    // An empty dictionary names a setting in the file but contributes no entries to the service.
+    private static bool HasValues(SettingsLayer layer) => layer.Values.Any(static item => item.Value is not JsonObject { Count: 0 });
+
     private void LeaveOut(List<SettingProblem> problems, bool isFromService)
     {
         // Resolve every path before removing anything. A problem can name an entire dictionary and another one an entry of it.
@@ -92,7 +95,7 @@ internal sealed class MergedSettings
         {
             if (FindTarget(problem.Path) is not { } target) continue;
             SettingsLayer? layer = _layers.FindLast(layer => target.Length == 1
-                ? layer.Values.ContainsKey(target[0])
+                ? layer.Values.TryGetPropertyValue(target[0], out JsonNode? value) && value is not JsonObject { Count: 0 }
                 : layer.Values[target[0]] is JsonObject entries && entries.ContainsKey(target[1]));
             if (layer is null) continue;
             removed.Add((layer, target));
@@ -107,7 +110,7 @@ internal sealed class MergedSettings
         if (removed.Count > 0) return;
 
         // Nothing tells which value it is.
-        int top = _layers.FindLastIndex(static layer => layer.Values.Count > 0);
+        int top = _layers.FindLastIndex(HasValues);
         if (top < 0) return;
         string text = problems.Count > 0 ? problems[0].Text : "The service refuses the values, and gives no reason.";
         _leftOut.Add(new LeftOutSetting(string.Empty, text, _layers[top].Source, isFromService));

@@ -361,12 +361,32 @@ public sealed class SettingsStoreTests
         Save(store, "b");
         Assert.AreEqual(content, File.ReadAllText(other));
         Assert.IsNull(new FileInfo(MainFile).LinkTarget);
+        AssertValues("""{"greeting":"b"}""", store.Load(Clock, Clock, Image));
+        Save(store, "c");
+        File.WriteAllText(MainFile, "{");
+        AssertValues("""{"greeting":"b"}""", store.Load(Clock, Clock, Image));
+        Assert.AreEqual(content, File.ReadAllText(other));
 
         Directory.Move(Path.Combine(Root, Clock), Path.Combine(_folder, "other"));
         Directory.CreateSymbolicLink(Path.Combine(Root, Clock), Path.Combine(_folder, "other"));
         Assert.IsNull(store.Load(Clock, Clock, Image).Current);
         Assert.IsNotNull(store.Load(Clock, Clock, Image).Problem);
         Assert.Throws<Exception>(() => Save(store, "c"));
+    }
+
+    [TestMethod]
+    public void AGoodFile_DoesNotNeedItsHistory()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Inconclusive("A link needs a right on Windows.");
+        SettingsStore store = CreateStore();
+        Save(store, "a");
+        string history = Path.Combine(Root, Clock, "earlier"), other = Path.Combine(_folder, "other");
+        Directory.Move(history, other);
+        Directory.CreateSymbolicLink(history, other);
+
+        AssertValues("""{"greeting":"a"}""", store.Load(Clock, Clock, Image));
+        Assert.Throws<Exception>(() => Save(store, "b"));
+        AssertValues("""{"greeting":"a"}""", store.Load(Clock, Clock, Image));
     }
 
     [TestMethod]

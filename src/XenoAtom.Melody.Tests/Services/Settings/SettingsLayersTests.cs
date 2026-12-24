@@ -142,6 +142,7 @@ public sealed class SettingsLayersTests
         Assert.AreEqual("{}", Apply("{}", new SettingEdit("level", Reset)));
         Assert.AreEqual("""{"cards":{"#1":null}}""", Apply("{}", new SettingEdit("cards/#1", Remove)));
         Assert.AreEqual("{}", Apply("""{"cards":{"#1":null}}""", new SettingEdit("cards/#1", Reset)));
+        Assert.AreEqual("""{"cards":{}}""", Apply("""{"cards":{}}""", new SettingEdit("cards/#1", Reset)));
         Assert.AreEqual("""{"cards":{"#2":null}}""", Apply("""{"cards":{"#1":null,"#2":null}}""", new SettingEdit("cards/#1", Reset)));
         Assert.AreEqual("{}", Apply("""{"cards":{"#1":null,"#2":null}}""", new SettingEdit("cards", Reset)));
         Assert.AreEqual("""{"retries":null}""", Apply("{}", Set("retries", "null")));
@@ -180,6 +181,18 @@ public sealed class SettingsLayersTests
         Assert.IsEmpty(problems);
         Assert.AreEqual(stored.Replace("\"a\":{\"metric\":7}", ""), Merge(new SettingsLayer("machine", values)));
         Assert.AreEqual("""{"cards":{"#1":{"address":"10.0.0.1/8","gateway":"10.0.0.9","routes":{"b":{"metric":1}}}}}""", Apply("{}", Set("cards/#1/routes/b/metric", "1")));
+    }
+
+    [TestMethod]
+    public void AnEditCannotChooseBetweenTwoSpellingsOfTheSameStoredKey()
+    {
+        const string stored = """{"cards":{"#1":{"address":"10.0.0.1/8"},"52-54-00-00-00-01":{"address":"10.0.0.2/8"}}}""";
+        const string problem = "Two stored keys name this entry. Reset the dictionary first.";
+        Assert.AreEqual($"cards/#1: {problem}", Apply(stored, new SettingEdit("cards/#1", Reset)));
+        Assert.AreEqual($"cards/#1: {problem}", Apply(stored, new SettingEdit("cards/#1", Remove)));
+        Assert.AreEqual($"cards/#1/address: {problem}", Apply(stored, Set("cards/#1/address", "\"10.0.0.3/8\"")));
+        Assert.AreEqual(stored.Replace("}}}", "}},\"level\":\"High\"}"), Apply(stored, Set("level", "\"High\"")));
+        Assert.AreEqual("{}", Apply(stored, new SettingEdit("cards", Reset)));
     }
 
     [TestMethod]

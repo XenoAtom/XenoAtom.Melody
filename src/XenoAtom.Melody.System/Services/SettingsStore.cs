@@ -16,7 +16,21 @@ namespace XenoAtom.Melody.SystemHost;
 /// <summary>What the disk has for a group.</summary>
 /// <param name="Current">The version that counts, or <see langword="null"/> when this machine has set nothing.</param>
 /// <param name="Problem">What is wrong with the file, or <see langword="null"/>. It never has a value of a setting.</param>
-internal sealed record StoredSettings(StoredRevision? Current, string? Problem);
+internal sealed record StoredSettings(StoredRevision? Current, string? Problem)
+{
+    // JsonNode.DeepEquals treats 3.0 and 3 as equal, but only the second spelling fits an integer setting.
+    internal static bool SameValues(JsonObject? first, JsonObject? second) => first?.ToJsonString() == second?.ToJsonString();
+
+    // With no readable revision, only an absent file without a problem allows values from settings.json.
+    internal bool Matches(StoredRevision? current, string? problem) =>
+        Current?.Revision == current?.Revision && SameValues(Current?.Values, current?.Values) && (current is not null || (Problem is null) == (problem is null));
+
+    internal void VerifyCurrent(StoredRevision? current, string? problem)
+    {
+        if (!Matches(current, problem))
+            throw new InvalidDataException("The file has changed since System read it. Read the settings again before changing them.");
+    }
+}
 
 /// <summary>A version that was saved.</summary>
 /// <param name="Revision">The new version.</param>
@@ -138,12 +152,12 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
 
         Found found = Read(folder, name, service, group, owner);
         if (found.State == FileState.Newer) throw new InvalidDataException($"{found.Problem} So this version of Melody cannot change them.");
-        if (expected is not null && (found.Current?.Revision != expected.Current?.Revision || !JsonNode.DeepEquals(found.Current?.Values, expected.Current?.Values)))
-            throw new InvalidDataException("The file has changed since System read it. Read the settings again before changing them.");
-        if (found.Highest >= StoredRevision.MaxRevision) throw new InvalidDataException("The next revision would have a number that System cannot read.");
+        expected?.VerifyCurrent(found.Current, found.Problem);
+        int highest = FindEarlier(earlier, name).Select(static version => version.Number).Append(found.FileRevision).Max();
+        if (highest >= StoredRevision.MaxRevision) throw new InvalidDataException("The next revision would have a number that System cannot read.");
         var revision = new StoredRevision
         {
-            Revision = found.Highest + 1,
+            Revision = highest + 1,
             Time = time.GetUtcNow(),
             By = author.By,
             For = author.For,
@@ -171,7 +185,7 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
                 earlier.Flush();
                 folder.Flush();
                 break;
-            case FileState.Missing when found.Highest == 0:
+            case FileState.Missing when highest == 0:
                 earlier.WriteAtomically($"{name}.0.json", (revision with { Revision = 0, By = SystemContracts.Provider, For = null, Reason = null, Values = initial }).ToJson(), isPrivate: true);
                 break;
         }
@@ -300,17 +314,12 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
     /// <param name="Current">The version that counts.</param>
     /// <param name="Content">The bytes of a good file.</param>
     /// <param name="FileRevision">The number in a good file.</param>
-    /// <param name="Highest">The highest number of all versions.</param>
     /// <param name="Problem">What is wrong.</param>
-    private sealed record Found(FileState State, StoredRevision? Current, byte[]? Content, int FileRevision, int Highest, string? Problem);
+    private sealed record Found(FileState State, StoredRevision? Current, byte[]? Content, int FileRevision, string? Problem);
 
     private static Found Read(SecureDirectory folder, string name, string service, string group, string owner)
     {
         string file = name + ".json";
-        using SecureDirectory? earlier = Directory.Exists(Path.Combine(folder.AccessPath, EarlierFolder)) ? folder.OpenDirectory(EarlierFolder) : null;
-        (int Number, string File)[] versions = earlier is null ? [] : [.. FindEarlier(earlier, name).OrderByDescending(static version => version.Number)];
-        int highest = versions.Length == 0 ? 0 : versions[0].Number;
-
         var state = FileState.Missing;
         string problem = "The file with the settings of this machine is gone.";
         if (File.Exists(Path.Combine(folder.AccessPath, file)))
@@ -319,10 +328,9 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
             {
                 byte[] content = ReadFile(folder, file);
                 StoredRevision revision = StoredRevision.Parse(content, service, group);
-                highest = Math.Max(highest, revision.Revision);
                 return revision.Owner == owner
-                    ? new Found(FileState.Good, revision, content, revision.Revision, highest, null)
-                    : new Found(FileState.Good, null, content, revision.Revision, highest, $"The settings that this machine has under this name belong to a service from '{revision.Owner}'. They do not count for the one from '{owner}'.");
+                    ? new Found(FileState.Good, revision, content, revision.Revision, null)
+                    : new Found(FileState.Good, null, content, revision.Revision, $"The settings that this machine has under this name belong to a service from '{revision.Owner}'. They do not count for the one from '{owner}'.");
             }
             catch (NewerSettingsException exception)
             {
@@ -335,15 +343,18 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
                 problem = $"The file with the settings of this machine cannot be used: {exception.Message}";
             }
         }
-        else if (highest == 0)
+        // A good current file needs no backup. Damage in the history must not make it unreadable.
+        using SecureDirectory? earlier = Directory.Exists(Path.Combine(folder.AccessPath, EarlierFolder)) ? folder.OpenDirectory(EarlierFolder) : null;
+        (int Number, string File)[] versions = earlier is null ? [] : [.. FindEarlier(earlier, name).OrderByDescending(static version => version.Number)];
+        if (state == FileState.Missing && (versions.Length == 0 || versions[0].Number == 0))
         {
             // Nothing was ever saved, or a power cut came before the first version.
-            return new Found(FileState.Missing, null, null, 0, 0, null);
+            return new Found(FileState.Missing, null, null, 0, null);
         }
 
         StoredRevision? backup = versions.Select(version => TryReadEarlier(earlier!, version, service, group, owner)).FirstOrDefault(static version => version is not null);
         problem += backup is null ? " No earlier version can be used either, so this machine sets nothing." : string.Create(CultureInfo.InvariantCulture, $" The earlier version {backup.Revision} counts instead.");
-        return new Found(state, backup, null, 0, highest, problem);
+        return new Found(state, backup, null, 0, problem);
     }
 
     private static StoredRevision? TryReadEarlier(SecureDirectory earlier, (int Number, string File) version, string service, string group, string owner)
@@ -363,10 +374,12 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
     /// <summary>Finds the files of the earlier versions of a group, such as <c>main.12.json</c>, and those that were damaged, such as <c>main.13.bad</c>.</summary>
     private static IEnumerable<(int Number, string File)> FindEarlier(SecureDirectory earlier, string name)
     {
-        foreach ((string file, bool isDirectory) in earlier.Entries())
+        // A damaged file moved here can itself be a link. Count its number, but open backups only with SecureDirectory.OpenRead.
+        foreach (string path in Directory.EnumerateFiles(earlier.AccessPath, name + ".*"))
         {
+            string file = Path.GetFileName(path);
             string extension = Path.GetExtension(file);
-            if (isDirectory || extension is not (".json" or ".bad") || !file.StartsWith(name + ".", StringComparison.Ordinal) || file.Length <= name.Length + 1 + extension.Length) continue;
+            if (extension is not (".json" or ".bad") || !file.StartsWith(name + ".", StringComparison.Ordinal) || file.Length <= name.Length + 1 + extension.Length) continue;
             if (int.TryParse(file.AsSpan()[(name.Length + 1)..^extension.Length], NumberStyles.None, CultureInfo.InvariantCulture, out int number) && number <= StoredRevision.MaxRevision) yield return (number, file);
         }
     }

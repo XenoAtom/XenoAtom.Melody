@@ -83,7 +83,8 @@ The last one of these sources that has a value wins:
 Each group has a file of its own, such as `melody.network/main.json` for `melody.network` and `melody.network/wifi.json` for `melody.network.wifi`:
 
 - Each file names its service, its group and their owner. System does not use a file of another one. The owner of a service of the image is `image`, also when a package replaces the service. For any other service, it is the verified source of its package.
-- When somebody has replaced the file since System read it, the next change is refused, because it would lose what the new file has. System then reads the file again, and the same change can be repeated.
+- When somebody has replaced the file since System read it, System refuses the next change, because it would lose what the new file has. System then reads the file again, and the same change can be repeated.
+- A file that somebody has edited by hand can have two spellings of one key. Neither entry counts, and System refuses to change them until the whole dictionary is reset.
 - The last ten versions of the file are in the folder `earlier/` beside it.
 - A damaged file costs only its own group. The last earlier version that System can read counts instead, or only the other sources when there is none. The log and the list of the settings tell why. The next change keeps the damaged file in `earlier/`, with a name such as `main.12.bad`.
 - A value stays in the file when the service does not have the setting, because the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) can have it.
@@ -101,7 +102,7 @@ An earlier version of Melody has saved the settings of all services in one file,
 | `address` and `gateway` of `melody.network` | `cards/<hardware address>/address` and `…/gateway` | Does not count. The address was for the first card, and System cannot know which one that was. |
 | `strict` and `test-stop` of `melody.update` | The [kernel parameters](../01-design/02-boot-and-self-hosting.md#failures-of-pid-1) `melody.strict=1` and `melody.test_crash=package-<step>` | Does not count |
 
-The log has a warning for each value that does not count.
+The log has a warning for each value of a setting that has no new name, such as `address`, also for a service from a package.
 
 > [!WARNING]
 > A machine with a fixed address uses DHCP after the update to a version with groups. `melody update` says so before the update, and shows the kernel parameters that keep the address.

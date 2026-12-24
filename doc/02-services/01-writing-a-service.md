@@ -414,7 +414,7 @@ public void Check(SettingProblems problems)
 
 The settings of one record are a group. A service can have several groups, and gets each one as a parameter of its own. The name of a group is the id of the service, or this id and one more word, such as `sample.clock.display`. All groups travel in one message. The limit is 48 KiB for the groups together, including names and JSON escapes.
 
-To test a service with other values than the defaults, give the record to the [test machine](#testing). It checks the values as System does:
+To test a service with other values than the defaults, give the record to the [test machine](#testing). It checks the defaults first, then the values you supply. A refusal fails the test instead of starting the service with another value:
 
 ```csharp
 var options = new TestMachineOptions { Provide = [_network], Settings = [new ClockSettings { UseNetwork = false }] };

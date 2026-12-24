@@ -145,11 +145,16 @@ internal sealed class SettingsManager
         try
         {
             ServiceEntry service = FindService(name) ?? throw NotFound(name);
-            (string? signer, bool isTemporary) = _findOwner(service.Id);
-            if (isTemporary || signer is null)
+            SettingsOwner owner = _findOwner(service.Id);
+            if (owner.IsTemporary || owner.Signer is not { } signer)
                 throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The version of {service.Id} that runs was deployed from the PC, and is gone after the next start of the machine. Its settings cannot be saved. Install the service first.");
 
             Loaded loaded = await LoadUnderLockAsync(service);
+
+            // The file lock serializes changes to settings, not deployments or changes of the installed packages.
+            if (!IsCurrent())
+                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The version of {service.Id} changed while System was reading its settings. Read them again before changing them.");
+
             Group group = loaded.Find(name);
             var problems = new List<SettingProblem>();
             if (SettingsLayers.CreateEdit(group.Schema, path, text, problems, out bool exists) is not { } edit)
@@ -158,21 +163,26 @@ internal sealed class SettingsManager
             JsonObject stored = group.Overrides;
             JsonObject below = new MergedSettings(group.Schema, ReadLayers(service, group, stored, []).Where(static layer => layer.Source is SettingsLayers.Image), []).Values;
             if (SettingsLayers.Apply(group.Schema, stored, below, [edit], problems) is not { } changed) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, Describe(name, problems));
-            if (JsonNode.DeepEquals(stored, changed))
-            {
-                ThrowIfRefused(name, edit.Path, service.Id);
-                return null;
-            }
-
             JsonObject before = group.Merged.Values;
-            MergedSettings after = Merge(service, group, changed);
-            if (SettingsChecker.GetSizeInMessage(after.Values) > SettingsChecker.GetSizeInMessage(before)
-                && MessageSize(loaded.Groups.Select(other => other == group ? after : other.Merged)) > SettingsChecker.MaxBytes)
-                throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"With this value, the settings of {service.Id} would not fit into the {SettingsChecker.MaxBytes} bytes that a service can get at its start.");
-
+            MergedSettings after;
             SavedSettings saved;
+            StoredSettings? reread = null;
             try
             {
+                if (StoredSettings.SameValues(stored, changed))
+                {
+                    // A repeated request must not report success for a value that the file no longer has.
+                    reread = await Task.Run(() => _store.Load(service.Id, name, signer), CancellationToken.None);
+                    group.Stored.VerifyCurrent(reread.Current, reread.Problem);
+                    ThrowIfRefused(name, edit.Path, service.Id);
+                    return null;
+                }
+
+                after = Merge(service, group, changed);
+                if (SettingsChecker.GetSizeInMessage(after.Values) > SettingsChecker.GetSizeInMessage(before)
+                    && MessageSize(loaded.Groups.Select(other => other == group ? after : other.Merged)) > SettingsChecker.MaxBytes)
+                    throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"With this value, the settings of {service.Id} would not fit into the {SettingsChecker.MaxBytes} bytes that a service can get at its start.");
+
                 // A disk can need longer than the loop may stand still.
                 saved = await Task.Run(() => _store.Save(service.Id, name, signer, changed, author, group.Earlier, group.Stored), CancellationToken.None);
             }
@@ -180,8 +190,13 @@ internal sealed class SettingsManager
             {
                 Log.Error(exception, $"The settings of this machine for {name} cannot be written.");
 
-                // The disk can have either version now.
-                _loaded.Remove(service.Id);
+                // The disk can have either version now. Keep the results of Check for every group that did not change.
+                reread ??= await Task.Run(() => _store.Load(service.Id, name, signer), CancellationToken.None);
+                if (!group.Stored.Matches(reread.Current, reread.Problem))
+                {
+                    group.Stored = reread;
+                    group.Merged = Merge(service, group);
+                }
                 throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The setting was not saved: {exception.Message}");
             }
             group.Stored = new StoredSettings(saved.Revision, saved.Notice);
@@ -191,7 +206,10 @@ internal sealed class SettingsManager
             string setting = SettingPath.Parse(edit.Path)![0];
             Log.Info(text is null ? $"{author.By} removes what this machine sets for '{setting}' of {name}." : $"{author.By} sets '{setting}' of {name}.");
             if (saved.Notice is { } notice) Log.Warn($"The settings of this machine for {name}: {notice}");
-            return JsonNode.DeepEquals(before, after.Values) ? null : service.Id;
+            // A replacement that started during the write gets its own settings. Do not restart it for its predecessor.
+            return IsCurrent() && !JsonNode.DeepEquals(before, after.Values) ? service.Id : null;
+
+            bool IsCurrent() => ReferenceEquals(service, FindService(name)) && _findOwner(service.Id) == owner;
         }
         finally
         {
