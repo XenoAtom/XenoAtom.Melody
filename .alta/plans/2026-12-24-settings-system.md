@@ -314,7 +314,7 @@ The [dashboard](../../src/XenoAtom.Melody.Image/Image.cs#L34) has `melody.servic
 
 Steps 2.4 to 2.6 add support for records beside the old settings. Switch the services, clients and tests together in 2.7 and 2.8 before removing the old code.
 
-- [ ] 2.1 **Schemas in `XenoAtom.JsonRpc`**, in its own repository. Test with the local source first. Before merging Melody, use 1.3 from NuGet in `Directory.Packages.props`.
+- [x] 2.1 **Schemas in `XenoAtom.JsonRpc`**, in its own repository. Test with the local source first. Before merging Melody, use 1.3 from NuGet in `Directory.Packages.props`.
   - Give records a `JsonRpcSchemaAttribute(string name)` with `Json`. Melody derives `[MelodySettings]` from it, as `[MelodyContract]` from `[JsonRpcContract]`.
   - `[JsonRpcSchemaKeyword(key)]` on an attribute parameter or property maps its value to a keyword. So `[TextFormat]` becomes `x-format` on the value or array item. The library learns no names of Melody.
   - Add `[MaxCount]` because `[MaxLength]` gives a trimming warning. Use the numeric overloads of `[Range]`, not the one that takes a `Type`.
@@ -329,8 +329,8 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
   | A setting or choice is added, a limit widens, or the default, risk or live mode changes. | `JRPC102` names each change. Review them and publish again. |
   | Only a description changes. | Refresh the published file. This is not a compatibility error. |
 
-- [ ] 2.2 **What an author uses**, in `XenoAtom.Melody.Services/Settings/`: `MelodySettingsAttribute`, `SettingRisk`, `TextFormat` with its two attributes, `ICheckSettings`, `SettingProblems`.
-- [ ] 2.3 **What System, the builder and the PC share**, in `XenoAtom.Melody/Services/Settings/`. This code knows nothing of Linux, files or the clock. Define `SettingProblem(string Path, string Text)`, `SettingEdit` and its kind here. The checker and control contract need them before phase 3.
+- [x] 2.2 **What an author uses**, in `XenoAtom.Melody.Services/Settings/`: `MelodySettingsAttribute`, `TextFormatAttribute`, `KeyFormatAttribute`, `ICheckSettings`, `SettingProblems`. The enums `SettingRisk` and `TextFormat` are in the folder of step 2.3, because System needs them too. `IsLive` comes with step 6.1.
+- [x] 2.3 **What System, the builder and the PC share**, in `XenoAtom.Melody/Services/Settings/`. This code knows nothing of Linux, files or the clock. Define `SettingProblem(string Path, string Text)`, `SettingEdit` and its kind here. The checker and control contract need them before phase 3.
 
   | Class | What it does |
   | :--- | :--- |
@@ -340,15 +340,15 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
   | `SettingsChecker` | It reports invalid values and unknown paths. Numbers must also fit the C# type. |
   | `SettingsLayers` | It applies edits and merges the layers, keeping the source of each value. |
 
-- [ ] 2.4 **Generator and SDK.**
+- [x] 2.4 **Generator and SDK.**
   - [ServiceParser](../../src/XenoAtom.Melody.Services.Generators/ServiceParser.cs#L109) accepts a record with `[MelodySettings]` as a parameter of the constructor. The generated `MelodyServiceInfo` has the group, its type for JSON and its `Check`. New errors: `MEL009` for the name of a group that does not belong to the service, and `MEL010` for the same group twice.
   - [ManifestReader](../../src/XenoAtom.Melody.Sdk/ManifestReader.cs#L165) finds the schema of each injected record as it finds the description of a contract. `settings` in `service.json` holds the schemas by group. The [SDK](../../src/XenoAtom.Melody.Sdk/XenoAtom.Melody.Sdk.csproj#L35) targets `netstandard2.0`. Its wildcard does not include subfolders, so link the shared files it needs explicitly.
   - Apply the same size limit in the SDK (`MEL106`), [System](../../src/XenoAtom.Melody.System/Services/DeploymentCheck.cs#L25) and `PackageReader`. Use format 2 for manifests with groups and for the boot plan. Keep accepting format 1 packages without settings. Each copy leaves incompatible packages out. A package that uses a removed API must be rebuilt because it runs with the machine's libraries.
   - `TestMachineOptions.Settings` takes records. `TestMachine` checks that the defaults pass `Check` and that the generated reader agrees with the schema.
-- [ ] 2.5 **Image and kernel.** `SettingAttribute`, `ImageSetting` and [BootSetting](../../src/XenoAtom.Melody/Runtime/BootSetting.cs#L21) take group, path and text. Split at the first colon and the first equals sign, as a hardware address has colons too. Assemble each layer separately in order. [BootPlanBuilder](../../src/XenoAtom.Melody/Services/Image/BootPlanBuilder.cs#L100) checks the image values (`PLAN008`) and writes them as JSON in `ServiceEntry.Settings`.
+- [x] 2.5 **Image and kernel.** `SettingAttribute`, `ImageSetting` and [BootSetting](../../src/XenoAtom.Melody/Runtime/BootSetting.cs#L21) take group, path and text. Split at the first colon and the first equals sign, as a hardware address has colons too. Assemble each layer separately in order. [BootPlanBuilder](../../src/XenoAtom.Melody/Services/Image/BootPlanBuilder.cs#L100) checks the image values (`PLAN008`) and writes them as JSON in `ServiceEntry.Settings`.
   - Reserve `melody.machine` for System. Check the owner, uniqueness of group names, schemas, defaults and sizes again when reading a plan or admitting a [package](../../src/XenoAtom.Melody.System/Services/PackagePlan.cs#L218) or [deployment](../../src/XenoAtom.Melody.System/Services/DeploymentPlan.cs#L26). Never rely on a package having used the SDK.
   - Refuse replacements that weaken the image risk or break its settings. System does not save changes for a temporary deployment. It binds files to the service, group and verified owner, so another owner cannot inherit them by reusing a name or uid.
-- [ ] 2.6 **System.** `SettingsStore` has the [files](#files), and `SettingsManager` replaces `ServiceSettings`. [StartProcessAsync](../../src/XenoAtom.Melody.System/Services/ServiceManager.Processes.cs#L178) checks the values before `StartAsync` and sends the corrected JSON by group in `StartInfo.Settings`. Add the method below to `IMelodyProcess`, with its types in `ControlJson`. Update both hosts and the test doubles.
+- [x] 2.6 **System.** `SettingsStore` has the [files](#files), and `SettingsManager` replaces `ServiceSettings`. [StartProcessAsync](../../src/XenoAtom.Melody.System/Services/ServiceManager.Processes.cs#L178) checks the values before `StartAsync` and sends the corrected JSON by group in `StartInfo.Settings`. Add the method below to `IMelodyProcess`, with its types in `ControlJson`. Update both hosts and the test doubles.
 
   ```csharp
   /// <summary>Runs <see cref="ICheckSettings.Check"/> for a group, before or after the start of the service.</summary>
@@ -357,7 +357,7 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
   ```
 
   When a person removes a package with its data, System deletes its settings and history even [without a state directory](../../src/XenoAtom.Melody.System/Services/LinuxPackagesMachine.cs#L139). The settings of an image service stay when a package that replaced it goes away.
-- [ ] 2.7 **The settings of today:**
+- [x] 2.7 **The settings of today:**
 
   | Service | Today | Then |
   | :--- | :--- | :--- |
@@ -367,11 +367,11 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
   | `melody.update` | `strict`, `test-stop` | They become the development boot options `melody.strict=1` and `melody.test_crash=package-<step>`. System decides [before loading packages](../../src/XenoAtom.Melody.System/Services/SystemServices.cs#L67) and passes both in [PackagesInfo](../../src/XenoAtom.Melody.Contracts/Update/IPackages.cs#L130). No option relaxes release checks. |
 
   - Until phase 3, `ListSettingsAsync` lists a group and `ChangeSettingAsync` takes a group, path and text. Keep the parameter names on the wire and save first, as today. The [PC client](../../src/XenoAtom.Melody.Remote/MelodyDevice.Services.cs#L117) must handle a path that no longer exists after reset.
-  - Until a group has its own file, System reads `servers`, `dns` and `way=copy` from `settings.json` and leaves it for the old copy. Even a reset writes a file, or the old values would come back. A warning names each old value that has no new place, such as `address` or `strict`.
+  - Until a group has its own file, System reads `servers`, `dns` and `way=copy` from `settings.json` and leaves it for the old copy. Even a reset writes a file, or the old values would come back. A warning names each old value that has no new place, such as `address` or `strict`. This is `EarlierSettings`. Remove it, and the check before an upgrade in the PC client, when no machine has a version from before this phase any more.
   - Warn before upgrade that a fixed address needs a keyed `melody.set`. The [machine report](../../src/XenoAtom.Melody.System/Services/MachineReport.cs#L154) gives the hardware address. System cannot safely guess which card was first on an earlier boot.
-- [ ] 2.8 **Switch the tests and sample.** Convert `Clock`, the SDK fixtures and the service, generator, builder, store and boot tests. In [NetworkTests](../../src/XenoAtom.Melody.VmTests/NetworkTests.cs#L155) the kernel pins a whole entry, not its address alone. Remove `[UseSetting]`, `GetSetting`, `SettingDefinition` and `UsedSetting`.
-- [ ] 2.9 **Publish** each built-in group with `-p:UpdateContracts=true` on its project. Commit `contracts/*.schema.json`. A test must fail if a file is missing or differs from the generated schema.
-- [ ] 2.10 **Docs.** Update the settings sections of `01-writing-a-service.md` and `02-service-manager.md`, the tables in `03-network-and-time.md`, `05-packages-and-updates.md` and `06-display-and-input.md` and the kernel parameters in `02-boot-and-self-hosting.md`. Rename the guide's example contract `ISettings`.
+- [x] 2.8 **Switch the tests and sample.** Convert the SDK fixtures and the service, generator, builder, store and boot tests. `Clock` had no setting, so it gets one that shows the new way: `UseNetwork`. In [NetworkTests](../../src/XenoAtom.Melody.VmTests/NetworkTests.cs#L155) the kernel pins a whole entry, not its address alone. Remove `[UseSetting]`, `GetSetting`, `SettingDefinition` and `UsedSetting`.
+- [x] 2.9 **Publish** each built-in group with `-p:UpdateContracts=true` on its project. Commit `contracts/*.schema.json`. A test must fail if a file is missing or differs from the generated schema. This is `PublishedSettingsTests`, which finds each project named `XenoAtom.Melody.*Service`.
+- [x] 2.10 **Docs.** Update the settings sections of `01-writing-a-service.md` and `02-service-manager.md`, the tables in `03-network-and-time.md`, `05-packages-and-updates.md` and `06-display-and-input.md` and the kernel parameters in `02-boot-and-self-hosting.md`. Rename the guide's example contract `ISettings`.
 
 | Test without a machine | What it must see |
 | :--- | :--- |
@@ -393,6 +393,7 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
   - **Proposals.** Use [Watched](../../src/XenoAtom.Melody.Services/Watched.cs#L45) for the open questions and their status. Implement [the approval rules](#how-a-program-asks-for-permission). System calculates the full effect of the batch and takes the descriptions from the schema. It does not display a summary supplied by the caller.
   - Only trusted clients should answer for a person. In [PackagePlan](../../src/XenoAtom.Melody.System/Services/PackagePlan.cs#L189) refuse packages that ask for `melody.settings/change`, directly or through all contracts, or replace the settings page. A package can request `read` and `propose` under the ordinary rules for sensitive rights.
 - [ ] 3.3 **The change.** `SettingsManager` repeats the checks under the gate. After each wait it checks that the same plan and process still apply and that time has not run out. Once it accepts the change, System owns the [trial](#how-a-change-runs) even if the caller disconnects. Enable writes only with step 3.9.
+  - Add the rules for [rescue mode, setup mode and `/melody` in memory](#how-a-change-runs). After phase 2, `SettingsManager` still reads and saves the settings of the machine in each of them.
   - Refuse a manual start, stop or restart of the affected service during the trial. Use [StopToChangeAsync](../../src/XenoAtom.Melody.System/Services/ServiceManager.Changing.cs#L21) to hold requests that would start it on demand. Call `ChangePlan` even on failure to release them.
   - Tell [KeptDescriptors](../../src/XenoAtom.Melody.System/Services/KeptDescriptors.cs#L105) that a replacement is coming, so it keeps the display card across a stop. When the trial or recovery ends, let it close what no process will need.
   - Give the trial values to one launch only, before releasing pending starts. Catch its first failure or exit before the manager retries or [SystemReporter](../../src/XenoAtom.Melody.System/Services/SystemReporter.cs#L81) ends System for a failed required service. Restore once, never over a process that still runs. If recovery fails, report both reasons and let normal supervision resume.
@@ -452,7 +453,7 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
 
 ## Phase 4: the machine itself
 
-- [ ] 4.1 **The group `melody.machine`** belongs to System: `Name` and `TimeZone`, risk `None`. Publish its record in Contracts and embed the generated schema in System. System has no service to restart, so it applies and restores the values itself.
+- [ ] 4.1 **The group `melody.machine`** belongs to System: `Name` and `TimeZone`, risk `None`. Publish its record in Contracts, add this project to `PublishedSettingsTests`, and embed the generated schema in System. System has no service to restart, so it applies and restores the values itself.
   - Before [setting the host name](../../src/XenoAtom.Melody.System/Services/SystemServices.cs#L360), take the first of these: an explicit `melody.name`, the setting, a valid name from the pairing, `melody`. Keep track of whether the kernel parameter was present. Stop adding the pairing name to the [USB](../../src/XenoAtom.Melody.Builder/Disk/UsbStick.cs#L28) and development command lines, or the setting can never win.
   - Check that the time zone exists in the image. Each process gets `TZ` at its start, so allow it in [the launcher](../../src/XenoAtom.Melody/Runtime/ComponentSupervisor.cs#L33) and give it read access to `/usr/share/zoneinfo`.
 - [ ] 4.2 **`IMachine`** (`melody.machine`) gives both values without a permission. Register it with the broker and grant it to its clients. `melody.devlink` watches the name and the dashboard shows the local time, so neither has to wait for its next start.
@@ -498,7 +499,7 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
 | Rights | 1 | `IServices.cs`, `BootPlan.cs`, `ServiceSettings.cs` | |
 | Schemas | 2.1 | The repository `XenoAtom.JsonRpc` | |
 | Library | 2.3 | `XenoAtom.Melody/Services/Settings` and its tests | The keywords of 2.1 |
-| Store | 2.6, only `SettingsStore` | `XenoAtom.Melody.System/Services/Settings` and its tests | |
+| Store | 2.6, only `SettingsStore` | `XenoAtom.Melody.System/Services/SettingsStore.cs` and its tests | |
 | Change gate | 3.1 | `DeploymentManager*.cs`, `PackagesService.cs`, `ServicesService.cs` | |
 | PC side | 3.6 to 3.8 | `XenoAtom.Melody.Remote`, `XenoAtom.Melody.Tool` | The contract of 3.2 |
 
