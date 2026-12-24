@@ -2,7 +2,7 @@
 title: "Settings: declared once, tried before they are saved"
 status: in-progress
 created: 2026-12-24
-summary: A service declares its settings as one C# record. The build describes and checks them, System tries a change before it saves it, and pages, commands and agents use the same contract. Six phases, each useful alone.
+summary: A service declares its settings as one C# record. The build describes and checks them, System tries a change before it saves it, and pages, commands and agents use the same contract. Seven phases, each useful alone.
 ---
 
 # Settings: declared once, tried before they are saved
@@ -36,8 +36,9 @@ flowchart LR
 | [4. The machine itself](#phase-4-the-machine-itself) | Name, time zone, export, one page with all settings | 3 |
 | [5. Passwords](#phase-5-passwords-and-changes-by-the-service) | Secrets, and changes by the service itself. Wi-Fi can begin. | 3 |
 | [6. Live changes](#phase-6-live-changes-and-the-settings-page) | A change without a restart, and the settings page | 3 |
+| [7. Replaced settings](#phase-7-replaced-settings) | The service can use an old value under a new name or type | 7.1 with 2.1 before `XenoAtom.JsonRpc` 1.3, the rest after 3 |
 
-Each phase leaves a working machine. After phase 3, phases 4, 5 and 6 are independent except that step 5.6 needs 4.5.
+Each phase leaves a working machine. **Steps 7.2 to 7.6 follow phase 3** so the export and the pages can use the result. Phases 4, 5 and 6 are then independent except that step 5.6 needs 4.5.
 
 ## The design
 
@@ -285,7 +286,7 @@ An exception in `Check` rejects the group. A process that does not answer within
 - **Saving has three steps:** archive the current overrides (initially empty, revision 0), replace the group with [WriteAtomically](../../src/XenoAtom.Melody/Runtime/SecureDirectory.cs#L137), then prune to ten earlier versions. A failed cleanup cannot undo a save. A retry ignores duplicate history.
 - If writing fails before rename, System brings the old values back. After rename even a successful read does not prove durability. System verifies the revision and retries the directory sync. If the outcome is still uncertain, it says so and refuses further writes to the group until it knows.
 - The next revision is one above the highest number in the current and earlier files. When a file is damaged, System reports it and uses the latest readable backup. It preserves the damaged bytes and never overwrites a newer format.
-- **Both copies of the system use these files.** Each keeps unknown members, even inside entries. It refuses edits and undos that would lose or activate them. There are no migrations. A new format gets a new folder, `settings.2`.
+- **Both copies of the system use these files.** Each keeps unknown members, even inside entries. It refuses edits and undos that would lose or activate them. Reading [a replaced setting](#phase-7-replaced-settings) converts it without rewriting the file. A new format of the file gets a new folder, `settings.2`.
 
 ### Limits
 
@@ -325,7 +326,7 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
 
   | Change of a published group | Result |
   | :--- | :--- |
-  | A setting or choice is removed or renamed. A type, format or secret binding changes. A limit narrows or a required member appears. | `JRPC101`. A new meaning gets a new name. |
+  | A setting or choice is renamed or removed. Only removal of a [previously marked member](#phase-7-replaced-settings) is exempt. A type, format or secret binding changes. A limit narrows or a required member appears. | `JRPC101`. A new meaning gets a new name. |
   | A setting or choice is added, a limit widens, or the default, risk or live mode changes. | `JRPC102` names each change. Review them and publish again. |
   | Only a description changes. | Refresh the published file. This is not a compatibility error. |
 
@@ -456,7 +457,7 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
   - Before [setting the host name](../../src/XenoAtom.Melody.System/Services/SystemServices.cs#L360), take the first of these: an explicit `melody.name`, the setting, a valid name from the pairing, `melody`. Keep track of whether the kernel parameter was present. Stop adding the pairing name to the [USB](../../src/XenoAtom.Melody.Builder/Disk/UsbStick.cs#L28) and development command lines, or the setting can never win.
   - Check that the time zone exists in the image. Each process gets `TZ` at its start, so allow it in [the launcher](../../src/XenoAtom.Melody/Runtime/ComponentSupervisor.cs#L33) and give it read access to `/usr/share/zoneinfo`.
 - [ ] 4.2 **`IMachine`** (`melody.machine`) gives both values without a permission. Register it with the broker and grant it to its clients. `melody.devlink` watches the name and the dashboard shows the local time, so neither has to wait for its next start.
-- [ ] 4.3 **Export and apply.** `melody settings export [<group> …]` writes only what this machine sets, including the entries it hides. `apply <file>` replaces the overrides of each listed group in one checked change. It leaves the other groups alone and reports which ones succeeded. Changes that could cut the connection come last.
+- [ ] 4.3 **Export and apply.** `melody settings export [<group> …]` writes only what this machine sets, including the entries it hides. `apply <file>` replaces the overrides of each listed group in one checked change. It leaves the other groups alone and reports which ones succeeded. Export keeps both names of a [replaced setting](#phase-7-replaced-settings) as stored. Apply checks the whole snapshot like an undo, including changes visible only after rollback. Changes that could cut the connection come last.
   - `--dry-run` shows what would change. `melody settings edit <group>` opens the same JSON in an editor and submits against the original view, so it cannot overwrite an intervening change.
 - [ ] 4.4 **All settings on one page.** The builder writes `doc/02-services/10-all-settings.md` from the schemas of System and the image services: path, type, limits, default, risk and description. A test compares the result with the committed page and gives the command to refresh it if they differ.
 - [ ] 4.5 **`melody setup` takes the settings along.** [SystemInstaller](../../src/XenoAtom.Melody/Storage/SystemInstaller.cs#L173) writes the saved overrides for the image's groups beside the pairing. Include this file when recognizing an interrupted installation. On the first normal boot with a persistent disk, System validates and imports the file before starting services. It erases it only after the writes are durable. A retry must not overwrite newer settings.
@@ -491,6 +492,75 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
 
 **Done when** a setting of the display changes, and all windows stay open.
 
+## Phase 7: replaced settings
+
+A published setting keeps its name and its type. A service that needs another type declares a new setting beside the old one, and says how to convert a value. System asks the service for the conversion when it reads the old value. **Reading never changes a file or creates a revision.**
+
+```csharp
+[MelodySettings("melody.time", SettingRisk.None, Json = typeof(TimeSettingsJson))]
+internal sealed record TimeSettings : IReplaceSettings<TimeSettings>
+{
+    /// <summary>The time servers. The sources replace them.</summary>
+    [ReplacedBy(nameof(Sources)), MaxCount(8), TextFormat(TextFormat.HostAndPort)]
+    public string[] Servers { get; init; } = [];
+
+    /// <summary>The time sources, by a name that a person chooses.</summary>
+    [MaxCount(8)]
+    public Dictionary<string, TimeSource> Sources { get; init; } = [];
+
+    // The argument has only the old values that somebody has set. The result has the new values for them.
+    public static TimeSettings Replace(TimeSettings old) => new() { Sources = … };
+}
+```
+
+**One layer uses the new setting or the old one, never both.** The layers count in their usual order:
+
+| What a layer has | What it gives |
+| :--- | :--- |
+| Neither | Nothing. The weaker layers count. |
+| The new setting | Its value, by the usual rules. An old value in the same layer has no effect, and `Notice` says so. |
+| Only the old setting | The converted value. System first merges the old setting up to this layer, by its own rules and with the entries that a layer removes. Then it converts the result. This replaces the weaker layers as a whole, also when it is empty. |
+| An old value that cannot be converted | Nothing, as a value that `Check` refuses. The value stays in the file, and `SettingsState` has the problem. A preview or a trial is refused instead. |
+
+A value counts as set when the layer has it, even when it is equal to the default, empty or `null`.
+
+| Edit on the machine | What System does |
+| :--- | :--- |
+| Set or remove something in the old setting | It refuses, and names the new one. |
+| Set the new setting | It writes the new value beside the old one, which stays for the other copy. |
+| Set or remove one entry of the new setting | It first writes the complete converted dictionary, with `null` for each entry of a weaker layer that this dictionary hides. So nothing changes but the entry. |
+| Reset the new setting, or its last entry | It removes the old values too. Otherwise they would come back at once. The other copy then has no value either, which is what a reset means. |
+| Undo, or `apply` of an export | It brings the stored overrides back, whichever of the two names they have, and checks the result. |
+
+After a rollback, the earlier version finds its own value and keeps the new one in the file. When the newer version runs again, the new setting counts, even if somebody has changed the old one in between.
+
+- [ ] 7.1 **`[ReplacedBy]` in `XenoAtom.JsonRpc`.** Do this before 1.3 is published. The attribute takes the name of one property. Several properties can name the same one.
+  - `SchemaParser` resolves the C# name against all properties of the root record, also inherited and positional ones, and writes the JSON name: `"deprecated": true, "x-replaced-by": "sources"`. Reserve this keyword in `IsKeyword`.
+  - `JRPC016` reports a target that is missing, ignored, the property itself or replaced too, and a property of a nested record. When a target is replaced later, the older properties name the newest one, so there are no chains.
+  - `SchemaComparer` compares the mark apart from the other `x-` keywords. Adding, changing or withdrawing it is `JRPC102`. A root member that is gone is `JRPC102` when the published schema has it with the mark, and `JRPC101` otherwise. Test these cases and update `schemas.md`.
+- [ ] 7.2 **`IReplaceSettings<T>`** beside `ICheckSettings` declares `static abstract T Replace(T old)`. Old settings that nobody has set have their defaults. The rules are those of `Check`: only the values, no file, no network, no clock. A rename needs the method too, which is one line.
+  - `MEL011` reports a group with a mark but without the interface, or the reverse. `SettingsSchema` accepts the two keywords and checks their targets again, also for a package that has not used the SDK. Neither side can be a `Secret`.
+- [ ] 7.3 **Conversion.** Add this method to `IMelodyProcess`, both hosts and the test doubles. System sends the merged old values, and takes from the answer only the settings that replace them.
+
+  ```csharp
+  /// <summary>Converts the values of replaced settings, see <see cref="IReplaceSettings{T}"/>.</summary>
+  [Deadline(5)]
+  Task<string> ReplaceSettingsAsync(string group, string values, CancellationToken cancellationToken);
+  ```
+
+  - Each new setting needs one conversion at most, that of the strongest layer with only the old name. `Merge` drops empty dictionaries today, so keep apart whether a layer has a value.
+  - It runs before `CheckSettingsAsync` and inside of the same 5 s budget. System checks the answer with the schema and the limits of size. When it is wrong, System takes the layer below and tries again, as after `Check`.
+  - The preview, a proposal, the approval and the trial use the same code. `View` covers the inputs and the result of the conversion. A failed trial brings the old snapshot back, without another conversion.
+  - `Hidden` also counts when the command line has the old name.
+- [ ] 7.4 **What a client sees.** `Overrides` and the history have the names as they are stored. `Values` has only the new setting, with the layer of the old one as its source, and `Notice` names the old one. Until the service has run once with these values, System does not know the result. Then it says that the conversion is pending. It starts no service to list settings.
+  - `SearchAsync`, the command and the MCP tools lead from the old name to the new one.
+  - An old name in the image or on the kernel command line works. The builder and the log give a warning without the value, and it is no error of the boot plan.
+- [ ] 7.5 **Removal.** Keep a replaced setting for at least a year and for one release. **On its removal, each machine that still uses the old value loses it**, because no update has written the new one. System keeps the value in the file and names it as a problem. Nobody can use the old name for something else. `09-settings.md` has this rule, and `01-writing-a-service.md` the example.
+- [ ] 7.6 **Tests.** Without a machine, cover each row of the two tables with a rename, a list and a dictionary that become a dictionary, and two settings that become one. Include removed entries, empty values, a conversion that fails or comes too late, a proposal whose view has changed, and undo.
+  - In QEMU, install two versions of a test package of the same owner, because a temporary deployment cannot save settings. The update changes the values of the process and not the file. Change one entry, go back, change the old setting, return, and verify both. Then reset and undo, and look at the process and at the file each time.
+
+**Done when** a service gets a setting with another type, and nobody has to type a value again, neither after the update nor after going back.
+
 ## Parts for sub-sessions
 
 | Part | Steps | Files | Needs |
@@ -500,6 +570,7 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
 | Library | 2.3 | `XenoAtom.Melody/Services/Settings` and its tests | The keywords of 2.1 |
 | Store | 2.6, only `SettingsStore` | `XenoAtom.Melody.System/Services/Settings` and its tests | |
 | Change gate | 3.1 | `DeploymentManager*.cs`, `PackagesService.cs`, `ServicesService.cs` | |
+| Replaced members | 7.1 | The repository `XenoAtom.JsonRpc` | The schema generator and comparer of 2.1, before release |
 | PC side | 3.6 to 3.8 | `XenoAtom.Melody.Remote`, `XenoAtom.Melody.Tool` | The contract of 3.2 |
 
 The session that owns the plan does the rest, defines the contracts first, merges the parts and runs the tests in QEMU. Do phases 5 and 6 one after the other, because both change `IMelodyProcess` and the trial.
@@ -517,6 +588,7 @@ The first four were open questions of the study. For agents the owner's clarific
 | Storage | JSON files, one for each group | A damaged file costs one group its last change. System needs no native library. |
 | Where the schema is | Inside `service.json` | It goes with the image, a package and a deployment without a new kind of file. System has it before the service runs. |
 | `Check` | On the record, in the process of the service | A unit test needs no machine, and System runs no code of a package |
+| A setting that needs another type | A new setting beside it. The old value is converted on reading. | An update that rewrites stored values can fail halfway, and a rollback has to rewrite them back |
 | Versions of a group | None. The published file has to be the same as the schema. | Nobody asks for a version, and a review sees each change |
 | Default way to apply a change | Restart of the service | It needs no code in the service, and is the way that each boot tests |
 | A change that fails | Always goes back | Today it stays saved and waits for the next start |
@@ -536,5 +608,6 @@ The first four were open questions of the study. For agents the owner's clarific
 - An MCP server in the OS, how it would be structured, and lasting authorizations. A lasting narrow right belongs to a service contract, as `melody.time/set` does today.
 - Wi-Fi itself, language and keyboard: they come with the first service that needs them.
 - Settings of apps and of users, and values that an administrator locks.
+- Moving a setting to another group or service, splitting one into several, and a password that is replaced by another one. A person enters these again.
 - Encryption of the disk, and a question that System shows on the screen by itself.
 - A file with settings that a PC writes on the stick for the first start. `melody.set` and the image can do it today.
