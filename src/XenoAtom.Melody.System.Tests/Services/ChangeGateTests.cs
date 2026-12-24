@@ -57,6 +57,53 @@ public sealed class ChangeGateTests
         Assert.AreSequenceEqual(["opened, busy: The second one runs."], events);
     }
 
+    /// <summary>A generation that the machine has compiled by itself starts like this. Nobody would ask for it again.</summary>
+    [TestMethod]
+    public async Task WorkThatWaits_BeginsWhenNoChangeRuns()
+    {
+        await using var harness = new ManagerHarness(ManagerHarness.Service("a"));
+        var gate = new ChangeGate(harness.Manager.Loop);
+        int begun = 0;
+        await harness.RunAsync(_ => gate.WhenOpen(() => begun++));
+        Assert.AreEqual(1, begun);
+
+        ChangeGate.Pass first = await harness.RunAsync(_ => gate.Enter("The first one runs.", 1));
+        await harness.RunAsync(_ => gate.WhenOpen(() => begun++));
+        ChangeGate.Pass second = await harness.RunAsync(_ =>
+        {
+            first.Dispose();
+            return gate.Enter("The second one runs.", 1);
+        });
+        await harness.SettleAsync();
+        Assert.AreEqual(1, begun);
+
+        await harness.RunAsync(_ => second.Dispose());
+        await harness.SettleAsync();
+        Assert.AreEqual(2, begun);
+        await harness.RunAsync(_ => gate.Enter("The third one runs.", 1).Dispose());
+        await harness.SettleAsync();
+        Assert.AreEqual(2, begun, "It begins once.");
+    }
+
+    [TestMethod]
+    public async Task EndOfSystem_LetsNothingBegin()
+    {
+        await using var harness = new ManagerHarness(ManagerHarness.Service("a"));
+        var gate = new ChangeGate(harness.Manager.Loop);
+        bool hasBegun = false;
+        await harness.RunAsync(_ =>
+        {
+            ChangeGate.Pass pass = gate.Enter("The first one runs.", 1);
+            gate.WhenOpen(() => hasBegun = true);
+            gate.BeginEnd();
+            pass.Dispose();
+            gate.WhenOpen(() => hasBegun = true);
+            Assert.AreEqual("System is stopping. Try again after the next start.", Assert.ThrowsExactly<JsonRpcException>(() => gate.Enter("The second one runs.", 1)).Message);
+        });
+        await harness.SettleAsync();
+        Assert.IsFalse(hasBegun);
+    }
+
     [TestMethod]
     public async Task AnotherThread_CannotUseIt()
     {

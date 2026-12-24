@@ -165,6 +165,24 @@ public sealed class SetupRunnerTests
     }
 
     [TestMethod]
+    public async Task DiskPreparation_HoldsTheGateUntilItEnds()
+    {
+        await using var machine = new Machine();
+        Task<string?> run = machine.RunSetupAsync();
+        await machine.UntilAsync(() => machine.Calls.Count == 1);
+        string? busy = await machine.Harness.RunAsync(_ => machine.Gate.Busy);
+        machine.Report(PrepareSteps.Done, 100);
+        Assert.IsNull(await run.WaitAsync(ManagerHarness.Timeout));
+        Assert.IsNotNull(busy);
+        Assert.IsNull(await machine.Harness.RunAsync(_ => machine.Gate.Busy));
+        ChangeGate.Pass other = await machine.Harness.RunAsync(_ => machine.Gate.Enter("Another change runs.", 1));
+        machine.Report(PrepareSteps.Done, 100);
+        Assert.AreEqual("Another change runs.", await machine.RunSetupAsync().WaitAsync(ManagerHarness.Timeout));
+        await machine.Harness.RunAsync(_ => other.Dispose());
+        Assert.HasCount(1, machine.Calls);
+    }
+
+    [TestMethod]
     public async Task EndOfSystem_EndsThePreparation()
     {
         await using var machine = new Machine();
@@ -206,8 +224,10 @@ public sealed class SetupRunnerTests
 
         internal bool IsCancelled { get; private set; }
 
+        internal ChangeGate Gate => field ??= new ChangeGate(Harness.Manager.Loop);
+
         internal Task<string?> RunSetupAsync(string commandLine = "", CancellationToken cancellationToken = default) =>
-            new SetupRunner(Harness.Manager, new SystemClient(Harness.Manager, Broker, Sockets, Harness.Time), BootConfig.Parse(commandLine), Harness.Time).RunAsync(Disk, cancellationToken);
+            new SetupRunner(Harness.Manager, new SystemClient(Harness.Manager, Broker, Sockets, Harness.Time), BootConfig.Parse(commandLine), Harness.Time, Gate).RunAsync(Disk, cancellationToken);
 
         internal void Report(string step, int percent)
         {

@@ -204,7 +204,10 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         return Folders.Stored.TryGetValue(sha256, out byte[]? content) ? Task.FromResult(OnOpen(content)) : Task.FromException<Stream>(new JsonRpcException(JsonRpcErrorCodes.NotFound, "The machine does not have it."));
     }
 
-    Task<LogEntry[]> IDeploymentMachine.GetMessagesAsync(string component, TimeSpan since, CancellationToken cancellationToken) => Task.FromResult(Messages.Where(message => message.Component == component).ToArray());
+    internal Func<Task<LogEntry[]>>? OnMessages { get; set; }
+
+    Task<LogEntry[]> IDeploymentMachine.GetMessagesAsync(string component, TimeSpan since, CancellationToken cancellationToken) =>
+        OnMessages?.Invoke() ?? Task.FromResult(Messages.Where(message => message.Component == component).ToArray());
 
     Task<string?> IDeploymentMachine.FindCrashReportAsync(string component, TimeSpan since, CancellationToken cancellationToken) => OnCrashReport(component);
 

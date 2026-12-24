@@ -18,6 +18,7 @@ namespace XenoAtom.Melody.SystemHost;
 internal sealed class ChangeGate(ServiceLoop loop)
 {
     private Pass? _holder;
+    private bool _isEnding;
 
     /// <summary>
     /// Is raised on the loop after a change has ended, for what had to wait. The one who has seen the result of the change can already have begun the next one, so a handler looks at <see cref="Busy"/> again.
@@ -25,7 +26,27 @@ internal sealed class ChangeGate(ServiceLoop loop)
     internal event Action? Opened;
 
     /// <summary>Gets what runs now and what to do, as a text for people, or <see langword="null"/> when a change can begin.</summary>
-    internal string? Busy => _holder?.Text;
+    internal string? Busy => _isEnding ? "System is stopping. Try again after the next start." : _holder?.Text;
+
+    /// <summary>Stops admitting changes as soon as System decides to end. It does not wait for the owner of the gate.</summary>
+    internal void BeginEnd() => _isEnding = true;
+
+    /// <summary>Does something as soon as no change runs: now, or after the end of the one that runs. When System ends before, it never does it.</summary>
+    /// <param name="action">What to do. It runs on the loop, while the gate is open.</param>
+    internal void WhenOpen(Action action)
+    {
+        if (!loop.IsCurrent) throw new InvalidOperationException($"The {nameof(ChangeGate)} can only be used on the loop.");
+        if (_isEnding) return;
+        if (_holder is null) action();
+        else Opened += Try;
+
+        void Try()
+        {
+            if (_holder is not null) return;
+            Opened -= Try;
+            if (!_isEnding) action();
+        }
+    }
 
     /// <summary>Refuses a change while another one runs.</summary>
     /// <param name="code">The code of the error, which each contract has for this case.</param>

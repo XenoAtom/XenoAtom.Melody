@@ -202,6 +202,7 @@ internal sealed partial class DeploymentManager : IDeploy
     {
         _pass = _gate.Enter($"{deployment.Title} by {deployment.Owner} runs. Wait until it has ended, which takes a minute at most, and try again.", busyCode);
         _running = deployment;
+        deployment.IsFinishing = false;
     }
 
     private void Add(Deployment deployment)
@@ -214,6 +215,29 @@ internal sealed partial class DeploymentManager : IDeploy
     /// <param name="deployment">The deployment, which is <see cref="_running"/>.</param>
     /// <param name="work">The work. Its result is why the deployment is undone, or <see langword="null"/>.</param>
     private async Task RunAsync(Deployment deployment, Func<Task<string?>> work)
+    {
+        DeploymentState result;
+        try
+        {
+            result = await RunUnderGateAsync(deployment, work);
+        }
+        catch (Exception exception)
+        {
+            Log.Error(exception, $"{deployment.Title} could not finish.");
+            result = deployment.State.Value with { Result = DeploymentResult.Undone, NeedsConfirmation = false, Error = "System could not finish the deployment. Check which version runs." };
+        }
+        finally
+        {
+            // Whoever sees the result can begin the next change.
+            _running = null;
+            _pass!.Dispose();
+            _pass = null;
+        }
+        deployment.State.Value = result;
+        deployment.Finished.TrySetResult();
+    }
+
+    private async Task<DeploymentState> RunUnderGateAsync(Deployment deployment, Func<Task<string?>> work)
     {
         string? error;
         try
@@ -232,6 +256,8 @@ internal sealed partial class DeploymentManager : IDeploy
             error = $"System has failed: {exception.Message}";
         }
 
+        // The decision is final. A door that fails from here on needs a new recovery when the gate opens.
+        deployment.IsFinishing = true;
         deployment.IsGoingBack |= error is not null;
         try
         {
@@ -247,7 +273,7 @@ internal sealed partial class DeploymentManager : IDeploy
         if (deployment.Since is { } since)
         {
             string component = deployment.Component ?? (deployment.Kind == DeploymentKind.Service ? deployment.Target : SystemContracts.Provider);
-            messages = GetLatest(await AskAsync(token => _machine.GetMessagesAsync(component, since, token), []), deployment);
+            messages = await AskAsync(async token => GetLatest(await _machine.GetMessagesAsync(component, since, token), deployment), []);
             if (error is not null) crashReport = await AskAsync(token => _machine.FindCrashReportAsync(component, since, token), null);
         }
 
@@ -255,12 +281,8 @@ internal sealed partial class DeploymentManager : IDeploy
         else Log.Warn($"{deployment.Title} is undone: {error}");
         if (error?.Length > MaxErrorLength) error = $"{error.AsSpan(0, MaxErrorLength)}…";
 
-        // First these, because whoever sees the result can begin the next one.
         if (error is null && deployment is { Kind: DeploymentKind.Service, Set: null }) _versions[deployment.Target] = deployment.Number;
-        _running = null;
-        _pass!.Dispose();
-        deployment.State.Value = deployment.State.Value with { Result = error is null ? DeploymentResult.Done : DeploymentResult.Undone, NeedsConfirmation = false, Error = error, Messages = messages, CrashReport = crashReport };
-        deployment.Finished.TrySetResult();
+        return deployment.State.Value with { Result = error is null ? DeploymentResult.Done : DeploymentResult.Undone, NeedsConfirmation = false, Error = error, Messages = messages, CrashReport = crashReport };
     }
 
     private async Task<T> AskAsync<T>(Func<CancellationToken, Task<T>> ask, T none)
@@ -364,6 +386,9 @@ internal sealed partial class DeploymentManager : IDeploy
 
         /// <summary>It is too late for a confirmation.</summary>
         internal bool IsGoingBack;
+
+        /// <summary>The deployment only cleans up and collects its messages. It no longer watches the service.</summary>
+        internal bool IsFinishing;
 
         internal bool IsReady => ReadyAt is not null;
     }

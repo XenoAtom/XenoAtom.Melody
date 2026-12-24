@@ -471,6 +471,73 @@ public sealed class DeploymentManagerTests
     }
 
     [TestMethod]
+    public async Task ADeferredRecoveryDoesNotRemoveANewerDoor()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        int door = await machine.DeployAsync(Network, "watching");
+        await machine.Developer.ConfirmAsync(door);
+        await machine.Harness.AdvanceAsync(3);
+        await machine.GetResultAsync(door);
+        ChangeGate.Pass other = await machine.Harness.RunAsync(_ => machine.Gate.Enter("Another change runs.", 1));
+        machine.Harness.Launcher.Prepare = static process => BreakDeployed(process, "no port");
+        await machine.Harness.ProcessAsync(Network, static process => process.End(signal: 6));
+        await machine.Harness.AdvanceAsync(5);
+        Assert.IsTrue(await machine.Harness.RunAsync(_ => machine.Deployments.IsReplacing(Network)));
+
+        machine.Harness.Launcher.Prepare = null;
+        DeploymentRequest request = machine.CreateRequest(Network);
+        int next = await await machine.Harness.RunAsync(_ =>
+        {
+            // The request is already on the loop when the gate opens.
+            other.Dispose();
+            return machine.Deployments.StartAsync(request);
+        });
+        await machine.UntilAsync(next, "watching");
+        await machine.Developer.ConfirmAsync(next);
+        await machine.Harness.AdvanceAsync(3);
+        await machine.GetResultAsync(next);
+        await machine.Harness.AdvanceAsync(5);
+        Assert.AreEqual((ServiceState.Ready, "2.0.0"), await GetVersionAsync(machine, Network));
+        Assert.AreEqual(DeploymentResult.Done, (await machine.GetResultAsync(next)).Result);
+    }
+
+    [TestMethod]
+    public async Task AFailedDoorReturnsEvenWhileSystemReadsItsLog()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var messages = new TaskCompletionSource<LogEntry[]>();
+        machine.OnMessages = () =>
+        {
+            reading.TrySetResult();
+            return messages.Task;
+        };
+        int number = await machine.DeployAsync(Network, "watching");
+        await machine.Developer.ConfirmAsync(number);
+        await machine.Harness.AdvanceAsync(3);
+        await reading.Task.WaitAsync(ManagerHarness.Timeout);
+        machine.Harness.Launcher.Prepare = static process => BreakDeployed(process, "no port");
+        await machine.Harness.ProcessAsync(Network, static process => process.End(signal: 6));
+        await machine.Harness.AdvanceAsync(2);
+        Assert.AreEqual(ServiceState.Stopped, await machine.Harness.GetStateAsync(Network));
+        messages.SetResult([]);
+        await machine.Harness.SettleAsync();
+        await machine.AssertUndoneAsync(number, "The installed version runs again");
+        Assert.AreEqual((ServiceState.Ready, "1.0.0"), await GetVersionAsync(machine, Network));
+    }
+
+    [TestMethod]
+    public async Task AnUnreadableLogCannotHoldTheGate()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        machine.OnMessages = static () => Task.FromResult<LogEntry[]>([null!]);
+        int number = await machine.DeployAsync(Clock, "watching");
+        await machine.Harness.AdvanceAsync(3);
+        Assert.AreEqual(DeploymentResult.Done, (await machine.GetResultAsync(number)).Result);
+        Assert.IsNull(await machine.Harness.RunAsync(_ => machine.Gate.Busy));
+    }
+
+    [TestMethod]
     public async Task AnotherChange_ExcludesDeployments()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);

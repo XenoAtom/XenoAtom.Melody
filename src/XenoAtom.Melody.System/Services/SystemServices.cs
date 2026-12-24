@@ -204,7 +204,18 @@ internal sealed class SystemServices
 
     /// <summary>Creates what prepares the disk of the machine.</summary>
     /// <param name="config">The parameters of the kernel.</param>
-    internal SetupRunner CreateSetup(BootConfig config) => new(_manager, _system, config, TimeProvider.System);
+    internal SetupRunner CreateSetup(BootConfig config) => new(_manager, _system, config, TimeProvider.System, _gate);
+
+    /// <summary>Starts a generation that the machine has compiled by itself, after the change that runs. From any thread.</summary>
+    internal void StartCompiledGeneration(string generation) => _manager.Loop.Post(_ =>
+    {
+        if (_gate.Busy is not null) Log.Info($"The generation '{generation}' is compiled. It starts when nothing else changes the machine.");
+        _gate.WhenOpen(() =>
+        {
+            _gate.BeginEnd();
+            _end(SystemEnd.Restart, generation);
+        });
+    }, null);
 
     /// <summary>Gets whether PID 1 knows that the generation works.</summary>
     internal bool IsConfirmed => _reporter.IsReadySent;
@@ -259,6 +270,7 @@ internal sealed class SystemServices
     /// <param name="end">Why System ends. When the boot goes on, the log service does too until this process has ended, and does not write that the boot has ended.</param>
     internal Task StopAsync(SystemEnd end) => _manager.Loop.InvokeAsync(async () =>
     {
+        _gate.BeginEnd();
         _reporter.BeginEnd(end);
 
         // Somebody has seen that the machine does not start, so its next start is a new attempt. Without the disk, the panics would be lost.
@@ -310,6 +322,8 @@ internal sealed class SystemServices
     /// <param name="by">Who asks for it.</param>
     private void End(SystemMessage message, string by)
     {
+        // The request runs on another thread. Until it arrives, the loop can still receive calls.
+        _gate.BeginEnd();
         Log.Info($"{by} has asked for: {message.ToString()}.");
         _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff }, message.Generation);
     }
