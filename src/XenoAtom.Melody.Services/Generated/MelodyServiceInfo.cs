@@ -32,6 +32,9 @@ public abstract class MelodyServiceInfo
     /// <summary>Gets what can be set from outside.</summary>
     public virtual IReadOnlyList<UsedSetting> Settings => [];
 
+    /// <summary>Gets the groups of settings in the constructor of the service.</summary>
+    public virtual IReadOnlyList<MelodySettingsInfo> SettingsGroups => [];
+
     internal abstract object CreateService(ServiceContext context);
 
     internal abstract bool ServeService(JsonRpcConnection connection, object service, string contract, int version);

@@ -56,6 +56,21 @@ internal sealed class ServiceHost : ProcessHost
         return _started;
     }
 
+    public override Task<SettingProblem[]> CheckSettingsAsync(string group, string values, CancellationToken cancellationToken)
+    {
+        MelodySettingsInfo settings = Service.SettingsGroups.FirstOrDefault(settings => settings.Name == group) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The program of '{Service.Id}' has no settings '{group}'.");
+        try
+        {
+            return Task.FromResult(settings.Check(values));
+        }
+        catch (Exception exception)
+        {
+            // Not its message, which can repeat a value: whoever reads the log may not have the right to read the settings.
+            Platform.Report(Id, LogLevel.Error, $"The check of the settings '{group}' failed with {exception.GetType()}.\n{exception.StackTrace}");
+            return Task.FromResult<SettingProblem[]>([new SettingProblem(string.Empty, $"The service cannot check these values: its code failed with {exception.GetType().Name}. The log has more.")]);
+        }
+    }
+
     public override async Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken)
     {
         // A client can have many connections, and an object that it gets has one of its own. The other clients must not wait for all of them.

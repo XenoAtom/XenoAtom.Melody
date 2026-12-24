@@ -17,7 +17,7 @@ namespace XenoAtom.Melody.Services.Control;
 /// <param name="Descriptors">What System opened for the service, and what an earlier process of it gave to <see cref="IMelodySystem.KeepAsync"/>.</param>
 public sealed record StartInfo(string Id, string Version, bool IsDevelopment, string? StateDirectory, string[] Contracts, NamedDescriptor[] Descriptors)
 {
-    /// <summary>Gets the settings that have a value, also a default one, by their name.</summary>
+    /// <summary>Gets the settings that have a value, also a default one, by their name. For a group of settings, it is a JSON object with the values that somebody has set, by the name of the group.</summary>
     public Dictionary<string, string> Settings { get; init => field = value ?? []; } = [];
 
     /// <summary>Gets the time of the source of the image, or 1970.</summary>
@@ -33,4 +33,5 @@ public sealed record NamedDescriptor(string Name, OwnedFd Descriptor);
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(StartInfo))]
 [JsonSerializable(typeof(ServiceCaller))]
+[JsonSerializable(typeof(SettingProblem[]))]
 public sealed partial class ControlJson : JsonSerializerContext;

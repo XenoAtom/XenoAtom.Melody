@@ -57,7 +57,7 @@ public sealed class AnalyzerTests
         Assert.AreEqual("MEL002", id);
         string name = parameter.Split(' ')[^1];
         Assert.AreEqual(name, code);
-        Assert.AreEqual($"The service cannot get the parameter '{name}' of the type '{type}'. A parameter is a ServiceContext, a TimeProvider, a MelodyClient, or an interface with a [MelodyContract].", message);
+        Assert.AreEqual($"The service cannot get the parameter '{name}' of the type '{type}'. A parameter is a ServiceContext, a TimeProvider, a MelodyClient, a record with a [MelodySettings], or an interface with a [MelodyContract].", message);
     }
 
     [TestMethod]
@@ -165,5 +165,57 @@ public sealed class AnalyzerTests
 
         // A program with its own contract, such as a project of tests, is not a library of a service.
         Assert.IsEmpty(await Compiler.AnalyzeAsync(source + "static class Program { static void Main() { } }", isService: false));
+    }
+
+    private const string Json = """
+        class Json : System.Text.Json.Serialization.JsonSerializerContext
+        {
+            public Json() : base(null) { }
+            protected override System.Text.Json.JsonSerializerOptions? GeneratedSerializerOptions => null;
+            public override System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type) => null;
+        }
+        """;
+
+    [TestMethod]
+    [DataRow("sample.clock")]
+    [DataRow("sample.clock.display")]
+    public async Task NameOfAGroup_OfTheService_IsNoMistake(string name) =>
+        Assert.IsEmpty(await Compiler.AnalyzeAsync($$"""[MelodySettings("{{name}}", SettingRisk.None, Json = typeof(Json))] record S; [MelodyService("sample.clock")] class C { public C(S settings) { } } {{Json}}"""));
+
+    [TestMethod]
+    [DataRow("sample.network", DisplayName = "Another service")]
+    [DataRow("sample.clocks", DisplayName = "Only the same beginning")]
+    [DataRow("sample.clock.main", DisplayName = "The reserved word")]
+    [DataRow("sample.clock.display.night", DisplayName = "Two more words")]
+    [DataRow("sample.clock.Display", DisplayName = "Not a name")]
+    [DataRow("", DisplayName = "Nothing")]
+    public async Task MEL009_WrongNameOfAGroup(string name)
+    {
+        (string id, string code, string message) = Assert.ContainsSingle(await Compiler.AnalyzeAsync($$"""[MelodySettings("{{name}}", SettingRisk.None, Json = typeof(Json))] record S; [MelodyService("sample.clock")] class C { public C(S settings) { } } {{Json}}"""));
+        Assert.AreEqual(("MEL009", "settings"), (id, code));
+        Assert.AreEqual($"'{name}' cannot be a group of settings of the service 'sample.clock'. A group has the id of its service, or this id and one more word, such as 'sample.clock' and 'sample.clock.display'. " +
+            "The word 'main' is reserved, and a name has at most 64 characters.", message);
+    }
+
+    [TestMethod]
+    [DataRow("S second", DisplayName = "The same record")]
+    [DataRow("Other second", DisplayName = "Another record with the same name")]
+    public async Task MEL010_SameGroupTwice(string parameter)
+    {
+        (string id, string code, string message) = Assert.ContainsSingle(await Compiler.AnalyzeAsync($$"""
+            [MelodySettings("a.b", SettingRisk.None, Json = typeof(Json))] record S;
+            [MelodySettings("a.b", SettingRisk.None, Json = typeof(Json))] record Other;
+            [MelodyService("a.b")] class C { public C(S first, {{parameter}}) { } }
+            {{Json}}
+            """));
+        Assert.AreEqual(("MEL010", "second"), (id, code));
+        Assert.AreEqual("The service gets the group of settings 'a.b' twice. Each parameter with settings needs a record with another name.", message);
+    }
+
+    [TestMethod]
+    public async Task SettingsByReference_AreNoParameter()
+    {
+        (string id, string code, _) = Assert.ContainsSingle(await Compiler.AnalyzeAsync($$"""[MelodySettings("a.b", SettingRisk.None, Json = typeof(Json))] record S; [MelodyService("a.b")] class C { public C(in S settings) { } } {{Json}}"""));
+        Assert.AreEqual(("MEL002", "settings"), (id, code));
     }
 }

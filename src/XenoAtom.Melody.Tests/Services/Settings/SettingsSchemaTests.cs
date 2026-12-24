@@ -105,6 +105,7 @@ public sealed class SettingsSchemaTests
     [DataRow("\"type\":\"null\"", "null", "'x' has the type 'null', which is not possible there")]
     [DataRow("\"type\":\"string\",\"x-format\":\"IPAddress\"", "\"\"", "the default value of 'x' is not possible. This must be an address such as 192.168.1.1 or fd00::1.")]
     [DataRow("\"type\":\"string\"", "null", "the default value of 'x' is not possible. This must be a text.")]
+    [DataRow("\"type\":\"string\",\"x-format\":\"HostAndPort\"", "\"Time.Example.com\"", "the default value of 'x' has another spelling than the usual one: \"time.example.com\"")]
     [DataRow("\"type\":\"integer\"", "1", "'x' has no 'format'")]
     [DataRow("\"type\":\"integer\",\"format\":\"double\"", "1", "'x' has the format 'double', which this version of Melody does not know")]
     [DataRow("\"type\":\"integer\",\"format\":\"int128\"", "1", "'x' has the format 'int128', which this version of Melody does not know")]

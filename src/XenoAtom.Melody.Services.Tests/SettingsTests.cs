@@ -8,6 +8,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using XenoAtom.JsonRpc;
 using XenoAtom.JsonRpc.Generated;
+using XenoAtom.Melody.Services.Control;
+using XenoAtom.Melody.Services.Testing;
 
 namespace XenoAtom.Melody.Services.Tests;
 
@@ -109,6 +111,102 @@ public sealed class SettingsTests
         Assert.AreEqual(new string('a', SettingProblems.MaxTextLength - 1) + "?", texts[2]);
     }
 
+    [TestMethod]
+    public async Task Service_GetsTheDefaults()
+    {
+        await using TestMachine machine = await TestMachine.StartAsync<ProbeService>();
+        Assert.AreEqual("Hello, servers: , cards: , zone: none, way: Copy, tries: 3", await machine.Open<INames>().GetAsync(default));
+    }
+
+    [TestMethod]
+    public async Task Service_GetsTheSettingsInTheirUsualSpelling()
+    {
+        var cards = new ProbeCards { NameServers = ["FD00::1"], Cards = new() { ["52-54-00-AB-CD-EF"] = new ProbeCard { Address = " 10.0.0.5/24" } }, Zone = "Europe/Paris", Way = ProbeWay.Direct, Tries = 9 };
+        await using TestMachine machine = await TestMachine.StartAsync<ProbeService>(new TestMachineOptions { Groups = [cards] });
+        const string Expected = "Hello, servers: fd00::1, cards: 52:54:00:ab:cd:ef 10.0.0.5/24, zone: Europe/Paris, way: Direct, tries: 9";
+        Assert.AreEqual(Expected, await machine.Open<INames>().GetAsync(default));
+
+        await machine.RestartAsync();
+        Assert.AreEqual(Expected, await machine.Open<INames>().GetAsync(default));
+    }
+
+    [TestMethod]
+    public async Task ServiceThatTheTestCreates_CanAskForItsSettings()
+    {
+        ProbeSettings? settings = null;
+        await using TestMachine machine = await TestMachine.StartAsync(new TestMachineOptions { Groups = [new ProbeSettings { Greeting = "Hi" }] }, context =>
+        {
+            settings = context.GetSettings<ProbeSettings>();
+            Assert.Contains("does not get the settings ProbeCard. Add them to the parameters", Assert.ThrowsExactly<InvalidOperationException>(() => context.GetSettings<ProbeCard>()).Message);
+            return new ProbeService(context.GetSettings<ProbeCards>(), settings);
+        });
+        Assert.AreEqual("Hi", settings?.Greeting);
+    }
+
+    [TestMethod]
+    public async Task SettingsThatAMachineRefuses_AreAnError()
+    {
+        await AssertRefusedAsync("A machine does not accept the settings ProbeCards: tries: This must be a whole number from 1 to 9.", new ProbeCards { Tries = 10 });
+        await AssertRefusedAsync("A machine does not accept the settings ProbeCards: nameServers: This can have at most 3 values.", new ProbeCards { NameServers = ["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"] });
+        await AssertRefusedAsync("The settings ProbeSettings are there twice.", new ProbeSettings(), new ProbeSettings());
+        await AssertRefusedAsync("The service 'sample.probe' does not get the settings ProbeCard. It has: ProbeCards, ProbeSettings.", new ProbeCard { Address = "10.0.0.5/24" });
+    }
+
+    [TestMethod]
+    public async Task SettingsThatTheServiceRefuses_AreAnErrorBeforeItsStart()
+    {
+        ProbeService.Created = 0;
+        var cards = new ProbeCards { NameServers = ["10.0.0.1"], Cards = new() { ["52:54:00:12:34:56"] = new ProbeCard { Address = "10.0.0.1/24" } } };
+        await AssertRefusedAsync("The service 'sample.probe' does not accept the settings ProbeCards: cards/52:54:00:12:34:56/address: A card cannot be its own name server.", cards);
+        Assert.AreEqual(0, ProbeService.Created);
+    }
+
+    [TestMethod]
+    public async Task CheckThatThrows_RefusesTheGroupAndLogsNoValue()
+    {
+        var output = new List<string>();
+        var options = new TestMachineOptions { Groups = [new ProbeSettings { Greeting = "secret" }], Output = line => { lock (output) output.Add(line); } };
+        ArgumentException exception = await Assert.ThrowsExactlyAsync<ArgumentException>(() => TestMachine.StartAsync<ProbeService>(options));
+
+        Assert.Contains("The service cannot check these values: its code failed with FormatException. The log has more.", exception.Message);
+        string log;
+        lock (output) log = string.Join('\n', output);
+        Assert.Contains("The check of the settings 'sample.probe' failed with System.FormatException.", log);
+        Assert.Contains(nameof(ProbeSettings.Check), log);
+        Assert.DoesNotContain("secret", log);
+    }
+
+    [TestMethod]
+    public async Task ProcessAnswersForItsGroups_AlsoAfterTheStart()
+    {
+        await using TestMachine machine = await TestMachine.StartAsync<ProbeService>();
+        IMelodyProcess process = machine.Process;
+
+        Assert.IsEmpty(await process.CheckSettingsAsync("sample.probe.cards", "{}", default));
+        CollectionAssert.AreEqual(new[] { new SettingProblem("nameServers", "One server is there twice.") }, await process.CheckSettingsAsync("sample.probe.cards", """{"nameServers":["10.0.0.1","10.0.0.1"]}""", default));
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => process.CheckSettingsAsync("sample.probe.other", "{}", default))).Code);
+
+        // What does not fit the record is a mistake of System. Nobody gets the message of the reader, which has the key.
+        SettingProblem problem = Assert.ContainsSingle(await process.CheckSettingsAsync("sample.probe.cards", """{"cards":{"secret":5}}""", default));
+        Assert.AreEqual(new SettingProblem(string.Empty, "The service cannot check these values: its code failed with InvalidOperationException. The log has more."), problem);
+        Assert.AreEqual("Hello, servers: , cards: , zone: none, way: Copy, tries: 3", await machine.Open<INames>().GetAsync(default));
+    }
+
+    [TestMethod]
+    public async Task App_HasNoSettings()
+    {
+        await using TestMachine machine = await TestMachine.StartAsync();
+        await machine.ConnectAppAsync();
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Apps.Single().Contract.CheckSettingsAsync("test.app", "{}", default));
+        Assert.AreEqual((JsonRpcErrorCodes.NotFound, "The app 'test.app' has no settings."), (exception.Code, exception.Message));
+    }
+
+    private static async Task AssertRefusedAsync(string message, params object[] groups)
+    {
+        ArgumentException exception = await Assert.ThrowsExactlyAsync<ArgumentException>(() => TestMachine.StartAsync<ProbeService>(new TestMachineOptions { Groups = groups }));
+        Assert.Contains(message, exception.Message);
+    }
+
     /// <summary>Reads what the source generator has written for a record of this project.</summary>
     private static SettingsSchema ReadSchema(string name)
     {
@@ -120,7 +218,7 @@ public sealed class SettingsTests
 
 /// <summary>How the probe reaches its networks.</summary>
 [MelodySettings("sample.probe.cards", SettingRisk.LosesConnection, Json = typeof(SettingsTestsJson))]
-internal sealed record ProbeCards
+internal sealed record ProbeCards : ICheckSettings
 {
     /// <summary>The name servers.</summary>
     [MaxCount(3), TextFormat(TextFormat.IPAddress)]
@@ -140,6 +238,15 @@ internal sealed record ProbeCards
     /// <summary>How often the probe tries.</summary>
     [Range(1, 9)]
     public int Tries { get; init; } = 3;
+
+    public void Check(SettingProblems problems)
+    {
+        if (NameServers.Distinct().Count() < NameServers.Length) problems.Add("One server is there twice.", "nameServers");
+        foreach ((string key, ProbeCard card) in Cards)
+        {
+            if (NameServers.Contains(card.Address.Split('/')[0])) problems.Add("A card cannot be its own name server.", "cards", key, "address");
+        }
+    }
 }
 
 /// <summary>The fixed address of a card.</summary>
@@ -161,11 +268,36 @@ internal enum ProbeWay
 
 /// <summary>What the probe says.</summary>
 [MelodySettings("sample.probe", SettingRisk.None, Json = typeof(SettingsTestsJson))]
-internal sealed record ProbeSettings
+internal sealed record ProbeSettings : ICheckSettings
 {
     /// <summary>The greeting.</summary>
     [StringLength(20)]
     public string Greeting { get; init; } = "Hello";
+
+    public void Check(SettingProblems problems)
+    {
+        if (Greeting == "secret") throw new FormatException($"'{Greeting}' is wrong.");
+    }
+}
+
+/// <summary>A service that tells its settings.</summary>
+[MelodyService("sample.probe")]
+internal sealed class ProbeService : INames
+{
+    private readonly ProbeCards _cards;
+    private readonly ProbeSettings _settings;
+
+    public ProbeService(ProbeCards cards, ProbeSettings settings)
+    {
+        (_cards, _settings) = (cards, settings);
+        Created++;
+    }
+
+    /// <summary>Gets or sets how many of them there were.</summary>
+    internal static int Created { get; set; }
+
+    public Task<string> GetAsync(CancellationToken cancellationToken) =>
+        Task.FromResult($"{_settings.Greeting}, servers: {string.Join(' ', _cards.NameServers)}, cards: {string.Join(' ', _cards.Cards.Select(static card => $"{card.Key} {card.Value.Address}"))}, zone: {_cards.Zone ?? "none"}, way: {_cards.Way}, tries: {_cards.Tries}");
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]

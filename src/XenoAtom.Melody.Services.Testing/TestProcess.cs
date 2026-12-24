@@ -56,6 +56,13 @@ internal sealed class TestProcess
         {
             Host.Start();
             _control.Start();
+
+            // System asks before the start too. It would then leave out what the service refuses, but a test wants to know it.
+            foreach (MelodySettingsInfo group in Host.Service.SettingsGroups)
+            {
+                SettingProblem[] problems = await Contract.CheckSettingsAsync(group.Name, info.Settings[group.Name], CancellationToken.None).ConfigureAwait(false);
+                if (problems.Length > 0) throw new ArgumentException($"The service '{info.Id}' does not accept the settings {group.Type.Name}: {string.Join(" ", problems.AsEnumerable())}", "options");
+            }
             await Contract.StartAsync(info, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is JsonRpcException || _loop.Ended.IsCompleted)

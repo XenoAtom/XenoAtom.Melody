@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace XenoAtom.Melody.Services;
 
@@ -116,7 +117,10 @@ internal sealed class SettingsSchema
         if (value is { } json)
         {
             var problems = new List<SettingProblem>();
-            if (!SettingsChecker.TryRead(type, json, path, problems, out _)) throw new InvalidDataException($"the default value of '{path}' is not possible. {problems[0].Text}");
+            if (!SettingsChecker.TryRead(type, json, path, problems, out JsonNode? usual)) throw new InvalidDataException($"the default value of '{path}' is not possible. {problems[0].Text}");
+
+            // System writes each other value like this, so a service sees only one spelling.
+            if (json.ValueKind is JsonValueKind.String or JsonValueKind.Array && !JsonNode.DeepEquals(usual, JsonNode.Parse(json.GetRawText()))) throw new InvalidDataException($"the default value of '{path}' has another spelling than the usual one: {usual!.ToJsonString()}");
         }
         return new SettingMember(name, type, value);
     }

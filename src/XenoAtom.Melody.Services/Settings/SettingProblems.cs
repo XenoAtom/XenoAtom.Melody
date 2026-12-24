@@ -15,15 +15,12 @@ public sealed class SettingProblems
 
     private readonly List<SettingProblem> _problems = [];
 
-    internal SettingProblems()
-    {
-    }
-
     /// <summary>Gets how many problems there are.</summary>
     public int Count => _problems.Count;
 
-    /// <summary>Gets the problems.</summary>
-    internal SettingProblem[] ToArray() => [.. _problems];
+    /// <summary>Gets the problems, for example in a test of <see cref="ICheckSettings.Check"/>.</summary>
+    /// <returns>The problems in the order in which they were found.</returns>
+    public SettingProblem[] ToArray() => [.. _problems];
 
     /// <summary>Adds a problem. After the first 16, further ones are left out: System asks again without the settings that are named so far.</summary>
     /// <param name="text">What is wrong, in a sentence for a person, such as <c>This is not a usable router.</c> It does not repeat the value, which can be private. Only 200 characters are kept.</param>

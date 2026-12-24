@@ -4,7 +4,10 @@
 
 using System.Diagnostics;
 using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using XenoAtom.JsonRpc;
+using XenoAtom.JsonRpc.Generated;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Services.Control;
@@ -58,6 +61,7 @@ public sealed class TestMachine : IAsyncDisposable
         _create = create;
         foreach (object provided in options.Provide) AddProvided(provided);
         AddSettings();
+        AddGroups();
         _output = new TestOutput(options.Output);
         _platform = new TestPlatform(_descriptors, _output, time: null);
         _loop = _output.StartLoop("test machine");
@@ -70,6 +74,24 @@ public sealed class TestMachine : IAsyncDisposable
             _isStateDirectoryTemporary = true;
         }
         _process = CreateProcess();
+    }
+
+    /// <summary>Gets what System calls in the process of the service that runs now.</summary>
+    internal IMelodyProcess Process
+    {
+        get
+        {
+            lock (_gate) return _process.Contract;
+        }
+    }
+
+    /// <summary>Gets the apps of <see cref="ConnectAppAsync()"/>.</summary>
+    internal TestApp[] Apps
+    {
+        get
+        {
+            lock (_gate) return [.. _apps];
+        }
     }
 
     /// <summary>An object of the test that implements a contract.</summary>
@@ -104,7 +126,7 @@ public sealed class TestMachine : IAsyncDisposable
     /// <typeparam name="T">The class with the <see cref="MelodyServiceAttribute"/>.</typeparam>
     /// <param name="options">What the service gets.</param>
     /// <returns>The machine. Dispose it at the end of the test.</returns>
-    /// <exception cref="ArgumentException">An object implements no contract, or two implement the same one. Or the service does not have one of the settings.</exception>
+    /// <exception cref="ArgumentException">An object implements no contract, or two implement the same one. Or the service does not have one of the settings, or a machine would refuse them.</exception>
     /// <exception cref="InvalidOperationException">The service cannot start. The inner exception is the one of the service.</exception>
     public static Task<TestMachine> StartAsync<T>(TestMachineOptions options) where T : class => StartAsync<T>(options, create: null);
 
@@ -113,7 +135,7 @@ public sealed class TestMachine : IAsyncDisposable
     /// <param name="options">What the service gets.</param>
     /// <param name="create">Creates the service, for each start of it. It runs on the thread of the service, and gets other services with <c>context.Melody.Open</c>. Without it, the machine creates the service as System does.</param>
     /// <returns>The machine. Dispose it at the end of the test.</returns>
-    /// <exception cref="ArgumentException">An object implements no contract, or two implement the same one. Or the service does not have one of the settings.</exception>
+    /// <exception cref="ArgumentException">An object implements no contract, or two implement the same one. Or the service does not have one of the settings, or a machine would refuse them.</exception>
     /// <exception cref="InvalidOperationException">The service cannot start. The inner exception is the one of the service.</exception>
     public static async Task<TestMachine> StartAsync<T>(TestMachineOptions options, Func<ServiceContext, T>? create) where T : class
     {
@@ -436,6 +458,59 @@ public sealed class TestMachine : IAsyncDisposable
         }
         if (_options.Settings.Keys.FirstOrDefault(name => !_service.Settings.Any(setting => setting.Name == name)) is { } unknown)
             throw new ArgumentException($"The service '{_service.Id}' has no setting '{unknown}'. {(_service.Settings.Count == 0 ? "It has none." : $"It has: {string.Join(", ", _service.Settings.Select(static setting => setting.Name))}.")}", "options");
+    }
+
+    /// <summary>Checks the groups of settings as System does, and whether the program and the schema of each group say the same.</summary>
+    private void AddGroups()
+    {
+        foreach (MelodySettingsInfo group in _service.SettingsGroups)
+        {
+            SettingsSchema schema = ReadSchema(group);
+            VerifyDefaults(group, schema);
+            object[] given = [.. _options.Groups.Where(settings => settings?.GetType() == group.Type)];
+            if (given.Length > 1) throw new ArgumentException($"The settings {group.Type.Name} are there twice.", "options");
+            _settings.Add(group.Name, given.Length == 0 ? "{}" : Read(schema, group.Write(given[0]), $"A machine does not accept the settings {group.Type.Name}"));
+        }
+        if (_options.Groups.FirstOrDefault(settings => !_service.SettingsGroups.Any(group => group.Type == settings?.GetType())) is { } unknown)
+            throw new ArgumentException($"The service '{_service.Id}' does not get the settings {unknown.GetType().Name}. {(_service.SettingsGroups.Count == 0 ? "It has none." : $"It has: {string.Join(", ", _service.SettingsGroups.Select(static group => group.Type.Name))}.")}", "options");
+    }
+
+    /// <summary>Finds the schema that the build has written for a group. On a machine, it is in <c>service.json</c>.</summary>
+    private static SettingsSchema ReadSchema(MelodySettingsInfo group)
+    {
+        JsonRpcGeneratedFileAttribute file = group.Type.Assembly.GetCustomAttributes<JsonRpcGeneratedFileAttribute>().FirstOrDefault(file => file.Path == $"{group.Name}.schema.json")
+            ?? throw new InvalidOperationException($"The settings {group.Type.Name} have no schema. Their project needs the SDK XenoAtom.Melody.Sdk, which generates it.");
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(file.Content);
+            return SettingsSchema.Parse(document.RootElement);
+        }
+        catch (InvalidDataException exception)
+        {
+            throw new InvalidOperationException($"A machine cannot read the schema of the settings {group.Type.Name}: {exception.Message}.", exception);
+        }
+    }
+
+    /// <summary>Checks that the service gets the defaults that the schema has. A person sees those of the schema.</summary>
+    private static void VerifyDefaults(MelodySettingsInfo group, SettingsSchema schema)
+    {
+        JsonObject record = JsonNode.Parse(group.WriteDefault())!.AsObject();
+        foreach (SettingMember member in schema.Root.Members)
+        {
+            if (!JsonNode.DeepEquals(record[member.Name], JsonNode.Parse(member.Default!.Value.GetRawText())))
+                throw new InvalidOperationException($"Without a value for '{member.Name}', the record {group.Type.Name} has {record[member.Name]?.ToJsonString() ?? "null"}, and its schema says {member.Default.Value.GetRawText()}.");
+        }
+    }
+
+    /// <summary>Reads values as System does.</summary>
+    /// <returns>The values in their usual spelling.</returns>
+    /// <exception cref="ArgumentException">Something is wrong with them.</exception>
+    private static string Read(SettingsSchema schema, string values, string message)
+    {
+        var problems = new List<SettingProblem>();
+        using JsonDocument document = JsonDocument.Parse(values);
+        JsonObject result = SettingsChecker.Read(schema, document.RootElement, isLayer: false, problems);
+        return problems.Count == 0 ? result.ToJsonString() : throw new ArgumentException($"{message}: {string.Join(" ", problems)}", "options");
     }
 
     private void AddProvided(object service)

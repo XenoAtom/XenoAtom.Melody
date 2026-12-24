@@ -15,6 +15,7 @@ namespace XenoAtom.Melody.Services.Generators;
 /// <param name="Sets">The conditions.</param>
 /// <param name="HasStateDirectory">Whether it has a <c>[UseStateDirectory]</c>.</param>
 /// <param name="Settings">What can be set from outside.</param>
+/// <param name="Groups">The groups of settings among the parameters.</param>
 internal sealed record ServiceModel(
     string TypeName,
     string InfoName,
@@ -23,12 +24,13 @@ internal sealed record ServiceModel(
     ValueList<ContractModel> Provides,
     ValueList<string> Sets,
     bool HasStateDirectory,
-    ValueList<SettingModel> Settings);
+    ValueList<SettingModel> Settings,
+    ValueList<GroupModel> Groups);
 
 /// <summary>A parameter of the constructor.</summary>
 /// <param name="Kind">What it gets.</param>
-/// <param name="Contract">The interface with <c>global::</c>, for a contract.</param>
-internal readonly record struct ParameterModel(ParameterKind Kind, string Contract);
+/// <param name="TypeName">The interface of a contract or the record of a group of settings, with <c>global::</c>.</param>
+internal readonly record struct ParameterModel(ParameterKind Kind, string TypeName);
 
 internal enum ParameterKind
 {
@@ -37,6 +39,7 @@ internal enum ParameterKind
     Client,
     Contract,
     OptionalContract,
+    Settings,
 }
 
 /// <summary>A contract that a service offers.</summary>
@@ -44,6 +47,12 @@ internal enum ParameterKind
 /// <param name="Name">The name of the contract.</param>
 /// <param name="Version">Its major version.</param>
 internal readonly record struct ContractModel(string TypeName, string Name, int Version);
+
+/// <summary>A record with a <c>[MelodySettings]</c>.</summary>
+/// <param name="TypeName">The record, with <c>global::</c>.</param>
+/// <param name="Name">The name of the group.</param>
+/// <param name="JsonName">The JSON context, with <c>global::</c>.</param>
+internal readonly record struct GroupModel(string TypeName, string Name, string JsonName);
 
 /// <summary>A <c>[UseSetting]</c>.</summary>
 /// <param name="Name">The name.</param>

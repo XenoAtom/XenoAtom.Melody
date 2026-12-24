@@ -84,6 +84,46 @@ public sealed class GeneratorTests
     }
 
     [TestMethod]
+    public void Settings_AreParametersToo()
+    {
+        string code = Assert.ContainsSingle(Compiler.Generate("""
+            namespace Sample;
+
+            [MelodySettings("sample.clock", SettingRisk.None, Json = typeof(Json))] internal sealed record ClockSettings;
+            [MelodySettings("sample.clock.display", SettingRisk.LosesScreen, Json = typeof(Outer.Json))] internal sealed record DisplaySettings;
+            [MelodyService("sample.clock")] internal sealed class ClockService(DisplaySettings display, ServiceContext context, ClockSettings? settings) { public object[] All => [display, context, settings!]; }
+
+            internal sealed class Json : System.Text.Json.Serialization.JsonSerializerContext
+            {
+                public Json() : base(null) { }
+                public static Json Default { get; } = new();
+                protected override System.Text.Json.JsonSerializerOptions? GeneratedSerializerOptions => null;
+                public override System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type) => null;
+            }
+            internal static class Outer
+            {
+                internal sealed class Json : System.Text.Json.Serialization.JsonSerializerContext
+                {
+                    public Json() : base(null) { }
+                    public static Json Default { get; } = new();
+                    protected override System.Text.Json.JsonSerializerOptions? GeneratedSerializerOptions => null;
+                    public override System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type) => null;
+                }
+            }
+            """));
+
+        StringAssert.Contains(code, """
+                public override global::System.Collections.Generic.IReadOnlyList<global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo> SettingsGroups => field ??=
+                [
+                    new global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo<global::Sample.DisplaySettings>("sample.clock.display", global::Sample.Outer.Json.Default),
+                    new global::XenoAtom.Melody.Services.Generated.MelodySettingsInfo<global::Sample.ClockSettings>("sample.clock", global::Sample.Json.Default),
+                ];
+
+                public override global::Sample.ClockService Create(global::XenoAtom.Melody.Services.ServiceContext context) => new(context.GetSettings<global::Sample.DisplaySettings>(), context, context.GetSettings<global::Sample.ClockSettings>());
+            """.ReplaceLineEndings("\n"));
+    }
+
+    [TestMethod]
     [DataRow("""[MelodyService("a.b")] class Small;""", "SmallInfo", DisplayName = "Nothing at all")]
     [DataRow("""[MelodyService("a.b")] public record Small;""", "SmallInfo", DisplayName = "A record")]
     [DataRow("""partial class Outer { [MelodyService("a.b")] internal class @class { } }""", "Outer_classInfo", DisplayName = "A nested class with the name of a keyword")]

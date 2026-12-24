@@ -30,6 +30,12 @@ public sealed class TestMachineOptions
     /// <summary>Gets what <see cref="ServiceContext.GetSetting"/> finds, by the name of the setting. The others have their default.</summary>
     public IReadOnlyDictionary<string, string> Settings { get; init; } = new Dictionary<string, string>();
 
+    /// <summary>
+    /// Gets the settings of the service: records with a <see cref="MelodySettingsAttribute"/> that its constructor has. For the others, the service gets a record with the defaults.
+    /// The machine checks them as System does, and the service gets each text in the usual spelling of its format.
+    /// </summary>
+    public IReadOnlyList<object> Groups { get; init; } = [];
+
     /// <summary>Gets what <see cref="ServiceContext.TakeDescriptor"/> finds, by name. The machine owns the descriptors.</summary>
     public IReadOnlyDictionary<string, OwnedFd> Descriptors { get; init; } = new Dictionary<string, OwnedFd>();
 
