@@ -74,15 +74,15 @@ In this section, `sources` replaces `servers`. **Each source of values counts wi
 | Only `servers` | The converted value, also when it is empty. It hides `sources` of the sources below as a whole. |
 | Only `servers`, and the service cannot convert it | The source below. The value stays in the file, and `melody settings get` shows the problem. |
 
-A value that somebody has set counts even when it is empty, `null` or equal to the default. The default alone never needs a conversion. When several sources have `servers`, System merges them as usual, also with the entries that one of them removes. Then the service converts the result.
+A value that somebody has set counts even when it is empty, `null` or equal to the default. The default alone never needs a conversion. When several sources have the old setting, System merges them as usual, and the service converts the result.
 
 **Only `sources` can change:**
 
 | Change on the machine | What System does |
 | :--- | :--- |
 | Set, remove or reset something in `servers` | It refuses the change, and names `sources`. |
-| Set `sources` | It writes the new value beside the old one. |
-| Set or remove one entry of `sources` | It first writes all converted entries, and a `null` for each entry that they hide. So nothing changes but this entry. |
+| Set a newer setting that is a single value or a list | It writes the new value beside the old one. |
+| Set or remove one entry of `sources` | When the machine has only `servers`, it first writes all converted entries, and a `null` for each entry that they hide. So nothing changes but this entry. |
 | Reset `sources`, or reset its last entry | It removes the old value too. Otherwise the old value would take effect again. |
 | Undo | It brings back what was stored, whichever of the two names it has. |
 
@@ -92,8 +92,8 @@ In the rescue mode, a machine that has only `servers` can only reset `sources` a
 
 - **An update changes no file.** After a rollback, the earlier version finds its own value. The new value stays in the file for the next update. Then `sources` counts again, even if someone changed `servers` in the meantime.
 - **Reading does not start the service.** Until the service converts a value, `melody settings get` reports the pending conversion. Start the service before editing an entry. After conversion, the command shows the value with its original source and names the old setting below the table.
-- **The service has five seconds for conversion and checks together.** System remembers each result, including a failure, until the service version changes or System restarts. It discards late answers.
-- **A failed conversion costs only its own source.** When the process hangs or ends during a conversion at its start, the next process starts without this value. After three such processes, System asks this version for no conversion any more until System starts again. A preview or a trial is refused instead, so that nobody gets another value without noticing.
+- **The service has five seconds for conversion and checks together.** System remembers each result, including a failure, until System starts again, or the service gets another version or another owner. It discards late answers.
+- **A failed conversion costs only its own source.** When the process hangs or ends during a conversion at its start, the next process starts without this value. After three processes that hang or end so, System asks for no other conversion any more, for as long as it remembers the results. A preview or a trial is refused instead, so that nobody gets another value without noticing.
 - An old name in the image or on the kernel command line still works. The image builder and the system log warn about old names and give their replacements.
 
 > [!WARNING]

@@ -457,7 +457,7 @@ internal sealed record ClockSettings : IReplaceSettings<ClockSettings>
 
 - **The service uses only the new setting.** The old setting has its default when the service starts. System [finds the old values](09-settings.md#replaced-settings) and asks the process to convert them. Reading does not change the file.
 - System calls `Replace` separately for each new setting that needs a conversion. The argument contains only the old values for that setting. All other properties have their defaults. Return a record with the new value. System checks that value against the schema and ignores the rest of the result.
-- `Replace` follows the rules of `Check`, which runs after it. If `Replace` throws, the value cannot be converted, and the service starts without it.
+- `Replace` follows the rules of `Check`, and `Check` gets its result with the other values. If `Replace` throws, the old value does not count, and the service starts with the value of the source below.
 - Several old settings can name the same newer one. One old setting cannot become several, because nobody could say what a reset of one of them does.
 - When something replaces `Sources` later, `Servers` names this newest setting too.
 - Keep an old setting for at least a year and for one release. Never use its name for something else.
