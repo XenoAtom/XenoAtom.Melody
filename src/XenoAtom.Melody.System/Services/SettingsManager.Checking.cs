@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Control;
 
 namespace XenoAtom.Melody.SystemHost;
 
@@ -24,14 +25,19 @@ internal sealed partial class SettingsManager
         Loaded loaded = await LoadAsync(group);
         Group found = loaded.Find(group);
         string view = found.View;
-        Candidate candidate = CreateCandidate(loaded, found, edits);
-        if (candidate.Problems.Length > 0) return candidate.Problems;
-        if (candidate.Hidden is { } hidden && FindRisk(loaded.Service, found.Schema) != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
-
-        // Without a process, only the schema can say something.
-        if (_manager.GetReadyProcess(loaded.Service.Id) is not { } process) return [];
-        SettingProblem[] problems = await CheckInServiceAsync(loaded.Service, process, candidate, waits: false).WaitAsync(cancellationToken);
+        SettingProblem[] problems = await CheckAsync().WaitAsync(cancellationToken);
         return FindService(group) is { } service && ReferenceEquals(FindLoaded(service), loaded) && found.View == view ? problems : throw CreateOldRevision(group);
+
+        async Task<SettingProblem[]> CheckAsync()
+        {
+            using var check = new ServiceCheck(this, loaded.Service, waits: false);
+            Candidate candidate = CreateCandidate(loaded, found, edits);
+            if (candidate.Problems.Length > 0) return candidate.Problems;
+            if (candidate.Hidden is { } hidden && FindRisk(loaded.Service, found.Schema) != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
+
+            // Without a process, only the schema can say something.
+            return check.Process is null ? [] : await CheckInServiceAsync(candidate, check);
+        }
     }
 
     /// <summary>What a group has after a change.</summary>
@@ -53,7 +59,7 @@ internal sealed partial class SettingsManager
     {
         if (edits.Length is 0 or > MaxEdits || Array.IndexOf(edits, null) >= 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"A change has 1 to {MaxEdits} edits.");
         var problems = new List<SettingProblem>();
-        JsonObject below = new MergedSettings(group.Schema, ReadLayers(loaded.Service, group, group.Overrides, []).Where(static layer => layer.Source is SettingsLayers.Image), []).Values;
+        JsonObject below = Merge(loaded.Service, group, group.Overrides, upTo: SettingsLayers.Image).Values;
         return SettingsLayers.Apply(group.Schema, group.Overrides, below, edits, problems) is { } overrides ? CreateCandidate(loaded, group, overrides) : new Candidate(group.Overrides, group.Merged, Bound(problems));
     }
 
@@ -61,7 +67,7 @@ internal sealed partial class SettingsManager
     private Candidate CreateCandidate(Loaded loaded, Group group, JsonObject overrides)
     {
         ServiceEntry service = loaded.Service;
-        MergedSettings before = group.Merged, after = MergeAgain(overrides, hasCommandLine: true);
+        MergedSettings before = group.Merged, after = MergeAgain(overrides, upTo: SettingsLayers.CommandLine);
         var problems = new List<SettingProblem>(FindNew(after, before));
 
         // A change that makes it smaller helps, also when it is still too large.
@@ -77,8 +83,8 @@ internal sealed partial class SettingsManager
         MergedSettings? later = null;
         if (hidden.Length > 0)
         {
-            later = MergeAgain(overrides, hasCommandLine: false);
-            problems.AddRange(FindNew(later, MergeAgain(group.Overrides, hasCommandLine: false)).Except(problems));
+            later = MergeAgain(overrides, upTo: SettingsLayers.Machine);
+            problems.AddRange(FindNew(later, MergeAgain(group.Overrides, upTo: SettingsLayers.Machine)).Except(problems));
         }
         return new Candidate(overrides, after, Bound(problems))
         {
@@ -86,9 +92,9 @@ internal sealed partial class SettingsManager
             Later = later,
         };
 
-        MergedSettings MergeAgain(JsonObject values, bool hasCommandLine)
+        MergedSettings MergeAgain(JsonObject values, string upTo)
         {
-            MergedSettings merged = Merge(service, group, values, hasCommandLine);
+            MergedSettings merged = Merge(service, group, values, upTo);
             merged.RefuseAgain(before);
             return merged;
         }
@@ -97,78 +103,26 @@ internal sealed partial class SettingsManager
         static IEnumerable<SettingProblem> FindNew(MergedSettings now, MergedSettings before) => now.LeftOut.Except(before.LeftOut).Select(static item => new SettingProblem(item.Path, item.Text));
     }
 
-    /// <summary>
-    /// Lets the process that runs check the values of a candidate, with one check at a time. The answer can be anything, and it can come after the end of the time.
-    /// </summary>
-    /// <param name="service">The service.</param>
-    /// <param name="process">Its process, which is ready.</param>
-    /// <param name="candidate">The values.</param>
-    /// <param name="waits">Whether to wait for the end of another check, instead of a refusal.</param>
+    /// <summary>Lets the process that runs check the values of a candidate. The answer can be anything.</summary>
     /// <returns>What is wrong with the values.</returns>
-    /// <exception cref="JsonRpcException">Another check runs (<see cref="SettingsErrorCodes.Busy"/>), or there is no answer in time or none any more (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
-    private async Task<SettingProblem[]> CheckInServiceAsync(ServiceEntry service, IServiceProcess process, Candidate candidate, bool waits)
+    /// <exception cref="JsonRpcException">See <see cref="ServiceCheck.AskAsync"/>.</exception>
+    private static async Task<SettingProblem[]> CheckInServiceAsync(Candidate candidate, ServiceCheck check)
     {
-        long since = _time.GetTimestamp();
-        using var isOver = new CancellationTokenSource(CheckTimeout, _time);
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task answer = Task.CompletedTask;
-        try
+        foreach (MergedSettings settings in candidate.Later is { } later ? (MergedSettings[])[candidate.Merged, later] : [candidate.Merged])
         {
-            while (_checks.TryGetValue(service.Id, out (IServiceProcess Process, Task Done) other) && other.Process == process)
-            {
-                if (!waits) throw new JsonRpcException(SettingsErrorCodes.Busy, $"{service.Id} still checks other values. Try again.");
-                await other.Done.WaitAsync(isOver.Token);
-                VerifyProcess();
-            }
-            _checks[service.Id] = (process, done.Task);
-            foreach (MergedSettings settings in candidate.Later is { } later ? (MergedSettings[])[candidate.Merged, later] : [candidate.Merged])
-            {
-                // Nobody sets anything, and the service knows its defaults.
-                if (settings.Values.Count == 0) continue;
-                Task<SettingProblem[]> checking = AskAsync(process, settings);
-                answer = checking;
-                SettingProblem[] problems = ReadAnswer(settings.Schema, await checking.WaitAsync(isOver.Token));
-                VerifyProcess();
-                if (problems.Length > 0) return problems;
-            }
-            return [];
+            // Nobody sets anything, and the service knows its defaults.
+            if (settings.Values.Count == 0) continue;
+            SettingProblem[] problems = ReadAnswer(settings.Schema, await check.AskAsync(process => AskAsync(process, settings)));
+            if (problems.Length > 0) return problems;
         }
-        catch (Exception exception) when (exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
-        {
-            throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service.Id} has not checked the values within {CheckTimeout.TotalSeconds:0} seconds.");
-        }
-        catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Unavailable)
-        {
-            throw CreateEnded();
-        }
-        finally
-        {
-            _ = ReleaseAsync();
-        }
-
-        void VerifyProcess()
-        {
-            // A completed task can win WaitAsync even when the time is already over.
-            if (_time.GetElapsedTime(since) >= CheckTimeout) throw new OperationCanceledException(isOver.Token);
-            if (_manager.IsStopping || !ReferenceEquals(_manager.Plan.Find(service.Id), service) || _manager.GetReadyProcess(service.Id) != process) throw CreateEnded();
-        }
-
-        JsonRpcException CreateEnded() => new(JsonRpcErrorCodes.WrongState, $"{service.Id} has ended while it checked the values.");
-
-        // Not before the process has answered: otherwise each new request would add one to those that it still has to do.
-        async Task ReleaseAsync()
-        {
-            await answer.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
-            if (_checks.TryGetValue(service.Id, out (IServiceProcess Process, Task Done) own) && own.Done == done.Task) _checks.Remove(service.Id);
-            done.SetResult();
-        }
+        return [];
     }
 
-    private static async Task<SettingProblem[]> AskAsync(IServiceProcess process, MergedSettings settings)
+    private static async Task<SettingProblem[]> AskAsync(IMelodyProcess process, MergedSettings settings)
     {
         try
         {
-            return await process.Control.CheckSettingsAsync(settings.Schema.Name, settings.Values.ToJsonString(), CancellationToken.None);
+            return await process.CheckSettingsAsync(settings.Schema.Name, settings.Values.ToJsonString(), CancellationToken.None);
         }
         catch (JsonRpcException exception) when (exception.Code is not (JsonRpcErrorCodes.DeadlineExceeded or JsonRpcErrorCodes.Unavailable))
         {
@@ -195,4 +149,85 @@ internal sealed partial class SettingsManager
         [.. problems.Take(SettingProblems.MaxCount).Select(static problem => new SettingProblem(SettingProblems.Shorten(problem.Path, MergedSettings.MaxPathLength), SettingProblems.Shorten(problem.Text, SettingProblems.MaxTextLength)))];
 
     private static JsonRpcException CreateOldRevision(string group) => new(SettingsErrorCodes.OldRevision, $"The settings of {group} have changed since they were read. Read them again.");
+
+    /// <summary>
+    /// What one request of a client needs from the process that runs. The questions of one request come one after the other, with one time limit for all of them, and no other request asks the same service meanwhile.
+    /// </summary>
+    /// <param name="manager">The settings.</param>
+    /// <param name="service">The service.</param>
+    /// <param name="waits">Whether to wait for the end of another request, instead of a refusal.</param>
+    private sealed class ServiceCheck(SettingsManager manager, ServiceEntry service, bool waits) : IDisposable
+    {
+        private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private IServiceProcess? _process;
+        private CancellationTokenSource? _isOver;
+        private Task _answer = Task.CompletedTask;
+        private long _since;
+
+        /// <summary>Gets the process, or <see langword="null"/> when there is none that is ready. All questions go to the first one.</summary>
+        internal IServiceProcess? Process => _process ??= manager._manager.GetReadyProcess(service.Id);
+
+        /// <summary>Asks the process for something. The answer can come after the end of the time, and then nobody gets it.</summary>
+        /// <param name="ask">Sends the question.</param>
+        /// <exception cref="JsonRpcException">Another request asks the service (<see cref="SettingsErrorCodes.Busy"/>), or there is no process, no answer in time or none any more (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
+        internal async Task<T> AskAsync<T>(Func<IMelodyProcess, Task<T>> ask)
+        {
+            if (Process is not { } process) throw CreateEnded();
+            try
+            {
+                if (_isOver is null) await BeginAsync(process);
+                VerifyProcess(process);
+                Task<T> answer = ask(process.Control);
+                _answer = answer;
+                T result = await answer.WaitAsync(_isOver!.Token);
+                VerifyProcess(process);
+                return result;
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
+            {
+                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service.Id} has not checked the values within {CheckTimeout.TotalSeconds:0} seconds.");
+            }
+            catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Unavailable)
+            {
+                throw CreateEnded();
+            }
+        }
+
+        private async Task BeginAsync(IServiceProcess process)
+        {
+            _since = manager._time.GetTimestamp();
+            _isOver = new CancellationTokenSource(CheckTimeout, manager._time);
+            while (manager._checks.TryGetValue(service.Id, out (IServiceProcess Process, Task Done) other) && other.Process == process)
+            {
+                if (!waits) throw new JsonRpcException(SettingsErrorCodes.Busy, $"{service.Id} still checks other values. Try again.");
+                await other.Done.WaitAsync(_isOver.Token);
+                VerifyProcess(process);
+            }
+            manager._checks[service.Id] = (process, _done.Task);
+        }
+
+        private void VerifyProcess(IServiceProcess process)
+        {
+            // A completed task can win WaitAsync even when the time is already over.
+            if (manager._time.GetElapsedTime(_since) >= CheckTimeout) throw new OperationCanceledException(_isOver!.Token);
+            if (manager._manager.IsStopping || !ReferenceEquals(manager._manager.Plan.Find(service.Id), service) || manager._manager.GetReadyProcess(service.Id) != process) throw CreateEnded();
+        }
+
+        private JsonRpcException CreateEnded() => new(JsonRpcErrorCodes.WrongState, $"{service.Id} has ended while it checked the values.");
+
+        public void Dispose()
+        {
+            if (_isOver is null) return;
+            _isOver.Dispose();
+            _ = ReleaseAsync();
+        }
+
+        /// <summary>Lets the next request ask. Not before the process has answered: otherwise each new request would add one to those that it still has to do.</summary>
+        private async Task ReleaseAsync()
+        {
+            await _answer.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+            if (manager._checks.TryGetValue(service.Id, out (IServiceProcess Process, Task Done) own) && own.Done == _done.Task) manager._checks.Remove(service.Id);
+            _done.SetResult();
+        }
+    }
 }

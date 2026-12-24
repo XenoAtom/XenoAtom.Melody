@@ -288,6 +288,7 @@ internal sealed partial class SettingsManager
     {
         (string service, string name) = (loaded.Service.Id, group.Schema.Name);
         if (loaded.Owner.IsTemporary || loaded.Owner.Signer is not { } signer) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeTemporary(service));
+        using var check = new ServiceCheck(this, loaded.Service, waits);
         Candidate candidate = await create(loaded, group);
         throwIfOld();
         if (candidate.Problems.Length > 0) return candidate;
@@ -296,12 +297,10 @@ internal sealed partial class SettingsManager
         bool isEffective = IsEffective(group, candidate);
         if (!isEffective && candidate.Later is null) return candidate;
 
-        IServiceProcess? process = _manager.GetReadyProcess(service);
-
         // One that has failed can have failed because of its settings. Its next process checks the new ones.
         bool hasFailed = isEffective && candidate.Later is null && _manager.Explain(service, 0).Status.State is ServiceState.Failed or ServiceState.Backoff;
-        if (process is null) return hasFailed ? candidate : throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} is not ready, so it cannot try other settings. Start it first.");
-        SettingProblem[] problems = await CheckInServiceAsync(loaded.Service, process, candidate, waits);
+        if (check.Process is null) return hasFailed ? candidate : throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} is not ready, so it cannot try other settings. Start it first.");
+        SettingProblem[] problems = await CheckInServiceAsync(candidate, check);
         throwIfOld();
         return problems.Length == 0 ? candidate : candidate with { Problems = problems };
     }

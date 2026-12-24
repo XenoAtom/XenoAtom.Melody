@@ -217,12 +217,16 @@ internal sealed partial class SettingsManager : ISettings
     private MergedSettings Merge(ServiceEntry service, Group group) => Merge(service, group, group.Overrides);
 
     /// <summary>Merges the values of a group, without what its schema refuses. Whoever needs the values of a group gets them from here.</summary>
-    private MergedSettings Merge(ServiceEntry service, Group group, JsonObject overrides, bool hasCommandLine = true)
+    /// <param name="service">The service.</param>
+    /// <param name="group">The group.</param>
+    /// <param name="overrides">What this machine sets.</param>
+    /// <param name="upTo">The strongest source that counts.</param>
+    private MergedSettings Merge(ServiceEntry service, Group group, JsonObject overrides, string upTo = SettingsLayers.CommandLine)
     {
         var leftOut = new List<LeftOutSetting>();
-        IEnumerable<SettingsLayer> layers = ReadLayers(service, group, overrides, leftOut);
-        if (hasCommandLine) return new MergedSettings(group.Schema, layers, leftOut);
-        return new MergedSettings(group.Schema, layers.Where(static layer => layer.Source != SettingsLayers.CommandLine), leftOut.Where(static item => item.Source != SettingsLayers.CommandLine));
+        SettingsLayer[] layers = ReadLayers(service, group, overrides, leftOut);
+        layers = layers[..(Array.FindIndex(layers, layer => layer.Source == upTo) + 1)];
+        return new MergedSettings(group.Schema, layers, leftOut.Where(item => Array.Exists(layers, layer => layer.Source == item.Source)));
     }
 
     private SettingsLayer[] ReadLayers(ServiceEntry service, Group group, JsonObject overrides, List<LeftOutSetting> leftOut)
