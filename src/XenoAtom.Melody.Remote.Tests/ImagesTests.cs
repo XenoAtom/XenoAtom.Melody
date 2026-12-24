@@ -60,6 +60,35 @@ public sealed class ImagesTests
         }
     }
 
+    /// <summary>The settings of an image from before the groups: the fixed address belongs to the first card.</summary>
+    [TestMethod]
+    [DataRow("10.0.2.50/24", "10.0.2.2", "quiet", " address=10.0.2.50/24 gateway=10.0.2.2")]
+    [DataRow("10.0.2.50/24", "", "quiet", " address=10.0.2.50/24")]
+    [DataRow("10.0.2.50/24", "", "quiet melody.set=melody.network:cards/52:54:00:12:34:57/address=10.0.2.50/24", null)]
+    [DataRow("", "", "quiet", null)]
+    [DataRow(null, null, "quiet", null)]
+    [Timeout(20_000)]
+    public async Task AnImage_ThatLosesAFixedAddress_IsAWarningBefore(string? address, string? gateway, string commandLine, string? expected)
+    {
+        var services = new FakeServices(new FakeLog());
+        if (address is not null) services.Groups["melody.network"] = [new("address", address, "machine", "The address."), new("gateway", gateway, "machine", "The router."), new("dns", "", "default", "The servers.")];
+        await using PairedMachine machine = await StartAsync(services, new TwoCards());
+        var warnings = new List<(string Step, string Text)>();
+        await machine.Device.InstallImageAsync(FakeUpdate.CreateImage(machine.Folder, commandLine), progress =>
+        {
+            if (progress.Warning is { } warning) warnings.Add((progress.Step, warning));
+        });
+        await _update.Restarted;
+        if (expected is null)
+        {
+            Assert.IsEmpty(warnings);
+            return;
+        }
+        (string step, string text) = Assert.ContainsSingle(warnings);
+        Assert.AreEqual("sending", step, "Nothing has changed yet.");
+        Assert.Contains($"'{expected.Replace(" ", " melody.set=melody.network:cards/52:54:00:12:34:57/").Trim()}'", text);
+    }
+
     [TestMethod]
     [Timeout(20_000)]
     public async Task ARollback_StartsTheOtherCopy_AndConfirmsIt()
@@ -222,5 +251,18 @@ public sealed class ImagesTests
         PairedMachine machine = await PairedMachine.StartAsync(provide: [_update, .. others]);
         _update.Restart = machine.RestartAsync;
         return machine;
+    }
+
+    /// <summary>The second card has the address of the settings.</summary>
+    private sealed class TwoCards : INetwork
+    {
+        public Task<NetworkState> GetStateAsync(CancellationToken cancellationToken) => Task.FromResult(new NetworkState(false,
+            [new("eth0", "52:54:00:12:34:56", true, [], null, "dhcp", null), new("eth1", "52:54:00:12:34:57", true, ["10.0.2.50/24"], null, "setting", null)], [], []));
+
+        public async IAsyncEnumerable<NetworkState> WatchStateAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            yield return new NetworkState(false, [], [], []);
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
     }
 }

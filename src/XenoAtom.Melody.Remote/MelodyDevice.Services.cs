@@ -20,9 +20,10 @@ public sealed record MachineStart(DeviceStatus Status, LogEntry[] Messages);
 public sealed record ServiceChange(ServiceStatus Status, string? Error, LogEntry[] Messages);
 
 /// <summary>What the change of a setting has done.</summary>
-/// <param name="Setting">The setting after it. Its <see cref="ServiceSetting.Source"/> tells whether another value counts more, such as one of the kernel command line.</param>
+/// <param name="Settings">What is at the path after it: the setting, the members of an entry, or nothing when the entry is gone. The <see cref="ServiceSetting.Source"/> tells whether another value counts more, such as one of
+/// the kernel command line.</param>
 /// <param name="Service">What has happened to the service. It only starts again when it ran with another value.</param>
-public sealed record SettingChange(ServiceSetting Setting, ServiceChange Service);
+public sealed record SettingChange(ServiceSetting[] Settings, ServiceChange Service);
 
 /// <summary>Why a service runs or does not run, with what it has said.</summary>
 /// <param name="Explanation">What System knows about it.</param>
@@ -102,19 +103,29 @@ public sealed partial class MelodyDevice
         }
     }
 
-    /// <summary>Changes the value of this machine for a setting of a service. A service that runs with another value starts again, and this waits until it is ready.</summary>
-    /// <param name="service">The id of the service.</param>
-    /// <param name="setting">The name of the setting.</param>
-    /// <param name="value">The value, or <see langword="null"/> to go back to the one of the image or of the service.</param>
+    /// <summary>Changes what this machine sets for a service. A service that runs with another value starts again, and this waits until it is ready.</summary>
+    /// <param name="group">The name of the group of settings: the id of the service, such as <c>melody.network</c>, or this id and one more word.</param>
+    /// <param name="setting">The path of the setting, such as <c>nameServers</c> or <c>cards/52:54:00:12:34:56/address</c>.</param>
+    /// <param name="value">The value as a text, or <see langword="null"/> to go back to the one of the image or of the service.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>What has happened. A service that does not start with the value is an answer too: the value is saved all the same.</returns>
-    /// <exception cref="JsonRpcException">There is no such service or setting, no setting can have the value, or the machine does not answer.</exception>
+    /// <exception cref="JsonRpcException">There is no such group or setting, it cannot have the value, or the machine does not answer.</exception>
     /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine.</exception>
-    public async Task<SettingChange> ChangeSettingAsync(string service, string setting, string? value, CancellationToken cancellationToken = default)
+    public async Task<SettingChange> ChangeSettingAsync(string group, string setting, string? value, CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrEmpty(group);
         ArgumentException.ThrowIfNullOrEmpty(setting);
-        ServiceChange change = await ChangeAsync(service, (service, token) => Open<IServices>().ChangeSettingAsync(service, setting, value, token), cancellationToken).ConfigureAwait(false);
-        return new SettingChange((await Open<IServices>().ListSettingsAsync(service, cancellationToken).ConfigureAwait(false)).Single(item => item.Name == setting), change);
+        ServiceStatus[] services = await Open<IServices>().ListAsync(cancellationToken).ConfigureAwait(false);
+        int end = group.LastIndexOf('.');
+        string service = end < 0 || Array.Exists(services, status => status.Id == group) ? group : group[..end];
+        ServiceChange change = await ChangeAsync(service, (_, token) => Open<IServices>().ChangeSettingAsync(group, setting, value, token), cancellationToken).ConfigureAwait(false);
+
+        // System writes the hardware address of a card in its usual spelling.
+        ServiceSetting[] all = await Open<IServices>().ListSettingsAsync(group, cancellationToken).ConfigureAwait(false);
+        ServiceSetting[] changed = FindAt(StringComparison.Ordinal);
+        return new SettingChange(changed.Length > 0 ? changed : FindAt(StringComparison.OrdinalIgnoreCase), change);
+
+        ServiceSetting[] FindAt(StringComparison comparison) => Array.FindAll(all, item => item.Name.Equals(setting, comparison) || item.Name.StartsWith($"{setting}/", comparison));
     }
 
     /// <summary>Stops all services, and switches the machine off.</summary>

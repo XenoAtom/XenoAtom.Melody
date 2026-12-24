@@ -123,6 +123,16 @@ public sealed partial class MelodyToolTests
         Assert.Contains("only counts without the kernel parameter melody.set", output);
         Assert.AreSequenceEqual(["set test.good text=good morning", "set test.good text=bad", "set test.good text=nothing", "set test.good fixed=2"], home.Services.Calls);
 
+        home.Services.Groups["test.good.cards"] =
+        [
+            new("cards/one/address", "10.0.0.1", "image", "The address.", "What this machine sets does not count: This is not an address."),
+            new("", null, "machine", "The cards.", "The file is damaged."),
+        ];
+        (_, output, _) = await ToolHome.RunAsync(["services", "settings", "test.good.cards"]);
+        Assert.MatchesRegex(@"^SETTING +VALUE +FROM +DESCRIPTION *\r?\ncards/one/address +10\.0\.0\.1 +image +The address\.\r?\n\r?\ncards/one/address: What this machine sets does not count: This is not an address\.\r?\n\r?\nAll of them: The file is damaged\.$", output.Trim());
+        (_, output, _) = await ToolHome.RunAsync(["services", "set", "test.good.cards", "cards/one", "--reset"]);
+        Assert.StartsWith("Nothing sets it any more.\ntest.good 1.2.3 runs", output);
+
         foreach ((string[] arguments, string expected) in ((string[], string)[])
         [
             (["test.good", "text"], "It is not clear what to change."),

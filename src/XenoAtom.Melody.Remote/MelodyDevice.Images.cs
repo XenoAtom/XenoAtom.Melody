@@ -57,6 +57,7 @@ public sealed partial class MelodyDevice
         SystemVersions before = await GetSystemAsync(cancellationToken).ConfigureAwait(false);
         onProgress?.Invoke(new UpdateProgress(SendingStep, 0));
         (ImageFiles image, RemoteFile[] files) = await Task.Run(() => ReadImage(folder), cancellationToken).ConfigureAwait(false);
+        if (onProgress is not null && await DescribeLostAddressAsync(image, cancellationToken).ConfigureAwait(false) is { } warning) onProgress(new UpdateProgress(SendingStep, 0) { Warning = warning });
         int sentFiles = await SendAsync(files, cancellationToken).ConfigureAwait(false);
 
         long sent = time.GetTimestamp(), verifying = 0, lastSeen = 0;
@@ -123,6 +124,32 @@ public sealed partial class MelodyDevice
         int operation = await AskUpdateAsync(update => update.InstallToDiskAsync(disk, cancellationToken), cancellationToken).ConfigureAwait(false);
         return await FollowUpdateAsync(operation, s_maxAbsence, state => onProgress?.Invoke(new UpdateProgress(state.Step, state.Percent)), cancellationToken).ConfigureAwait(false)
             ?? throw new MelodyDeviceException($"{Name} no longer knows the installation on {disk}, because {UpdateContract} has started again.", $"The disk does not start, or is complete. 'melody setup --device {Name}' goes on with it, and refuses a complete one.");
+    }
+
+    /// <summary>
+    /// Tells that the machine loses its fixed address. Before the settings had groups, the address belonged to the first card. The new image wants to know the card, and only the running one can still tell which it is.
+    /// </summary>
+    private async Task<string?> DescribeLostAddressAsync(ImageFiles image, CancellationToken cancellationToken)
+    {
+        const string Group = "melody.network";
+        ServiceSetting[] settings;
+        try
+        {
+            settings = await Open<IServices>().ListSettingsAsync(Group, cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.NotFound)
+        {
+            return null; // The machine has no network service.
+        }
+        if (Find("address") is not { } address || SystemImageInfo.Parse(Encoding.UTF8.GetBytes(image.ImageJson)).CommandLine.Contains($"melody.set={Group}:cards/", StringComparison.Ordinal)) return null;
+
+        NetworkState network = await Open<INetwork>().GetStateAsync(cancellationToken).ConfigureAwait(false);
+        string card = Array.Find(network.Cards, static card => card.Source == "setting")?.HardwareAddress ?? "<hardware address>";
+        string parameters = $"melody.set={Group}:cards/{card}/address={address}{(Find("gateway") is { } gateway ? $" melody.set={Group}:cards/{card}/gateway={gateway}" : string.Empty)}";
+        return $"{Name} has the fixed address {address} for its first card. A new image wants to know the card, and uses DHCP until then. To keep the address, build the image with the kernel parameters '{parameters}'. "
+            + $"When the PC cannot reach the machine with the new image, the old one comes back.";
+
+        string? Find(string name) => Array.Find(settings, setting => setting.Name == name) is { Value: { Length: > 0 } value } ? value : null;
     }
 
     /// <summary>Reads what the builder has written. The description stays as it is, because its signature covers each byte.</summary>

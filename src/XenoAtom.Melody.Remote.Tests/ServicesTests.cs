@@ -21,6 +21,27 @@ public sealed class ServicesTests
 
     public required TestContext TestContext { get; init; }
 
+    /// <summary>The group can have another name than its service, and a path can be gone after the change.</summary>
+    [TestMethod]
+    public async Task ASetting_OfAnEntry_IsChanged_AndGone()
+    {
+        const string Group = "test.good.cards";
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: [_services]);
+        _services.Groups[Group] = [new("zone", "UTC", "default", "The time zone.")];
+
+        SettingChange change = await machine.Device.ChangeSettingAsync(Group, "cards/52:54:00:AB:CD:EF/address", "10.0.0.2/8");
+        Assert.AreEqual("test.good", change.Service.Status.Id);
+        Assert.AreEqual(("cards/52:54:00:ab:cd:ef/address", "10.0.0.2/8"), (change.Settings.Single().Name, change.Settings.Single().Value));
+        await machine.Device.ChangeSettingAsync(Group, "cards/52:54:00:ab:cd:ef/gateway", "10.0.0.1");
+        change = await machine.Device.ChangeSettingAsync(Group, "zone", "CET");
+        Assert.AreEqual("CET", change.Settings.Single().Value);
+
+        change = await machine.Device.ChangeSettingAsync(Group, "cards/52:54:00:ab:cd:ef", null);
+        Assert.IsEmpty(change.Settings);
+        Assert.IsNull(change.Service.Error);
+        Assert.AreEqual("zone", (await machine.Device.Open<IServices>().ListSettingsAsync(Group)).Single().Name);
+    }
+
     [TestMethod]
     public async Task AChange_ComesWithTheMessagesThatItCaused()
     {

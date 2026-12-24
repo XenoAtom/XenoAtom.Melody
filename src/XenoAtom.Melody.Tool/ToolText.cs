@@ -141,13 +141,14 @@ internal static partial class ToolText
 
     public static string Format(ServiceSetting[] settings) => settings.Length == 0
         ? "This service has no setting."
-        : Clean(FormatTable(["SETTING", "VALUE", "FROM", "DESCRIPTION"], settings.Select(static setting => new[] { setting.Name, setting.Value ?? "", setting.Value is null ? "" : setting.Source, setting.Description })));
+        : Clean(FormatTable(["SETTING", "VALUE", "FROM", "DESCRIPTION"], settings.Where(static setting => setting.Name.Length > 0).Select(static setting => new[] { setting.Name, setting.Value ?? "", setting.Value is null ? "" : setting.Source, setting.Description }))
+            + string.Concat(settings.Where(static setting => setting.Problem is not null).Select(static setting => $"\n\n{(setting.Name.Length > 0 ? setting.Name : "All of them")}: {setting.Problem}")));
 
     public static string Format(SettingChange change)
     {
-        ServiceSetting setting = change.Setting;
-        string text = setting.Value is null ? $"{setting.Name} has no value." : $"{setting.Name} is '{setting.Value}', from: {setting.Source}.";
-        if (setting.Source == "command-line") text += " A value of this machine only counts without the kernel parameter melody.set.";
+        string text = change.Settings.Length == 0 ? "Nothing sets it any more." : string.Join('\n', change.Settings.Select(static setting =>
+            $"{(setting.Value is null ? $"{setting.Name} has no value." : $"{setting.Name} is '{setting.Value}', from: {setting.Source}.")}{(setting.Problem is null ? string.Empty : $" {setting.Problem}")}"));
+        if (Array.Exists(change.Settings, static setting => setting.Source == "command-line")) text += " A value of this machine only counts without the kernel parameter melody.set.";
         return $"{Clean(text)}\n{Format(change.Service)}";
     }
 
@@ -277,6 +278,7 @@ internal static partial class ToolText
         (string Step, int Tenth) last = ("", 0);
         return progress =>
         {
+            if (progress.Warning is not null) tell(Clean($"Warning: {progress.Warning}"));
             (string Step, int Tenth) next = (progress.Step, progress.Percent / 10);
             if (next == last || next.Step == UpdateSteps.Done) return;
             last = next;
