@@ -57,6 +57,9 @@ internal sealed class FakeSettings : ISettings
     /// <summary>Gets or sets what happens when a client follows a change, such as an error. It gets the number of the call, from 1.</summary>
     internal Func<int, Task> OnWatch { get; set; } = static _ => Task.CompletedTask;
 
+    /// <summary>Gets or sets what a client gets for a state of a change, with the number of the call of <see cref="OnWatch"/> that tells it.</summary>
+    internal Func<SettingsChange, int, SettingsChange> OnState { get; set; } = static (state, _) => state;
+
     /// <summary>Gets or sets what happens when the service gets the new values.</summary>
     internal Func<Task> OnTry { get; set; } = static () => Task.CompletedTask;
 
@@ -145,7 +148,7 @@ internal sealed class FakeSettings : ISettings
         Assert.IsTrue(Requests.Exists(request => request.Id == id));
         await foreach (SettingsChange state in _now.WatchAsync(cancellationToken))
         {
-            yield return id == _askedId ? state with { NeedsConfirmation = false } : state;
+            yield return OnState(id == _askedId ? state with { NeedsConfirmation = false } : state, count);
             if (state.Result != SettingsResult.Running) yield break;
         }
     }
