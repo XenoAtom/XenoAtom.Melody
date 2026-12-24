@@ -38,6 +38,7 @@ internal sealed class SystemServices
     private readonly KeptDescriptors _kept = new();
     private readonly SystemReporter _reporter;
     // Changes what runs: the installed packages, and in a development image the paired PC.
+    private readonly ChangeGate _gate;
     private readonly DeploymentManager _deployments;
     private readonly PackagesService _packages;
     private readonly SelfHostService? _selfHost;
@@ -64,6 +65,7 @@ internal sealed class SystemServices
         bool isStored = !IsInMemory();
         PackagePlan packages = ReadPackages(image, target, isStored, config.IsStrict);
         _manager = new ServiceManager(packages.Installed.Plan, packages.Installed.Policy, launcher, time, Random.Shared);
+        _gate = new ChangeGate(_manager.Loop);
         _broker = new ConnectionBroker(_manager, sockets, time);
         _logs = new ServiceLogs(plan, _manager, _broker, sockets, time);
         _system = new SystemClient(_manager, _broker, sockets, time);
@@ -73,12 +75,18 @@ internal sealed class SystemServices
         // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
         var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
         var machine = new LinuxDeploymentMachine(_system, message => End(message, SystemContracts.Provider));
-        _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time, packages) { Refusal = DescribeRefusal(target) };
-        _settings = new SettingsManager(() => _manager.Plan, _deployments.FindSettingsOwner, config.Settings, new SettingsStore(SettingsStore.Folder, time), EarlierSettings.FilePath, _manager.Loop.Time);
+        _deployments = new DeploymentManager(_manager, storage, machine, _gate, settings.GenerationId, DeploymentRecord.Folder, time, packages) { Refusal = DescribeRefusal(target) };
+        _settings = new SettingsManager(() => _manager.Plan, _deployments.FindSettingsOwner, config.Settings, new SettingsStore(SettingsStore.Folder, time), EarlierSettings.FilePath, _manager.Loop.Time)
+        {
+            FindTrial = () => _packages!.FindTrialAsync(),
+        };
         _manager.GetSettings = _settings.GetForStartAsync;
-        if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
-        _packages = new PackagesService(_deployments, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),
-            DescribePackagesRefusal(target, plan), config.IsStrict, SystemTestCrash.FindPackageStep(config, settings.GenerationId), _settings.DeleteAsync);
+        if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, _gate, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
+        _packages = new PackagesService(_deployments, _gate, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),
+            DescribePackagesRefusal(target, plan), config.IsStrict, SystemTestCrash.FindPackageStep(config, settings.GenerationId), _settings.DeleteAsync)
+        {
+            IsConfirmed = () => IsConfirmed,
+        };
 
         // The setup mode has no network, and what it does is on the screen.
         if (plan.Find(MachineReport.DevlinkService) is not null && config.Copy is { } copy && target.Disk is null)
@@ -275,7 +283,7 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string? target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, End)
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _gate, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, End)
         {
             FindLeftOut = id => Array.Find(_deployments.Packages.LeftOut, package => package.Id == id)?.Reason,
         });

@@ -44,6 +44,9 @@ internal sealed class SettingsManager
     private readonly Dictionary<string, Loaded> _loaded = new(StringComparer.Ordinal);
     private EarlierSettings? _earlier;
 
+    /// <summary>Gets or sets what tells why the settings of this machine must stay as they are now, or <see langword="null"/>. See <see cref="PackagesService.FindTrialAsync"/>.</summary>
+    internal Func<Task<string?>> FindTrial { get; init; } = static () => Task.FromResult<string?>(null);
+
     /// <summary>Creates the object. It reads no file yet: the settings of a service are read before its first start. The log tells which kernel parameters are for no service.</summary>
     /// <param name="getPlan">Gets the services of the machine at this moment, with the values of the image. See <see cref="ServiceManager.Plan"/>.</param>
     /// <param name="findOwner">Finds out to whom the settings of a service belong.</param>
@@ -141,6 +144,7 @@ internal sealed class SettingsManager
     /// saved (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
     internal async Task<string?> ChangeAsync(string name, string path, string? text, SettingsAuthor author, CancellationToken cancellationToken)
     {
+        if (await FindTrial() is { } trial) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, trial);
         await _files.WaitAsync(cancellationToken);
         try
         {

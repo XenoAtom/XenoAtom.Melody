@@ -37,7 +37,8 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         Harness = new ManagerHarness(image.Plan!, new FixedRandom(0.5), image.Policy);
         Harness.Time.MoveToNext(uptime);
         _broker = new ConnectionBroker(Harness.Manager, _sockets, Harness.Time);
-        Deployments = new DeploymentManager(Harness.Manager, folders.CreateStorage(), this, generation, folders.Run, Harness.Time) { Refusal = refusal };
+        Gate = new ChangeGate(Harness.Manager.Loop);
+        Deployments = new DeploymentManager(Harness.Manager, folders.CreateStorage(), this, Gate, generation, folders.Run, Harness.Time) { Refusal = refusal };
     }
 
     internal DeploymentFolders Folders { get; }
@@ -48,6 +49,9 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     internal ManagerHarness Harness { get; }
 
     internal DeploymentManager Deployments { get; }
+
+    /// <summary>Gets what lets one change run at a time.</summary>
+    internal ChangeGate Gate { get; }
 
     /// <summary>Gets the developer over a connection.</summary>
     internal IDeploy Developer { get; private set; } = null!;
@@ -84,7 +88,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         await machine.Harness.RunAsync(manager =>
         {
             machine._broker.Provide<IDeploy>(machine.Deployments);
-            if (compiler is not null) machine._broker.Provide<ISelfHost>(new SelfHostService(compiler, ((IDeploymentMachine)machine).OpenFileAsync, (id, by) => machine.Started.Add($"{id} for {by}")));
+            if (compiler is not null) machine._broker.Provide<ISelfHost>(new SelfHostService(compiler, ((IDeploymentMachine)machine).OpenFileAsync, machine.Gate, (id, by) => machine.Started.Add($"{id} for {by}")));
             manager.StartTarget("test");
             machine.Deployments.Start();
         });

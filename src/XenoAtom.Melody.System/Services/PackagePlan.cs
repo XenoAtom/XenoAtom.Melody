@@ -121,14 +121,21 @@ internal sealed record PackagePlan(BootPlan Image, DeploymentPlan Installed, Pac
     /// <exception cref="LinuxException">A part of a path is a link, or cannot be opened.</exception>
     internal static PackageSet ReadCurrentSet(string root)
     {
-        string current = Path.Combine(root, PackageLayout.CurrentFile);
-        if (!File.Exists(current)) return PackageSet.Empty;
-        string text = Encoding.UTF8.GetString(Read(current, 32));
-        if (PackageLayout.ParseCurrent(text) is not { } number || number < 0) throw new InvalidDataException($"'{current}' does not have the number of a set.");
+        int number = ReadCurrentNumber(root);
         if (number == 0) return PackageSet.Empty;
         string path = Path.Combine(root, PackageLayout.GetSetPath(number));
         PackageSet set = PackageSet.Parse(Read(path, PackageSet.MaxLength));
         return set.Number == number ? set : throw new InvalidDataException($"'{path}' has the set {set.Number}.");
+    }
+
+    /// <summary>Reads only the number of the set that <see cref="ReadCurrentSet"/> reads. It is 0 when nothing was installed.</summary>
+    /// <inheritdoc cref="ReadCurrentSet" path="/param|/exception"/>
+    internal static int ReadCurrentNumber(string root)
+    {
+        string current = Path.Combine(root, PackageLayout.CurrentFile);
+        if (!File.Exists(current)) return 0;
+        string text = Encoding.UTF8.GetString(Read(current, 32));
+        return PackageLayout.ParseCurrent(text) is { } number and >= 0 ? number : throw new InvalidDataException($"'{current}' does not have the number of a set.");
     }
 
     // At most a length, and nothing that a link points to.

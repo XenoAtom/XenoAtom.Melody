@@ -35,7 +35,7 @@ internal sealed partial class DeploymentManager
         byte[] json = next.Set.ToJson();
         string[] leftOut = [.. next.LeftOut.Select(static package => package.Id)];
         if (_lastSet is { } last && last.Set!.ToJson().AsSpan().SequenceEqual(json) && last.LeftOut.SequenceEqual(leftOut)) return last.State;
-        if (Busy is { } busy) throw new JsonRpcException(PackagesErrorCodes.Busy, busy);
+        _gate.ThrowIfBusy(PackagesErrorCodes.Busy);
         // Packages still names the old set while another one is watched. A restarted updater must wait before restoring it and deleting the uncommitted folders.
         if (Packages.Set.ToJson().AsSpan().SequenceEqual(json) && Packages.LeftOut.Select(static package => package.Id).SequenceEqual(leftOut))
             return new Watched<DeploymentState>(CreateState(next.Set, string.Empty) with { Result = DeploymentResult.Done });
@@ -68,7 +68,8 @@ internal sealed partial class DeploymentManager
         var deployment = new Deployment(next.Set.Number, DeploymentKind.Service, changed.Length > 0 ? string.Join(", ", changed) : "packages", owner) { Set = next.Set, LeftOut = leftOut, Services = started };
         deployment.State.Value = CreateState(next.Set, deployment.Target);
         Log.Info($"{deployment.Title} by {owner} begins: {(changed.Length > 0 ? $"{deployment.Target} change" : "no service changes")}.");
-        _running = _lastSet = deployment;
+        Enter(deployment, PackagesErrorCodes.Busy);
+        _lastSet = deployment;
         _ = RunAsync(deployment, () => ApplySetAsync(deployment, before, plan, changed, next with { Installed = installed }));
         return deployment.State;
     }

@@ -19,6 +19,18 @@ internal interface IPackagesMachine
     /// <summary>Gets the trial of a copy that has to wait for the PC before it counts as working, or <see langword="null"/>. It is read once, at the start of System.</summary>
     SystemTrial? WaitingTrial { get; }
 
+    /// <summary>
+    /// Gets whether PID 1 only tries this start: another copy of the system or another generation runs again, unless System says that this one works. It is read once, at the start of System.
+    /// </summary>
+    bool IsOnTrial { get; }
+
+    /// <summary>Reads the number of the set of installed packages that <c>melody.update</c> starts the machine with. It is another one than the set that runs, as long as that one is on trial.</summary>
+    /// <exception cref="InvalidDataException">The file is damaged.</exception>
+    /// <exception cref="IOException">The file cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">A part of the path is a link.</exception>
+    /// <exception cref="LinuxException">A part of the path is a link, or cannot be opened.</exception>
+    int ReadCurrentSet();
+
     /// <summary>Reads the files of an installed package.</summary>
     /// <param name="entry">The package.</param>
     /// <exception cref="InvalidDataException">The files are not those of the package.</exception>

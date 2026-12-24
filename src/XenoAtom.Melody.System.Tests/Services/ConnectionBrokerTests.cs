@@ -594,6 +594,27 @@ public sealed class ConnectionBrokerTests
     }
 
     [TestMethod]
+    public async Task StartOfAGeneration_AndAnotherChange_ExcludeEachOther()
+    {
+        await using var machine = new Machine(isReal: false);
+        Directory.CreateDirectory(machine.Generations.GetGenerationDirectory("added"));
+        IServices power = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["power"])));
+        ChangeGate.Pass other = await machine.Harness.RunAsync(_ => machine.Gate.Enter("The settings of sample.log change.", 1));
+        JsonRpcException refused = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => power.StartGenerationAsync("added"));
+        Assert.AreEqual((ServicesErrorCodes.Busy, "The settings of sample.log change."), (refused.Code, refused.Message));
+        Assert.IsEmpty(machine.Ended);
+        await power.RebootAsync();
+        CollectionAssert.AreEqual(new[] { "reboot by a.client" }, machine.Ended, "The end of the machine does not wait for anything.");
+
+        await machine.Harness.RunAsync(_ => other.Dispose());
+        string? busy = null;
+        machine.BeforeSearch = () => busy = machine.Gate.Busy;
+        await power.StartGenerationAsync("added");
+        Assert.AreEqual("Another generation of System starts, because a.client has asked for it. Wait until it runs, and try again.", busy);
+        Assert.HasCount(2, machine.Ended);
+    }
+
+    [TestMethod]
     public async Task RescueMode_GoesBackToTheNormalSystem()
     {
         await using var machine = new Machine(isReal: false, isNormal: false);
@@ -746,13 +767,14 @@ public sealed class ConnectionBrokerTests
             };
             Harness = new ManagerHarness(log);
             _broker = new ConnectionBroker(Harness.Manager, Sockets, Harness.Time);
+            Gate = new ChangeGate(Harness.Manager.Loop);
             var settings = new SettingsManager(() => Harness.Manager.Plan, static _ => new SettingsOwner("image", IsTemporary: false), [], new SettingsStore(Path.Combine(_folder, "state", "settings"), Harness.Time), Path.Combine(_folder, "state", "settings.json"), Harness.Time);
             Harness.Manager.GetSettings = settings.GetForStartAsync;
             Serve = (connection, _, _) => connection.Serve<ILog>(this);
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {
-                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, id => { BeforeSearch(); return ServicesService.FindGeneration(Generations, id); }, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}"))
+                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, Gate, id => { BeforeSearch(); return ServicesService.FindGeneration(Generations, id); }, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}"))
                 {
                     FindLeftOut = id => LeftOut.GetValueOrDefault(id),
                 });
@@ -765,6 +787,8 @@ public sealed class ConnectionBrokerTests
         internal ManagerHarness Harness { get; }
 
         internal ConnectionBroker Broker => _broker;
+
+        internal ChangeGate Gate { get; }
 
         internal ServiceCaller? Caller { get; private set; }
 

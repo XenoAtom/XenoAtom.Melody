@@ -46,6 +46,7 @@ internal sealed class LinuxPackagesMachine : IPackagesMachine
         _reboot = reboot;
         IsStored = isStored;
         if (config.Copy is { } current && SystemTrial.Load(generations.RootDirectory) is { WaitForPc: true, Failed: false } trial && trial.Copy == current.Letter) WaitingTrial = trial;
+        IsOnTrial = config.Copy is { Reason: BootCopyReason.Trial } || generations.LoadBootRecord(out _).PendingGenerationId == generationId;
     }
 
     /// <inheritdoc />
@@ -53,6 +54,12 @@ internal sealed class LinuxPackagesMachine : IPackagesMachine
 
     /// <inheritdoc />
     public SystemTrial? WaitingTrial { get; }
+
+    /// <inheritdoc />
+    public bool IsOnTrial { get; }
+
+    /// <inheritdoc />
+    public int ReadCurrentSet() => PackagePlan.ReadCurrentNumber($"{_stateRoot}/{PackageLayout.UpdateService}");
 
     /// <inheritdoc />
     public PackageFiles ReadFiles(PackageEntry entry) => PackagePlan.ReadFiles($"{_stateRoot}/{PackageLayout.UpdateService}", entry);

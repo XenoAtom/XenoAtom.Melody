@@ -124,6 +124,25 @@ public sealed class SelfHostServiceTests : IBuildProcessRunner
         Assert.IsEmpty(next.Started);
     }
 
+    [TestMethod]
+    public async Task Rebuild_DoesNotCutAnotherChange()
+    {
+        await using DeploymentMachine machine = await StartAsync();
+        ISelfHost developer = Open(machine);
+        await developer.WriteFilesAsync([_folders.Store("Program.cs", "one")], TestContext.CancellationToken);
+        _build = static _ => Task.FromResult(new BuildProcessResult(0, "It works.", false));
+        ChangeGate.Pass other = await machine.Harness.RunAsync(_ => machine.Gate.Enter("Something else runs.", 1));
+
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => developer.RebuildAsync(TestContext.CancellationToken));
+        Assert.AreEqual(JsonRpcErrorCodes.WrongState, exception.Code);
+        Assert.Contains("is compiled, and does not start yet. Something else runs.", exception.Message);
+        Assert.IsEmpty(machine.Started);
+
+        await machine.Harness.RunAsync(_ => other.Dispose());
+        RebuildResult result = await developer.RebuildAsync(TestContext.CancellationToken);
+        Assert.AreSequenceEqual([$"{result.Generation} for melody.devlink"], machine.Started);
+    }
+
     /// <summary>The build reads the sources for a minute, and a caller does not wait that long.</summary>
     [TestMethod]
     public async Task SourcesInUse_AreNotChanged()

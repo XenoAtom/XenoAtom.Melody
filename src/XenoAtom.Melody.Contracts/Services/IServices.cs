@@ -81,7 +81,7 @@ public interface IServices
     /// <summary>
     /// Changes the value of this machine for a setting. A service that runs with another value starts again, and the call waits until it is ready. It fails with
     /// <see cref="JsonRpcErrorCodes.NotFound"/> when the machine has no such setting, with <see cref="JsonRpcErrorCodes.InvalidParams"/> when the setting cannot have the value, and with
-    /// <see cref="JsonRpcErrorCodes.WrongState"/> when the value cannot be saved. It fails with <see cref="ServicesErrorCodes.StartFailed"/> and the reason when the service does not start, or when
+    /// <see cref="JsonRpcErrorCodes.WrongState"/> when the value cannot be saved. It fails with <see cref="ServicesErrorCodes.Busy"/> while System changes something else, with <see cref="ServicesErrorCodes.StartFailed"/> and the reason when the service does not start, or when
     /// it refuses the value. The value is saved all the same.
     /// </summary>
     /// <param name="service">The name of the group, such as <c>melody.network</c>.</param>
@@ -108,7 +108,7 @@ public interface IServices
     /// <summary>
     /// Stops all services and starts a generation of this image, without a restart of the machine. Its earlier failures do not count any more. When it does not work, the last one
     /// that worked starts again. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the machine does not have the generation, and with
-    /// <see cref="JsonRpcErrorCodes.WrongState"/> when it was deployed and no PC has confirmed it.
+    /// <see cref="JsonRpcErrorCodes.WrongState"/> when it was deployed and no PC has confirmed it. It fails with <see cref="ServicesErrorCodes.Busy"/> while System changes something that the restart would cut.
     /// </summary>
     /// <param name="generation">The id of the generation, or <see langword="null"/> for the last one that worked. In the setup and the rescue mode, it is the one that the machine would start after a restart.</param>
     /// <param name="cancellationToken">Has no effect after the services have begun to stop.</param>
@@ -122,6 +122,9 @@ public static class ServicesErrorCodes
 {
     /// <summary>The service did not start. The message tells why.</summary>
     public const int StartFailed = 1;
+
+    /// <summary>System changes something else now, so this change cannot begin. The message tells what.</summary>
+    public const int Busy = 2;
 }
 
 /// <summary>What a service does now.</summary>

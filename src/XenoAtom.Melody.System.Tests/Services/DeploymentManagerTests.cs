@@ -445,6 +445,77 @@ public sealed class DeploymentManagerTests
     }
 
     [TestMethod]
+    [DataRow(Devlink)]
+    [DataRow(Network)]
+    public async Task DoorThatFailsDuringAnotherChange_OpensAfterIt(string service)
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        int door = await machine.DeployAsync(service, "watching");
+        await machine.Developer.ConfirmAsync(door);
+        await machine.Harness.AdvanceAsync(3);
+        await machine.GetResultAsync(door);
+        bool hasFailed = false;
+        await machine.Harness.RunAsync(manager => manager.Changed += () => hasFailed |= manager.GetTargetStatus().FailedService is not null);
+        ChangeGate.Pass other = await machine.Harness.RunAsync(_ => machine.Gate.Enter("The copy of the system is written.", 1));
+
+        machine.Harness.Launcher.Prepare = static process => BreakDeployed(process, "no port");
+        await machine.Harness.ProcessAsync(service, static process => process.End(signal: 6));
+        await machine.Harness.AdvanceAsync(60);
+        Assert.AreEqual((ServiceState.Stopped, "2.0.0"), await GetVersionAsync(machine, service), "The other change must not meet another version.");
+        Assert.IsTrue(await machine.Harness.RunAsync(_ => machine.Deployments.IsReplacing(service)));
+
+        await machine.Harness.RunAsync(_ => other.Dispose());
+        await machine.AssertUndoneAsync(door, "no port");
+        Assert.AreEqual((ServiceState.Ready, "1.0.0"), await GetVersionAsync(machine, service));
+        Assert.IsFalse(hasFailed, "System would have ended before the installed version is back.");
+    }
+
+    [TestMethod]
+    public async Task AnotherChange_ExcludesDeployments()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        int number = await machine.DeployAsync(Clock);
+        ChangeGate.Pass other = await machine.Harness.RunAsync(_ => machine.Gate.Enter("The settings of sample.log change.", 1));
+        Assert.AreEqual("The settings of sample.log change.", await GetFailureAsync(machine.Developer.StartAsync(machine.CreateRequest(LogId)), DeployErrorCodes.Busy));
+        Assert.AreEqual("The settings of sample.log change.", await GetFailureAsync(machine.Developer.RemoveAsync(Clock), DeployErrorCodes.Busy));
+        Assert.AreEqual("The settings of sample.log change.", await GetFailureAsync(machine.Developer.RestartForDiagnosticsAsync(Clock), DeployErrorCodes.Busy));
+
+        // A removal that comes by itself waits for the end of the change.
+        await machine.Developer.RemoveLaterAsync(number, 1);
+        await machine.Harness.AdvanceAsync(60);
+        Assert.AreEqual((ServiceState.Ready, "2.0.0"), await GetVersionAsync(machine, Clock));
+        await machine.Harness.RunAsync(_ => other.Dispose());
+        await machine.Harness.AdvanceAsync(1);
+        await machine.UntilAsync(number + 1, "watching");
+        Assert.AreEqual((ServiceState.Ready, "1.0.0"), await GetVersionAsync(machine, Clock));
+    }
+
+    [TestMethod]
+    public async Task FolderThatCannotBeRead_DoesNotKeepTheDeploymentRunning()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("The folder needs the permissions of Unix.");
+            return;
+        }
+        if (Environment.IsPrivilegedProcess) Assert.Inconclusive("Root can read every folder.");
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        int number = await machine.DeployAsync(Clock, "watching");
+        string folder = Directory.CreateDirectory($"{_folders.Services}/sample.other").FullName;
+        File.SetUnixFileMode(folder, UnixFileMode.None);
+        try
+        {
+            await machine.Harness.AdvanceAsync(3);
+            Assert.AreEqual(DeploymentResult.Done, (await machine.GetResultAsync(number)).Result);
+            Assert.IsNull(await machine.Harness.RunAsync(_ => machine.Gate.Busy));
+        }
+        finally
+        {
+            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [TestMethod]
     public async Task Removal_IsConfirmedAndUndoneInTheSameWay()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);

@@ -32,6 +32,25 @@ public sealed class LinuxPackagesMachineTests
     }
 
     [TestMethod]
+    [DataRow("quiet", null, false)]
+    [DataRow("quiet", "dev-1", true)]
+    [DataRow("quiet", "dev-2", false)]
+    [DataRow("melody.copy=B melody.esp=11111111-2222-3333-4444-555555555555", null, false)]
+    [DataRow("melody.copy=B,trial melody.esp=11111111-2222-3333-4444-555555555555", null, true)]
+    public void StartThatPid1OnlyTries_IsOnTrial(string parameters, string? pending, bool isOnTrial)
+    {
+        string root = CreateFolder();
+        try
+        {
+            var generations = new GenerationStore(root);
+            generations.SaveBootRecordAtomic(new BootRecord { ConfirmedGenerationId = "dev-1", PendingGenerationId = pending });
+            var machine = new LinuxPackagesMachine(BootConfig.Parse(parameters), "dev-1", generations, root, isStored: true, reboot: () => { });
+            Assert.AreEqual(isOnTrial, machine.IsOnTrial);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [TestMethod]
     public void DeleteState_DeletesOnlyAFolderOfTheUser()
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Requires Linux.");

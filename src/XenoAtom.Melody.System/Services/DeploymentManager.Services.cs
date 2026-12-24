@@ -11,7 +11,7 @@ namespace XenoAtom.Melody.SystemHost;
 // Another version of a service.
 internal sealed partial class DeploymentManager
 {
-    // A door can fail while another deployment owns the plan. It waits here without ending System.
+    // A door can fail while another change has the gate. It waits here without ending System.
     private readonly HashSet<string> _doorsToRestore = [];
 
     private async Task<string?> DeployServiceAsync(Deployment deployment, DeploymentRequest request)
@@ -218,19 +218,20 @@ internal sealed partial class DeploymentManager
 
             // A process that hangs in the kernel still has its port.
             if (!_doorsToRestore.Contains(service) && now.Status is not { State: ServiceState.Failed, ProcessId: null }) continue;
-            if (_running is { } running)
+            if (_gate.Busy is not null)
             {
-                if (running.Target != service && now.Status is { State: ServiceState.Failed, ProcessId: null })
+                if (_running?.Target != service && now.Status is { State: ServiceState.Failed, ProcessId: null })
                 {
-                    // Clear the fatal state before SystemReporter sees it. The other deployment must finish before this one changes the plan.
+                    // Clear the fatal state before SystemReporter sees it. The other change must end before this one changes the plan. The gate then calls this again.
                     _doorsToRestore.Add(service);
                     _ = StopAsync(service);
                 }
                 continue;
             }
             _doorsToRestore.Remove(service);
-            Deployment deployment = _deployments.FindLast(deployment => deployment.Target == service && deployment.State.Value.Result == DeploymentResult.Done) ?? Begin(DeploymentKind.Service, service, SystemContracts.Provider);
-            _running = deployment;
+            Deployment? deployment = _deployments.FindLast(deployment => deployment.Target == service && deployment.State.Value.Result == DeploymentResult.Done);
+            if (deployment is null) deployment = Begin(DeploymentKind.Service, service, SystemContracts.Provider);
+            else Enter(deployment, DeployErrorCodes.Busy);
             _ = RunAsync(deployment, () => OpenDoorAsync(deployment, now.LastFailure));
             return;
         }
