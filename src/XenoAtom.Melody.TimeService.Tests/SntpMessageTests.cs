@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Globalization;
+
 namespace XenoAtom.Melody.TimeService.Tests;
 
 [TestClass]
@@ -72,7 +74,7 @@ public sealed class SntpMessageTests
     [DataRow("1970-01-01T00:00:00Z")]
     public void Time_IsRightBeforeAndAfter2036(string text)
     {
-        DateTimeOffset time = DateTimeOffset.Parse(text);
+        DateTimeOffset time = DateTimeOffset.Parse(text, CultureInfo.InvariantCulture);
         TimeSpan error = SntpMessage.ToTime(Answer.ToNtp(time), near: new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero)) - time;
         Assert.IsLessThanOrEqualTo(10, Math.Abs(error.Ticks));
     }
@@ -83,7 +85,7 @@ public sealed class SntpMessageTests
     [DataRow("2036-02-07T06:28:15.9Z", 250)] // The seconds start again at 0.
     public void ServerTime_IsTheDifference(string text, int milliseconds)
     {
-        DateTimeOffset received = DateTimeOffset.Parse(text);
+        DateTimeOffset received = DateTimeOffset.Parse(text, CultureInfo.InvariantCulture);
         byte[] packet = new Answer { Received = Answer.ToNtp(received), Transmitted = Answer.ToNtp(received.AddMilliseconds(milliseconds)) }.ToPacket();
         Assert.IsTrue(SntpMessage.TryRead(packet, out SntpMessage message));
         Assert.AreEqual(milliseconds, message.GetServerTime().TotalMilliseconds, 0.01);

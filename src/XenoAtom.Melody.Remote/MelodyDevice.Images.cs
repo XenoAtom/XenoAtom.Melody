@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Globalization;
 using System.Text;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
@@ -224,7 +225,7 @@ public sealed partial class MelodyDevice
 
                 if (TimeProvider.System.GetElapsedTime(start) > MaxTrial)
                 {
-                    throw new MelodyDeviceException($"{Name} has not come back with the other copy of the system within {MaxTrial.TotalMinutes:0.#} minutes: {problem}",
+                    throw new MelodyDeviceException(string.Create(CultureInfo.InvariantCulture, $"{Name} has not come back with the other copy of the system within {MaxTrial.TotalMinutes:0.#} minutes: {problem}"),
                         $"The machine goes back to the copy {before.Running} by itself when nobody confirms the other one. Try 'melody status --device {Name}' in a minute.{(Device.Vm is null ? "" : $" 'melody vm console --device {Name}' shows what it writes.")}");
                 }
                 // A trial takes some 30 seconds: a slower look costs less than half a second of its time.

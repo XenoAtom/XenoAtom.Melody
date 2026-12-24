@@ -38,6 +38,7 @@ All tests must pass and docs must be updated before submitting.
 - Style: file-scoped namespaces; `using` outside namespace (`System` first); `var` when the type is obvious.
 - Nullability: enabled — respect annotations; use `ArgumentNullException.ThrowIfNull()`; prefer `is null`/`is not null`; don't suppress warnings without a justification comment.
 - Exceptions: validate inputs early; throw specific exceptions (e.g., `ArgumentException`/`ArgumentNullException`) with meaningful messages.
+- Culture: the code and the tests run on computers with different cultures, such as one that writes `4,5`. Format and parse text that a test compares or a program reads with `CultureInfo.InvariantCulture`, e.g. `string.Create(CultureInfo.InvariantCulture, $"…")`. An interpolated string nested in it needs its own.
 - Async: `Async` suffix; no `async void` (except event handlers); use `ConfigureAwait(false)` in library code; consider `ValueTask<T>` on hot paths.
 
 ## Performance / AOT / Trimming

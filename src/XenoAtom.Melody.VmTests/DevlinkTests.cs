@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -27,7 +28,7 @@ public sealed class DevlinkTests : VmTest
     [DataRow("2020-01-01")] // Of a machine without a battery. The key counts, not the dates of its certificate.
     public async Task Only_the_paired_PC_gets_in(string? date)
     {
-        await using var vm = await MelodyVm.StartAsync(new() { StartTime = date is null ? null : DateTimeOffset.Parse($"{date}T00:00:00Z") });
+        await using var vm = await MelodyVm.StartAsync(new() { StartTime = date is null ? null : DateTimeOffset.Parse($"{date}T00:00:00Z", CultureInfo.InvariantCulture) });
         var clock = Stopwatch.StartNew();
         DeviceStatus status = await vm.Device.GetStatusAsync(TestContext.CancellationToken);
         TestContext.WriteLine($"The PC got the first answer {clock.Elapsed.TotalSeconds:0.0} s after the start of QEMU. {status}");
