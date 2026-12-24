@@ -118,6 +118,30 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
         }
     }
 
+    /// <summary>Reads the version that counts and the earlier ones that can still be used.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="owner">Who vouches for the service, see <see cref="ServiceRule.Signer"/>.</param>
+    /// <returns>The versions, the latest one first. There are none when nothing was ever saved, or when no version can be used.</returns>
+    /// <exception cref="ArgumentException">The group cannot belong to the service.</exception>
+    /// <exception cref="IOException">The files cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">The files cannot be read.</exception>
+    /// <exception cref="LinuxException">The files cannot be read.</exception>
+    internal StoredRevision[] LoadHistory(string service, string group, string owner)
+    {
+        string name = GetFileName(service, group);
+        if (!Directory.Exists(Path.Combine(root, service))) return [];
+        using var all = new SecureDirectory(root);
+        using SecureDirectory folder = all.OpenDirectory(service);
+        if (Read(folder, name, service, group, owner).Current is not { } current) return [];
+        if (!Directory.Exists(Path.Combine(folder.AccessPath, EarlierFolder))) return [current];
+
+        // A save that has failed can have left a copy of the version that counts.
+        using SecureDirectory earlier = folder.OpenDirectory(EarlierFolder);
+        IEnumerable<(int Number, string File)> versions = FindEarlier(earlier, name).Where(version => version.Number < current.Revision).OrderByDescending(static version => version.Number);
+        return [current, .. versions.Select(version => TryReadEarlier(earlier, version, service, group, owner)).OfType<StoredRevision>().Take(MaxEarlier)];
+    }
+
     /// <summary>
     /// Saves a new version of what this machine sets for a group. First the old version goes to the earlier ones, then the new one replaces it. After a power cut, the file has one of both.
     /// </summary>

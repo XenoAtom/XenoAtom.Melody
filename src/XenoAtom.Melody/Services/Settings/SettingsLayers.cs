@@ -215,9 +215,6 @@ internal static class SettingsLayers
             foreach (string key in keys) changed.Add([name, key]);
         }
         return changed;
-
-        static bool IsDifferent(JsonObject first, JsonObject second, string name) =>
-            first.TryGetPropertyValue(name, out JsonNode? one) != second.TryGetPropertyValue(name, out JsonNode? other) || one?.ToJsonString() != other?.ToJsonString();
     }
 
     /// <summary>Converts values to what <see cref="SettingsChecker"/> reads.</summary>
@@ -402,16 +399,36 @@ internal static class SettingsLayers
     private static string WouldLose(string name) => $"The stored value has '{name}', which this version of Melody does not know and would lose. The other copy of the system can change it.";
 
     /// <summary>Finds a member that the schema does not have. The other copy of the system can have written it.</summary>
-    private static string? FindUnknown(SettingNode type, JsonNode? value)
+    private static string? FindUnknown(SettingNode type, JsonNode? value) => FindUnknownDifference(type, value, other: null);
+
+    /// <summary>
+    /// Finds something that this version of Melody does not know, and that is not the same in two versions of the values of one source. Whoever replaces one version by the other would lose it, or would let
+    /// the other copy of the system use it again.
+    /// </summary>
+    /// <param name="type">What the values are for, such as <see cref="SettingsSchema.Root"/>.</param>
+    /// <param name="value">A version, as it is stored.</param>
+    /// <param name="other">The other version.</param>
+    /// <returns>The name of a member, or <see langword="null"/>.</returns>
+    internal static string? FindUnknownDifference(SettingNode type, JsonNode? value, JsonNode? other)
     {
-        if (value is not JsonObject members) return null;
-        foreach ((string name, JsonNode? node) in members)
+        JsonObject first = value as JsonObject ?? [], second = other as JsonObject ?? [];
+        foreach (string name in first.Select(static item => item.Key).Union(second.Select(static item => item.Key), StringComparer.Ordinal))
         {
-            if (type.Shape == SettingShape.Record && type.Find(name) is null) return name;
-            if ((type.Shape == SettingShape.Record ? type.Find(name)!.Type : type.Element) is { } inner && FindUnknown(inner, node) is { } unknown) return unknown;
+            SettingNode? inner = type.Shape == SettingShape.Record ? type.Find(name)?.Type : type.Element;
+            if (inner is null && type.Shape == SettingShape.Record)
+            {
+                if (IsDifferent(first, second, name)) return name;
+            }
+            else if (inner is not null && FindUnknownDifference(inner, first[name], second[name]) is { } unknown)
+            {
+                return unknown;
+            }
         }
         return null;
     }
+
+    private static bool IsDifferent(JsonObject first, JsonObject second, string name) =>
+        first.TryGetPropertyValue(name, out JsonNode? one) != second.TryGetPropertyValue(name, out JsonNode? other) || one?.ToJsonString() != other?.ToJsonString();
 
     private static JsonElement? Parse(string? json)
     {

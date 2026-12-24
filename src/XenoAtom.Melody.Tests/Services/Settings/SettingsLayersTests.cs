@@ -288,4 +288,21 @@ public sealed class SettingsLayersTests
     [DataRow("""{"new":{"a":1},"cards":5}""", """{"new":{"a":2},"cards":{"#1":null}}""", "new|cards")]
     public void WhatIsDifferent(string before, string after, string expected) =>
         Assert.AreEqual(expected, Shorten(string.Join('|', SettingsLayers.FindChanged(TestSchemas.Network, TestSchemas.Object(Expand(before)), TestSchemas.Object(Expand(after))).Select(static path => string.Join('/', path)))));
+
+    /// <summary>The way back to an earlier version replaces everything, also what only the other copy of the system knows.</summary>
+    [TestMethod]
+    [DataRow("{}", "{}", null)]
+    [DataRow("""{"level":"High","new":{"a":1}}""", """{"cards":{"#1":null},"new":{"a":1}}""", null)]
+    [DataRow("""{"new":1}""", "{}", "new")]
+    [DataRow("{}", """{"new":null}""", "new")]
+    [DataRow("""{"new":1}""", """{"new":2}""", "new")]
+    [DataRow("""{"cards":{"#1":{"address":"10.0.0.1/8","mtu":9000}}}""", """{"cards":{"#1":{"address":"10.0.0.2/8","mtu":9000}}}""", null)]
+    [DataRow("""{"cards":{"#1":{"address":"10.0.0.1/8","mtu":9000}}}""", """{"cards":{"#1":null}}""", "mtu")]
+    [DataRow("""{"cards":{"#1":{"address":"10.0.0.1/8"}}}""", """{"cards":{"#1":{"address":"10.0.0.1/8"},"#2":{"address":"10.0.0.1/8","mtu":9000}}}""", "mtu")]
+    [DataRow("""{"cards":{"#1":{"address":"10.0.0.1/8","routes":{"a":{"metric":1,"via":"b"}}}}}""", """{"cards":5}""", "via")]
+    public void WhatOnlyTheOtherCopyKnows(string before, string after, string? expected)
+    {
+        Assert.AreEqual(expected, SettingsLayers.FindUnknownDifference(TestSchemas.Network.Root, TestSchemas.Object(Expand(before)), TestSchemas.Object(Expand(after))));
+        Assert.AreEqual(expected, SettingsLayers.FindUnknownDifference(TestSchemas.Network.Root, TestSchemas.Object(Expand(after)), TestSchemas.Object(Expand(before))));
+    }
 }

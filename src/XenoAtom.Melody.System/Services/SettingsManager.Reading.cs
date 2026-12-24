@@ -179,14 +179,12 @@ internal sealed partial class SettingsManager
 
     // The next steps of the plan of the settings bring the rest.
     /// <inheritdoc />
-    public IAsyncEnumerable<SettingsRevision> GetHistoryAsync(string group, CancellationToken cancellationToken = default) => throw NotYet();
-
-    /// <inheritdoc />
     public Task<SettingProblem[]> ChangeAsync(SettingsRequest request, CancellationToken cancellationToken = default) =>
         AllowsChanges ? ChangeAsync(request, GetCaller(ReadPermission, ChangePermission), cancellationToken) : throw NotYet();
 
     /// <inheritdoc />
-    public Task<SettingProblem[]> UndoAsync(UndoRequest request, CancellationToken cancellationToken = default) => throw NotYet();
+    public Task<SettingProblem[]> UndoAsync(UndoRequest request, CancellationToken cancellationToken = default) =>
+        AllowsChanges ? UndoAsync(request, GetCaller(ReadPermission, ChangePermission), cancellationToken) : throw NotYet();
 
     /// <inheritdoc />
     public Task<SettingProblem[]> ProposeAsync(SettingsRequest request, CancellationToken cancellationToken = default) => throw NotYet();

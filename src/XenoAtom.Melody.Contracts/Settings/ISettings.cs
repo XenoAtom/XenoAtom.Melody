@@ -302,7 +302,7 @@ public sealed record SettingsChange(string Result, string Step, bool NeedsConfir
 /// <param name="By">The service that has asked for it.</param>
 /// <param name="For">For whom it has asked, such as the name of a PC, or <see langword="null"/>.</param>
 /// <param name="Reason">The reason in the words of the one who has asked, or <see langword="null"/>.</param>
-/// <param name="Changed">The paths that are different from the version before it. When there are many, only the names of the settings.</param>
+/// <param name="Changed">The paths that are different from the version before it. When there are many, only the names of the settings. The oldest version has none, because the one before it is gone.</param>
 /// <param name="AllowedBy">Who has allowed it for a person, or <see langword="null"/> when nobody was asked.</param>
 public sealed record SettingsRevision(int Revision, DateTimeOffset Time, string By, string? For, string? Reason, string[] Changed, string? AllowedBy = null);
 
