@@ -252,15 +252,10 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
     /// <param name="now">The time.</param>
     private void ReportSettings(Dictionary<string, int> addresses, TimeSpan now)
     {
-        // A hardware address can also be the key of a setting. Show only cards that have no entry.
+        // The log has what the service uses, and it uses nothing of a card that is missing. The number and the cards of the machine tell enough to find the wrong key.
         int missing = settings.Cards.Keys.Count(address => !addresses.ContainsKey(address));
         if (missing == 0) Report("settings", null);
-        else if (now >= s_cardGrace)
-        {
-            string[] others = [.. addresses.Keys.Where(address => !settings.Cards.ContainsKey(address))];
-            string available = others.Length == addresses.Count ? "The cards of the machine" : "The cards without a fixed address";
-            Report("settings", $"Fixed addresses for cards that the machine does not have: {missing}. {available}: {(others.Length == 0 ? "none" : string.Join(", ", others))}.");
-        }
+        else if (now >= s_cardGrace) Report("settings", $"Fixed addresses for cards that the machine does not have: {missing}. The cards of the machine: {(addresses.Count == 0 ? "none" : string.Join(", ", addresses.Keys))}.");
         foreach (ManagedCard card in _cards)
         {
             string address = ManagedCard.Format(card.HardwareAddress);
@@ -414,8 +409,6 @@ internal sealed class NetworkService(NetworkSettings settings, ServiceContext co
         string? address = state.Source is null ? null : state.Addresses[0];
         string text = !card.IsConnected ? "no cable"
             : address is null ? "no address"
-            : card.FixedAddress is not null ? "fixed address"
-            : card.Dhcp?.Lease is null || _hasTrialFile ? "IPv4 address"
             : state.Gateway is null ? $"{address} ({state.Source})"
             : $"{address} ({state.Source}), router {state.Gateway}";
         if (state.Problem is null) Report(card.Name, $"{card.Name}: {text}", isProblem: false);

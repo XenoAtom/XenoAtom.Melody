@@ -402,7 +402,7 @@ public sealed partial class NetworkServiceTests : IDisposable
         {
             lock (_log) return _log.Exists(static line => line.Contains(Missing));
         });
-        lock (_log) Assert.IsFalse(_log.Exists(static line => line.Contains("10.0.2.50") || line.Contains("52:54:00:12:34:03")), "Who reads the log may not have the right to read the settings.");
+        lock (_log) Assert.IsFalse(_log.Exists(static line => line.Contains("10.0.2.50") || line.Contains("52:54:00:12:34:03")), "The service does not use them.");
 
         // It can still come, for example with a cable of USB.
         _kernel.AddCard(3);

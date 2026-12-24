@@ -256,22 +256,41 @@ public sealed partial class NetworkServiceTests
         Assert.AreEqual(_server.Router, saved.Find(_kernel.Read().Value.Links.Single(static link => link.Index == 2).HardwareAddress)!.Gateway);
     }
 
+    /// <summary>The log has to tell why a machine is not reached.</summary>
     [TestMethod]
-    public async Task The_log_has_no_addresses_or_keys_of_settings()
+    public async Task The_log_has_the_address_of_each_card_also_during_a_trial()
     {
-        _kernel.AddCard(2);
+        await StartWithDhcpAsync();
+        await WaitForLogAsync("eth0: 10.0.2.15/24 (dhcp), router 10.0.2.2");
         NetworkSettings settings = s_trial with { Cards = new(s_trial.Cards) { ["52:54:00:12:34:03"] = s_trial.Cards.Values.Single() } };
-        await using TestMachine trial = await StartAsync(settings, isTrial: true);
-        _time.Advance(TimeSpan.FromSeconds(11));
-        await trial.Open<INetwork>().GetStateAsync();
+        await using (TestMachine trial = await StartAsync(settings, isTrial: true))
+        {
+            await WaitForLogAsync("eth0: 10.0.2.50/24 (setting), router 10.0.2.1");
+            _time.Advance(TimeSpan.FromSeconds(11));
+            await WaitForLogAsync("Fixed addresses for cards that the machine does not have: 1. The cards of the machine: 52:54:00:12:34:02.");
+        }
         lock (_log)
         {
-            string log = string.Join('\n', _log);
-            Assert.DoesNotContain("10.0.2.50", log);
-            Assert.DoesNotContain("10.0.2.1", log);
-            Assert.DoesNotContain("52:54:00:12:34:", log);
+            Assert.IsFalse(_log.Exists(static line => line.Contains("52:54:00:12:34:03")), "The service does not use it.");
+            _log.Clear();
         }
+        await using TestMachine next = await StartAsync();
+        await WaitForLogAsync("eth0: 10.0.2.15/24 (dhcp), router 10.0.2.2");
     }
+
+    [TestMethod]
+    public async Task The_log_has_the_address_that_the_kernel_refuses()
+    {
+        await StartWithDhcpAsync();
+        _kernel.Refusal = LinuxError.OperationNotPermitted;
+        await using TestMachine machine = await StartAsync(CreateSettings(2, "10.0.2.50/24", "10.0.2.1"));
+        await WaitForLogAsync($"The kernel refused to remove the address 10.0.2.15: {LinuxError.OperationNotPermitted}.");
+    }
+
+    private Task WaitForLogAsync(string text) => WaitUntilAsync(() =>
+    {
+        lock (_log) return _log.Exists(line => line.Contains(text, StringComparison.Ordinal));
+    });
 
     /// <summary>Gives the card an address from DHCP, which is saved.</summary>
     private async Task StartWithDhcpAsync()

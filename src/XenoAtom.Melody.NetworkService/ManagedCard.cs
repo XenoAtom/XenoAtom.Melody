@@ -109,7 +109,7 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
     /// <summary>Finds what the kernel does not have yet of what the card should have, or what it still has although it should not.</summary>
     /// <param name="network">The network now.</param>
     /// <param name="now">The time.</param>
-    /// <returns>The first difference, for a person, or <see langword="null"/>. It has no address: whoever reads the log may not have the right to read the settings.</returns>
+    /// <returns>The first difference, for a person, or <see langword="null"/>. It has no address: a trial fails with it, and System logs why, but never the value of a setting.</returns>
     public string? FindDifference(KernelNetwork network, TimeSpan now)
     {
         Wanted? wanted = GetWanted(now);
@@ -181,7 +181,7 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
         foreach (RtAddress address in GetAddresses(network))
         {
             if (wanted is not null && IsWanted(address, wanted)) current = address;
-            else isChanged |= Try(kernel.RemoveAddress(address), "remove the address", LinuxError.AddressNotAvailable);
+            else isChanged |= Try(kernel.RemoveAddress(address), $"remove the address {address.Address}", LinuxError.AddressNotAvailable);
         }
 
         if (wanted is null) return UpdateRoute(network, route: null) | isChanged;
@@ -190,7 +190,7 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
         int confirmations = dhcp?.Confirmations ?? 0;
         if (current is null || confirmations != _appliedConfirmations || (current.ValidSeconds == RtAddress.Forever) != (wanted.Seconds == DhcpLease.Forever))
         {
-            if (!Try(kernel.ReplaceAddress(new RtAddress(Index, wanted.Address.ToIPAddress(), wanted.PrefixLength) { ValidSeconds = wanted.Seconds }), "set the address"))
+            if (!Try(kernel.ReplaceAddress(new RtAddress(Index, wanted.Address.ToIPAddress(), wanted.PrefixLength) { ValidSeconds = wanted.Seconds }), $"set the address {wanted.Address}/{wanted.PrefixLength}"))
                 return isChanged;
             _appliedConfirmations = confirmations;
             isChanged = true;
@@ -235,10 +235,10 @@ internal sealed class ManagedCard(RtLink link, INetworkKernel kernel, FixedAddre
         {
             // One with the same metric is replaced below, without a moment in between.
             if (other == route) isThere = true;
-            else if (other.Metric != route?.Metric) isChanged |= Try(kernel.RemoveRoute(other), "remove the default route", LinuxError.NoSuchProcess);
+            else if (other.Metric != route?.Metric) isChanged |= Try(kernel.RemoveRoute(other), $"remove the route to {other.Gateway}", LinuxError.NoSuchProcess);
         }
 
-        return route is not null && !isThere ? Try(kernel.ReplaceRoute(route), "set the default route") | isChanged : isChanged;
+        return route is not null && !isThere ? Try(kernel.ReplaceRoute(route), $"set the route to {route.Gateway}") | isChanged : isChanged;
     }
 
     private IEnumerable<RtRoute> GetDefaultRoutes(KernelNetwork network, AddressFamily family) =>
