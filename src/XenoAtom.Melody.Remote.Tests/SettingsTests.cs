@@ -1,0 +1,276 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Net;
+using XenoAtom.Melody.Contracts;
+
+namespace XenoAtom.Melody.Remote.Tests;
+
+/// <summary>A change of settings, as the PC makes it: who confirms it, over which connection, and what a lost connection does.</summary>
+[TestClass]
+public sealed class SettingsTests
+{
+    private const string OldAddress = "10.0.2.15", NewAddress = "10.0.2.50";
+
+    private static readonly SettingEdit[] s_edits = [new("nameServers", SettingEditKind.Set, """["10.0.2.3"]""")];
+
+    private static readonly SettingEdit[] s_newAddress = [new("cards/52:54:00:12:34:56/address", SettingEditKind.Set, $"\"{NewAddress}/24\"")];
+
+    private readonly FakeSettings _settings = new();
+
+    public TestContext TestContext { get; set; } = null!;
+
+    [TestMethod]
+    public async Task AllGroups_AreOnOnePage()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        Assert.AreSequenceEqual([FakeSettings.Display, FakeSettings.Network, FakeSettings.Time], (await machine.Device.ListSettingsGroupsAsync()).Select(static group => group.Name));
+        Assert.AreEqual("1-1", (await machine.Device.GetSettingsAsync(FakeSettings.Time)).View);
+    }
+
+    [TestMethod]
+    public async Task AChangeThatCanCutTheConnection_IsConfirmedOverANewOne()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        var steps = new List<string>();
+        SettingsOutcome outcome = await machine.Device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits, new SettingsChangeOptions { Reason = "A test", OnStep = state => steps.Add(state.Step) });
+        Assert.AreEqual((SettingsResult.Saved, 13), (outcome.Change?.Result, outcome.Change?.Revision));
+        Assert.AreEqual((13, "127.0.0.1", null), (outcome.State?.Revision, outcome.ConfirmedAt, outcome.NotReached));
+        Assert.AreSequenceEqual(["checking", "starting", "confirming", "saved"], steps);
+
+        SettingsRequest request = _settings.Requests.Single();
+        Assert.AreEqual((FakeSettings.Network, "1-1", "A test", outcome.Id), (request.Group, request.View, request.Reason, request.Id));
+        Assert.AreEqual(s_edits.Single(), request.Edits.Single());
+        Assert.MatchesRegex("^[0-9a-f]{32}$", outcome.Id);
+        (string id, JsonRpcConnection connection) = _settings.Confirmed.Single();
+        Assert.AreEqual(outcome.Id, id);
+        CollectionAssert.DoesNotContain(_settings.Watching, connection);
+        Assert.IsFalse((await machine.Device.Open<IDevlink>().ClaimAsync("an agent", 1)).IsGranted, "The machine is claimed.");
+    }
+
+    [TestMethod]
+    public async Task AChangeWithoutARisk_NeedsNoConfirmation()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        SettingsOutcome outcome = await machine.Device.UndoSettingsAsync(FakeSettings.Time, "1-1", 11);
+        Assert.AreEqual((SettingsResult.Saved, null), (outcome.Change?.Result, outcome.ConfirmedAt));
+        Assert.AreEqual("11", _settings.Requests.Single().Edits.Single().Path);
+        Assert.IsEmpty(_settings.Confirmed);
+    }
+
+    [TestMethod]
+    public async Task ARefusedChange_TellsWhy()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        _settings.Answer = static _ => Task.FromResult<SettingProblem[]>([new("nameServers", "It is not an address.")]);
+        SettingsOutcome outcome = await machine.Device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits);
+        Assert.AreEqual((null, false, "nameServers"), (outcome.Change, outcome.IsUnknown, outcome.Problems.Single().Path));
+        Assert.IsEmpty(_settings.Watching);
+
+        _settings.Answer = static _ => throw new JsonRpcException(SettingsErrorCodes.Busy, "A deployment runs.");
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits));
+        Assert.AreEqual(SettingsErrorCodes.Busy, exception.Code);
+        exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Device.ChangeSettingsAsync("test.none", "1-1", s_edits));
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, exception.Code);
+
+        await machine.Device.ReleaseAsync();
+        await machine.Device.Open<IDevlink>().ClaimAsync("an agent", 10);
+        await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits));
+        Assert.HasCount(2, _settings.Requests);
+    }
+
+    [TestMethod]
+    public async Task ALostAnswer_SendsTheSameRequestAgain()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        LoseFirstAnswer(machine);
+        SettingsOutcome outcome = await machine.Device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits);
+        Assert.AreEqual(SettingsResult.Saved, outcome.Change?.Result);
+        Assert.HasCount(2, _settings.Requests);
+        Assert.AreEqual(outcome.Id, _settings.Requests[0].Id);
+        Assert.AreEqual(outcome.Id, _settings.Requests[1].Id);
+    }
+
+    [TestMethod]
+    public async Task AChangeThatTheMachineHasForgotten_IsNotRepeated()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+
+        // The answer is lost, and System has started again before the second request.
+        LoseFirstAnswer(machine, static () => throw new JsonRpcException(SettingsErrorCodes.OldRevision, "The settings have changed."));
+        SettingsOutcome outcome = await machine.Device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits);
+        Assert.AreEqual((true, null, 12), (outcome.IsUnknown, outcome.Change, outcome.State?.Revision));
+        Assert.HasCount(2, _settings.Requests);
+
+        // It starts again while the PC follows the change.
+        _settings.Answer = static _ => Task.FromResult<SettingProblem[]>([]);
+        _settings.OnWatch = static _ => throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "System does not know this change.");
+        outcome = await machine.Device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits);
+        Assert.AreEqual((true, null, 12), (outcome.IsUnknown, outcome.Change, outcome.State?.Revision));
+        Assert.HasCount(3, _settings.Requests);
+        Assert.IsEmpty(_settings.Confirmed);
+    }
+
+    [TestMethod]
+    public async Task AChange_SurvivesItsConnection()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        _settings.OnTry = machine.RestartAsync; // As a change of melody.devlink does.
+        SettingsOutcome outcome = await machine.Device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits);
+        Assert.AreEqual(SettingsResult.Saved, outcome.Change?.Result);
+        Assert.HasCount(1, _settings.Requests);
+        Assert.HasCount(1, _settings.Confirmed);
+    }
+
+    [TestMethod]
+    [Timeout(60_000)]
+    public async Task ANewAddress_ConfirmsTheChange_AndStays()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        await using Cable old = new(machine.Known.Port), @new = new(machine.Known.Port) { IsSilent = true };
+        await using MelodyDevice device = CreateDevice(machine, old, @new);
+        _settings.OnTry = () =>
+        {
+            (old.IsSilent, @new.IsSilent) = (true, false);
+            return Task.CompletedTask;
+        };
+        SettingsOutcome outcome = await device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_newAddress);
+        Assert.AreEqual((SettingsResult.Saved, 13), (outcome.Change?.Result, outcome.State?.Revision));
+        Assert.HasCount(1, _settings.Confirmed);
+        Assert.AreEqual(@new.Port, device.Device.Port);
+        await device.Open<IDevlink>().GetDeviceAsync();
+    }
+
+    [TestMethod]
+    [Timeout(60_000)]
+    [DataRow(false, "does not reach test-vm at 127.0.0.1")]
+    [DataRow(true, "is not test-vm")]
+    public async Task AnAnswerOfTheOldAddress_DoesNotConfirmANewOne(bool isOther, string reason)
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        await using Cable old = new(machine.Known.Port), @new = new(machine.Known.Port) { IsSilent = !isOther };
+        await using MelodyDevice device = CreateDevice(machine, old, @new, isOther ? new string('0', machine.Known.MachineKey.Length) : null);
+        Task<SettingsOutcome> change = device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_newAddress, new SettingsChangeOptions { OnStep = state => { if (state.NeedsConfirmation) _ = ExpireAsync(); } });
+        SettingsOutcome outcome = await change;
+        Assert.AreEqual((SettingsResult.Undone, null), (outcome.Change?.Result, outcome.ConfirmedAt));
+        Assert.Contains(reason, outcome.NotReached!);
+        Assert.IsEmpty(_settings.Confirmed);
+        Assert.AreEqual(old.Port, device.Device.Port);
+
+        async Task ExpireAsync()
+        {
+            await Task.Delay(1500, TestContext.CancellationToken); // An attempt to connect takes a second.
+            _settings.Expire();
+        }
+    }
+
+    [TestMethod]
+    [Timeout(60_000)]
+    public async Task ASilentConnection_IsReplaced()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        await using var cable = new Cable(machine.Known.Port);
+        await using var device = new MelodyDevice(machine.Known with { Port = cable.Port }, machine.Key);
+        _settings.OnTry = () =>
+        {
+            cable.ResetMachine(); // Both sides keep their old connections, and hear nothing.
+            return Task.CompletedTask;
+        };
+        long start = TimeProvider.System.GetTimestamp();
+        SettingsOutcome outcome = await device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits);
+        Assert.AreEqual(SettingsResult.Saved, outcome.Change?.Result);
+        Assert.IsLessThan(TimeSpan.FromSeconds(15), TimeProvider.System.GetElapsedTime(start)); // Without this, a WebSocket needs 20 seconds.
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task AChangeOfTheScreen_AsksThePerson(bool isSeen)
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        int asked = 0;
+        SettingsOutcome outcome = await machine.Device.ChangeSettingsAsync(FakeSettings.Display, "1-1", s_edits, new SettingsChangeOptions
+        {
+            AskPerson = (state, _) =>
+            {
+                asked++;
+                Assert.IsTrue(state.NeedsConfirmation);
+                if (!isSeen) _settings.Expire();
+                return Task.FromResult(isSeen);
+            },
+        });
+        Assert.AreEqual((isSeen ? SettingsResult.Saved : SettingsResult.Undone, 1, isSeen ? 1 : 0), (outcome.Change?.Result, asked, _settings.Confirmed.Count));
+        Assert.IsNull(outcome.NotReached);
+    }
+
+    [TestMethod]
+    public async Task ThePersonIsNotAsked_AfterTheEnd()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        SettingsOutcome outcome = await machine.Device.ChangeSettingsAsync(FakeSettings.Display, "1-1", s_edits, new SettingsChangeOptions
+        {
+            AskPerson = async (_, cancellationToken) =>
+            {
+                _settings.Expire();
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return true;
+            },
+        });
+        Assert.AreEqual(SettingsResult.Undone, outcome.Change?.Result);
+        Assert.IsEmpty(_settings.Confirmed);
+    }
+
+    [TestMethod]
+    public async Task AQuestionThatFails_ConfirmsNothing()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        await Assert.ThrowsExactlyAsync<IOException>(() => machine.Device.ChangeSettingsAsync(FakeSettings.Display, "1-1", s_edits, new SettingsChangeOptions
+        {
+            AskPerson = (_, _) =>
+            {
+                _settings.Expire();
+                throw new IOException("There is no terminal.");
+            },
+        }));
+        Assert.IsEmpty(_settings.Confirmed);
+    }
+
+    [TestMethod]
+    public async Task WithoutAPersonToAsk_TheChangeWaits()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        SettingsOutcome outcome = await machine.Device.ChangeSettingsAsync(FakeSettings.Display, "1-1", s_edits);
+        Assert.AreEqual((SettingsResult.Running, true, 60), (outcome.Change?.Result, outcome.Change?.NeedsConfirmation, outcome.Change?.SecondsLeft));
+        Assert.IsEmpty(_settings.Confirmed);
+
+        outcome = await machine.Device.ConfirmSettingsAsync(FakeSettings.Display, outcome.Id);
+        Assert.AreEqual((SettingsResult.Saved, 13), (outcome.Change?.Result, outcome.State?.Revision));
+        Assert.HasCount(1, _settings.Confirmed);
+    }
+
+    /// <summary>Connects a PC that reaches the machine at two addresses, each with a port of its own. With another key, the new address belongs to another computer.</summary>
+    private MelodyDevice CreateDevice(PairedMachine machine, Cable old, Cable @new, string? newKey = null)
+    {
+        const string Path = "cards/52:54:00:12:34:56/address";
+        _settings.Values = ([new(Path, $"\"{OldAddress}/24\"", "machine")], [new(Path, $"\"{NewAddress}/24\"", "machine")]);
+        KnownDevice known = machine.Known with { Port = old.Port };
+        return new MelodyDevice(known, machine.Key, new MelodyDeviceOptions { FindAt = address => address.Equals(IPAddress.Parse(NewAddress)) ? known with { Port = @new.Port, MachineKey = newKey ?? known.MachineKey } : throw new InvalidOperationException($"{address} is not new.") });
+    }
+
+    /// <summary>Lets the machine take a request, and ends the connection before the answer.</summary>
+    private void LoseFirstAnswer(PairedMachine machine, Action? onSecond = null)
+    {
+        int count = 0;
+        _settings.Answer = async request =>
+        {
+            if (++count == 1)
+            {
+                _ = Task.Run(machine.RestartAsync, CancellationToken.None);
+                await Task.Delay(Timeout.Infinite, TestContext.CancellationToken);
+            }
+            onSecond?.Invoke();
+            return [];
+        };
+    }
+}
