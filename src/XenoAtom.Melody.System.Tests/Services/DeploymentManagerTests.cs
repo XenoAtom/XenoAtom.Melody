@@ -565,7 +565,7 @@ public sealed class DeploymentManagerTests
             Assert.Inconclusive("The folder needs the permissions of Unix.");
             return;
         }
-        if (Environment.IsPrivilegedProcess) Assert.Inconclusive("Root can read every folder.");
+        if (Environment.IsPrivilegedProcess) Assert.Inconclusive("Needs an ordinary user: the kernel refuses nothing to root.");
         await using DeploymentMachine machine = await StartAsync(_folders);
         int number = await machine.DeployAsync(Clock, "watching");
         string folder = Directory.CreateDirectory($"{_folders.Services}/sample.other").FullName;

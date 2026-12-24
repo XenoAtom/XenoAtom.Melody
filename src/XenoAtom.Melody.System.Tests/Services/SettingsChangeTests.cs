@@ -618,10 +618,13 @@ public sealed class SettingsChangeTests
     {
         await using SettingsMachine machine = new(_folder);
         ISettings client = await StartAsync(machine);
-        string folder = Path.Combine(machine.Root, Clock), away = folder + ".away";
+        string folder = Path.Combine(machine.Root, Clock), file = Path.Combine(folder, "main.json"), away = folder + ".away", fileAway = folder + ".json";
         machine.OnSave = step =>
         {
             if (step != (hasNewVersion ? SettingsSaveStep.Written : SettingsSaveStep.Write)) return;
+
+            // The file too: on Linux, the store has the folder open, and still reaches what is in it after the move.
+            File.Move(file, fileAway);
             Directory.Move(folder, away);
             File.WriteAllText(folder, "");
             throw new IOException("I/O error.");
@@ -645,6 +648,7 @@ public sealed class SettingsChangeTests
 
         File.Delete(folder);
         Directory.Move(away, folder);
+        File.Move(fileAway, file);
         await RefusedAsync(SettingsErrorCodes.OldRevision, () => BeginAsync(client, Zone("Oslo")));
         state = await ReadAsync(client);
         Assert.AreEqual(hasNewVersion ? (2, Paris) : (1, Rome), (state.Revision, state.Overrides));
