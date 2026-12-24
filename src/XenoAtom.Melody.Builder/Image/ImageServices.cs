@@ -13,18 +13,22 @@ namespace XenoAtom.Melody.Builder.Image;
 /// <param name="Directories">The folder with the published files of each service, by its id.</param>
 internal sealed record ImageServices(BootPlan Plan, ServicePolicy Policy, IReadOnlyDictionary<string, string> Directories)
 {
+    /// <summary>Gets what the image should do in another way although it works, see <see cref="BootPlanResult.Warnings"/>.</summary>
+    internal string[] Warnings { get; init; } = [];
+
     /// <summary>The folder of the services beside System.</summary>
     internal const string FolderName = "services";
 
     /// <summary>Reads what was built, and checks it.</summary>
     /// <param name="images">The images, each one after those that it extends.</param>
     /// <param name="serviceDirectories">The folder with the published files of each service.</param>
-    /// <param name="logger">Hears what the image does without.</param>
+    /// <param name="logger">Hears what the image does without, and what it should do in another way.</param>
     /// <param name="cancellationToken">Ends the process that asks for the last commit.</param>
     /// <exception cref="InvalidDataException">The image has mistakes. The message has all of them.</exception>
     internal static async Task<ImageServices> ReadAsync(IReadOnlyList<ImageProject> images, IEnumerable<string> serviceDirectories, Logger logger, CancellationToken cancellationToken)
     {
         ImageServices services = Create(images.Aggregate(new ImageDeclaration(), static (image, extension) => image.Add(ImageDeclarationReader.Read(extension.AssemblyPath))), serviceDirectories);
+        foreach (string warning in services.Warnings) logger.Warn(warning);
         DateTimeOffset time = await SourceTime.ReadAsync(images[^1].Path, Environment.GetEnvironmentVariable(SourceTime.Variable), logger, cancellationToken).ConfigureAwait(false);
         return services with { Plan = services.Plan with { ImageTime = time } };
     }
@@ -38,7 +42,7 @@ internal sealed record ImageServices(BootPlan Plan, ServicePolicy Policy, IReadO
         (ServiceEntry Entry, string Directory)[] services = [.. serviceDirectories.Select(static directory => (ReadEntry(directory), directory))];
         BootPlanResult result = BootPlanBuilder.Build(image, services.Select(static service => service.Entry));
         if (result.Errors.Length > 0) throw new InvalidDataException($"The image cannot be built:{Environment.NewLine}{string.Join(Environment.NewLine, result.Errors.Select(static error => error.ToString()))}");
-        return new ImageServices(result.Plan!, result.Policy!, services.ToDictionary(static service => service.Entry.Id, static service => service.Directory, StringComparer.Ordinal));
+        return new ImageServices(result.Plan!, result.Policy!, services.ToDictionary(static service => service.Entry.Id, static service => service.Directory, StringComparer.Ordinal)) { Warnings = result.Warnings };
     }
 
     private static ServiceEntry ReadEntry(string directory)

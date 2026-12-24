@@ -28,11 +28,11 @@ public interface ISettings
     /// <summary>Describes the settings of a group. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when no service of the machine has the group.</summary>
     /// <param name="group">The name of the group, such as <c>melody.network</c>.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>A JSON Schema with the type, the limits, the default and the description of each setting.</returns>
+    /// <returns>A JSON Schema with the type, the limits, the default and the description of each setting. An old setting has <c>x-replaced-by</c> with the name of the newer one, and only this one can change.</returns>
     [Idempotent]
     Task<string> DescribeAsync(string group, CancellationToken cancellationToken = default);
 
-    /// <summary>Finds settings by words of their name or of their description. It has no values.</summary>
+    /// <summary>Finds settings by words of their name or of their description. What fits to an old setting finds the newer one that replaces it. It has no values.</summary>
     /// <param name="words">The words, with spaces between them. A setting has to have all of them, also as parts of other words.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>At most 20 settings, the best ones first.</returns>
@@ -230,7 +230,7 @@ public sealed record SettingsGroup(string Name, string Service, string Descripti
 /// <summary>A setting that <see cref="ISettings.SearchAsync"/> has found.</summary>
 /// <param name="Group">The name of its group.</param>
 /// <param name="Path">Its path. A <c>*</c> stands for the key of an entry, as in <c>cards/*/address</c>.</param>
-/// <param name="Description">What it is for.</param>
+/// <param name="Description">What it is for. When the words fit to an old setting, it also names this one.</param>
 public sealed record SettingMatch(string Group, string Path, string Description);
 
 /// <summary>What counts for a group now.</summary>

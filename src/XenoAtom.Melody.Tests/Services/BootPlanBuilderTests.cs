@@ -390,6 +390,25 @@ public sealed class BootPlanBuilderTests
         }
     }
 
+    /// <summary>An image that was written for an earlier version of a service still works.</summary>
+    [TestMethod]
+    public void OldSettings_OfTheImage_AreWarningsAndNoErrors()
+    {
+        var service = new ServiceEntry { Path = "a", Manifest = Manifest("a.net") with { Settings = new(StringComparer.Ordinal) { ["a.net"] = Schema("a.net", ReplacedSettings.Members) } } };
+        BootPlanResult result = BuildWithSettings([service], [new("a.net", "servers1", "private-server"), new("a.net", "cards1/private-key/ip", "1"), new("a.net", "label1", "x"), new("a.net", "label", "y")]);
+        Assert.IsEmpty(result.Errors);
+        CollectionAssert.AreEqual(new[]
+        {
+            "The image sets the old setting 'label1' of a.net, which has no effect beside 'label'. Remove it.",
+            "The image sets the old setting 'servers1' of a.net. Use 'sources' instead.",
+            "The image sets the old setting 'cards1' of a.net. Use 'nets' instead.",
+        }, result.Warnings);
+
+        // The plan has them as the image has written them. Only the service can convert them.
+        Assert.IsTrue(JsonElement.DeepEquals(TestSchemas.Json("""{"servers1":["private-server"],"cards1":{"private-key":{"ip":"1"}},"label1":"x","label":"y"}"""), result.Plan!.Find("a.net")!.Settings["a.net"]));
+        Assert.IsEmpty(BuildWithSettings([service], [new("a.net", "label", "y")]).Warnings);
+    }
+
     private static void AssertSettingsError(ServiceEntry[] services, string message, params ImageSetting[] settings) =>
         Assert.AreEqual(message, string.Join('\n', BuildWithSettings(services, settings).Errors.Select(static error => error.ToString())));
 

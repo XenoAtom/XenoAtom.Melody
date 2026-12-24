@@ -140,11 +140,11 @@ settings_confirm (changes)
   - id: string. The 'id' from settings_change or settings_undo.
   - device?: string. The name of the machine. Leave it out when only one runs.
 settings_get (reads)
-  Shows a group of settings: in 'schema' the type, the limits, the default and the description of each one, and in 'state' the values that count. The later one of these sources wins: default, image, machine, command-line. 'problems' tells what was set and does not count. A change needs the 'view' of the state.
+  Shows a group of settings: in 'schema' the type, the limits, the default and the description of each one, and in 'state' the values that count. The later one of these sources wins: default, image, machine, command-line. 'problems' tells what was set and does not count. A setting with 'x-replaced-by' in the schema is an old one: change the one that it names instead. A change needs the 'view' of the state.
   - group: string. The name of a group of settings: the id of the service, such as melody.network, or this id and one more word.
   - device?: string. The name of the machine. Leave it out when only one runs.
 settings_search (reads)
-  Finds settings of the machine by words of their name or description. Without words, it lists the groups of settings, with what a wrong value can break: the 'risk'. settings_get shows the values of a group.
+  Finds settings of the machine by words of their name or description. The name of an old setting finds the one that replaces it. Without words, it lists the groups of settings, with what a wrong value can break: the 'risk'. settings_get shows the values of a group.
   - words?: string. The words, such as 'name server'. A setting has to have all of them.
   - device?: string. The name of the machine. Leave it out when only one runs.
 settings_undo (changes)
