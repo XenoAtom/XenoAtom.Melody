@@ -236,6 +236,11 @@ public sealed class QemuProfileOptions
     public QemuDiskSpeed? DiskSpeed { get; set; }
 
     /// <summary>
+    /// Gets or sets how fast <see cref="SecondDiskImagePath"/> is, or <see langword="null"/> for the speed of this PC.
+    /// </summary>
+    public QemuDiskSpeed? SecondDiskSpeed { get; set; }
+
+    /// <summary>
     /// Gets or sets where <see cref="SecondDiskImagePath"/> is connected. Defaults to <see cref="QemuDiskBus.Virtio"/>.
     /// </summary>
     public QemuDiskBus SecondDiskBus { get; set; }
@@ -300,7 +305,7 @@ public sealed class QemuProfileOptions
     public IReadOnlyList<string> NetworkCards { get; set; } = ["virtio-net-pci"];
 
     /// <summary>
-    /// Gets or sets the ends of the cable of <see cref="VmNetwork.Wire"/>.
+    /// Gets or sets the ends of the cable of <see cref="VmNetwork.Wire"/>. With a network of QEMU, the VM has two cards, and the cable is at the second one.
     /// </summary>
     public QemuWire? Wire { get; set; }
 
@@ -462,8 +467,9 @@ public static class QemuProfileBuilder
 
         if (options.ForwardedPorts.Count > 0 && options.Network is VmNetwork.None or VmNetwork.Wire)
             throw new ArgumentException("A forwarded port needs a network.", nameof(options));
-        if (options.Network == VmNetwork.Wire && (options.Wire is null || options.NetworkCards.Count != 1))
-            throw new ArgumentException("A cable needs its two ends, and connects one card.", nameof(options));
+        int wiredCard = options.Network == VmNetwork.Wire ? 0 : 1; // Beside a network of QEMU, which has the first one
+        if (options.Wire is null ? options.Network == VmNetwork.Wire : options.Network == VmNetwork.None || options.NetworkCards.Count != wiredCard + 1)
+            throw new ArgumentException("A cable needs its two ends, and connects one card, which is the last one.", nameof(options));
         if (options.Network != VmNetwork.None && (options.NetworkCards.Count == 0 || options.NetworkCards.Any(static card => string.IsNullOrEmpty(card) || !card.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))))
             throw new ArgumentException("A network needs cards, which have the names of devices in QEMU.", nameof(options));
 
@@ -618,7 +624,7 @@ public static class QemuProfileBuilder
             bool isBootDisk = options.PrefersDisk && !string.IsNullOrWhiteSpace(options.FirmwareCodePath) && string.IsNullOrWhiteSpace(options.KernelPath);
             AddDisk(args, 0, FormatDiskFile(options.DiskImagePath!, options.DiskImageFormat), options.DiskBus, isBootDisk, options.DiskSpeed);
         }
-        if (hasSecondDisk) AddDisk(args, 1, FormatDiskFile(options.SecondDiskImagePath!, options.SecondDiskImageFormat), options.SecondDiskBus, isBootDisk: false, speed: null);
+        if (hasSecondDisk) AddDisk(args, 1, FormatDiskFile(options.SecondDiskImagePath!, options.SecondDiskImageFormat), options.SecondDiskBus, isBootDisk: false, options.SecondDiskSpeed);
 
         // Core Melody V1 virtio devices: GPU (2D software or GL+Venus hardware), keyboard, tablet, RNG
         if (options.VgaCard is { } vgaCard)
@@ -667,7 +673,7 @@ public static class QemuProfileBuilder
             {
                 var name = index == 0 ? NetworkCardName : $"net{index}";
                 string network;
-                if (options.Wire is { } wire && options.Network == VmNetwork.Wire)
+                if (options.Wire is { } wire && index == wiredCard)
                 {
                     network = $"dgram,id={name},local.type=inet,local.host=127.0.0.1,local.port={wire.VmPort},remote.type=inet,remote.host=127.0.0.1,remote.port={wire.PcPort}";
                 }

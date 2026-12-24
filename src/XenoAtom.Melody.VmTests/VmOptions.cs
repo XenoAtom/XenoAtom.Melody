@@ -76,7 +76,8 @@ public sealed record VmOptions
     public IReadOnlyList<string> Cards { get; init; } = ["virtio-net-pci"];
 
     /// <summary>
-    /// Gets the other end of the cable, for <see cref="VmNetwork.Wire"/>.
+    /// Gets the other end of the cable, for <see cref="VmNetwork.Wire"/>. With <see cref="VmNetwork.PcOnly"/> or <see cref="VmNetwork.Full"/>, the machine needs two <see cref="Cards"/>, and the cable is at the
+    /// second one, so this PC still reaches <see cref="MelodyVm.Device"/>.
     /// </summary>
     public VmWire? Wire { get; init; }
 

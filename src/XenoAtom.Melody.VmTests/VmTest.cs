@@ -11,6 +11,7 @@ using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Probe;
 using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Tool.Tests;
 
 namespace XenoAtom.Melody.VmTests;
@@ -94,6 +95,18 @@ public abstract class VmTest
     /// </summary>
     protected static async Task<ServiceStatus> GetStatusAsync(IServices services, string service, CancellationToken cancellationToken = default) =>
         (await services.ListAsync(cancellationToken)).Single(status => status.Id == service);
+
+    /// <summary>
+    /// Changes settings, and waits until they are saved.
+    /// </summary>
+    /// <param name="vm">The machine.</param>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="edits">The changes. Each value is JSON.</param>
+    protected static async Task ChangeSettingsAsync(MelodyVm vm, string group, params SettingEdit[] edits)
+    {
+        SettingsOutcome outcome = await vm.Device.ChangeSettingsAsync(group, (await vm.Device.GetSettingsAsync(group)).View, edits);
+        Assert.AreEqual(SettingsResult.Saved, outcome.Change?.Result, $"{outcome.Change?.Error}{string.Join(' ', outcome.Problems.AsEnumerable())}");
+    }
 
     /// <summary>
     /// Has System send a signal to a service, or log what the service has used. The machine needs <c>melody.test_crash=service-signals</c>.

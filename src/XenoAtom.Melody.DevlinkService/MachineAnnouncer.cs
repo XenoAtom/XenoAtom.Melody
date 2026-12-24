@@ -20,6 +20,9 @@ internal sealed class MachineAnnouncer : IAsyncDisposable
 
     private static readonly TimeSpan s_firstRetry = TimeSpan.FromMilliseconds(250), s_lastRetry = TimeSpan.FromSeconds(30);
 
+    // The network needs about a second to accept a name. Without a card, it never does.
+    private static readonly TimeSpan s_maxAnnouncement = TimeSpan.FromSeconds(5);
+
     private readonly MdnsNetwork _cards = new();
     private readonly MdnsResponder _responder;
     private readonly Logger _log;
@@ -74,16 +77,23 @@ internal sealed class MachineAnnouncer : IAsyncDisposable
 
     /// <summary>Announces the machine with another name. Its PC finds it by its key, which stays, and by the name of its host, which is made of the key. Nobody may call this twice at the same time.</summary>
     /// <param name="name">The new name.</param>
-    internal async Task RenameAsync(string name)
+    /// <param name="stopping">Ends the wait for the network.</param>
+    internal async Task RenameAsync(string name, CancellationToken stopping)
     {
-        MdnsAnnouncement old;
+        MdnsAnnouncement old, added;
         lock (_gate)
         {
             if (_announcement.Service.Name == Cut(name)) return;
             old = _announcement;
-            _announcement = Add(name);
+            _announcement = added = Add(name);
         }
-        // Until here, the machine has both names, so a PC that looks for it always finds one.
+
+        // The old name stays until the network knows the new one, so a PC that looks for the machine always finds one of them. When the wait ends without that, nobody hears of either name.
+        using (var limit = CancellationTokenSource.CreateLinkedTokenSource(stopping))
+        {
+            limit.CancelAfter(s_maxAnnouncement);
+            await added.WaitUntilAnnouncedAsync(limit.Token).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        }
         await old.DisposeAsync();
     }
 

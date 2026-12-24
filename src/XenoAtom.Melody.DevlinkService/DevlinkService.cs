@@ -135,7 +135,7 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy, IN
                 await foreach (MachineState state in machine.WatchStateAsync(stopping))
                 {
                     _name = state.Name;
-                    if (_announcer is { } announcer) await announcer.RenameAsync(state.Name);
+                    if (_announcer is { } announcer) await announcer.RenameAsync(state.Name, stopping);
                 }
             }
             catch (JsonRpcException exception)
