@@ -20,6 +20,12 @@ public sealed record StartInfo(string Id, string Version, bool IsDevelopment, st
     /// <summary>Gets the settings, by the name of their group: a JSON object with the values that somebody has set.</summary>
     public Dictionary<string, string> Settings { get; init => field = value ?? []; } = [];
 
+    /// <summary>
+    /// Gets whether System tries <see cref="Settings"/>: they are not saved yet. The service must not keep anything of them for a later start, and what it sets in the kernel has to go away with the
+    /// settings that come next.
+    /// </summary>
+    public bool IsTrial { get; init; }
+
     /// <summary>Gets the time of the source of the image, or 1970.</summary>
     public DateTimeOffset ImageTime { get; init => field = value > DateTimeOffset.UnixEpoch ? value : DateTimeOffset.UnixEpoch; } = DateTimeOffset.UnixEpoch;
 }

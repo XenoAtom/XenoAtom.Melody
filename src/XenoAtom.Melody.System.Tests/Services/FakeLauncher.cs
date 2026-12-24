@@ -124,6 +124,9 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     /// <summary>Gets the settings that the service has got at its start, or <see langword="null"/> before that.</summary>
     internal Dictionary<string, string>? StartSettings { get; private set; }
 
+    /// <summary>Gets whether these settings were only tried.</summary>
+    internal bool IsTrial { get; private set; }
+
     public IMelodyProcess Control => this;
 
     IDevelopmentAccess? IServiceProcess.Development => Development;
@@ -185,9 +188,10 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
 
     public Task StartAsync(StartInfo info, CancellationToken cancellationToken)
     {
-        launcher.Check(info with { Settings = StartInfo.Settings } == StartInfo, "Another StartInfo.");
+        launcher.Check(info with { Settings = StartInfo.Settings, IsTrial = false } == StartInfo, "Another StartInfo.");
         Verify();
         StartSettings = info.Settings;
+        IsTrial = info.IsTrial;
         return OnStart();
     }
 

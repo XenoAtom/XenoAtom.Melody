@@ -426,7 +426,7 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     {
         if (IsTrue(condition)) return null;
         if (!_setters.TryGetValue(condition, out Service? setter)) return $"It waits for the condition '{condition}', which no service sets.";
-        string? reason = setter is { State: ServiceState.Stopped, Pending: null } ? StoppedReason : FindObstacle(setter, path);
+        string? reason = setter is { State: ServiceState.Stopped, Pending: null, IsChanging: false } ? StoppedReason : FindObstacle(setter, path);
         return reason is null ? null : DescribeWait(condition, setter, reason);
     }
 
@@ -572,8 +572,11 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         /// <summary>The start that follows the end of the process, or <see cref="ChangePlan"/>.</summary>
         internal (string Reason, string By)? Pending;
 
-        /// <summary>It does not start before <see cref="ChangePlan"/>.</summary>
+        /// <summary>It does not start before <see cref="ChangePlan"/> or <see cref="StartChangedAsync"/>.</summary>
         internal bool IsChanging;
+
+        /// <summary>The settings that the next process tries, or <see langword="null"/> for the saved ones.</summary>
+        internal ServiceTrial? Trial;
 
         internal string? Reason;
         internal string? RequestedBy;

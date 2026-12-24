@@ -75,6 +75,9 @@ internal sealed partial class ServiceManager
         internal bool IsKilled;
         internal long PingSent;
 
+        /// <summary>The settings that this process tries, or <see langword="null"/> for the saved ones.</summary>
+        internal ServiceTrial? Trial;
+
         /// <summary>Whether this is still the process of the service. An answer that comes later changes nothing.</summary>
         internal bool IsCurrent => Service.Instance == this;
     }
@@ -136,7 +139,7 @@ internal sealed partial class ServiceManager
         Instance instance;
         try
         {
-            instance = new Instance(service, _launcher.Launch(service.Entry, service.Attempts, Development?.Invoke(service.Entry)));
+            instance = new Instance(service, _launcher.Launch(service.Entry, service.Attempts, Development?.Invoke(service.Entry))) { Trial = service.Trial };
         }
         catch (Exception exception)
         {
@@ -145,6 +148,7 @@ internal sealed partial class ServiceManager
         }
 
         service.Instance = instance;
+        service.Trial = null;
         service.Trace = service.Trace! with { Started = service.Trace.Started ?? started };
         SetState(service, ServiceState.Starting);
         service.Timer = new LoopTimer(this, StartTimeout, () => OnHang(instance, $"It was not ready after {StartTimeout.TotalSeconds:0} seconds."));
@@ -170,6 +174,14 @@ internal sealed partial class ServiceManager
     /// <summary>A start that has failed before there was a process.</summary>
     private void OnNotLaunched(Service service, string reason)
     {
+        if (service.Trial is { } trial)
+        {
+            service.Trial = null;
+            FailTrial(service, trial, reason);
+            WaitForChange(service);
+            RaiseDown(service, reason);
+            return;
+        }
         AddFailure(service, reason);
         if (ComesBack(service)) Retry(service);
         else SetState(service, ServiceState.Stopped);
@@ -181,7 +193,8 @@ internal sealed partial class ServiceManager
         Exception? failure = null;
         try
         {
-            await (instance.Started = GetSettings is not null && instance.Service.Entry.Manifest.Settings.Count > 0 ? StartWithSettingsAsync(instance, GetSettings)
+            Func<ServiceEntry, IMelodyProcess, Task<Dictionary<string, string>>>? getSettings = instance.Trial?.GetSettings ?? GetSettings;
+            await (instance.Started = getSettings is not null && instance.Service.Entry.Manifest.Settings.Count > 0 ? StartWithSettingsAsync(instance, getSettings)
                 : instance.Process.Control.StartAsync(instance.Process.StartInfo, CancellationToken.None));
         }
         catch (Exception exception)
@@ -221,13 +234,14 @@ internal sealed partial class ServiceManager
 
         // It can have been asked to stop meanwhile, and nobody waits for this start then.
         if (!instance.IsCurrent || instance.IsStopWanted || instance.Failure is not null) return;
-        await process.Control.StartAsync(process.StartInfo with { Settings = settings }, CancellationToken.None);
+        await process.Control.StartAsync(process.StartInfo with { Settings = settings, IsTrial = instance.Trial is not null }, CancellationToken.None);
     }
 
     private void OnReady(Instance instance)
     {
         Service service = instance.Service;
         SetState(service, ServiceState.Ready);
+        instance.Trial?.ReadyAt = _time.GetTimestamp();
         service.Trace = service.Trace! with { Ready = service.Trace.Ready ?? GetMicroseconds() };
         service.WhenReady?.SetResult();
         service.WhenReady = null;
@@ -416,6 +430,7 @@ internal sealed partial class ServiceManager
         Service service = instance.Service;
         Log.Error($"{service.Id} (pid {instance.ProcessId}) does not die: it hangs in the kernel.");
         SetState(service, ServiceState.Failed);
+        instance.Trial?.Fail(HangsInKernelReason);
         service.LastFailure = service.Refusal = HangsInKernelReason;
         service.HasFailed = true;
         service.Pending = null;
@@ -465,11 +480,17 @@ internal sealed partial class ServiceManager
         }
 
         string? reason = isDone ? EndedReason : instance.Failure;
+        instance.Trial?.Fail(reason ?? StoppedReason);
         if (_stopping is not null)
         {
             SetState(service, ServiceState.Stopped);
             if (!instance.IsDownRaised && reason is not null) RaiseDown(instance, reason);
             ContinueStopAll();
+        }
+        else if (instance.Trial is not null)
+        {
+            WaitForChange(service);
+            if (!instance.IsDownRaised) RaiseDown(instance, reason ?? StoppedReason);
         }
         else if (service.Pending is { } pending && !service.IsChanging)
         {
@@ -535,7 +556,8 @@ internal sealed partial class ServiceManager
     private void SetFailure(Instance instance, string reason)
     {
         instance.Failure = reason;
-        AddFailure(instance.Service, reason);
+        if (instance.Trial is { } trial) FailTrial(instance.Service, trial, reason);
+        else AddFailure(instance.Service, reason);
     }
 
     private void AddFailure(Service service, string reason)

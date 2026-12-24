@@ -13,10 +13,11 @@ namespace XenoAtom.Melody.SystemHost;
 internal sealed partial class ServiceManager
 {
     /// <summary>
-    /// Stops a service, so that <see cref="ChangePlan"/> can replace it. It does not start before that. Whoever asks for it meanwhile waits for the version that comes then. On the loop.
+    /// Stops a service, so that <see cref="ChangePlan"/> can replace it, or <see cref="StartChangedAsync"/> can start it with other settings. It does not start before that. Whoever asks for it meanwhile
+    /// waits for the process that comes then. On the loop.
     /// </summary>
     /// <param name="service">The id of the service.</param>
-    /// <returns>A task that ends when the process is gone. It fails as the one of <see cref="StopAsync"/>. <see cref="ChangePlan"/> has to follow then too, with the plan from before.</returns>
+    /// <returns>A task that ends when the process is gone. It fails as the one of <see cref="StopAsync"/>. <see cref="ChangePlan"/> has to follow then too, with the plan from before, or <see cref="StartChangedAsync"/>.</returns>
     /// <exception cref="JsonRpcException">The image has no such service (<see cref="JsonRpcErrorCodes.NotFound"/>).</exception>
     internal Task StopToChangeAsync(string service)
     {
