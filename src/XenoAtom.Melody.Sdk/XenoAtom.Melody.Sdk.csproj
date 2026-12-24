@@ -33,6 +33,9 @@
   <ItemGroup>
     <!-- The same source files as in System and the builder, which read what this task writes. -->
     <Compile Include="..\XenoAtom.Melody\Services\*.cs" LinkBase="Services" />
+    <!-- The task checks the settings of a service as System does. -->
+    <Compile Include="..\XenoAtom.Melody\Services\Settings\SettingNode.cs;..\XenoAtom.Melody\Services\Settings\SettingPath.cs;..\XenoAtom.Melody\Services\Settings\SettingProblem.cs;..\XenoAtom.Melody\Services\Settings\SettingRisk.cs" LinkBase="Services\Settings" />
+    <Compile Include="..\XenoAtom.Melody\Services\Settings\SettingsChecker.cs;..\XenoAtom.Melody\Services\Settings\SettingsSchema.cs;..\XenoAtom.Melody\Services\Settings\TextFormat.cs;..\XenoAtom.Melody\Services\Settings\TextFormats.cs" LinkBase="Services\Settings" />
     <!-- How a module runs with the framework of the machine. The builder and `melody run` do the same. -->
     <Compile Include="..\XenoAtom.Melody\Services\Image\ModuleConfiguration.cs" Link="Services\ModuleConfiguration.cs" />
     <None Include="Sdk\*" Pack="true" PackagePath="Sdk\" />

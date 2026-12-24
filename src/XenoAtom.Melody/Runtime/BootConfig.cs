@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Globalization;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Runtime;
 
@@ -68,8 +69,6 @@ public sealed class BootConfig
 
     /// <summary>The name of a machine that has no other one.</summary>
     public const string DefaultMachineName = "melody";
-
-    private const int MaxMachineNameLength = 63;
 
     private readonly Dictionary<string, string> _rawParameters;
 
@@ -245,9 +244,7 @@ public sealed class BootConfig
     /// </summary>
     /// <param name="name">The name.</param>
     /// <returns><see langword="true"/> if a network accepts the name.</returns>
-    public static bool IsMachineName(string? name) =>
-        name is { Length: > 0 and <= MaxMachineNameLength } && name[0] != '-' && name[^1] != '-' && name.All(static c => char.IsAsciiLetterOrDigit(c) || c == '-') &&
-        !name.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+    public static bool IsMachineName(string? name) => name is not null && TextFormats.IsMachineName(name);
 
     /// <summary>
     /// Reads and parses <c>/proc/cmdline</c>, returning default <see cref="BootConfig"/> if unavailable.
