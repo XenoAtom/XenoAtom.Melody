@@ -221,6 +221,14 @@ internal static partial class SettingsLayers
         }
         if (problems.Count > count) return null;
 
+        // A reset of the last entry resets the whole setting. A later edit in the same batch can still add an entry.
+        foreach (string[] names in paths)
+        {
+            if (names.Length != 2 || result[names[0]] is not JsonObject { Count: 0 } || overrides[names[0]] is JsonObject { Count: 0 }) continue;
+            if (Reset(schema, result, names[0]) is { } problem) problems.Add(new SettingProblem(SettingPath.Join(names), problem));
+        }
+        if (problems.Count > count) return null;
+
         // The machine can have something wrong already, for example of another version. It does not stand in the way of a change elsewhere.
         CheckChanges(schema, overrides, result, problems);
         return problems.Count > count ? null : result;
@@ -402,8 +410,8 @@ internal static partial class SettingsLayers
 
         if (converted?[names[0]] is JsonObject complete && HasOnlyOld(schema, result, names[0]))
         {
-            // Nothing is reset, so nothing needs to be written.
-            if (names.Length == 2 && edit.Kind == SettingEditKind.Reset && !complete.ContainsKey(names[1])) return null;
+            // An entry hidden by the converted dictionary also belongs to this layer. Resetting it reveals the entry below.
+            if (names.Length == 2 && edit.Kind == SettingEditKind.Reset && !complete.ContainsKey(names[1]) && (below[names[0]] as JsonObject)?.ContainsKey(names[1]) != true) return null;
             WriteConverted(result, names[0], complete, below);
         }
 
@@ -428,8 +436,6 @@ internal static partial class SettingsLayers
             entries[key] = record;
         }
 
-        // Without an entry, the machine has set nothing.
-        if (entries.Count == 0) return Reset(schema, result, names[0]);
         if (entries.Parent is null) result[names[0]] = entries;
         return null;
     }

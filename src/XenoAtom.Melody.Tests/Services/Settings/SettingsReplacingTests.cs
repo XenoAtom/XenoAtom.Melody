@@ -157,6 +157,22 @@ public sealed class SettingsReplacingTests
     }
 
     [TestMethod]
+    public void AConvertedNull_IsNotAMissingSetting()
+    {
+        SettingsSchema schema = SettingsSchema.Parse(TestSchemas.Json(TestSchemas.Group("""
+            "old": { "description": "A name.", "type": "string", "default": "", "deprecated": true, "x-replaced-by": "name" },
+            "name": { "description": "A name.", "type": ["string", "null"], "default": "new" }
+            """)));
+        var layer = new SettingsLayer("machine", TestSchemas.Object("""{"old":""}"""));
+        SettingConversion conversion = SettingsLayers.FindConversion(schema, "name", layer)!;
+        Assert.IsNull(SettingsLayers.ReadConverted(schema, "name", """{"name":null}""", out JsonNode? value));
+        Assert.IsNull(value);
+        SettingsLayer[] layers = SettingsLayers.Replace(schema, [layer], [(conversion, value)]);
+        Assert.AreEqual("""{"name":null}""", SettingsLayers.Merge(schema, layers).ToJsonString());
+        Assert.AreEqual(new LayeredValue("name", null, "machine"), Assert.ContainsSingle(SettingsLayers.List(schema, layers)));
+    }
+
+    [TestMethod]
     public void AnswerThatIsTooLarge()
     {
         string answer = new JsonObject { ["hosts"] = new JsonArray(new string('a', SettingsChecker.MaxBytes)) }.ToJsonString();
@@ -188,6 +204,8 @@ public sealed class SettingsReplacingTests
     [DataRow("label1", "\"a\"", "label")]
     [DataRow("host1", "null", "hosts")]
     [DataRow("servers1", "[]", "sources")]
+    [DataRow("last1", "\"a\"", "sources")]
+    [DataRow("cards1", "{}", "nets")]
     [DataRow("cards1/a/ip", "\"1\"", "nets")]
     [DataRow("cards1/a", null, "nets")]
     public void AnOldSetting_CannotChange(string path, string? json, string name)
@@ -195,7 +213,7 @@ public sealed class SettingsReplacingTests
         string expected = $"{path}: '{name}' replaces this setting. Change '{name}' instead.";
         const string Machine = """{"label1":"b","host1":"b","servers1":["b"],"cards1":{"a":{"ip":"2"}}}""";
         if (json is not null) Assert.AreEqual(expected, Apply(null, Machine, Edit(path, json)));
-        if (path.StartsWith("cards1", StringComparison.Ordinal)) Assert.AreEqual(expected, Apply(null, Machine, new SettingEdit(path, Remove)));
+        Assert.AreEqual(expected, Apply(null, Machine, new SettingEdit(path, Remove)));
         Assert.AreEqual(expected, Apply(null, Machine, new SettingEdit(path, Reset)));
 
         // The PC says the same before it asks the machine.
@@ -235,6 +253,9 @@ public sealed class SettingsReplacingTests
     [DataRow(null, """{"servers1":["a","b"]}""", Reset, "sources/a", """{"servers1":["a","b"],"sources":{"b":{"order":2}}}""")]
     [DataRow("""{"sources":{"a":{}}}""", """{"servers1":["a","b"]}""", Reset, "sources/a", """{"servers1":["a","b"],"sources":{"b":{"order":2}}}""", DisplayName = "The entry of the image counts again")]
     [DataRow(null, """{"servers1":["a"]}""", Reset, "sources/x", """{"servers1":["a"]}""", DisplayName = "An entry that is not there")]
+    [DataRow("""{"sources":{"i":{},"j":{}}}""", """{"servers1":["a"]}""", Reset, "sources/i", """{"servers1":["a"],"sources":{"a":{"order":1},"j":null}}""", DisplayName = "A hidden entry of the image counts again")]
+    [DataRow("""{"sources":{"i":{}}}""", """{"servers1":[]}""", Reset, "sources/i", "{}", DisplayName = "The last hidden entry")]
+    [DataRow(null, """{"servers1":["a"],"sources":{}}""", Reset, "sources/x", """{"servers1":["a"],"sources":{}}""", DisplayName = "Resetting an absent entry leaves the empty dictionary in place")]
     [DataRow(null, """{"servers1":["a"],"last1":"b","other":true}""", Reset, "sources", """{"other":true}""")]
     [DataRow(null, """{"servers1":["a"],"other":true}""", Reset, "sources/a", """{"other":true}""", DisplayName = "The last entry")]
     [DataRow(null, """{"servers1":["a"],"sources":{"b":{}}}""", Reset, "sources/b", "{}", DisplayName = "The last entry beside an old value")]
@@ -249,6 +270,18 @@ public sealed class SettingsReplacingTests
     public void SeveralEdits_WriteTheConvertedEntriesOnce() =>
         Assert.AreEqual("""{"servers1":["a","b"],"label1":"x","sources":{"a":null,"b":{"order":2},"c":{"order":3}},"label":"y"}""",
             Apply(null, """{"servers1":["a","b"],"label1":"x"}""", new SettingEdit("sources/a", Remove), Edit("sources/c/order", "3"), Edit("label", "\"y\"")));
+
+    [TestMethod]
+    [DataRow("""{"servers1":["a"]}""")]
+    [DataRow("""{"servers1":["a"],"sources":{"a":{}}}""")]
+    public void ReplacingTheLastEntryInOneBatch_KeepsTheOldValue(string machine)
+    {
+        const string Expected = """{"servers1":["a"],"sources":{"b":{"order":2}}}""";
+        var reset = new SettingEdit("sources/a", Reset);
+        SettingEdit set = Edit("sources/b/order", "2");
+        Assert.AreEqual(Expected, Apply(null, machine, reset, set));
+        Assert.AreEqual(Expected, Apply(null, machine, set, reset));
+    }
 
     [TestMethod]
     public void AFailedConversion_LeavesOnlyTheEdit()
