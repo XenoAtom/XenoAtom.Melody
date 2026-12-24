@@ -48,6 +48,16 @@ public sealed class SystemServicesTests
     }
 
     [TestMethod]
+    public void OnlyANormalStartWithThePlanAndTheDiskCanConsumeTheTransfer()
+    {
+        Assert.IsTrue(SystemServices.CanImportSettings(BootTarget.Normal, isStored: true, hasPlan: true));
+        Assert.IsFalse(SystemServices.CanImportSettings(BootTarget.Normal, isStored: true, hasPlan: false));
+        Assert.IsFalse(SystemServices.CanImportSettings(BootTarget.Normal, isStored: false, hasPlan: true));
+        Assert.IsFalse(SystemServices.CanImportSettings(BootTarget.Rescue("test"), isStored: true, hasPlan: true));
+        Assert.IsFalse(SystemServices.CanImportSettings(BootTarget.Setup("/dev/test"), isStored: true, hasPlan: true));
+    }
+
+    [TestMethod]
     public void SettingThatTheKernelRefuses_IsLoggedAndDoesNotEndTheStart()
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Only on Linux.");

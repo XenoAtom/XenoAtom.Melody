@@ -189,6 +189,37 @@ public sealed class SettingsTransferTests
     }
 
     [TestMethod]
+    public async Task Export_LeavesOutAPackageThatHadTheSameGroupName()
+    {
+        await using SettingsMachine machine = new(Stick);
+        new SettingsStore(machine.Root, TimeProvider.System).Save(Clock, Clock, "nuget.org/Somebody", new JsonObject { ["zone"] = "CET" }, new SettingsAuthor("test"), []);
+        Assert.IsNull(await ExportAsync(machine));
+    }
+
+    [TestMethod]
+    public async Task Export_DoesNotSilentlyLeaveOutAnUnreadableGroup()
+    {
+        await using SettingsMachine machine = new(Stick);
+        machine.Store(ClockValues);
+        File.WriteAllText(Path.Combine(machine.Root, Clock, "main.json"), "not a revision");
+        Assert.Contains("Change or reset them first.", (await Assert.ThrowsExactlyAsync<InvalidDataException>(() => ExportAsync(machine))).Message);
+    }
+
+    /// <summary>The first revision on the disk needs space for its author and reason too.</summary>
+    [TestMethod]
+    public async Task Export_RefusesAGroupThatWouldNotFitOnTheDisk()
+    {
+        await using SettingsMachine machine = new(Stick);
+        var values = new JsonObject { ["place"] = "" };
+        var store = new SettingsStore(machine.Root, TimeProvider.System);
+        var author = new SettingsAuthor("test");
+        StoredRevision revision = store.Save(Clock, Clock, ServiceRule.ImageSigner, values, author, []).Revision;
+        values["place"] = new string('a', SettingsStore.MaxLength - revision.ToJson().Length - 8);
+        store.Save(Clock, Clock, ServiceRule.ImageSigner, values, author, []);
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => ExportAsync(machine));
+    }
+
+    [TestMethod]
     public void WithoutAFile_NothingHappens()
     {
         Start(static step => Assert.Fail($"{step}"));
@@ -265,6 +296,44 @@ public sealed class SettingsTransferTests
         AssertPartitionIsClean();
     }
 
+    /// <summary>A reset before the first successful import must last, even if the group had no file at the time.</summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AResetBeforeTheFirstSave_SurvivesTheRetry(bool rescue)
+    {
+        Transfer((Machine, MachineValues));
+        if (!rescue) Start(static step =>
+        {
+            if (step == SettingsSaveStep.Write) throw new IOException("The disk is full.");
+        });
+        Assert.IsTrue(File.Exists(OnPartition));
+
+        await using (SettingsMachine machine = new(Disk, mode: rescue ? SettingsMode.Rescue : SettingsMode.Normal, system: new MachineService("paired", _root, static _ => { })))
+        {
+            ISettings client = machine.OpenEditor();
+            string id = await BeginAsync(client, Machine, new SettingEdit("name", SettingEditKind.Reset));
+            Assert.AreEqual(SettingsResult.Saved, (await UntilAsync(client, id)).Result);
+        }
+        Start();
+        Assert.AreEqual((1, "{}"), Read(Machine));
+        AssertPartitionIsClean();
+    }
+
+    [TestMethod]
+    public void AResetAfterTheCheck_IsNotReplaced()
+    {
+        Transfer((Clock, ClockValues));
+        Start(step =>
+        {
+            if (step == SettingsSaveStep.Folders) OpenDisk().Save(Clock, Clock, ServiceRule.ImageSigner, [], new SettingsAuthor("test"), []);
+        });
+        Assert.AreEqual((1, "{}"), Read(Clock));
+        Start();
+        Assert.AreEqual((1, "{}"), Read(Clock));
+        AssertPartitionIsClean();
+    }
+
     /// <summary>The zeros are written, all of them or only some sectors, and the file still has its name.</summary>
     [TestMethod]
     [DataRow(0, 1000)]
@@ -333,6 +402,35 @@ public sealed class SettingsTransferTests
     }
 
     [TestMethod]
+    public void TheDiskMustConfirmTheWholeImport_EvenWhenEveryFileIsVisible()
+    {
+        TransferAll();
+        Start(FailConfirmation);
+        Assert.IsTrue(File.Exists(OnPartition));
+        Start(FailConfirmation);
+        Assert.IsTrue(File.Exists(OnPartition));
+        Start();
+        AssertAllAreThere();
+
+        static void FailConfirmation(SettingsSaveStep step)
+        {
+            if (step == SettingsSaveStep.Flush) throw new IOException("The disk has not confirmed the folders.");
+        }
+    }
+
+    [TestMethod]
+    public void TheFirstStart_OverwritesTheWholeFileBeforeDeletingIt()
+    {
+        TransferAll();
+        string space = Path.Combine(_root, "space");
+        File.CreateHardLink(space, OnPartition);
+        long length = new FileInfo(space).Length;
+        Start();
+        CollectionAssert.AreEqual(new byte[length], File.ReadAllBytes(space));
+        AssertAllAreThere();
+    }
+
+    [TestMethod]
     public void AGroupThatTheImageDoesNotHave_IsOnlyAMessage()
     {
         Transfer((Clock, ClockValues), ("sample.gone", """{"text":"private"}"""));
@@ -355,6 +453,7 @@ public sealed class SettingsTransferTests
     [DataRow("[]")]
     [DataRow("""{ "format": 2, "groups": { "sample.clock": { "zone": "private" } } }""")]
     [DataRow("""{ "format": 1 }""")]
+    [DataRow("""{ "format": 1, "groups": { "private\ntext": {} } }""")]
     [DataRow("""{ "format": 1, "groups": { "sample.clock": null } }""")]
     [DataRow("""{ "format": 1, "groups": { "sample.clock": "private" } }""")]
     [DataRow("""{ "format": 1, "groups": { "sample.clock": { "zone": "private" }, "sample.clock": {} } }""")]
@@ -381,9 +480,15 @@ public sealed class SettingsTransferTests
         Assert.AreEqual((1, DisplayValues), Read(Display));
         AssertPartitionIsClean();
 
-        File.WriteAllBytes(OnPartition, new byte[8 * SettingsStore.MaxLength]);
+        // The last block is shorter than the ones before it. It must not be left readable or padded.
+        byte[] oversized = new byte[8 * SettingsStore.MaxLength + 1];
+        oversized.AsSpan().Fill(42);
+        File.WriteAllBytes(OnPartition, oversized);
+        string space = Path.Combine(_root, "oversized");
+        File.CreateHardLink(space, OnPartition);
         Start();
         AssertPartitionIsClean();
+        CollectionAssert.AreEqual(new byte[oversized.Length], File.ReadAllBytes(space));
     }
 
     private sealed class PowerCutException : Exception;

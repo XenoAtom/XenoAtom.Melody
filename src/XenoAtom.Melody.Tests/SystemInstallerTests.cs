@@ -177,6 +177,46 @@ public sealed class SystemInstallerTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task A_failed_or_cancelled_installation_erases_both_private_files(bool cancel)
+    {
+        using SystemInstaller installer = Open();
+        using var stop = new CancellationTokenSource();
+        Task<string?> installation = installer.WriteAsync(s_pairing, s_settings, step =>
+        {
+            if (step == SystemCopyStep.Written)
+            {
+                foreach (string name in new[] { "pairing.json", "settings.json" })
+                    File.CreateHardLink(Path.Combine(_root, name), Path.Combine(_root, "disk", "melody", name));
+                if (cancel) stop.Cancel();
+                else Write("disk/melody/a/vmlinuz", [0]);
+            }
+            return Task.CompletedTask;
+        }, stop.Token);
+        if (cancel) await Assert.ThrowsAsync<OperationCanceledException>(() => installation);
+        else await Assert.ThrowsExactlyAsync<InvalidDataException>(() => installation);
+        Assert.IsFalse(CanStart());
+        foreach (string name in new[] { "pairing.json", "settings.json" })
+        {
+            Assert.IsFalse(File.Exists(Path.Combine(_root, "disk", "melody", name)));
+            byte[] erased = File.ReadAllBytes(Path.Combine(_root, name));
+            CollectionAssert.AreEqual(new byte[erased.Length], erased);
+        }
+    }
+
+    [TestMethod]
+    public async Task A_failure_after_boot_cfg_keeps_the_private_files_for_the_first_start()
+    {
+        using SystemInstaller installer = Open(() =>
+        {
+            if (CanStart()) throw new IOException("The last write was not confirmed.");
+        });
+        await Assert.ThrowsExactlyAsync<IOException>(() => installer.WriteAsync(s_pairing, s_settings, onStep: null));
+        AssertComplete();
+    }
+
+    [TestMethod]
     public async Task Without_a_boot_loader_or_settings_of_the_machine()
     {
         File.Delete(Path.Combine(_root, "stick/melody/machine.cfg"));

@@ -319,11 +319,13 @@ internal sealed partial class SettingsManager
     private async Task RunAsync(Trial trial, ChangeGate.Pass pass, bool isEffective)
     {
         string group = trial.Group.Schema.Name, by = trial.Author.By;
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         SettingsChange result;
         try
         {
             string names = string.Join(" and ", SettingsLayers.FindChanged(trial.Group.Schema, trial.Group.Overrides, trial.Candidate.Overrides).Select(static path => $"'{path[0]}'").Distinct());
             if (names.Length > 0) Log.Info($"{by} changes {names} of {group}{(trial.Question is { } allowed ? $", which {trial.Operation.Caller.Component} has allowed for a person with the question {allowed.Number}" : string.Empty)}.");
+            if (isEffective && trial.Loaded.Holder.DelaysLaunches) _manager.BeforeLaunch = ended.Task;
             result = isEffective ? await TryAsync(trial) : await SaveOnlyAsync(trial);
         }
         catch (Exception exception)
@@ -333,6 +335,8 @@ internal sealed partial class SettingsManager
         }
         finally
         {
+            _manager.BeforeLaunch = null;
+            ended.SetResult();
             _trial = null;
             pass.Dispose();
 
@@ -568,7 +572,9 @@ internal sealed partial class SettingsManager
             JsonObject overrides = trial.Candidate.Overrides;
             try
             {
-                if (StoredSettings.SameValues(group.Overrides, overrides))
+                // Even a reset to an empty group needs its first file. Otherwise a retry of the installation can bring the old values back.
+                bool firstReset = before is { Current: null, Problem: null } && overrides.Count == 0;
+                if (!firstReset && StoredSettings.SameValues(group.Overrides, overrides))
                 {
                     // A repeated request must not report success for a value that the file no longer has.
                     StoredSettings same = await Task.Run(() => _store.Load(service, name, signer));
@@ -603,6 +609,7 @@ internal sealed partial class SettingsManager
                     // The file has changed in another way, such as from a damaged one to its backup. The next start of the machine finds this too.
                     group.Stored = stored;
                     group.Merged = Merge(loaded.Holder, group);
+                    await loaded.Holder.ReloadAsync();
                     return $"{error} The disk has the revision {stored.Current.Revision} now. {stored.Problem}".TrimEnd();
                 }
 
@@ -636,7 +643,11 @@ internal sealed partial class SettingsManager
             bool isOld = StoredSettings.SameValues(stored.Current?.Values ?? group.Earlier, group.Overrides);
             group.Stored = stored;
             group.Uncertainty = null;
-            if (!isOld) group.Merged = Merge(loaded.Holder, group);
+            if (!isOld)
+            {
+                group.Merged = Merge(loaded.Holder, group);
+                await loaded.Holder.ReloadAsync();
+            }
             Renew(group);
         }
         finally

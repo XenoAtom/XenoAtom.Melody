@@ -302,7 +302,7 @@ Each PC and each machine have a key, and a machine knows the public keys of its 
 
 A real machine gets its address from the router, and can get another one tomorrow. You do not have to care: name the machine, and the PC finds it.
 
-- **The machine tells its network** its name, its addresses and the hash of its public key, with multicast DNS (`_melody._tcp.local`). Only a development image does that. A 64-character name is shortened to 63 characters in the announcement; its pairing name and key stay the same.
+- **The machine tells its network** its name, its addresses and the hash of its public key, with multicast DNS (`_melody._tcp.local`). Only a development image does that. Changing the [machine name](09-settings.md#the-machine-itself) changes the announcement, not the pairing key or the name you use with `--device`.
 - **The PC remembers the last address.** When nothing answers there within 300 ms, it asks the network, and tries the addresses that claim the key of the machine, 16 at the same time and 64 in all. The first one that proves the key is the new address.
 - **No router is necessary.** A cable directly between the PC and the machine is enough.
 

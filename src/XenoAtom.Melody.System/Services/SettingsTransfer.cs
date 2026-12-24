@@ -25,6 +25,12 @@ internal sealed record SettingsTransfer(int Format, Dictionary<string, JsonObjec
 
     private static readonly Logger Log = LogManager.GetLogger("services");
 
+    private static readonly SettingsAuthor s_author = new(SystemContracts.Provider, Reason: "Taken along by melody setup");
+
+    /// <summary>Checks that the first revision will fit, including the author and reason that the new disk adds.</summary>
+    internal static string? FindSizeProblem(string service, string group, JsonObject values) =>
+        SettingsStore.FindSizeProblem(service, group, ServiceRule.ImageSigner, values, s_author, revision: 1);
+
     /// <summary>Gets the groups that can be taken along: those of the services of the image, and the one of System. A package is not on the new disk, so its settings stay behind.</summary>
     /// <param name="image">The plan of the image, without packages.</param>
     internal static IEnumerable<(string Service, SettingsSchema Schema)> GetGroups(BootPlan image) =>
@@ -77,24 +83,42 @@ internal sealed record SettingsTransfer(int Format, Dictionary<string, JsonObjec
             if (esp.ReadFile(SystemDiskLayout.SettingsFile, (groups.Length + 1) * SettingsStore.MaxLength) is not { } content) return;
 
             // JSON has no zeros. They come from an earlier start: it had saved everything, and the power has failed before the file was gone.
-            if (content.AsSpan().Contains((byte)0)) Log.Info("An earlier start has taken the settings from the installation, and could not finish to delete them. It happens now.");
+            if (content.AsSpan().Contains((byte)0)) Log.Info("An earlier start began to erase the installation settings. System will finish erasing them now.");
             else transferred = Parse(content);
         }
         catch (InvalidDataException exception)
         {
-            Log.Error($"The settings from the installation cannot be used, so this machine begins without them: {exception.Message}");
+            Log.Error($"System cannot import the settings from the installation. {exception.Message}");
         }
 
+        bool hasSettings = transferred.Count > 0;
         bool isSaved = true;
         foreach ((string service, SettingsSchema schema) in groups)
         {
             if (transferred.Remove(schema.Name, out JsonObject? values)) isSaved &= TrySave(store, service, schema.Name, values);
         }
-        foreach (string unknown in transferred.Keys) Log.Warn($"The installation has brought settings for '{unknown}', and the image has no such group.");
+        foreach (string unknown in transferred.Keys)
+        {
+            // A malformed name can contain private text. Only log names that an image could declare.
+            Log.Warn(ServiceName.IsValid(unknown) ? $"The image has no settings group named '{unknown}'." : "The installation contains an invalid settings group name.");
+        }
+
+        if (hasSettings && isSaved)
+        {
+            try
+            {
+                store.ConfirmImport();
+            }
+            catch (Exception exception) when (IsFailure(exception))
+            {
+                Log.Error(exception, "The disk did not confirm the settings from the installation.");
+                isSaved = false;
+            }
+        }
 
         // Everybody who has the disk can read this partition.
         if (isSaved) esp.EraseFile(SystemDiskLayout.SettingsFile);
-        else Log.Warn("The settings from the installation stay on the first partition of the disk, and the next start tries it again.");
+        else Log.Warn("The settings from the installation remain on the first partition. System will try again at the next normal start.");
     }
 
     /// <returns>Whether the next start needs the values no more.</returns>
@@ -104,24 +128,23 @@ internal sealed record SettingsTransfer(int Format, Dictionary<string, JsonObjec
         {
             if (store.HasSaved(service, group))
             {
-                Log.Info($"This machine has settings of its own for {group}, so those from the installation do not count.");
+                Log.Info($"System kept the existing settings for {group}.");
                 return true;
             }
-            SavedSettings saved = store.Save(service, group, ServiceRule.ImageSigner, values, new SettingsAuthor(SystemContracts.Provider, Reason: "Taken along by melody setup"), []);
+            if (FindSizeProblem(service, group, values) is { } tooLarge)
+            {
+                Log.Error(tooLarge);
+                return true; // No installer writes this, and a retry cannot make it fit.
+            }
+            SavedSettings saved = store.Save(service, group, ServiceRule.ImageSigner, values, s_author, [], expected: new StoredSettings(null, null));
             if (saved.Notice is not { } notice)
             {
-                Log.Info($"This machine has the settings for {group} that it had before the installation.");
+                Log.Info($"System imported the settings for {group}.");
                 return true;
             }
-            Log.Error($"The settings for {group} from the installation: {notice}");
+            Log.Error($"The disk did not confirm the settings for {group}. {notice}");
         }
-        catch (InvalidDataException exception)
-        {
-            // It would be the same at the next start.
-            Log.Error($"The settings for {group} from the installation cannot be used: {exception.Message}");
-            return true;
-        }
-        catch (Exception exception) when (IsFailure(exception))
+        catch (Exception exception) when (exception is InvalidDataException || IsFailure(exception))
         {
             Log.Error(exception, $"The settings for {group} from the installation cannot be saved.");
         }
@@ -133,7 +156,7 @@ internal sealed record SettingsTransfer(int Format, Dictionary<string, JsonObjec
         try
         {
             using JsonDocument document = JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false });
-            if (document.Deserialize(SettingsTransferJson.Default.SettingsTransfer) is not { Format: KnownFormat, Groups: { } groups } || groups.Values.Any(static values => values is null)) throw new InvalidDataException("It has another content.");
+            if (document.Deserialize(SettingsTransferJson.Default.SettingsTransfer) is not { Format: KnownFormat, Groups: { } groups } || groups.Values.Any(static values => values is null)) throw new InvalidDataException("The file does not have the expected format.");
 
             // JsonObject leaves escaped characters unread until the values are written.
             foreach (JsonObject values in groups.Values) _ = values.ToJsonString();

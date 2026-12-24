@@ -182,16 +182,16 @@ melody settings set melody.machine name=kitchen timeZone=Europe/Paris
 
 | Setting of `melody.machine` | Value |
 | :--- | :--- |
-| `name` | Up to 63 letters, digits and hyphens. Capital letters become small ones. |
+| `name` | Use 1 to 63 ASCII letters, digits or hyphens. A hyphen cannot come first or last. The name `localhost` is reserved. System converts letters to lower case. |
 | `timeZone` | A name of the tz database that the image has, such as `Europe/Paris`, with the same upper and lower case. It is `UTC` by default. The clock itself always runs in UTC. |
 
-System has this group, and no service has to start again for it. So a change counts at once, and nobody has to confirm it. When the kernel refuses the name or the file cannot be saved, the old values come back. An image cannot set these two settings.
+System owns this group. An image cannot set either value. No service needs to restart, so there is no waiting period or confirmation. System tries the name in the kernel and saves the settings before it publishes them. If the kernel refuses the name or the save fails, System restores the previous values. New processes wait for the outcome so they never inherit a trial name.
 
 **The machine takes the first of these names:**
 
-1. The kernel parameter `melody.name`. It counts like a `melody.set` for this setting, so it hides the name that somebody sets on the machine.
+1. The kernel parameter `melody.name`. It takes precedence over `melody.set=melody.machine:name=…`, regardless of their order. Both override the saved name for this boot.
 2. The setting `name`.
-3. The name from its [pairing](../01-design/04-capabilities-and-security.md#access-from-the-pc), such as the one of `melody usb --name`. One with more than 63 characters does not count.
+3. The name from its [pairing](../01-design/04-capabilities-and-security.md#access-from-the-pc), such as the one from `melody usb --name`. It must also be a valid machine name.
 4. `melody`.
 
 > [!NOTE]
@@ -201,7 +201,7 @@ System has this group, and no service has to start again for it. So a change cou
 
 | Who | What happens |
 | :--- | :--- |
-| `melody.devlink` | It tells the network the new name at once, and takes the old one back. Your PC knows the machine by its key, so the pairing and the open connections stay. The name that you use with `--device` belongs to your PC, and stays too. |
+| `melody.devlink` | It announces the new name and withdraws the old one. Your PC recognizes the machine by its key. The pairing, open connections and name you use with `--device` stay the same. |
 | `melody.dashboard` | It shows all times in the new time zone at once. |
 | `melody.network` | The DHCP server hears of the new name after the next start of the service. |
 | Each other service | A process gets both values at its start and keeps them: `Environment.MachineName` and `TimeZoneInfo.Local` change with its next start. |

@@ -165,6 +165,7 @@ public sealed class PackagesServiceTests
         await AssertFailsAsync(JsonRpcErrorCodes.InvalidParams, "'../x' is not the id of a service.", () => packages.DeleteStateAsync("../x", PackageEntry.FirstUser));
         await AssertFailsAsync(JsonRpcErrorCodes.InvalidParams, $"The user 990 is not one of a package. Those are from {PackageEntry.FirstUser} to {PackageEntry.LastUser}.", () => packages.DeleteStateAsync("sample.gone", 990));
         await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "sample.clock is a service of the image, so its data stays.", () => packages.DeleteStateAsync(Clock, PackageEntry.FirstUser));
+        await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "melody.machine belongs to System, so its data stays.", () => packages.DeleteStateAsync(MachineService.Group, PackageEntry.FirstUser));
         await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "sample.zone is there, so its data stays. Remove the package first.", () => packages.DeleteStateAsync(Zone, PackageEntry.FirstUser));
         Assert.IsEmpty(_machine.Deleted);
         Assert.IsEmpty(_deletedSettings);

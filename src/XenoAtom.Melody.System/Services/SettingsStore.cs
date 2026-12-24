@@ -18,6 +18,9 @@ namespace XenoAtom.Melody.SystemHost;
 /// <param name="Problem">What is wrong with the file, or <see langword="null"/>. It never has a value of a setting.</param>
 internal sealed record StoredSettings(StoredRevision? Current, string? Problem)
 {
+    /// <summary>Gets whether the file is readable but belongs to someone else. The installer leaves it behind.</summary>
+    internal bool HasAnotherOwner { get; init; }
+
     // JsonNode.DeepEquals treats 3.0 and 3 as equal, but only the second spelling fits an integer setting.
     internal static bool SameValues(JsonObject? first, JsonObject? second) => first?.ToJsonString() == second?.ToJsonString();
 
@@ -111,7 +114,7 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
             using var all = new SecureDirectory(root);
             using SecureDirectory folder = all.OpenDirectory(service);
             Found found = Read(folder, name, service, group, owner);
-            return new StoredSettings(found.Current, found.Problem);
+            return new StoredSettings(found.Current, found.Problem) { HasAnotherOwner = found is { State: FileState.Good, Current: null } };
         }
         catch (Exception exception) when (IsFailure(exception))
         {
@@ -120,31 +123,34 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
     }
 
     /// <summary>
-    /// Gets whether anything was ever saved for a group, by any owner, also when nobody can read it any more. The disk has confirmed it then: System can have stopped between the name of a file and the answer of the
-    /// disk, and the next one still sees the file.
+    /// Gets whether anything was ever saved for a group, by any owner, even when nobody can read it any more. This does not prove that the file is on disk. See <see cref="ConfirmImport"/>.
     /// </summary>
     /// <param name="service">The id of the service.</param>
     /// <param name="group">The name of the group.</param>
     /// <exception cref="ArgumentException">The group cannot belong to the service.</exception>
-    /// <exception cref="IOException">The files cannot be read, or the disk does not confirm them.</exception>
+    /// <exception cref="IOException">The files cannot be read.</exception>
     /// <exception cref="UnauthorizedAccessException">The files cannot be read.</exception>
-    /// <exception cref="LinuxException">The files cannot be read, or the disk does not confirm them.</exception>
+    /// <exception cref="LinuxException">The files cannot be read.</exception>
     internal bool HasSaved(string service, string group)
     {
         string name = GetFileName(service, group);
         if (!Directory.Exists(Path.Combine(root, service))) return false;
         using var all = new SecureDirectory(root);
         using SecureDirectory folder = all.OpenDirectory(service);
-        if (File.Exists(Path.Combine(folder.AccessPath, name + ".json")))
-        {
-            Flush(folder);
-            return true;
-        }
+        if (File.Exists(Path.Combine(folder.AccessPath, name + ".json"))) return true;
         if (!Directory.Exists(Path.Combine(folder.AccessPath, EarlierFolder))) return false;
 
         // The version 0 is there before the first one, so a power cut can leave it alone.
         using SecureDirectory earlier = folder.OpenDirectory(EarlierFolder);
         return FindEarlier(earlier, name).Any(static version => version.Number > 0);
+    }
+
+    /// <summary>Confirms the files and all their parent directories before System erases the transfer. A previous System can have stopped after creating any of them but before the disk confirmed it.</summary>
+    internal void ConfirmImport()
+    {
+        using var disk = new SecureDirectory(Path.GetDirectoryName(Path.GetDirectoryName(root)!)!);
+        onStep?.Invoke(SettingsSaveStep.Flush);
+        disk.FlushFileSystem();
     }
 
     /// <summary>Reads the version that counts and the earlier ones that can still be used.</summary>
@@ -243,9 +249,10 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
     /// <param name="owner">Who vouches for the service.</param>
     /// <param name="values">All that this machine would set.</param>
     /// <param name="author">Who would change it.</param>
+    /// <param name="revision">The revision to write, or the largest possible number if it is not known yet.</param>
     /// <returns>The reason, or <see langword="null"/> when it fits.</returns>
-    internal static string? FindSizeProblem(string service, string group, string owner, JsonObject values, SettingsAuthor author) =>
-        DescribeSize(group, Create(service, group, owner, values, author, StoredRevision.MaxRevision, DateTimeOffset.MaxValue).ToJson());
+    internal static string? FindSizeProblem(string service, string group, string owner, JsonObject values, SettingsAuthor author, int revision = StoredRevision.MaxRevision) =>
+        DescribeSize(group, Create(service, group, owner, values, author, revision, DateTimeOffset.MaxValue).ToJson());
 
     private static string? DescribeSize(string group, byte[] content) =>
         content.Length <= MaxLength ? null : $"The settings of this machine for {group} would have {content.Length} bytes, and at most {MaxLength} are possible.";

@@ -101,7 +101,11 @@ public sealed class DeviceFinder
         int end = name.IndexOf(' ');
         if (end < 0) return IsMachineName(name);
         ReadOnlySpan<char> number = name.AsSpan(end + 1);
-        return IsMachineName(name[..end]) && number.Length is > 2 and <= 8 && number[0] == '(' && number[^1] == ')' && !number[1..^1].ContainsAnyExceptInRange('0', '9');
+        if (number.Length is <= 2 or > 8 || number[0] != '(' || number[^1] != ')' || number[1..^1].ContainsAnyExceptInRange('0', '9')) return false;
+
+        // A conflict suffix can shorten an ASCII name to fit the 63-byte label, leaving a hyphen at the cut.
+        string prefix = name[..end];
+        return IsMachineName(prefix) || (name.Length == 63 && prefix.EndsWith('-') && IsMachineName(prefix.TrimEnd('-')));
     }
 
     /// <summary>A machine announces the name in its settings, or the one from its pairing. Each of the two allows some names that the other one does not. Both have only small letters.</summary>

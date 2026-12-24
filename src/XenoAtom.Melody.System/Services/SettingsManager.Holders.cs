@@ -80,6 +80,12 @@ internal sealed partial class SettingsManager
         /// <summary>Gets whether what a process does, or does not do, says something about the next one.</summary>
         internal abstract bool IsWanted(IMelodyProcess process);
 
+        /// <summary>Gets whether a new process would inherit values that have not been saved yet.</summary>
+        internal virtual bool DelaysLaunches => false;
+
+        /// <summary>Checks and uses a file that has changed outside System. A service does this at its next start.</summary>
+        internal virtual Task ReloadAsync() => Task.CompletedTask;
+
         /// <summary>Uses the values of a change that are not saved, and waits until it is sure that they work.</summary>
         /// <returns>Why they do not, or <see langword="null"/>.</returns>
         internal abstract Task<string?> TryAsync(Trial trial);
@@ -165,6 +171,15 @@ internal sealed partial class SettingsManager
         internal override IMelodyProcess Process { get; } = new OwnProcess(machine);
 
         internal override bool HasFailed => false;
+
+        internal override bool DelaysLaunches => true;
+
+        internal override async Task ReloadAsync()
+        {
+            string values = (await settings.GetForStartAsync(this, Process))[Id];
+            // During a trial, StartAgainAsync restores the checked values when the write fails.
+            if (settings._trial is null) Start(values);
+        }
 
         internal override JsonElement GetImageValues(string group) => default;
 

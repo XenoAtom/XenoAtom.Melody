@@ -88,6 +88,9 @@ internal sealed partial class ServiceManager
         internal bool IsCurrent => Service.Instance == this;
     }
 
+    /// <summary>Gets or sets the end of a change of the machine itself, or <see langword="null"/>. A process inherits the name and the time zone at its launch, so none is launched before. It never fails. On the loop.</summary>
+    internal Task? BeforeLaunch { get; set; }
+
     /// <summary>Starts a service whose conditions are true, once the launcher has prepared what its process needs. The service waits meanwhile.</summary>
     private void Prepare(Service service)
     {
@@ -96,7 +99,8 @@ internal sealed partial class ServiceManager
         Task prepared;
         try
         {
-            prepared = _launcher.PrepareAsync(service.Entry);
+            // After the change, the service comes here again.
+            prepared = BeforeLaunch ?? _launcher.PrepareAsync(service.Entry);
         }
         catch (Exception exception)
         {

@@ -171,6 +171,63 @@ public sealed class MachineSettingsTests
         Assert.AreSequenceEqual(["old", "new", "old"], _names);
     }
 
+    /// <summary>A service gets a copy of the kernel name and the time zone together. A failed trial must not leave the service with a name that the machine never saved.</summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AServiceThatStartsDuringASave_GetsOnlyTheFinalValues(bool fails)
+    {
+        MachineService system = CreateSystem();
+        await using SettingsMachine machine = new(_folder, system: system);
+        await StartAsync(machine);
+        ISettings client = machine.OpenEditor();
+        using var release = new ManualResetEventSlim();
+        machine.OnSave = step =>
+        {
+            if (step != SettingsSaveStep.Write) return;
+            Assert.IsTrue(release.Wait(ManagerHarness.Timeout));
+            if (fails) throw new IOException("The disk is full.");
+        };
+        MachineState? launched = null;
+        machine.Harness.Launcher.Prepare = _ => launched = new MachineState(_names[^1], system.State.TimeZone);
+        string view = (await ReadAsync(client, Group)).View;
+        string id = await BeginAsync(client, Group, Set("name", "trial"), Set("timeZone", "Europe/Paris"));
+        await UntilAsync(client, id, "saving");
+        Task started;
+        try
+        {
+            Assert.AreEqual("trial", _names[^1]);
+            Assert.AreEqual(new MachineState("paired", "UTC"), system.State);
+            started = await machine.Harness.RunAsync(manager => manager.StartAsync(Clock, "test"));
+            Assert.AreEqual(0, await machine.Harness.RunAsync(_ => machine.Harness.Launcher.Count(Clock)));
+        }
+        finally
+        {
+            release.Set();
+        }
+        Assert.AreEqual(fails ? SettingsResult.Undone : SettingsResult.Saved, (await UntilAsync(client, id)).Result);
+        await started.WaitAsync(ManagerHarness.Timeout);
+        Assert.AreEqual(fails ? new MachineState("paired", "UTC") : new MachineState("trial", "Europe/Paris"), launched);
+        await RefusedAsync(SettingsErrorCodes.OldRevision, () => client.ChangeAsync(new SettingsRequest(CreateId(), Group, view, [Set("name", "late")])));
+    }
+
+    [TestMethod]
+    [DataRow("UTC")] // Only the source would change.
+    [DataRow("Europe/Paris")] // System has already tried the setting.
+    public async Task AChangedFile_IsCheckedAndApplied(string zone)
+    {
+        MachineService system = CreateSystem();
+        await using SettingsMachine machine = new(_folder, system: system);
+        await StartAsync(machine);
+        ISettings client = machine.OpenEditor();
+        Store("""{"name":"elsewhere","timeZone":"Europe/Gone"}""");
+        string id = await BeginAsync(client, Group, Set("timeZone", zone));
+        Assert.AreEqual(SettingsResult.Undone, (await UntilAsync(client, id)).Result);
+        Assert.AreEqual(new MachineState("elsewhere", "UTC"), system.State);
+        Assert.AreEqual("elsewhere", _names[^1]);
+        Assert.AreEqual("timeZone", (await ReadAsync(client, Group)).Problems.Single().Path);
+    }
+
     [TestMethod]
     [DataRow("Europe/Berlin")]
     [DataRow("europe/paris")] // The file system of a machine has upper and lower case, and the one of a Mac does not.

@@ -163,9 +163,10 @@ internal sealed class SystemServices
         var plan = new BootPlan { DefaultTarget = "none", Targets = new(StringComparer.Ordinal) { ["none"] = new() }, Services = [] };
         var policy = new ServicePolicy { Rules = [] };
         GenerationStore generations = SystemGenerations.Open();
-        if (FindServices(folder, generations) is { } found)
+        string? servicesFolder = FindServices(folder, generations);
+        if (servicesFolder is not null)
         {
-            folder = found;
+            folder = servicesFolder;
             plan = BootPlan.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, BootPlan.FileName)).ConfigureAwait(false));
             policy = ServicePolicy.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, ServicePolicy.FileName)).ConfigureAwait(false));
         }
@@ -178,7 +179,8 @@ internal sealed class SystemServices
         PrepareKernel();
         if (plan.IsDevelopment) LinuxDeploymentMachine.MountServicesFolder();
         if (plan.IsDevelopment && config.Copy is { } copy) PairingImport.Run(copy.EspPartition, isStored: !IsInMemory()); // Before melody.devlink reads the pairing.
-        if (config.Copy is { } own && GetSettingsMode(target, isStored: !IsInMemory()) == SettingsMode.Normal) SettingsTransfer.Import(own.EspPartition, new SettingsStore(SettingsStore.Folder, TimeProvider.System), plan);
+        if (config.Copy is { } own && CanImportSettings(target, isStored: !IsInMemory(), hasPlan: servicesFolder is not null))
+            SettingsTransfer.Import(own.EspPartition, new SettingsStore(SettingsStore.Folder, TimeProvider.System), plan);
         foreach (string parameter in config.IgnoredParameters) Log.Warn($"The kernel parameter '{parameter}' has no effect, because it is not valid.");
 
         var machine = new MachineService(ReadPairedName(), MachineService.ZonesFolder, MachineService.SetHostName);
@@ -210,7 +212,10 @@ internal sealed class SystemServices
     private static SettingsMode GetSettingsMode(BootTarget target, bool isStored) =>
         target.Disk is not null || !isStored ? SettingsMode.InMemory : target.IsNormal ? SettingsMode.Normal : SettingsMode.Rescue;
 
-    /// <summary>Gets the settings on the kernel command line. <c>melody.name</c> is a shorter way to write the name of the machine, and the last one counts.</summary>
+    /// <summary>Without the boot plan, the empty fallback plan would discard the settings of every service as unknown.</summary>
+    internal static bool CanImportSettings(BootTarget target, bool isStored, bool hasPlan) => hasPlan && GetSettingsMode(target, isStored) == SettingsMode.Normal;
+
+    /// <summary>Gets the settings on the kernel command line. An explicit <c>melody.name</c> takes precedence over <c>melody.set</c>.</summary>
     /// <param name="config">The parameters of the kernel.</param>
     internal static IEnumerable<BootSetting> GetSettings(BootConfig config) =>
         config.MachineName is { } name ? config.Settings.Append(new BootSetting(MachineService.Group, MachineService.NameSetting, name)) : config.Settings;

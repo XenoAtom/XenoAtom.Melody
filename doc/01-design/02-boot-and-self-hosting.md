@@ -297,7 +297,7 @@ They count until a system works. An orderly end of the rescue mode also erases t
 | `melody.confirm_sec=N` | How long everything has to work before Stage 2 is ready (30 seconds by default). It is at most half of `melody.grace_sec` |
 | `melody.report_sec=N` | How long a PC has time to connect before a machine that runs from a stick writes its [report](#a-stick-for-a-real-machine) (60 seconds by default) |
 | `melody.target=<name>` | The [target](../02-services/02-service-manager.md#targets) whose services start, instead of the default one of the image |
-| `melody.name=<name>` | The name of the machine: up to 63 letters, digits and hyphens, of which capital letters become small ones. It wins over the [setting and the pairing](../02-services/09-settings.md#the-machine-itself), so nobody can change the name while the parameter is there |
+| `melody.name=<name>` | This [machine name](../02-services/09-settings.md#the-machine-itself) overrides the setting and the pairing for this boot. A change to the saved name takes effect at the next start without the parameter. |
 | `melody.set=<group>:<path>=<value>` | The value of a [setting](../02-services/09-settings.md) of a service, once for each setting, such as `melody.set=melody.time:servers=10.0.2.2:1123` |
 | `melody.strict=1` | A development image treats [packages](../02-services/05-packages-and-updates.md#who-may-install-what) as a release image does: it runs none from the paired PC |
 | `melody.max_attempts=N` | How often this boot starts a generation that fails, 1 to 10 (3 by default). The [failures in a row](#generations-and-recovery) are counted across boots, the limit is not stored |
@@ -511,10 +511,11 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 - **The running copy has to be the default one.** A copy on trial has not proved yet that it works.
 - **The entry of the firmware** (`EfiBootEntry`) names the partition by its GUID. It replaces the entry of an earlier installation on the same partition, and leaves all others as they are. A firmware that refuses it causes only a warning, because the boot loader is also where every firmware looks for one.
 - **The pairing** is on the first partition, because the new `/melody` is empty. The first start moves it there, as [that of a stick](#a-stick-for-a-real-machine).
-- **The settings** take the same way, in `melody/settings.json`. The file has what [this machine has saved](../02-services/09-settings.md#files) for the services of its image and for itself, exactly as it is in the files: also the old name of a setting, and an entry that somebody has removed. It has neither the settings of packages, which are not on the new disk, nor the earlier versions. When this machine has set nothing, there is no such file.
+- **The settings** travel in `melody/settings.json` on the same partition. The installer copies [the saved overrides](../02-services/09-settings.md#files) for System and the services in the image. It preserves old setting names and removed entries. Package settings and history stay on the stick. If there are no overrides, the installer writes no file.
+- **Before it writes to the disk**, the installer checks that it can read each group and that its first revision will fit. Otherwise it refuses the installation and names the group. If installation fails or is cancelled before the disk can start, the installer tries to overwrite and delete both private files. If the disk refuses, retry the installation before giving anyone the disk.
 - **Two disks with Melody:** the boot loader passes the GUID of the partition that it was loaded from, and PID 1 uses this disk only. So it does not matter whether the stick is still there.
 
-**The first normal start takes the settings** (`SettingsTransfer`). It happens before a service starts, in the image of a release too, and only when `/melody` is on a disk. System saves each group as its first version. When the disk has confirmed all of them, System writes zeros over the file on the first partition and deletes it. A group that has a file of its own already keeps it, so nothing from the installation replaces a newer setting. The power can fail at any point:
+**The first normal start with `/melody` on disk imports the settings** (`SettingsTransfer`). System does this before starting services, including on release images. If it cannot find the boot plan, it leaves the file for the next normal start. It saves the first revision of each group that has no file yet. An existing file always wins, even an empty group saved by a reset. Once the disk confirms all the files and their directories, System overwrites the transfer file with zeros and deletes it. The power can fail at any point:
 
 | The power fails | What is on the new disk | What happens next |
 | :--- | :--- | :--- |
@@ -522,10 +523,10 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 | After `boot.cfg`, before the first start | The whole system and the file | The first start takes the settings |
 | Between two groups, or while one is saved | Some groups have their file | The next start takes only the others |
 | After the last group, before the file is erased | All groups have their file, and somebody may have changed them | The next start takes nothing, and erases the file |
-| While the file is erased | A file with zeros, some or only | The next start takes nothing, and deletes the file |
+| While System erases the file | The file, with zeros in a part of it or everywhere | The next start takes nothing, and finishes erasing the file |
 
 - **When a group cannot be saved,** or the disk does not confirm it, the file stays and the log says why. The other groups count, and the next start tries it again.
-- **A file that System cannot read as its own** is erased too, and the log says so. It is only a copy, it can still have something private, and everybody who has the disk can read this partition.
+- **If a disk read fails**, the file stays for the next start. If System can read the file but it is malformed or too large, System logs the problem and erases the file. Anyone with the disk can read this partition.
 - **System does not judge the values here.** A service that does not accept one leaves it out at its start, as with [each other file](../02-services/09-settings.md#files).
 
 ### A Copy on Trial

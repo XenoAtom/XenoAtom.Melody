@@ -142,6 +142,7 @@ internal sealed class PackagesService : IPackages
         using ChangeGate.Pass pass = Enter($"The data of the removed package {package} is deleted.");
 
         // The data of a service that is there belongs to it, also when the user is another one: also of one that the PC has deployed.
+        if (BootPlanBuilder.IsReserved(package)) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} belongs to System, so its data stays.");
         if (_image.Plan.Find(package) is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} is a service of the image, so its data stays.");
         if (_deployments.Current.Plan.Find(package) is not null || Array.Exists(_deployments.Packages.Set.Packages, other => other.Id == package))
             throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} is there, so its data stays. Remove the package first.");

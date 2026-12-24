@@ -160,6 +160,7 @@ internal sealed partial class SettingsManager : ISettings
     /// <summary>Gets what this machine has saved for itself and for the services of its image. <c>melody setup</c> takes it along to another disk, see <see cref="SettingsTransfer"/>.</summary>
     /// <param name="image">The plan of the image, without packages. A package can have other groups than the service that it replaces, so this reads the files of the image.</param>
     /// <returns>The content of the file for the new disk, or <see langword="null"/> when this machine has set nothing.</returns>
+    /// <exception cref="InvalidDataException">A group cannot be read or would not fit on the new disk.</exception>
     internal async Task<byte[]?> ExportAsync(BootPlan image)
     {
         if (Mode == SettingsMode.InMemory) return null;
@@ -173,8 +174,12 @@ internal sealed partial class SettingsManager : ISettings
                 foreach ((string service, SettingsSchema schema) in SettingsTransfer.GetGroups(image))
                 {
                     var group = new Group(schema, _store.Load(service, schema.Name, ServiceRule.ImageSigner), earlier.Read(schema));
-                    if (group.Stored.Problem is { } problem) Log.Warn($"The installation on another disk takes along only what counts of {schema.Name}. {problem}");
-                    if (group.Overrides.Count > 0) groups.Add(schema.Name, group.Overrides);
+                    if (group.Stored.HasAnotherOwner) continue;
+                    if (group.Stored.Problem is { } problem) throw new InvalidDataException($"The settings of {schema.Name} cannot be taken along. {problem} Change or reset them first.");
+                    if (group.Overrides.Count == 0) continue;
+                    if (SettingsTransfer.FindSizeProblem(service, schema.Name, group.Overrides) is { } tooLarge)
+                        throw new InvalidDataException($"{tooLarge} Reset some of them first.");
+                    groups.Add(schema.Name, group.Overrides);
                 }
                 return groups.Count == 0 ? null : SettingsTransfer.ToJson(groups);
             });

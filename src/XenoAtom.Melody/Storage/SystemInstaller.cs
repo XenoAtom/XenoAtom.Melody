@@ -192,13 +192,9 @@ public sealed class SystemInstaller : IDisposable
         await StepAsync(SystemCopyStep.Checked).ConfigureAwait(false);
 
         // What an interrupted installation has left. The copy has no settings yet, see FindProblem.
-        foreach (string name in s_privateFiles.Where(name => File.Exists(_esp.GetPath(name))))
-        {
-            _esp.EraseFile(name);
-            AfterChange?.Invoke();
-        }
+        ErasePrivateFiles();
         foreach (string name in (string[])[SystemDiskLayout.NewBootConfigFileName, SystemDiskLayout.ImageInfoFileName, SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName]) Delete(_esp.GetPath(FirstCopy, name));
-        foreach (string name in files.Select(static file => file.Name).Append(SystemDiskLayout.MachineConfigFile)) Delete(_esp.GetPath(name));
+        foreach (string name in (string[])[loader, SystemDiskLayout.DefaultFile, SystemDiskLayout.MachineConfigFile]) Delete(_esp.GetPath(name));
         foreach (string folder in (string[])[Path.GetDirectoryName(loader)!, SystemDiskLayout.GetCopyFolder('A'), SystemDiskLayout.GetCopyFolder('B')])
         {
             if (Directory.Exists(_esp.GetPath(folder))) continue;
@@ -209,20 +205,34 @@ public sealed class SystemInstaller : IDisposable
         await StepAsync(SystemCopyStep.Removed).ConfigureAwait(false);
 
         await writer.WriteAsync(_source, partition).ConfigureAwait(false);
-        foreach ((string name, byte[] content) in files) await writer.WriteFileAsync(name, content).ConfigureAwait(false);
-        await StepAsync(SystemCopyStep.Written).ConfigureAwait(false);
+        string? warning;
+        try
+        {
+            foreach ((string name, byte[] content) in files) await writer.WriteFileAsync(name, content).ConfigureAwait(false);
+            await StepAsync(SystemCopyStep.Written).ConfigureAwait(false);
 
-        await writer.VerifyAsync(Image, partition).ConfigureAwait(false);
-        foreach ((string name, byte[] content) in files) await writer.VerifyFileAsync(name, SystemImageFile.FromBytes(content)).ConfigureAwait(false);
-        await StepAsync(SystemCopyStep.Verified).ConfigureAwait(false);
+            await writer.VerifyAsync(Image, partition).ConfigureAwait(false);
+            foreach ((string name, byte[] content) in files) await writer.VerifyFileAsync(name, SystemImageFile.FromBytes(content)).ConfigureAwait(false);
+            await StepAsync(SystemCopyStep.Verified).ConfigureAwait(false);
 
-        // Before the disk starts: without a copy, the boot loader gives back to the firmware, which goes on with the stick. In the other order, a power cut between both would leave a system that some
-        // machines never start, and that no installation touches any more.
-        string? warning = AddBootEntry();
-        AfterChange?.Invoke();
-
-        // From here on, the disk starts.
-        await writer.EnableAsync(Image.CommandLine).ConfigureAwait(false);
+            // Write the firmware entry first. Otherwise a power cut could leave a complete disk that the firmware never starts and the installer refuses to touch.
+            warning = AddBootEntry();
+            AfterChange?.Invoke();
+            await writer.EnableAsync(Image.CommandLine).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (!writer.IsEnabled && failure is IOException or InvalidDataException or UnauthorizedAccessException or LinuxException or OperationCanceledException)
+        {
+            // No first start will move these files off the readable partition.
+            try
+            {
+                ErasePrivateFiles();
+            }
+            catch (IOException problem)
+            {
+                throw new IOException($"{failure.Message} {problem.Message}", failure);
+            }
+            throw;
+        }
         await StepAsync(SystemCopyStep.Complete).ConfigureAwait(false);
         return warning;
 
@@ -235,6 +245,24 @@ public sealed class SystemInstaller : IDisposable
             _esp.Flush();
             AfterChange?.Invoke();
         }
+    }
+
+    private void ErasePrivateFiles()
+    {
+        // Try both files even if one cannot be erased.
+        Exception? problem = null;
+        foreach (string name in s_privateFiles)
+        {
+            try
+            {
+                if (_esp.EraseFile(name)) AfterChange?.Invoke();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or LinuxException)
+            {
+                problem ??= exception;
+            }
+        }
+        if (problem is not null) throw new IOException($"Private files may still be on the first partition. Retry the installation. {problem.Message}", problem);
     }
 
     private string? AddBootEntry()
