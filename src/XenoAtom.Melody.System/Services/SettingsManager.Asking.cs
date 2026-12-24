@@ -51,11 +51,11 @@ internal sealed partial class SettingsManager
             question.IsTaken = true;
             try
             {
-                SettingProblem[] problems = await AcceptAsync(operation, question.Group.Schema.Name, question.View, question.Author with { AllowedBy = caller.Name ?? caller.Component }, (loaded, group) =>
+                SettingProblem[] problems = await AcceptAsync(operation, question.Group.Schema.Name, question.View, question.Author with { AllowedBy = caller.Name ?? caller.Component }, async (loaded, group, check) =>
                 {
                     // Nobody has seen another result.
-                    Candidate candidate = CreateCandidate(loaded, group, question.Overrides);
-                    if (candidate.Problems.Length > 0 || DescribeDifferences(group, candidate).SequenceEqual(question.Shown.Changes)) return Task.FromResult(candidate);
+                    Candidate candidate = await CreateCandidateAsync(loaded, group, question.Overrides, check);
+                    if (candidate.Problems.Length > 0 || DescribeDifferences(group, candidate).SequenceEqual(question.Shown.Changes)) return candidate;
                     Close(question, SettingsResult.Expired, "The change would do something else now.");
                     throw CreateOldRevision(group.Schema.Name);
                 }, question);
@@ -85,7 +85,7 @@ internal sealed partial class SettingsManager
     }
 
     /// <summary>Checks a change as if it would begin now, and asks a person. Nothing waits for the answer.</summary>
-    private async Task<SettingProblem[]> AskAsync(Operation operation, string name, string view, SettingsAuthor author, Func<Loaded, Group, Task<Candidate>> create)
+    private async Task<SettingProblem[]> AskAsync(Operation operation, string name, string view, SettingsAuthor author, Func<Loaded, Group, ServiceCheck, Task<Candidate>> create)
     {
         if (Mode == SettingsMode.InMemory) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
         if (FindService(name) is null) throw NotFound(name);

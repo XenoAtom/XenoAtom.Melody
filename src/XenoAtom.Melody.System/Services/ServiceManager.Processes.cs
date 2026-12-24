@@ -242,6 +242,10 @@ internal sealed partial class ServiceManager
         !IsStopping && _byId.GetValueOrDefault(service.Id) is { State: ServiceState.Starting, Instance: { } instance } found
         && ReferenceEquals(found.Entry, service) && instance.Process.Control == process;
 
+    /// <summary>Gets whether a process that was starting ends, and nobody has asked for that. On the loop.</summary>
+    internal bool HasEndedItself(ServiceEntry service, IMelodyProcess process) =>
+        !IsStopping && _byId.GetValueOrDefault(service.Id) is { Instance: { IsStopWanted: false } instance } found && ReferenceEquals(found.Entry, service) && instance.Process.Control == process;
+
     private void OnReady(Instance instance)
     {
         Service service = instance.Service;

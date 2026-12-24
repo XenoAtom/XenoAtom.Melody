@@ -238,10 +238,10 @@ public sealed record SettingMatch(string Group, string Path, string Description)
 /// <param name="Revision">The saved version of what this machine sets, or 0 when it has saved nothing.</param>
 /// <param name="View">The name of this state, for a change. It has another one as soon as something changes, and after a restart of System.</param>
 /// <param name="Overrides">What this machine has saved, as a JSON object. An entry that it removes is <see langword="null"/>. It can have more than what counts, such as a value of another version of the service.</param>
-/// <param name="Values">Each value that counts, also the defaults.</param>
+/// <param name="Values">Each value that counts, also the defaults. An old setting is not among them. The newer one that replaces it has the converted value and the source of the old one, and is missing until the service has converted this.</param>
 /// <param name="Problems">What somebody has set and what does not count, with the reason. An empty path is about the whole group.</param>
 /// <param name="Trial">The change that is tried now, or <see langword="null"/>. <paramref name="Overrides"/> still has what is saved. <paramref name="Values"/> has the values on trial, and the saved ones again as soon as the change is undone.</param>
-/// <param name="Notice">Something else that a person has to know, such as why nothing can be changed now, or <see langword="null"/>.</param>
+/// <param name="Notice">Something else that a person has to know, such as why nothing can be changed now, or that a value comes from an old setting. <see langword="null"/> when there is nothing.</param>
 public sealed record SettingsState(string Group, int Revision, string View, string Overrides, SettingValue[] Values, SettingProblem[] Problems, SettingsTrial? Trial = null, string? Notice = null);
 
 /// <summary>A value of a setting.</summary>

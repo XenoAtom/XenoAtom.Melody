@@ -31,7 +31,7 @@ internal sealed partial class SettingsManager
         async Task<SettingProblem[]> CheckAsync()
         {
             using var check = new ServiceCheck(this, loaded.Service, waits: false);
-            Candidate candidate = CreateCandidate(loaded, found, edits);
+            Candidate candidate = await CreateCandidateAsync(loaded, found, edits, check);
             if (candidate.Problems.Length > 0) return candidate.Problems;
             if (candidate.Hidden is { } hidden && FindRisk(loaded.Service, found.Schema) != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
 
@@ -54,20 +54,59 @@ internal sealed partial class SettingsManager
     }
 
     /// <summary>Applies all edits together to what this machine sets.</summary>
-    /// <exception cref="JsonRpcException">There are no edits, or too many (<see cref="JsonRpcErrorCodes.InvalidParams"/>).</exception>
-    private Candidate CreateCandidate(Loaded loaded, Group group, SettingEdit[] edits)
+    /// <exception cref="JsonRpcException">There are no edits, or too many (<see cref="JsonRpcErrorCodes.InvalidParams"/>). Or the service has to convert old settings first, and cannot do so now
+    /// (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
+    private async Task<Candidate> CreateCandidateAsync(Loaded loaded, Group group, SettingEdit[] edits, ServiceCheck check)
     {
         if (edits.Length is 0 or > MaxEdits || Array.IndexOf(edits, null) >= 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"A change has 1 to {MaxEdits} edits.");
         var problems = new List<SettingProblem>();
-        JsonObject below = Merge(loaded.Service, group, group.Overrides, upTo: SettingsLayers.Image).Values;
-        return SettingsLayers.Apply(group.Schema, group.Overrides, below, edits, problems) is { } overrides ? CreateCandidate(loaded, group, overrides) : new Candidate(group.Overrides, group.Merged, Bound(problems));
+
+        // Only the entries of a dictionary need the result of a conversion: all of them when the machine has only old settings, and otherwise the entry of the image when one of its members changes.
+        string[] converted = [.. edits.Select(static edit => SettingPath.Parse(edit.Path)).OfType<string[]>()
+            .Where(names => SettingsLayers.GetOld(group.Schema, names[0]).Any() && (names.Length > 2 || (names.Length > 1 && SettingsLayers.HasOnlyOld(group.Schema, group.Overrides, names[0])))).Select(static names => names[0]).Distinct()];
+        if (Mode == SettingsMode.Rescue && Array.Find(converted, name => SettingsLayers.HasOnlyOld(group.Schema, group.Overrides, name)) is { } whole)
+            return Refuse([new SettingProblem(whole, "This machine sets this with an old setting. In the rescue mode, it can only be reset as a whole.")]);
+        MergedSettings below = Merge(loaded.Service, group, group.Overrides, upTo: SettingsLayers.Image), own = Merge(loaded.Service, group, group.Overrides, upTo: SettingsLayers.Machine);
+        if (converted.Length > 0)
+        {
+            await ConvertAsync(group, below, check);
+            await ConvertAsync(group, own, check);
+            if (below.Pending.Concat(own.Pending).FirstOrDefault(conversion => converted.Contains(conversion.Name)) is { } pending)
+                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{loaded.Service.Id} has not converted its old settings {pending.Old} yet, so an entry of '{pending.Name}' cannot change. Start it first.");
+        }
+        return SettingsLayers.Apply(group.Schema, group.Overrides, below.Values, edits, problems, own.GetConverted(SettingsLayers.Machine)) is { } overrides ? await CreateCandidateAsync(loaded, group, overrides, check) : Refuse(problems);
+
+        Candidate Refuse(List<SettingProblem> problems) => new(group.Overrides, group.Merged, Bound(problems));
+    }
+
+    /// <summary>Lets the process that runs convert the old settings of a candidate, and leaves out again what the service refuses now. Without a process, the old settings stay pending.</summary>
+    /// <exception cref="JsonRpcException">See <see cref="ServiceCheck.AskAsync"/>.</exception>
+    private async Task ConvertAsync(Group group, MergedSettings settings, ServiceCheck check)
+    {
+        settings.RefuseAgain(group.Merged);
+        while (settings.Pending is [var conversion, ..] && check.Process is not null)
+        {
+            await check.AskAsync(async process =>
+            {
+                await ConvertAsync(process, group.Schema, conversion, group.Converted, CancellationToken.None);
+                return true;
+            });
+            settings.Refresh();
+            settings.RefuseAgain(group.Merged);
+            if (settings == group.Merged) Renew(group);
+        }
     }
 
     /// <summary>Replaces all that this machine sets.</summary>
-    private Candidate CreateCandidate(Loaded loaded, Group group, JsonObject overrides)
+    /// <exception cref="JsonRpcException">See <see cref="ServiceCheck.AskAsync"/>.</exception>
+    private async Task<Candidate> CreateCandidateAsync(Loaded loaded, Group group, JsonObject overrides, ServiceCheck check)
     {
         ServiceEntry service = loaded.Service;
-        MergedSettings before = group.Merged, after = MergeAgain(overrides, upTo: SettingsLayers.CommandLine);
+
+        // The file can have changed since the service has started. Then the client has not seen what counts, and the new view tells it.
+        MergedSettings before = group.Merged;
+        await ConvertAsync(group, before, check);
+        MergedSettings after = await MergeAgainAsync(overrides, upTo: SettingsLayers.CommandLine);
         var problems = new List<SettingProblem>(FindNew(after, before));
 
         // A change that makes it smaller helps, also when it is still too large.
@@ -78,24 +117,29 @@ internal sealed partial class SettingsManager
             problems.Add(new SettingProblem(string.Empty, $"With this change, the settings would not fit into the {MaxStateBytes} bytes that an answer can have."));
 
         // A reset in rescue mode is for the next normal boot. No machine overrides count now.
-        string[] hidden = Mode == SettingsMode.Rescue ? [] : [.. SettingsLayers.FindChanged(group.Schema, group.Overrides, overrides)
-            .Where(target => after.Has(SettingsLayers.CommandLine, target)).Select(static target => target[0]).Distinct()];
+        (string[] Target, string Names)[] hidden = Mode == SettingsMode.Rescue ? [] : [.. SettingsLayers.FindChanged(group.Schema, group.Overrides, overrides)
+            .Select(target => (target, after.FindNames(SettingsLayers.CommandLine, target)!)).Where(static item => item.Item2 is not null)];
         MergedSettings? later = null;
         if (hidden.Length > 0)
         {
-            later = MergeAgain(overrides, upTo: SettingsLayers.Machine);
-            problems.AddRange(FindNew(later, MergeAgain(group.Overrides, upTo: SettingsLayers.Machine)).Except(problems));
+            later = await MergeAgainAsync(overrides, upTo: SettingsLayers.Machine);
+            MergedSettings earlier = await MergeAgainAsync(group.Overrides, upTo: SettingsLayers.Machine);
+
+            // The first edit of a converted dictionary writes all of its entries. Only the edited ones change something.
+            hidden = [.. hidden.Where(item => !SettingsLayers.HasOnlyOld(group.Schema, group.Overrides, item.Target[0]) || item.Target.Length == 1 || later.Find(item.Target) != earlier.Find(item.Target))];
+            if (hidden.Length == 0) later = null;
+            else problems.AddRange(FindNew(later, earlier).Except(problems));
         }
         return new Candidate(overrides, after, Bound(problems))
         {
-            Hidden = hidden.Length == 0 ? null : $"The kernel command line of this start sets {string.Join(" and ", hidden.Take(SettingProblems.MaxCount).Select(static path => $"'{path}'"))}, so the change counts only after a start without it.",
+            Hidden = hidden.Length == 0 ? null : $"The kernel command line of this start sets {string.Join(" and ", hidden.Select(static item => item.Names).Distinct().Take(SettingProblems.MaxCount))}, so the change counts only after a start without it.",
             Later = later,
         };
 
-        MergedSettings MergeAgain(JsonObject values, string upTo)
+        async Task<MergedSettings> MergeAgainAsync(JsonObject values, string upTo)
         {
             MergedSettings merged = Merge(service, group, values, upTo);
-            merged.RefuseAgain(before);
+            await ConvertAsync(group, merged, check);
             return merged;
         }
 

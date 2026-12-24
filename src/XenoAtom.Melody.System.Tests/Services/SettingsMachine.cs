@@ -67,10 +67,18 @@ internal sealed class SettingsMachine : IAsyncDisposable
             FindTrial = () => FindTrial(),
         };
         Harness.Manager.GetSettings = Settings.GetForStartAsync;
-        Harness.Launcher.Created = process => process.OnCheckSettings = (group, values) =>
+        Harness.Launcher.Created = process =>
         {
-            Checks.Add(values);
-            return Task.FromResult(Check(group, values));
+            process.OnCheckSettings = (group, values) =>
+            {
+                Checks.Add(values);
+                return Task.FromResult(Check(group, values));
+            };
+            process.OnReplaceSettings = (_, values) =>
+            {
+                Conversions.Add(values);
+                return Replace(process, values);
+            };
         };
         Broker.Provide<ISettings>(Settings);
         Broker.PcRemoved += Settings.ExpireQuestionsOf;
@@ -143,6 +151,12 @@ internal sealed class SettingsMachine : IAsyncDisposable
     /// <summary>Gets or sets what the processes answer.</summary>
     internal Func<string, string, SettingProblem[]> Check { get; set; } = static (_, _) => [];
 
+    /// <summary>Gets the old values that the processes have converted, the oldest first.</summary>
+    internal List<string> Conversions { get; } = [];
+
+    /// <summary>Gets or sets what the processes answer to old values.</summary>
+    internal Func<FakeProcess, string, Task<string>> Replace { get; set; } = static (_, _) => throw new JsonRpcException(JsonRpcErrorCodes.MethodNotFound, "There is no such method.");
+
     /// <summary>Opens <c>melody.settings</c> for a service.</summary>
     /// <param name="permissions">What the image grants to it.</param>
     internal ISettings Open(string client = "sample.client", params string[] permissions) =>
@@ -198,6 +212,18 @@ internal sealed class SettingsMachine : IAsyncDisposable
         }
         if (step is not null) Assert.AreEqual(step, last.Step, last.Error);
         return last;
+    }
+
+    /// <summary>Moves the clock as long as the change runs. Each step waits for something, and the time comes only after the answer over the connection of the client.</summary>
+    internal static async Task AdvanceUntilEndAsync(SettingsMachine machine, ISettings client, string id, int seconds = 120)
+    {
+        Task<SettingsChange> end = UntilAsync(client, id);
+        for (int i = 0; i < seconds * 4 && !end.IsCompleted; i++)
+        {
+            await machine.Harness.AdvanceAsync(0.25);
+            await Task.Delay(1);
+        }
+        await end.WaitAsync(ManagerHarness.Timeout);
     }
 
     /// <summary>Gets the last end of a change that has no time any more, and checks that it has left nothing behind.</summary>

@@ -1044,16 +1044,4 @@ public sealed class SettingsChangeTests
         });
         return failed;
     }
-
-    /// <summary>Moves the clock as long as the change runs. Each step waits for something, and the time comes only after the answer over the connection of the client.</summary>
-    private static async Task AdvanceUntilEndAsync(SettingsMachine machine, ISettings client, string id, int seconds = 120)
-    {
-        Task<SettingsChange> end = UntilAsync(client, id);
-        for (int i = 0; i < seconds * 4 && !end.IsCompleted; i++)
-        {
-            await machine.Harness.AdvanceAsync(0.25);
-            await Task.Delay(1);
-        }
-        await end.WaitAsync(ManagerHarness.Timeout);
-    }
 }

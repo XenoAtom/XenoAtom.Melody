@@ -8,52 +8,11 @@ using static XenoAtom.Melody.Services.SettingEditKind;
 
 namespace XenoAtom.Melody.Tests.Services;
 
-/// <summary>Settings that newer ones replace. A test writes the layers as JSON, with the old name <c>x1</c> of the newer <c>x</c>.</summary>
+/// <summary>Settings that newer ones replace. A test writes the layers as JSON, with the settings of <see cref="ReplacedSettings"/>.</summary>
 [TestClass]
 public sealed class SettingsReplacingTests
 {
-    // A text with another name, a text that became a list, a list and a text that became one dictionary, and a dictionary with other members.
-    private const string Members = """
-        "label1": { "description": "A name.", "type": "string", "maxLength": 9, "default": "old", "deprecated": true, "x-replaced-by": "label" },
-        "label": { "description": "A name.", "type": "string", "maxLength": 9, "default": "new" },
-        "host1": { "description": "A host.", "type": ["string", "null"], "default": null, "deprecated": true, "x-replaced-by": "hosts" },
-        "hosts": { "description": "Hosts.", "type": "array", "items": { "type": "string" }, "default": [] },
-        "servers1": { "description": "Servers.", "type": "array", "maxItems": 3, "items": { "type": "string" }, "default": [], "deprecated": true, "x-replaced-by": "sources" },
-        "last1": { "description": "The last server.", "type": ["string", "null"], "default": null, "deprecated": true, "x-replaced-by": "sources" },
-        "sources": {
-          "description": "Sources.", "type": "object", "maxProperties": 4, "default": {},
-          "additionalProperties": { "description": "A source.", "type": "object", "properties": { "order": { "description": "The order.", "type": "integer", "format": "int32", "default": 0 } }, "additionalProperties": false }
-        },
-        "cards1": {
-          "description": "Cards.", "type": "object", "maxProperties": 2, "default": {}, "deprecated": true, "x-replaced-by": "nets",
-          "additionalProperties": { "description": "A card.", "type": "object", "properties": { "ip": { "description": "The address.", "type": "string" } }, "required": ["ip"], "additionalProperties": false }
-        },
-        "nets": {
-          "description": "Networks.", "type": "object", "default": {},
-          "additionalProperties": { "description": "A network.", "type": "object", "properties": { "address": { "description": "The address.", "type": "string" }, "mtu": { "description": "The size.", "type": "integer", "format": "int32", "default": 9 } }, "required": ["address"], "additionalProperties": false }
-        },
-        "other": { "description": "Another one.", "type": "boolean", "default": false }
-        """;
-
-    private static readonly SettingsSchema s_schema = SettingsSchema.Parse(TestSchemas.Json(TestSchemas.Group(Members)));
-
-    /// <summary>Does what the service does: it gets the old values that somebody has set.</summary>
-    private static string Convert(string values)
-    {
-        JsonObject old = TestSchemas.Object(values);
-        var result = new JsonObject();
-        if (old.ContainsKey("label1")) result["label"] = old["label1"]!.DeepClone();
-        if (old.ContainsKey("host1")) result["hosts"] = old["host1"] is { } host ? new JsonArray(host.DeepClone()) : new JsonArray();
-        if (old.ContainsKey("servers1") || old.ContainsKey("last1"))
-        {
-            var sources = new JsonObject();
-            foreach (JsonNode? server in old["servers1"]?.AsArray() ?? []) sources[(string)server!] = new JsonObject { ["order"] = sources.Count + 1 };
-            if (old["last1"] is { } last) sources[(string)last!] = new JsonObject { ["order"] = 9 };
-            result["sources"] = sources;
-        }
-        if (old["cards1"] is JsonObject cards) result["nets"] = new JsonObject(cards.Select(static card => KeyValuePair.Create(card.Key, (JsonNode?)new JsonObject { ["address"] = card.Value!["ip"]!.DeepClone() })));
-        return result.ToJsonString();
-    }
+    private static readonly SettingsSchema s_schema = SettingsSchema.Parse(TestSchemas.Json(TestSchemas.Group(ReplacedSettings.Members)));
 
     private static SettingsLayer[] Read(params (string Source, string? Json)[] layers) => [.. layers.Where(static layer => layer.Json is not null).Select(static layer =>
     {
@@ -70,7 +29,7 @@ public sealed class SettingsReplacingTests
         {
             if (SettingsLayers.FindConversion(s_schema, member.Name, layers) is not { } conversion) continue;
             Assert.IsNull(conversion.Problem);
-            Assert.IsNull(SettingsLayers.ReadConverted(s_schema, member.Name, Convert(conversion.Values), out JsonNode? value));
+            Assert.IsNull(SettingsLayers.ReadConverted(s_schema, member.Name, ReplacedSettings.Convert(conversion.Values), out JsonNode? value));
             converted.Add((conversion, value));
         }
         return SettingsLayers.Replace(s_schema, layers, converted);
