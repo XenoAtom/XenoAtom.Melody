@@ -275,6 +275,7 @@ Each group has a file of its own:
 - A damaged file costs only its own group. The last earlier version that System can read counts instead, or only the other sources when there is none. The log and `melody settings get` tell why. The next change keeps the damaged file in `earlier/`, with a name such as `main.12.bad`.
 - System keeps members that only the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) understands. It refuses an edit that would discard them and an undo that would change them.
 - The files of a package stay when somebody removes the package, and go away when its data is removed too.
+- [`melody setup`](05-packages-and-updates.md#the-first-installation) takes the settings along to the new disk, without those of packages and without `earlier/`. [Installing on Another Disk](../01-design/02-boot-and-self-hosting.md#installing-on-another-disk) says how. What somebody changes later on the stick stays on the stick.
 
 ### Settings of an earlier version
 

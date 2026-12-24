@@ -57,6 +57,16 @@ internal sealed class EspVolume : IDisposable
         }
     }
 
+    /// <summary>Mounts the partition that the boot loader was started from. The drivers of FAT are already loaded.</summary>
+    /// <param name="partition">The GUID of the partition, which the boot loader has written on the kernel command line.</param>
+    /// <param name="readOnly">Whether nothing can be written.</param>
+    /// <returns>The partition, or <see langword="null"/> when its disk is not there.</returns>
+    /// <exception cref="IOException">A disk cannot be read.</exception>
+    /// <exception cref="LinuxException">The partition cannot be mounted.</exception>
+    public static EspVolume? OpenRunning(Guid partition, bool readOnly) => SystemCopies.FindDisk(BlockDeviceDiscovery.EnumerateDisks(), partition) is { } disk
+        ? Open(BlockDeviceDiscovery.GetPartitionDevicePath(disk.DevicePath, disk.Inspection.Partitions[0].PartitionNumber), readOnly)
+        : null;
+
     /// <summary>Gets the path of a file, from its name in <see cref="SystemDiskLayout"/>.</summary>
     public string GetPath(string name) => Path.Combine(_path, name);
 

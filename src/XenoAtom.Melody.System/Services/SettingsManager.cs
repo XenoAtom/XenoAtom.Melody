@@ -157,6 +157,34 @@ internal sealed partial class SettingsManager : ISettings
         }
     }
 
+    /// <summary>Gets what this machine has saved for itself and for the services of its image. <c>melody setup</c> takes it along to another disk, see <see cref="SettingsTransfer"/>.</summary>
+    /// <param name="image">The plan of the image, without packages. A package can have other groups than the service that it replaces, so this reads the files of the image.</param>
+    /// <returns>The content of the file for the new disk, or <see langword="null"/> when this machine has set nothing.</returns>
+    internal async Task<byte[]?> ExportAsync(BootPlan image)
+    {
+        if (Mode == SettingsMode.InMemory) return null;
+        await _files.WaitAsync();
+        try
+        {
+            return await Task.Run(() =>
+            {
+                EarlierSettings earlier = _earlier ?? EarlierSettings.Load(_earlierPath);
+                var groups = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+                foreach ((string service, SettingsSchema schema) in SettingsTransfer.GetGroups(image))
+                {
+                    var group = new Group(schema, _store.Load(service, schema.Name, ServiceRule.ImageSigner), earlier.Read(schema));
+                    if (group.Stored.Problem is { } problem) Log.Warn($"The installation on another disk takes along only what counts of {schema.Name}. {problem}");
+                    if (group.Overrides.Count > 0) groups.Add(schema.Name, group.Overrides);
+                }
+                return groups.Count == 0 ? null : SettingsTransfer.ToJson(groups);
+            });
+        }
+        finally
+        {
+            _files.Release();
+        }
+    }
+
     /// <summary>Reads the files of a service, unless this has happened before.</summary>
     private async Task<Loaded> LoadAsync(Holder holder)
     {

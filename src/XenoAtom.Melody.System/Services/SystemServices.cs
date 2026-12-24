@@ -80,7 +80,7 @@ internal sealed class SystemServices
         _settings = new SettingsManager(_manager, _gate, _deployments.FindSettingsOwner, GetSettings(config), new SettingsStore(SettingsStore.Folder, time), EarlierSettings.FilePath, _manager.Loop.Time, machineService)
         {
             FindTrial = () => _packages!.FindTrialAsync(),
-            Mode = target.Disk is not null || !isStored ? SettingsMode.InMemory : target.IsNormal ? SettingsMode.Normal : SettingsMode.Rescue,
+            Mode = GetSettingsMode(target, isStored),
         };
         _manager.GetSettings = _settings.GetForStartAsync;
         _broker.PcRemoved += _settings.ExpireQuestionsOf;
@@ -89,6 +89,7 @@ internal sealed class SystemServices
             DescribePackagesRefusal(target, plan), config.IsStrict, SystemTestCrash.FindPackageStep(config, settings.GenerationId), _settings.DeleteAsync)
         {
             IsConfirmed = () => IsConfirmed,
+            ExportSettings = () => _settings.ExportAsync(plan),
         };
 
         // The setup mode has no network, and what it does is on the screen.
@@ -177,6 +178,7 @@ internal sealed class SystemServices
         PrepareKernel();
         if (plan.IsDevelopment) LinuxDeploymentMachine.MountServicesFolder();
         if (plan.IsDevelopment && config.Copy is { } copy) PairingImport.Run(copy.EspPartition, isStored: !IsInMemory()); // Before melody.devlink reads the pairing.
+        if (config.Copy is { } own && GetSettingsMode(target, isStored: !IsInMemory()) == SettingsMode.Normal) SettingsTransfer.Import(own.EspPartition, new SettingsStore(SettingsStore.Folder, TimeProvider.System), plan);
         foreach (string parameter in config.IgnoredParameters) Log.Warn($"The kernel parameter '{parameter}' has no effect, because it is not valid.");
 
         var machine = new MachineService(ReadPairedName(), MachineService.ZonesFolder, MachineService.SetHostName);
@@ -204,6 +206,9 @@ internal sealed class SystemServices
 
         static bool HasServices(string folder) => File.Exists(Path.Combine(folder, BootPlan.FileName));
     }
+
+    private static SettingsMode GetSettingsMode(BootTarget target, bool isStored) =>
+        target.Disk is not null || !isStored ? SettingsMode.InMemory : target.IsNormal ? SettingsMode.Normal : SettingsMode.Rescue;
 
     /// <summary>Gets the settings on the kernel command line. <c>melody.name</c> is a shorter way to write the name of the machine, and the last one counts.</summary>
     /// <param name="config">The parameters of the kernel.</param>

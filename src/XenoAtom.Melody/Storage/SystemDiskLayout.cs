@@ -30,6 +30,12 @@ public static class SystemDiskLayout
     /// </summary>
     public const string PairingFile = "melody/pairing.json";
 
+    /// <summary>
+    /// What a machine has set for its image and for itself, for the first start of a disk that <c>melody setup</c> has written. System moves it to <c>/melody</c>, as <see cref="PairingFile"/>, and no
+    /// other start uses it. It is as private as the pairing.
+    /// </summary>
+    public const string SettingsFile = "melody/settings.json";
+
     /// <summary>What System writes for a person when no PC reaches the machine. Windows can read it.</summary>
     public const string ReportFile = "melody/report.txt";
 

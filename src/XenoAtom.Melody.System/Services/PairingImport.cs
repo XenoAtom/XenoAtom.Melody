@@ -3,7 +3,6 @@
 // See license.txt file in the project root for full license information.
 
 using XenoAtom.Logging;
-using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services.Devlink;
@@ -26,9 +25,8 @@ internal static class PairingImport
     {
         try
         {
-            if (SystemCopies.FindDisk(BlockDeviceDiscovery.EnumerateDisks(), espPartition) is not { } disk) return;
-            using EspVolume esp = EspVolume.Open(BlockDeviceDiscovery.GetPartitionDevicePath(disk.DevicePath, disk.Inspection.Partitions[0].PartitionNumber), readOnly: false);
-            Run(esp, PairingFile.InstalledPath, isStored);
+            using EspVolume? esp = EspVolume.OpenRunning(espPartition, readOnly: false);
+            if (esp is not null) Run(esp, PairingFile.InstalledPath, isStored);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or LinuxException)
         {

@@ -61,6 +61,7 @@ internal interface IPackagesMachine
 
     /// <summary>Installs the copy of the system that runs on another disk, reads it back, and adds the disk to the boot menu of the firmware.</summary>
     /// <param name="disk">The path of the disk.</param>
+    /// <param name="settings">What this machine has set, from <see cref="SettingsManager.ExportAsync"/>, or <see langword="null"/>.</param>
     /// <param name="onStep">What to do after each step.</param>
     /// <param name="cancellationToken">Stops between two parts of the content.</param>
     /// <returns>A warning for a person when the firmware does not take the entry, or <see langword="null"/>.</returns>
@@ -69,7 +70,7 @@ internal interface IPackagesMachine
     /// <exception cref="InvalidDataException">The system does not fit on the disk, or a content is damaged.</exception>
     /// <exception cref="IOException">The running system cannot be read, or the disk cannot be written.</exception>
     /// <exception cref="LinuxException">The disk cannot be written.</exception>
-    Task<string?> InstallToDiskAsync(string disk, Func<SystemCopyStep, Task> onStep, CancellationToken cancellationToken);
+    Task<string?> InstallToDiskAsync(string disk, byte[]? settings, Func<SystemCopyStep, Task> onStep, CancellationToken cancellationToken);
 
     /// <summary>Orders the start of the other copy once, at the next start of the machine. It writes the disk and the firmware on another thread.</summary>
     /// <param name="waitForPc">Whether it only counts as working after the PC has confirmed it.</param>

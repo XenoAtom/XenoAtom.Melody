@@ -100,8 +100,8 @@ public interface IUpdate
     Task ConfirmAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Installs the system that runs, for example from a USB stick, on another disk, with the pairing of this machine, and adds the disk to the boot menu of the firmware. The next start without the stick
-    /// is from this disk. It erases nothing: the operation fails, and changes nothing, when <see cref="IStorage.PrepareDiskAsync"/> has not prepared the disk with <see cref="PrepareOptions.WithSystem"/>,
+    /// Installs the system that runs, for example from a USB stick, on another disk, with the pairing and the settings of this machine, and adds the disk to the boot menu of the firmware. The
+    /// next start without the stick is from this disk. It erases nothing: the operation fails, and changes nothing, when <see cref="IStorage.PrepareDiskAsync"/> has not prepared the disk with <see cref="PrepareOptions.WithSystem"/>,
     /// when a system is on it, or when Melody runs from it. After a failure in the middle, the disk does not start, and the next call begins again.
     /// </summary>
     /// <param name="disk">The path of the disk, from <see cref="DiskInfo.Path"/>.</param>

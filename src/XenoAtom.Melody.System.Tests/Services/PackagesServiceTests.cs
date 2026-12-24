@@ -319,6 +319,7 @@ public sealed class PackagesServiceTests
             new(UpdateSteps.Done, 100) { Warning = "The firmware has not taken the entry." },
         }, await first.WaitAsync(DeploymentMachine.Timeout));
         CollectionAssert.AreEqual(new[] { "/dev/nvme0n1" }, _machine.Installed);
+        Assert.AreSequenceEqual("the settings"u8.ToArray(), _machine.Settings!);
 
         _machine.OnInstall = static (_, _) => throw new InvalidOperationException("/dev/nvme0n1 stays as it is: Melody runs from it.");
         await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "/dev/nvme0n1 stays as it is: Melody runs from it.", () => InstallAsync());
@@ -518,6 +519,7 @@ public sealed class PackagesServiceTests
         })
         {
             IsConfirmed = () => _isConfirmed,
+            ExportSettings = static () => Task.FromResult<byte[]?>("the settings"u8.ToArray()),
         };
 
     /// <summary>Offers the service, once for a machine, and connects melody.update with it.</summary>
@@ -671,8 +673,11 @@ public sealed class PackagesServiceTests
 
         internal List<string> Installed { get; } = [];
 
-        public async Task<string?> InstallToDiskAsync(string disk, Func<SystemCopyStep, Task> onStep, CancellationToken cancellationToken)
+        internal byte[]? Settings { get; private set; }
+
+        public async Task<string?> InstallToDiskAsync(string disk, byte[]? settings, Func<SystemCopyStep, Task> onStep, CancellationToken cancellationToken)
         {
+            Settings = settings;
             string? warning = await Task.Run(() => OnInstall(disk, onStep), CancellationToken.None);
             Installed.Add(disk);
             return warning;

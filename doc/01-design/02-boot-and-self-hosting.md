@@ -409,6 +409,7 @@ EFI/BOOT/BOOTX64.EFI          the boot loader. An update never touches it.
 melody/default                512 bytes. The first letter is A or B.
 melody/machine.cfg            optional, one line: cmdline=…   What belongs to this machine, not to an image.
 melody/pairing.json           only until the first start of a real machine
+melody/settings.json          only until the first start of a disk that melody setup has written
 melody/report.txt             only on a stick, when no PC has connected
 melody/a/boot.cfg             kernel=, initrd=, cmdline=      Without this file the copy does not exist.
 melody/a/image.json           version, generation, architecture, kernel command line, length and SHA-256 of the image, the kernel and the initramfs
@@ -499,7 +500,7 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 | :---: | :--- | :--- |
 | 1 | Check the disk, the files of the running copy and the sizes | Does not start |
 | 2 | Delete what an interrupted installation has left | Does not start |
-| 3 | Write the image, the kernel, the initramfs, `image.json`, the boot loader, `melody/default`, `melody/pairing.json` and `melody/machine.cfg` | Does not start |
+| 3 | Write the image, the kernel, the initramfs, `image.json`, the boot loader, `melody/default`, `melody/pairing.json`, `melody/settings.json` and `melody/machine.cfg` | Does not start |
 | 4 | Read all of it from the disk, and compare the SHA-256 | Does not start |
 | 5 | Add the entry `Melody` to the boot menu of the firmware, as its first one | Does not start: the boot loader finds no copy, and the firmware goes on with the stick |
 | 6 | Write `boot.cfg` of copy A | Starts |
@@ -510,7 +511,22 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 - **The running copy has to be the default one.** A copy on trial has not proved yet that it works.
 - **The entry of the firmware** (`EfiBootEntry`) names the partition by its GUID. It replaces the entry of an earlier installation on the same partition, and leaves all others as they are. A firmware that refuses it causes only a warning, because the boot loader is also where every firmware looks for one.
 - **The pairing** is on the first partition, because the new `/melody` is empty. The first start moves it there, as [that of a stick](#a-stick-for-a-real-machine).
+- **The settings** take the same way, in `melody/settings.json`. The file has what [this machine has saved](../02-services/09-settings.md#files) for the services of its image and for itself, exactly as it is in the files: also the old name of a setting, and an entry that somebody has removed. It has neither the settings of packages, which are not on the new disk, nor the earlier versions. When this machine has set nothing, there is no such file.
 - **Two disks with Melody:** the boot loader passes the GUID of the partition that it was loaded from, and PID 1 uses this disk only. So it does not matter whether the stick is still there.
+
+**The first normal start takes the settings** (`SettingsTransfer`). It happens before a service starts, in the image of a release too, and only when `/melody` is on a disk. System saves each group as its first version. When the disk has confirmed all of them, System writes zeros over the file on the first partition and deletes it. A group that has a file of its own already keeps it, so nothing from the installation replaces a newer setting. The power can fail at any point:
+
+| The power fails | What is on the new disk | What happens next |
+| :--- | :--- | :--- |
+| Before the installer writes `boot.cfg` | No system that can start, and perhaps `melody/settings.json` | `melody setup` runs again. It erases this file first, and writes what the stick has then |
+| After `boot.cfg`, before the first start | The whole system and the file | The first start takes the settings |
+| Between two groups, or while one is saved | Some groups have their file | The next start takes only the others |
+| After the last group, before the file is erased | All groups have their file, and somebody may have changed them | The next start takes nothing, and erases the file |
+| While the file is erased | A file with zeros, some or only | The next start takes nothing, and deletes the file |
+
+- **When a group cannot be saved,** or the disk does not confirm it, the file stays and the log says why. The other groups count, and the next start tries it again.
+- **A file that System cannot read as its own** is erased too, and the log says so. It is only a copy, it can still have something private, and everybody who has the disk can read this partition.
+- **System does not judge the values here.** A service that does not accept one leaves it out at its start, as with [each other file](../02-services/09-settings.md#files).
 
 ### A Copy on Trial
 

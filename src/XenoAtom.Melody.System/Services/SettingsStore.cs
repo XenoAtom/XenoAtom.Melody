@@ -119,6 +119,34 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
         }
     }
 
+    /// <summary>
+    /// Gets whether anything was ever saved for a group, by any owner, also when nobody can read it any more. The disk has confirmed it then: System can have stopped between the name of a file and the answer of the
+    /// disk, and the next one still sees the file.
+    /// </summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="group">The name of the group.</param>
+    /// <exception cref="ArgumentException">The group cannot belong to the service.</exception>
+    /// <exception cref="IOException">The files cannot be read, or the disk does not confirm them.</exception>
+    /// <exception cref="UnauthorizedAccessException">The files cannot be read.</exception>
+    /// <exception cref="LinuxException">The files cannot be read, or the disk does not confirm them.</exception>
+    internal bool HasSaved(string service, string group)
+    {
+        string name = GetFileName(service, group);
+        if (!Directory.Exists(Path.Combine(root, service))) return false;
+        using var all = new SecureDirectory(root);
+        using SecureDirectory folder = all.OpenDirectory(service);
+        if (File.Exists(Path.Combine(folder.AccessPath, name + ".json")))
+        {
+            Flush(folder);
+            return true;
+        }
+        if (!Directory.Exists(Path.Combine(folder.AccessPath, EarlierFolder))) return false;
+
+        // The version 0 is there before the first one, so a power cut can leave it alone.
+        using SecureDirectory earlier = folder.OpenDirectory(EarlierFolder);
+        return FindEarlier(earlier, name).Any(static version => version.Number > 0);
+    }
+
     /// <summary>Reads the version that counts and the earlier ones that can still be used.</summary>
     /// <param name="service">The id of the service.</param>
     /// <param name="group">The name of the group.</param>
