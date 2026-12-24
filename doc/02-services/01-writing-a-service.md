@@ -365,11 +365,11 @@ The service gets the record as a parameter of its constructor:
 internal sealed class ClockService(ClockSettings settings, ServiceContext context, TimeProvider time, ISampleNetwork network) : IClock, IServiceStart
 ```
 
-- **The initial value of a property is its default.** It is a constant, `null`, or an empty list or dictionary (`[]`). Write a formatted default in its usual spelling, such as lower case for a hardware address. So the service also starts when nobody has set anything. The [image, the machine and the kernel command line](02-service-manager.md#settings) can have other values.
+- **The initial value of a property is its default.** It is a constant, `null`, or an empty list or dictionary (`[]`). Write a formatted default in its usual spelling, such as lower case for a hardware address. So the service also starts when nobody has set anything. The [image, the machine and the kernel command line](09-settings.md#where-a-value-comes-from) can have other values.
 - **The comments are the texts that a person sees.** The build writes them into `service.json`, with the types and the limits. A property without a comment is an error.
-- **The values do not change while the service runs.** After a change, System starts the service again.
-- **Never store a secret in a setting.** A client with [the permission `melody.services/read-settings`](../01-design/04-capabilities-and-security.md#services-and-their-settings) can read the settings of every service.
-- **The risk says what a wrong value can break** outside of the service: `None`, `LosesConnection`, `LosesScreen` or `WeakensSecurity`. The last one is for values that give somebody more access to the machine. No program can change such a group alone: it asks, and a person allows the change from another paired PC.
+- **The values do not change while the service runs.** After a change, System starts the service again. It [tries the new values](09-settings.md#what-a-change-does) before it saves them, so a service must not be ready when it does not work with its settings.
+- **Never store a secret in a setting.** A client with [the permission `melody.settings/read`](09-settings.md#who-may-do-what) can read the settings of every service.
+- **The risk says what a wrong value can break** outside of the service: `None`, `LosesConnection`, `LosesScreen` or `WeakensSecurity`. The last one is for values that give somebody more access to the machine. No program can change such a group alone: it [asks, and a person allows the change](09-settings.md#ask-a-person).
 - The record and its enums belong to the project of the service, because the build reads their comments and initial values from the source.
 
 ### What a setting can be
@@ -407,7 +407,7 @@ public void Check(SettingProblems problems)
 ```
 
 - The method looks only at the values. It uses no file, no network and no clock.
-- The process of the service runs it before the service starts. What it refuses [does not count](02-service-manager.md#settings), and the service starts without it.
+- The process of the service runs it before the service starts. What it refuses [does not count](09-settings.md#where-a-value-comes-from), and the service starts without it.
 - A person sees the text of the problem beside the name of the setting, so the text repeats neither the value nor the key of an entry. System shows at most 16 problems of a group, and at most 200 characters of each one.
 
 ### Several groups

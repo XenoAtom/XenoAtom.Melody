@@ -161,18 +161,20 @@ A service has no capability and no directory of the kernel, unless the policy of
 
 ### Services and Their Settings
 
-Every client of `melody.services` can see [which services run and why](../02-services/02-service-manager.md#why-does-it-not-run). These operations need a permission of their own:
+Every client of `melody.services` can see [which services run and why](../02-services/02-service-manager.md#why-does-it-not-run), and every client of `melody.settings` which [settings](../02-services/09-settings.md) there are. These operations need a permission of their own:
 
 | Permission | What it allows | Who has it in `XenoAtom.Melody.Image` |
 | :--- | :--- | :--- |
 | `melody.services/control` | Start, stop or restart any service | `melody.dashboard`, which starts the demo |
-| `melody.services/read-settings` | List the [settings](../02-services/02-service-manager.md#settings) of any service with their values | Nobody |
-| `melody.services/change-settings` | Change or reset any setting | Nobody |
 | `melody.services/power` | Switch off the machine, reboot it or start another generation | `melody.input`, for the power button |
+| `melody.settings/read` | Read all settings with their values, and their history | Nobody |
+| `melody.settings/propose` | Ask a person for a change of a setting | Nobody |
+| `melody.settings/change` | Change any setting, and answer the questions of others for a person. No package can have it | Nobody |
 
 - **The permissions are independent.** The dashboard can start a service but cannot list or change its settings.
-- **In a development image,** `melody.devlink` has all four permissions. Each [paired PC](#access-from-the-pc) uses them through this service.
-- **When a setting changes,** System logs the caller, the group and the name of the setting. It omits the value, and the key of an entry. For a change from a PC, the caller is `melody.devlink`.
+- **In a development image,** `melody.devlink` has all of these permissions. Each [paired PC](#access-from-the-pc) uses them through this service, which tells System which PC it is.
+- **Nobody answers their own question.** System knows who asks from the connection, and for a PC from its paired key.
+- **When a setting changes,** System logs the caller, the group and the name of the setting. It omits the value, and the key of an entry. For a change from a PC, the caller is `melody.devlink`. The history also has the name of the PC, the reason, and who has allowed the change.
 - **Settings are not secrets.** The kernel logs its command line, including `melody.set`. A service can also report what it uses. For example, `melody.network` logs the addresses of the cards.
 
 ### Screen and Keys

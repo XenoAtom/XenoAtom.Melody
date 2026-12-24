@@ -231,7 +231,8 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`
 | `melody services why <service>` | Why a service runs or does not run, with its last messages and its last crash |
 | `melody services log <service>` | The messages of one service |
 | `melody services start\|stop\|restart <service>` | |
-| `melody services settings <service>`, `melody services set <service> <setting> <value>` | The [settings](02-service-manager.md#settings), and where each value comes from |
+| `melody settings`, `melody settings get\|set\|remove\|reset\|history\|undo <group>` | The [settings](09-settings.md), where each value comes from, and a change that goes back when it does not work |
+| `melody settings proposals`, `melody settings allow\|refuse <number>` | The changes that [wait for a person](09-settings.md#ask-a-person) |
 | `melody logs` | The messages of everything. `-f` goes on, `-n 500` gives more, `--level warning` leaves out the rest, and `--boot -1` shows the start before this one |
 | `melody crashes`, `melody crashes <crash>` | All crashes, or the report of one with its C# stacks |
 | `melody boot` | When each service was asked for, started and ready |

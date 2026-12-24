@@ -86,15 +86,14 @@ Most services should not wait for `network.address`: a connection can fail at an
 `melody call melody.network/getState` shows the hardware address of each card. This gives a card a fixed address and a router:
 
 ```sh
-melody services set melody.network cards/52:54:00:12:34:56/address 192.168.1.50/24
-melody services set melody.network cards/52:54:00:12:34:56/gateway 192.168.1.1
+melody settings set melody.network cards/52:54:00:12:34:56/address=192.168.1.50/24 cards/52:54:00:12:34:56/gateway=192.168.1.1
 ```
 
 > [!WARNING]
-> Between the two commands, the card has no router, so a PC in another network loses the machine. For such a machine, set both values in the image or on the [kernel command line](02-service-manager.md#settings).
+> Set the address and its router in one command. A card with a new address and without its router loses each PC in another network. The old values then [come back after a minute](09-settings.md#what-a-change-does), because no PC confirms the new ones.
 
 - The router has to be another machine than the card, and may be outside of its network.
-- An address and its router come [from one source](02-service-manager.md#settings), never from two. When one of them is wrong, neither counts.
+- An address and its router come [from one source](09-settings.md#where-a-value-comes-from), never from two. When one of them is wrong, neither counts.
 - The log has a warning when a card with a fixed address is not there after 10 seconds.
 - When two cards have the same hardware address, both use DHCP, and their `Problem` says why.
 
