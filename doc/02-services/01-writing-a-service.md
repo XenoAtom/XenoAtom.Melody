@@ -455,13 +455,13 @@ internal sealed record ClockSettings : IReplaceSettings<ClockSettings>
 }
 ```
 
-- **The service uses only the newer setting.** The old one always has its default there. System [finds the old values of a machine](09-settings.md#replaced-settings), lets the process convert them, and never writes the result.
-- `Replace` gets the old settings that somebody has set. The others have their default. It sets the newer setting, and System ignores the rest of the result. The method follows the rules of `Check`, which runs after it.
-- An exception means that this value cannot be converted. Then the service starts without it.
+- **The service uses only the new setting.** The old setting has its default when the service starts. System [finds the old values](09-settings.md#replaced-settings) and asks the process to convert them. Reading does not change the file.
+- System calls `Replace` separately for each new setting that needs a conversion. The argument contains only the old values for that setting. All other properties have their defaults. Return a record with the new value. System checks that value against the schema and ignores the rest of the result.
+- `Replace` follows the rules of `Check`, which runs after it. If `Replace` throws, the value cannot be converted, and the service starts without it.
 - Several old settings can name the same newer one. One old setting cannot become several, because nobody could say what a reset of one of them does.
 - When something replaces `Sources` later, `Servers` names this newest setting too.
 - Keep an old setting for at least a year and for one release. Never use its name for something else.
-- To test the conversion, give the old settings to the [test machine](#testing).
+- To test the conversion, give the old settings to the [test machine](#testing). A record cannot distinguish an explicit default from an omitted property. For an old setting or its replacement, `TestMachine` treats only a value that differs from its default as set. A failed conversion fails the test.
 
 ## Files That Stay
 

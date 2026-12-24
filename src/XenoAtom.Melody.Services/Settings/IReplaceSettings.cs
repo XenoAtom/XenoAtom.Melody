@@ -12,7 +12,7 @@ namespace XenoAtom.Melody.Services;
 /// <typeparam name="T">The record itself.</typeparam>
 public interface IReplaceSettings<T> where T : class, IReplaceSettings<T>
 {
-    /// <summary>Converts the values of the old settings. System asks when it finds one of them, for example after an update of the service, and it never writes the result into a file.</summary>
+    /// <summary>Converts the values of the old settings, for example after a service update. Reading the settings does not change the file.</summary>
     /// <param name="old">The old settings that a newer one replaces, as far as somebody has set them. All other settings have their default.</param>
     /// <returns>A record with the newer setting. System looks at nothing else in it.</returns>
     /// <remarks>
