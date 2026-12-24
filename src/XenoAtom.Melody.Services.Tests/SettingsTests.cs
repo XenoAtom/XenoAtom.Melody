@@ -255,6 +255,36 @@ public sealed class SettingsTests
         Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Process.ReplaceSettingsAsync("sample.probe.other", "{}", default))).Code);
     }
 
+    /// <summary>A test gives the old settings to the service as a machine has them after an update.</summary>
+    [TestMethod]
+    public async Task OldSettingsOfATest_AreConverted()
+    {
+        await AssertAsync("new a:1=1 b:2=9", new TimesSettings { Servers = ["a:1"], Fallback = "b:2" });
+        await AssertAsync("Clock", new TimesSettings { Name = "Clock" });
+
+        // The newer setting counts, as on a machine that has both.
+        await AssertAsync("Label c:3=3", new TimesSettings { Servers = ["a:1"], Name = "Clock", Label = "Label", Sources = new() { ["c:3"] = new TimesSource { Order = 3 } } });
+
+        static async Task AssertAsync(string expected, TimesSettings settings)
+        {
+            await using TestMachine machine = await TestMachine.StartAsync<TimesService>(new TestMachineOptions { Settings = [settings] });
+            Assert.AreEqual(expected, await machine.Open<INames>().GetAsync(default));
+
+            // The next process converts them again.
+            await machine.RestartAsync();
+            Assert.AreEqual(expected, await machine.Open<INames>().GetAsync(default));
+        }
+    }
+
+    [TestMethod]
+    [DataRow("throw", "The service 'sample.times' cannot convert 'name' of TimesSettings to 'label'. The service cannot convert this value: its code failed with FormatException. The log has more.")]
+    [DataRow("a label with more than 20 characters", "The service 'sample.times' cannot convert 'name' of TimesSettings to 'label'. The service has converted this to something that 'label' cannot have. This must have at most 20 characters.")]
+    public async Task OldSettingsOfATest_ThatCannotBeConverted_StopIt(string name, string expected)
+    {
+        ArgumentException exception = await Assert.ThrowsExactlyAsync<ArgumentException>(() => TestMachine.StartAsync<TimesService>(new TestMachineOptions { Settings = [new TimesSettings { Name = name }] }));
+        Assert.StartsWith(expected, exception.Message);
+    }
+
     [TestMethod]
     public async Task SettingsOnTrial_AreSavedLater()
     {
@@ -427,6 +457,7 @@ internal sealed record TimesSettings : IReplaceSettings<TimesSettings>
     public Dictionary<string, TimesSource> Sources { get; init; } = [];
 
     /// <summary>What the service answers.</summary>
+    [StringLength(20)]
     public string Label { get; init; } = "new";
 
     public static TimesSettings Replace(TimesSettings old)

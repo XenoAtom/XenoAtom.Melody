@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text.Json.Nodes;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Services.Control;
@@ -48,7 +49,10 @@ internal sealed class TestProcess
     /// <summary>Gets a task that ends when the service is ready, or when it can never be.</summary>
     internal Task Ready => _ready.Task;
 
-    internal async Task StartAsync(StartInfo info)
+    /// <summary>Starts the service.</summary>
+    /// <param name="info">What System tells it. Its settings can have old ones that the service has to convert.</param>
+    /// <param name="schemas">The schema of each group of settings.</param>
+    internal async Task StartAsync(StartInfo info, Dictionary<string, SettingsSchema> schemas)
     {
         // The methods that a connection calls run in the context in which it was started.
         _output.Follow();
@@ -57,19 +61,22 @@ internal sealed class TestProcess
             Host.Start();
             _control.Start();
 
-            // System asks before the start too. It would then leave out what the service refuses, but a test wants to know it.
+            // System asks before the start too. It would then leave out what the service cannot convert or refuses, but a test wants to know it.
+            var settings = new Dictionary<string, string>();
             foreach (MelodySettingsInfo group in Host.Service.Settings)
             {
                 // System must be able to fall back to the defaults, even when this test supplies every value.
                 SettingProblem[] problems = await Contract.CheckSettingsAsync(group.Name, "{}", CancellationToken.None).ConfigureAwait(false);
                 if (problems.Length > 0) throw new ArgumentException($"The service '{info.Id}' does not accept the defaults of {group.Type.Name}: {string.Join(" ", problems.AsEnumerable())}", "options");
 
-                string values = info.Settings[group.Name];
+                string values = await ConvertAsync(group, schemas[group.Name], info.Settings[group.Name]).ConfigureAwait(false);
+                settings.Add(group.Name, values);
                 if (values == "{}") continue;
                 problems = await Contract.CheckSettingsAsync(group.Name, values, CancellationToken.None).ConfigureAwait(false);
                 if (problems.Length > 0) throw new ArgumentException($"The service '{info.Id}' does not accept the settings {group.Type.Name}: {string.Join(" ", problems.AsEnumerable())}", "options");
             }
-            await Contract.StartAsync(info, CancellationToken.None).ConfigureAwait(false);
+            TestMachine.VerifySize(info.Id, settings);
+            await Contract.StartAsync(info with { Settings = settings }, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is JsonRpcException || _loop.Ended.IsCompleted)
         {
@@ -85,6 +92,32 @@ internal sealed class TestProcess
         {
             _ready.TrySetResult();
         }
+    }
+
+    /// <summary>Lets the service convert its old settings, by the rule of System.</summary>
+    /// <returns>The values without old settings.</returns>
+    /// <exception cref="ArgumentException">The service cannot convert them.</exception>
+    private async Task<string> ConvertAsync(MelodySettingsInfo group, SettingsSchema schema, string values)
+    {
+        var layer = new SettingsLayer(SettingsLayers.Machine, JsonNode.Parse(values)!.AsObject());
+        var converted = new List<(SettingConversion Conversion, JsonNode? Value)>();
+        foreach (SettingMember member in schema.Root.Members)
+        {
+            if (SettingsLayers.FindConversion(schema, member.Name, layer) is not { } conversion) continue;
+            string message = $"The service '{Host.Service.Id}' cannot convert {conversion.Old} of {group.Type.Name} to '{member.Name}'.";
+            string answer;
+            try
+            {
+                answer = await Contract.ReplaceSettingsAsync(group.Name, conversion.Values, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (JsonRpcException exception) when (!Ended.IsCompleted)
+            {
+                throw new ArgumentException($"{message} {exception.Message}", "options", exception);
+            }
+            if (SettingsLayers.ReadConverted(schema, member.Name, answer, out JsonNode? value) is { } problem) throw new ArgumentException($"{message} {problem}", "options");
+            converted.Add((conversion, value));
+        }
+        return converted.Count == 0 ? values : SettingsLayers.Replace(schema, [layer], converted)[0].Values.ToJsonString();
     }
 
     internal async Task StopAsync()

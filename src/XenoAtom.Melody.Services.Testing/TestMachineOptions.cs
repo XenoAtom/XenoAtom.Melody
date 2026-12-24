@@ -29,7 +29,8 @@ public sealed class TestMachineOptions
 
     /// <summary>
     /// Gets the settings of the service: records with a <see cref="MelodySettingsAttribute"/> that its constructor has. For the others, the service gets a record with the defaults.
-    /// The machine checks them as System does, and the service gets each text in the usual spelling of its format.
+    /// The machine checks them as System does, and the service gets each text in the usual spelling of its format. An old setting with a <see cref="XenoAtom.JsonRpc.ReplacedByAttribute"/> and another value than its default
+    /// is converted with <see cref="IReplaceSettings{T}.Replace"/>, so the service gets the newer setting instead, unless this one has another value than its default too.
     /// </summary>
     public IReadOnlyList<object> Settings { get; init; } = [];
 

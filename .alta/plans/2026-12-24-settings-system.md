@@ -542,7 +542,7 @@ After a rollback, the earlier version finds its own value and keeps the new one 
   - `SchemaComparer` compares the mark apart from the other `x-` keywords. Adding, changing or withdrawing it is `JRPC102`. A root member that is gone is `JRPC102` when the published schema has it with the mark, and `JRPC101` otherwise. Test these cases and update `schemas.md`.
 - [x] 7.2 **`IReplaceSettings<T>`** beside `ICheckSettings` declares `static abstract T Replace(T old)`. Old settings that nobody has set have their defaults. The rules are those of `Check`: only the values, no file, no network, no clock. A rename needs the method too, which is one line.
   - `MEL011` reports a group with a mark but without the interface, or the reverse. `SettingsSchema` accepts the two keywords and checks their targets again, also for a package that has not used the SDK. Neither side can be a `Secret`.
-- [ ] 7.3 **Conversion.** Add this method to `IMelodyProcess`, both hosts and the test doubles. System sends the merged old values, and takes from the answer only the settings that replace them.
+- [x] 7.3 **Conversion.** Add this method to `IMelodyProcess`, both hosts and the test doubles. System sends the merged old values, and takes from the answer only the settings that replace them.
 
   ```csharp
   /// <summary>Converts the values of replaced settings, see <see cref="IReplaceSettings{T}"/>.</summary>
