@@ -294,10 +294,11 @@ internal static partial class ToolText
     private static IEnumerable<string> GetProblems(DeviceStatus device) =>
         [.. device.Problem is { } problem ? [problem] : (string[])[], .. (device.ServicesNotWorking ?? []).Select(service => $"{device.Name}: {service.Id} does not run ({service.State}). See 'melody services why {service.Id} --device {device.Name}'.")];
 
-    private static string FormatTable(string[] header, IEnumerable<string[]> rows)
+    private static string FormatTable(string[] header, IEnumerable<string[]> rows, int maxPadding = int.MaxValue)
     {
-        string[][] all = [header, .. rows.Select(static row => row.Select(static cell => cell.ReplaceLineEndings(" ")).ToArray())];
-        int[] widths = [.. header.Select((_, column) => all.Max(row => row[column].Length))];
+        // An unfinished terminal sequence in a cell must not hide another row.
+        string[][] all = [header, .. rows.Select(static row => row.Select(static cell => Clean(cell.ReplaceLineEndings(" "))).ToArray())];
+        int[] widths = [.. header.Select((_, column) => Math.Min(maxPadding, all.Max(row => row[column].Length)))];
         return string.Join('\n', all.Select(row => string.Join("  ", row.Select((cell, column) => cell.PadRight(widths[column]))).TrimEnd()));
     }
 

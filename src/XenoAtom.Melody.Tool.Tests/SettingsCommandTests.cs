@@ -69,6 +69,12 @@ public sealed class SettingsCommandTests
             Assert.AreEqual((1, ""), (exitCode, output));
             Assert.StartsWith("The version of Melody on test-vm has no melody.settings, so this version of 'melody' can neither show nor change its settings.\nInstall a newer image on it: 'melody update <folder> --device test-vm'.", error);
         }
+        foreach (string answer in new[] { "allow", "refuse" })
+        {
+            (int exitCode, _, string error) = await ToolHome.RunAsync(["settings", answer, "1"], "y\n", isTerminal: true);
+            Assert.AreEqual(1, exitCode);
+            Assert.Contains("has no melody.settings", error);
+        }
         Assert.AreEqual(0, services.Changes);
     }
 
@@ -343,6 +349,82 @@ public sealed class SettingsCommandTests
         Assert.AreEqual(1, exitCode);
         Assert.StartsWith("It is not known what has become of the change of melody.network", output);
         Assert.HasCount(1, home.Settings.Requests);
+    }
+
+    [TestMethod]
+    public void TextFromAQuestionCannotHideWhatWouldChange()
+    {
+        SettingsQuestion question = new(new SettingsProposal(7, "sample.clock", null, Network, "None"), "v", "Please\u001b]0;title",
+        [
+            new("zone", "A zone.\u001b]0;hidden", "set", null, new("zone", "\"Paris\"", "machine"), null, "\"Paris\""),
+            new("place", "A place.", "set", null, new("place", "null", "machine"), null, "null"),
+        ]);
+        string text = ToolText.Format(question);
+        Assert.DoesNotContain("\u001b", text);
+        Assert.Contains("zone (set)", text);
+        Assert.Contains("Then: \"Paris\", from: machine.", text);
+        Assert.Contains("place (set)", text);
+        Assert.Contains("This machine sets null.", text);
+    }
+
+    [TestMethod]
+    public void ALongValueDoesNotPadEverySettingToItsLength()
+    {
+        SettingValue[] values = [new("a", $"\"{new string('x', 24000)}\"", "image"),
+            .. Enumerable.Range(0, 100).Select(static n => new SettingValue($"g{n}", "1", "default"))];
+        SettingsState state = new(Network, 1, "v", "{}", values, []);
+        string text = ToolText.Format(new SettingsView(JsonElement.Parse("{}"), state));
+        Assert.Contains(new string('x', 24000), text);
+        Assert.IsLessThan(50000, text.Length);
+    }
+
+    [TestMethod]
+    public void TextFromAValueCannotHideTheNextRow()
+    {
+        SettingValue[] values = [new("place", "\"London\\u001b]0;title\"", "machine"), new("retries", "9", "image")];
+        SettingsState state = new(Network, 1, "v", "{}", values, []);
+        string text = ToolText.Format(new SettingsView(JsonElement.Parse("{}"), state));
+        Assert.DoesNotContain("\u001b", text);
+        Assert.Contains("retries", text);
+        Assert.Contains("image", text);
+    }
+
+    [TestMethod]
+    public async Task RescueShowsWhatCanBeResetEvenWhenItDoesNotCount()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        home.Settings.More = home.Settings.More with { Overrides = """{"nameServers":["10.0.2.4"]}""", Notice = "This is the rescue mode." };
+        home.Settings.Values = (s_before, []);
+        (int exitCode, string output, _) = await ToolHome.RunAsync(["settings", "get", Network]);
+        Assert.AreEqual(0, exitCode);
+        Assert.Contains("10.0.2.3", output);
+        Assert.Contains("10.0.2.4", output);
+    }
+
+    [TestMethod]
+    public async Task AskingGivesBackTheClaimBeforeThePersonDecides()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        NeedPerson(home);
+        using var waiting = new ManualResetEventSlim();
+        var prompted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var terminal = new Terminal(() =>
+        {
+            prompted.SetResult();
+            waiting.Wait(TimeSpan.FromSeconds(15));
+            return "n";
+        });
+        Task<(int ExitCode, string Output, string Error)> asking = ToolHome.RunAsync(["settings", "set", Network, "retries=5"], terminal, true, CancellationToken.None);
+        try
+        {
+            await prompted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.IsTrue((await home.Machine.Device.Open<IDevlink>().ClaimAsync("another PC", 1)).IsGranted);
+        }
+        finally
+        {
+            waiting.Set();
+            await asking;
+        }
     }
 
     /// <summary>Lets the machine refuse each direct change, as one that makes it less safe.</summary>

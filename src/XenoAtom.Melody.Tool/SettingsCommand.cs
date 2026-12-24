@@ -105,7 +105,7 @@ internal static class SettingsCommand
         }
         catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.NotFound)
         {
-            throw new MelodyDeviceException(exception.Message, "'melody settings proposals' shows the open questions.", exception);
+            throw await ExplainAsync(exception, device, run.CancellationToken, isQuestion: true);
         }
     }
 
@@ -130,9 +130,10 @@ internal static class SettingsCommand
     /// <summary>Tells what to do after an error of <see cref="ISettings"/>.</summary>
     /// <param name="exception">What the machine has answered.</param>
     /// <param name="device">The machine.</param>
-    /// <param name="cancellationToken">Stops to ask the machine whether it is too old for settings.</param>
+    /// <param name="cancellationToken">Cancels the check for an older machine.</param>
+    /// <param name="isQuestion">Whether a missing item is a question rather than a group.</param>
     /// <returns>The error for a person or an agent.</returns>
-    internal static async Task<MelodyDeviceException> ExplainAsync(JsonRpcException exception, MelodyDevice device, CancellationToken cancellationToken)
+    internal static async Task<MelodyDeviceException> ExplainAsync(JsonRpcException exception, MelodyDevice device, CancellationToken cancellationToken, bool isQuestion = false)
     {
         if (exception.Code == JsonRpcErrorCodes.NotFound && !await device.HasContractAsync("melody.settings", cancellationToken))
         {
@@ -148,6 +149,7 @@ internal static class SettingsCommand
             SettingsErrorCodes.NeedsPerson => $"Nothing was changed. At a terminal, the commands melody settings set and melody settings undo offer to ask a person on another PC that {device.Name} lets in.",
             JsonRpcErrorCodes.Exhausted => "'melody settings proposals' shows the open questions. A person on another paired PC answers them.",
             JsonRpcErrorCodes.Denied when exception.Permission is null => "'melody pair list' shows the PCs that the machine lets in. Each of the others can do it.",
+            JsonRpcErrorCodes.NotFound when isQuestion => "'melody settings proposals' shows the open questions.",
             JsonRpcErrorCodes.NotFound when device.Device.IsPossible => "'melody settings' lists the groups.",
             _ => null,
         };
@@ -211,6 +213,8 @@ internal static class SettingsCommand
         }
         catch (JsonRpcException exception) when (exception.Code == SettingsErrorCodes.NeedsPerson && propose is not null && run.CanAsk)
         {
+            // Asking does not need a claim. Even the first prompt can be left open indefinitely.
+            await device.ReleaseAsync(run.CancellationToken);
             run.Tell(ToolText.Clean(exception.Message));
             if (!await run.AskAsync($"Ask a person on another PC that {device.Name} lets in?"))
             {
@@ -220,8 +224,6 @@ internal static class SettingsCommand
             outcome = await propose();
             if (outcome.Change is { Result: SettingsResult.Running, Proposal: { } number })
             {
-                // The attempt has claimed the machine for this PC, and the other one needs it for its answer.
-                await device.ReleaseAsync(run.CancellationToken);
                 run.Tell($"The question has the number {number}, and ends after ten minutes. A person on another paired PC answers it with: melody settings allow {number}\nThis waits for the answer. Ctrl+C ends only the wait, and the question stays.");
                 outcome = await device.FollowSettingsAsync(group, outcome.Id, TellStep, run.CancellationToken);
             }

@@ -30,7 +30,9 @@ internal static partial class ToolText
             text.AppendLine($"{trial.For ?? trial.By} tries other settings now, and these are them. They go back in {trial.SecondsLeft} seconds at most when they are not confirmed.");
             if (trial.Reason is { } reason) text.AppendLine($"  The reason in the words of {trial.For ?? trial.By}: {Quote(reason)}");
         }
-        text.AppendLine().AppendLine(FormatTable(["SETTING", "VALUE", "FROM", "DESCRIPTION"], state.Values.Select(value => new[] { value.Path, FormatValue(value.Value), value.Source, FindDescription(schema, value.Path) })));
+        text.AppendLine().AppendLine(FormatTable(["SETTING", "VALUE", "FROM", "DESCRIPTION"], state.Values.Select(value => new[] { value.Path, FormatValue(value.Value), value.Source, FindDescription(schema, value.Path) }), maxPadding: 80));
+        if (state.Overrides != "{}" && (state.Notice is not null || state.Trial is not null || state.Problems.Length > 0 || state.Values.Any(static value => value.Source == "command-line")))
+            text.AppendLine().AppendLine($"Saved on this machine: {state.Overrides}");
         if (FindRemoved(schema, state.Overrides) is { Length: > 0 } removed) text.AppendLine().AppendLine($"This machine has removed: {string.Join(", ", removed)}.");
         if (state.Problems.Length > 0) text.AppendLine().AppendLine("This does not count:").AppendLine(Format(state.Problems));
         if (state.Notice is { } notice) text.AppendLine().AppendLine(notice);
@@ -61,15 +63,25 @@ internal static partial class ToolText
         text.AppendLine(question.Reason is { } reason ? $"The reason in the words of who asks, which nobody has checked: {Quote(reason)}" : "Who asks has given no reason.");
         foreach (SettingDifference change in question.Changes)
         {
-            text.AppendLine().AppendLine($"{change.Path} ({change.Action})");
+            bool isEntry = change.Path.Contains('/');
+            text.AppendLine().AppendLine($"{Clean(change.Path)} ({Clean(change.Action)})");
             if (change.Description.Length > 0) text.AppendLine($"  The service says about it: {Quote(change.Description)}");
-            text.AppendLine($"  Now:  {Describe(change.Before, change.OverrideBefore)}");
-            text.AppendLine($"  Then: {Describe(change.After, change.OverrideAfter)}");
+            text.AppendLine($"  Now:  {Describe(change.Before, change.OverrideBefore, isEntry)}");
+            text.AppendLine($"  Then: {Describe(change.After, change.OverrideAfter, isEntry)}");
         }
         return Clean(text.ToString());
 
-        static string Describe(SettingValue? value, string? set) =>
-            $"{(value is null ? "nothing" : $"{value.Value.ReplaceLineEndings(" ")}, from: {value.Source}")}. This machine {set switch { null => "sets nothing", "null" => "removes it", _ => $"sets {set.ReplaceLineEndings(" ")}" }}.";
+        static string Describe(SettingValue? value, string? set, bool isEntry)
+        {
+            string effective = value is null ? "nothing" : $"{Clean(value.Value.ReplaceLineEndings(" "))}, from: {Clean(value.Source)}";
+            string stored = set switch
+            {
+                null => "sets nothing",
+                "null" when isEntry => "removes it",
+                _ => $"sets {Clean(set.ReplaceLineEndings(" "))}",
+            };
+            return $"{effective}. This machine {stored}.";
+        }
     }
 
     /// <summary>Tells what has become of a change.</summary>
@@ -79,7 +91,7 @@ internal static partial class ToolText
     {
         string group = before.Group;
         if (outcome.Problems.Length > 0) return Clean($"Nothing was changed.\n{Format(outcome.Problems)}\n'melody settings get {group}' shows the settings.");
-        if (outcome.Change is not { } change) return Clean($"It is not known what has become of the change of {group}: System has started again meanwhile. {FormatDifferences(before, outcome.State)}\nRead 'melody settings get {group}' before you change something again.");
+        if (outcome.Change is not { } change) return Clean($"It is not known what has become of the change of {group}. System may have restarted or forgotten the request. {FormatDifferences(before, outcome.State)}\nRead 'melody settings get {group}' before you change something again.");
         var text = new StringBuilder(change.Result switch
         {
             SettingsResult.Saved => $"The change of {group} is saved{(change.Revision is { } revision ? $", as version {revision}" : "")}. {FormatDifferences(before, outcome.State)}",
@@ -134,8 +146,8 @@ internal static partial class ToolText
     /// <summary>Writes a value as somebody types it for <c>melody settings set</c>.</summary>
     private static string FormatValue(string json) => SettingText.Write(JsonNode.Parse(json));
 
-    /// <summary>Puts a text of somebody else on one line, between quotes.</summary>
-    private static string Quote(string text) => $"\"{text.ReplaceLineEndings(" ")}\"";
+    /// <summary>Quotes each field separately so an unfinished terminal sequence cannot hide the rest of the question.</summary>
+    private static string Quote(string text) => $"\"{Clean(text.ReplaceLineEndings(" ")).Replace("\\", "\\\\").Replace("\"", "\\\"")}\"";
 
     private static string FindDescription(SettingsSchema? schema, string path)
     {

@@ -204,7 +204,7 @@ internal static class MelodyTool
                 command.Add("<version>?", "The version, from the history. Without it, the one before the current one", value => values["version"] = value);
             }));
             command.Add(Create("proposals", "Show the changes that wait for the answer of a person", static (run, _) => SettingsCommand.ListProposalsAsync(run), Options.Device | Options.Json));
-            command.Add(Create("allow", "Show a change that somebody asks for, and make it when you allow it. Another PC has to ask for it", static (run, values) =>
+            command.Add(Create("allow", "Show a change requested by another program or paired PC and ask for approval at a terminal", static (run, values) =>
                 SettingsCommand.AllowAsync(run, values.GetInt32("number", 0, 1, int.MaxValue)), Options.Device | Options.Force, AddNumber));
             command.Add(Create("refuse", "Refuse a change that somebody asks for", static (run, values) =>
                 SettingsCommand.RefuseAsync(run, values.GetInt32("number", 0, 1, int.MaxValue)), Options.Device, AddNumber));
