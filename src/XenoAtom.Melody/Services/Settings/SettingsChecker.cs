@@ -38,8 +38,8 @@ internal static class SettingsChecker
             if (schema.Root.Find(name) is not { } member) AddUnknown(string.Empty, name, "There is no such setting.", problems);
             else if (member.Type.Shape == SettingShape.Dictionary && value.ValueKind == JsonValueKind.Object)
             {
-                // A dictionary without an entry sets nothing.
-                if (ReadEntries(member.Type, value, path, isLayer, problems) is { Count: > 0 } entries) result.Add(name, entries);
+                // An explicitly empty dictionary names the setting, even though it contributes no entries to the merge.
+                if (ReadEntries(member.Type, value, path, isLayer, problems, isTopLevel: true) is { } entries && (entries.Count > 0 || !value.EnumerateObject().Any())) result.Add(name, entries);
             }
             else if (TryRead(member.Type, value, path, problems, out JsonNode? node)) result.Add(name, node);
         }
@@ -58,8 +58,13 @@ internal static class SettingsChecker
     /// <summary>Gets the size of values as a text in a message, where each quotation mark is an escape.</summary>
     internal static int GetSizeInMessage(JsonNode values) => JsonEncodedText.Encode(values.ToJsonString()).EncodedUtf8Bytes.Length;
 
-    /// <summary>Gets the size of values as a text in a message, where each quotation mark is an escape.</summary>
-    internal static int GetSizeInMessage(JsonElement values) => JsonObject.Create(values) is { } node ? GetSizeInMessage(node) : 0;
+    /// <summary>Counts the groups as they travel in StartInfo: an object whose values are JSON texts.</summary>
+    internal static int GetMessageSize(IEnumerable<(string Name, string Values)> groups)
+    {
+        var settings = new JsonObject();
+        foreach ((string name, string values) in groups) settings.Add(name, JsonValue.Create(values));
+        return GetSize(settings);
+    }
 
     /// <summary>Reads one value, or a complete entry of a dictionary.</summary>
     /// <param name="type">What it can be.</param>
@@ -67,8 +72,9 @@ internal static class SettingsChecker
     /// <param name="path">Its path, for the problems.</param>
     /// <param name="problems">Gets what is wrong.</param>
     /// <param name="result">The value in its usual spelling. It is <see langword="null"/> for a null of JSON too.</param>
+    /// <param name="isLayer">Whether the record can have removals in a nested dictionary.</param>
     /// <returns><see langword="true"/> if nothing is wrong.</returns>
-    internal static bool TryRead(SettingNode type, JsonElement value, string path, List<SettingProblem> problems, out JsonNode? result)
+    internal static bool TryRead(SettingNode type, JsonElement value, string path, List<SettingProblem> problems, out JsonNode? result, bool isLayer = false)
     {
         result = null;
         if (value.ValueKind == JsonValueKind.Null && type.CanBeNull) return true;
@@ -96,12 +102,12 @@ internal static class SettingsChecker
                 break;
 
             case SettingShape.Dictionary:
-                result = value.ValueKind == JsonValueKind.Object ? ReadEntries(type, value, path, isLayer: false, problems) : null;
+                result = value.ValueKind == JsonValueKind.Object ? ReadEntries(type, value, path, isLayer, problems, isTopLevel: false) : null;
                 if (result is null && problems.Count == count) Add("This must be an object with an entry for each key. It cannot be null.");
                 break;
 
             case SettingShape.Record:
-                result = ReadRecord(type, value, path, problems);
+                result = ReadRecord(type, value, path, problems, isLayer);
                 break;
         }
         return problems.Count == count;
@@ -210,20 +216,24 @@ internal static class SettingsChecker
 
     /// <summary>Reads the entries of a dictionary. A wrong one is left out.</summary>
     /// <returns>The entries, or <see langword="null"/> when there are too many.</returns>
-    private static JsonObject? ReadEntries(SettingNode type, JsonElement value, string path, bool isLayer, List<SettingProblem> problems)
+    private static JsonObject? ReadEntries(SettingNode type, JsonElement value, string path, bool isLayer, List<SettingProblem> problems, bool isTopLevel)
     {
         var entries = new JsonObject();
         foreach ((string key, JsonElement entry) in ReadMembers(value, path, type, problems))
         {
-            if (isLayer && entry.ValueKind == JsonValueKind.Null) entries.Add(key, null);
-            else if (TryRead(type.Element!, entry, SettingPath.Append(path, key), problems, out JsonNode? node)) entries.Add(key, node);
+            if (isLayer && entry.ValueKind == JsonValueKind.Null)
+            {
+                // Only a top-level dictionary merges entries from different layers. A nested removal is complete here.
+                if (isTopLevel) entries.Add(key, null);
+            }
+            else if (TryRead(type.Element!, entry, SettingPath.Append(path, key), problems, out JsonNode? node, isLayer)) entries.Add(key, node);
         }
-        if (isLayer || !(entries.Count > type.MaxCount)) return entries;
+        if ((isLayer && isTopLevel) || !(entries.Count > type.MaxCount)) return entries;
         problems.Add(new SettingProblem(path, string.Format(CultureInfo.InvariantCulture, "This can have at most {0} entries.", type.MaxCount)));
         return null;
     }
 
-    private static JsonObject? ReadRecord(SettingNode type, JsonElement value, string path, List<SettingProblem> problems)
+    private static JsonObject? ReadRecord(SettingNode type, JsonElement value, string path, List<SettingProblem> problems, bool isLayer)
     {
         if (value.ValueKind != JsonValueKind.Object)
         {
@@ -235,7 +245,7 @@ internal static class SettingsChecker
         foreach ((string name, JsonElement member) in ReadMembers(value, path, keyFormat: null, problems))
         {
             if (type.Find(name) is not { } known) AddUnknown(path, name, "An entry has no such member.", problems);
-            else if (TryRead(known.Type, member, SettingPath.Append(path, name), problems, out JsonNode? node)) record.Add(name, node);
+            else if (TryRead(known.Type, member, SettingPath.Append(path, name), problems, out JsonNode? node, isLayer)) record.Add(name, node);
         }
         foreach (SettingMember missing in type.Members.Where(member => member.IsRequired && !value.TryGetProperty(member.Name, out _)))
             problems.Add(new SettingProblem(SettingPath.Append(path, missing.Name), "This is missing. Each entry needs it."));

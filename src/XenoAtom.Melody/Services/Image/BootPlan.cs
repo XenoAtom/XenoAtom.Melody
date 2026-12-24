@@ -97,6 +97,7 @@ public sealed record BootPlan
         foreach (ServiceEntry service in Services)
         {
             if (service.Manifest.FindProblem() is { } problem) return problem;
+            if (BootPlanBuilder.IsReserved(service.Id)) return $"No service can have the id {service.Id}. It belongs to the system.";
             if (!ServiceEntry.IsValidPath(service.Path)) return $"'{service.Path}' is not the path of a folder.";
             if (service.FindSettingsProblems().FirstOrDefault() is { } problemOfSettings) return problemOfSettings;
         }
@@ -150,6 +151,8 @@ public sealed record ServiceEntry
     internal IEnumerable<string> FindSettingsProblems()
     {
         SettingsSchema[] schemas = Manifest.ReadSettings();
+        var groups = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (SettingsSchema schema in schemas) groups.Add(schema.Name, "{}");
         foreach ((string name, JsonElement values) in Settings)
         {
             if (Array.Find(schemas, schema => schema.Name == name) is not { } schema)
@@ -158,10 +161,11 @@ public sealed record ServiceEntry
                 continue;
             }
             var problems = new List<SettingProblem>();
-            SettingsChecker.Read(schema, values, isLayer: false, problems);
+            var checkedValues = SettingsChecker.Read(schema, values, isLayer: false, problems);
+            if (problems.Count == 0) groups[name] = checkedValues.ToJsonString();
             foreach (string problem in problems.Select(problem => DescribeProblem(name, problem.Path.Split('/')[0], problem.Text)).Distinct()) yield return problem;
         }
-        if (Settings.Values.Sum(SettingsChecker.GetSizeInMessage) is var size and > SettingsChecker.MaxBytes)
+        if (SettingsChecker.GetMessageSize(groups.Select(static group => (group.Key, group.Value))) is var size and > SettingsChecker.MaxBytes)
             yield return string.Create(CultureInfo.InvariantCulture, $"The values of the image for {Id} have {size} bytes in the message that a service gets at its start, and at most {SettingsChecker.MaxBytes} are possible.");
     }
 
@@ -242,7 +246,7 @@ public static class SystemContracts
 /// <summary>Reads and writes <c>boot-plan.json</c> and <c>policy.json</c>.</summary>
 internal static class ImageFile
 {
-    private static readonly JsonSerializerOptions s_options = new(ImageJson.Default.Options) { TypeInfoResolver = ImageJson.Default.WithAddedModifier(ServiceManifest.LeaveOutWhatIsEmpty) };
+    private static readonly JsonSerializerOptions s_options = new(ImageJson.Default.Options) { AllowDuplicateProperties = false, TypeInfoResolver = ImageJson.Default.WithAddedModifier(ServiceManifest.LeaveOutWhatIsEmpty) };
 
     internal static T Read<T>(ReadOnlySpan<byte> json, string name, int knownFormat) where T : class
     {
@@ -255,6 +259,8 @@ internal static class ImageFile
         }
         catch (JsonException exception)
         {
+            // Even the path or the inner exception can contain a dictionary key from the image.
+            if (name == BootPlan.FileName) throw new InvalidDataException($"{name} cannot be read. Check the JSON at line {exception.LineNumber + 1}, byte {exception.BytePositionInLine + 1}.");
             throw new InvalidDataException($"{name} cannot be read: {exception.Message}", exception);
         }
     }

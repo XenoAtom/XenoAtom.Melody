@@ -77,6 +77,7 @@ public sealed record ServiceManifest
     /// <exception cref="InvalidDataException">The file is damaged, has a value that is not possible, or asks for something that this version of Melody does not know. The message tells what.</exception>
     public static ServiceManifest Parse(ReadOnlySpan<byte> json)
     {
+        if (json.Length > MaxLength) throw new InvalidDataException($"{FileName} has more than {MaxLength} bytes.");
         ServiceManifest? manifest;
         try
         {
@@ -85,16 +86,26 @@ public sealed record ServiceManifest
             int format = start?.Format ?? 0;
             if (format is not (FirstFormat or KnownFormat)) throw new InvalidDataException($"{FileName} has the format {format}. This version of Melody reads the formats {FirstFormat} and {KnownFormat}.");
             if (start!.Settings.ValueKind == JsonValueKind.Array) throw new InvalidDataException($"{FileName} has settings as an earlier version of Melody has written them. Build the service again with this version of the SDK.");
+            if (HasNameTwice(JsonSerializer.Deserialize(json, ServiceManifestJson.Default.JsonElement))) throw new InvalidDataException($"{FileName} has an object with the same name twice.");
             manifest = JsonSerializer.Deserialize(json, (JsonTypeInfo<ServiceManifest>)s_options.GetTypeInfo(typeof(ServiceManifest)));
             if (manifest!.Format > format) throw new InvalidDataException($"{FileName} has settings, which need the format {manifest.Format}, and it has the format {format}.");
         }
-        catch (JsonException exception)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
+            // The second one is for a name with half of a character.
             throw new InvalidDataException($"{FileName} cannot be read: {exception.Message}", exception);
         }
         if (manifest.FindProblem() is { } problem) throw new InvalidDataException($"{FileName} is not valid: {problem}");
         return manifest;
     }
+
+    /// <summary>Finds what one reader understands differently from another. The option of the serializer for this does not exist in the version of MSBuild, which runs the task of the SDK.</summary>
+    private static bool HasNameTwice(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.Object => element.EnumerateObject().GroupBy(static property => property.Name, StringComparer.Ordinal).Any(static same => same.Count() > 1) || element.EnumerateObject().Any(static property => HasNameTwice(property.Value)),
+        JsonValueKind.Array => element.EnumerateArray().Any(HasNameTwice),
+        _ => false,
+    };
 
     /// <summary>Gets the content of the file.</summary>
     /// <returns>JSON with indentation and a line feed at the end. What is empty is left out.</returns>

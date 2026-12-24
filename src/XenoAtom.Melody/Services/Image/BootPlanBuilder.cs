@@ -72,6 +72,8 @@ public static class BootPlanBuilder
     /// <summary>The group with the settings of the machine itself, which belongs to System. The name of a group begins with the id of its service, so no other service can have it.</summary>
     private const string MachineSettings = "melody.machine";
 
+    internal static bool IsReserved(string id) => s_reservedIds.Contains(id);
+
     /// <summary>Makes the plan.</summary>
     /// <param name="image">What the image declares.</param>
     /// <param name="services">The services of the image, in any order. The values that they have in <see cref="ServiceEntry.Settings"/> stay, and are checked too.</param>
@@ -84,7 +86,7 @@ public static class BootPlanBuilder
         ServiceEntry[] entries = [.. services.OrderBy(static service => service.Id, StringComparer.Ordinal)];
         foreach (IGrouping<string, ServiceEntry> same in entries.GroupBy(static service => service.Id).Where(static same => same.Count() > 1))
             errors.Add(new(PlanError.WrongDeclaration, $"The image has {same.Count()} services with the id {same.Key}.") { Services = [same.Key] });
-        foreach (ServiceEntry reserved in entries.Where(static service => s_reservedIds.Contains(service.Id)))
+        foreach (ServiceEntry reserved in entries.Where(static service => IsReserved(service.Id)))
             errors.Add(new(PlanError.WrongDeclaration, $"No service can have the id {reserved.Id}. It belongs to the system.") { Services = [reserved.Id] });
         entries = [.. entries.DistinctBy(static service => service.Id)];
         entries = AddSettings(image.Settings, entries, errors);

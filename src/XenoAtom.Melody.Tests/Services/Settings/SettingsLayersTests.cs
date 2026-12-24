@@ -95,6 +95,24 @@ public sealed class SettingsLayersTests
     }
 
     [TestMethod]
+    public void OnlyTheLastTextForAPathCounts()
+    {
+        Assert.AreEqual("""{"retries":8}""", Assemble(("retries", "7"), ("retries", "8")));
+        Assert.AreEqual("""{}|retries: This must be a whole number from 1 to 10.""", Assemble(("retries", "7"), ("retries", "11")));
+        Assert.AreEqual("""{"cards":{"#1":{"address":"10.0.0.1/8"}}}""", Assemble(("cards/52-54-00-00-00-01/address", "wrong"), ("cards/#1/address", "10.0.0.1/8")));
+    }
+
+    [TestMethod]
+    public void AnEmptyDictionary_StillNamesTheSettingInItsLayer()
+    {
+        var problems = new List<SettingProblem>();
+        var values = SettingsChecker.Read(TestSchemas.Network, TestSchemas.Json("""{"cards":{}}"""), isLayer: true, problems);
+        Assert.IsEmpty(problems);
+        Assert.AreEqual("""{"cards":{}}""", values.ToJsonString());
+        Assert.AreEqual("{}", Merge(new SettingsLayer("machine", values)));
+    }
+
+    [TestMethod]
     public void EachValueHasItsSource()
     {
         List<LayeredValue> values = SettingsLayers.List(TestSchemas.Network, Layer("image", ImageJson), Layer("machine", """{"retries":null,"level":"Low","cards":{"#2":{"address":"10.0.0.3/8","routes":{"a/b":{"metric":7}}}}}"""));
@@ -153,7 +171,14 @@ public sealed class SettingsLayersTests
         Assert.AreEqual(stored.Replace("7", "9"), Apply(stored, Set("cards/#1/routes/a/metric", "9")));
         Assert.AreEqual(stored.Replace("}}}}}", "},\"b\":{\"metric\":1}}}}}"), Apply(stored, Set("cards/#1/routes/b/metric", "1")));
         Assert.AreEqual(stored.Replace("{\"metric\":7}", "{}"), Apply(stored, Set("cards/#1/routes/a", "{}")));
-        Assert.AreEqual(stored.Replace("\"a\":{\"metric\":7}", ""), Apply(stored, new SettingEdit("cards/#1/routes/a", Remove)));
+        string removed = Apply(stored, new SettingEdit("cards/#1/routes/a", Remove));
+        Assert.AreEqual(stored.Replace("{\"metric\":7}", "null"), removed);
+
+        // Only the file has the removal. The record gets the remaining entries, not a null instead of a record.
+        var problems = new List<SettingProblem>();
+        var values = SettingsChecker.Read(TestSchemas.Network, TestSchemas.Json(Expand(removed)), isLayer: true, problems);
+        Assert.IsEmpty(problems);
+        Assert.AreEqual(stored.Replace("\"a\":{\"metric\":7}", ""), Merge(new SettingsLayer("machine", values)));
         Assert.AreEqual("""{"cards":{"#1":{"address":"10.0.0.1/8","gateway":"10.0.0.9","routes":{"b":{"metric":1}}}}}""", Apply("{}", Set("cards/#1/routes/b/metric", "1")));
     }
 
@@ -190,6 +215,12 @@ public sealed class SettingsLayersTests
         Assert.AreEqual("cards/#1/gateway: Only an entry can be removed. Set this member to another value.", Apply("{}", new SettingEdit("cards/#1/gateway", Remove)));
         Assert.AreEqual("cards/#1/gateway: An entry comes from one place as a whole. Set this member to another value, or reset the entry.", Apply("{}", new SettingEdit("cards/#1/gateway", Reset)));
         Assert.AreEqual("level: Only an edit that sets something has a value.", Apply("{}", new SettingEdit("level", Reset, "1")));
+    }
+
+    [TestMethod]
+    public void AnUnknownEditKind_DoesNotResetASetting()
+    {
+        Assert.AreEqual("level: This kind of change is not known.", Apply("""{"level":"High"}""", new SettingEdit("level", (SettingEditKind)42)));
     }
 
     [TestMethod]

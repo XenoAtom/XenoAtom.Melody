@@ -116,11 +116,13 @@ internal sealed class SettingsSchema
         if (isRequired == value is not null) throw new InvalidDataException($"'{path}' {(isRequired ? "is required and has a default value" : "has no default value")}");
         if (value is { } json)
         {
+            if (json.ValueKind == JsonValueKind.Array && json.GetArrayLength() > 0) throw new InvalidDataException($"the default value of '{path}' must be an empty list");
+            if (json.ValueKind == JsonValueKind.Object && json.EnumerateObject().Any()) throw new InvalidDataException($"the default value of '{path}' must be an empty dictionary");
             var problems = new List<SettingProblem>();
             if (!SettingsChecker.TryRead(type, json, path, problems, out JsonNode? usual)) throw new InvalidDataException($"the default value of '{path}' is not possible. {problems[0].Text}");
 
             // System writes each other value like this, so a service sees only one spelling.
-            if (json.ValueKind is JsonValueKind.String or JsonValueKind.Array && !JsonNode.DeepEquals(usual, JsonNode.Parse(json.GetRawText()))) throw new InvalidDataException($"the default value of '{path}' has another spelling than the usual one: {usual!.ToJsonString()}");
+            if (json.ValueKind == JsonValueKind.String && json.GetString() != usual!.GetValue<string>()) throw new InvalidDataException($"the default value of '{path}' has another spelling than the usual one: {usual.ToJsonString()}");
         }
         return new SettingMember(name, type, value);
     }
@@ -264,7 +266,7 @@ internal sealed class SettingsSchema
         internal T GetEnum<T>(string name) where T : struct, Enum
         {
             string text = GetText(name);
-            return Enum.TryParse(text, out T value) && value.ToString() == text ? value : throw Fail($"has '{text}' for '{name}', which this version of Melody does not know");
+            return text.Length > 0 && char.IsLetter(text[0]) && Enum.TryParse(text, out T value) && value.ToString() == text ? value : throw Fail($"has '{text}' for '{name}', which this version of Melody does not know");
         }
     }
 }

@@ -233,7 +233,7 @@ public sealed class BootConfig
     public string MachineName { get; }
 
     /// <summary>
-    /// Gets the values for settings of services (<c>melody.set=&lt;service&gt;:&lt;name&gt;=&lt;value&gt;</c>, once for each), in their order.
+    /// Gets the values for settings of services (<c>melody.set=&lt;group&gt;:&lt;path&gt;=&lt;value&gt;</c>, once for each), in their order.
     /// When a setting is there twice, the last value counts.
     /// </summary>
     public IReadOnlyList<BootSetting> Settings { get; }

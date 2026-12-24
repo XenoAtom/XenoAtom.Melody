@@ -356,8 +356,10 @@ public sealed class BootPlanBuilderTests
         // Each group is small enough for itself. The service gets both in one message, where a quotation mark needs six bytes.
         var service = new ServiceEntry { Path = "a", Manifest = Manifest("a.net") with { Settings = new(new[] { "a.net", "a.net.more" }.ToDictionary(static name => name, static name => Schema(name, "\"x\": { \"description\": \"X.\", \"type\": \"string\", \"default\": \"\" }")), StringComparer.Ordinal) } };
         string text = new('a', SettingsChecker.MaxBytes / 2);
-        AssertSettingsError([service], "PLAN008: The values of the image for a.net have 49208 bytes in the message that a service gets at its start, and at most 49152 are possible.", new("a.net", "x", text), new("a.net.more", "x", text));
-        Assert.IsEmpty(BuildWithSettings([service], [new("a.net", "x", text), new("a.net.more", "x", text[56..])]).Errors);
+        AssertSettingsError([service], "PLAN008: The values of the image for a.net have 49236 bytes in the message that a service gets at its start, and at most 49152 are possible.", new("a.net", "x", text), new("a.net.more", "x", text));
+        // The names, delimiters and quotes around the two JSON texts take another 28 bytes.
+        AssertSettingsError([service], "PLAN008: The values of the image for a.net have 49153 bytes in the message that a service gets at its start, and at most 49152 are possible.", new("a.net", "x", text), new("a.net.more", "x", text[83..]));
+        Assert.IsEmpty(BuildWithSettings([service], [new("a.net", "x", text), new("a.net.more", "x", text[84..])]).Errors);
     }
 
     [TestMethod]
@@ -481,6 +483,7 @@ public sealed class BootPlanBuilderTests
     [DataRow("      \"services\": [", "      \"required\": [null], \"services\": [", "The target main is null, or has a value that is null.")]
     [DataRow("\"start\": \"demand\"", "\"start\": 1", "boot-plan.json cannot be read")]
     [DataRow("\"start\": \"demand\"", "\"start\": \"demand\", \"later\": true", "boot-plan.json cannot be read")]
+    [DataRow("\"a.a\"", "\"melody.machine\"", "No service can have the id melody.machine.")]
     public void WrongPlan_IsRefusedWithTheReason(string text, string replacement, string message)
     {
         string json = Build([Grant("a.a", 900)], [Service("a.a") with { Path = "services/a.a" }]).Plan!.ToJson();
@@ -494,11 +497,21 @@ public sealed class BootPlanBuilderTests
     [DataRow("\"level\": \"High\"", "\"cards\": { \"52:54:00:00:00:0a\": null }", "The value of the image for 'cards' of a.net is not possible. This must be an object with the members of the entry.")]
     [DataRow("\"settings\": {\n        \"a.net\": {\n          \"level\"", "\"settings\": {\n        \"a.net.more\": {\n          \"level\"", "The image sets values of a.net.more, and a.net 1.0.0 has no settings with this name.")]
     [DataRow("\"title\": \"a.net\"", "\"title\": \"a.other\"", "The settings 'a.net' have a schema that cannot be used: it is the schema of 'a.other'.")]
+    [DataRow("\"level\": \"High\"", "\"level\": \"High\", \"level\": \"High\"", "boot-plan.json cannot be read")]
     public void PlanWithWrongSettings_IsRefusedWithTheReason(string text, string replacement, string message)
     {
         string json = BuildWithSettings([WithSettings("a.net", "a.net")], [new("a.net", "level", "High")]).Plan!.ToJson();
         Assert.Contains(text, json);
         StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => BootPlan.Parse(Encoding.UTF8.GetBytes(json.Replace(text, replacement)))).Message, message);
+    }
+
+    [TestMethod]
+    public void APlanWithADuplicateKey_DoesNotNameItInTheError()
+    {
+        string json = BuildWithSettings([WithSettings("a.net", "a.net")], [new("a.net", "level", "High")]).Plan!.ToJson();
+        string broken = json.Replace("\"level\": \"High\"", """ "cards": { "private-key": {}, "private-key": {} } """);
+        InvalidDataException failure = Assert.ThrowsExactly<InvalidDataException>(() => BootPlan.Parse(Encoding.UTF8.GetBytes(broken)));
+        Assert.DoesNotContain("private-key", failure.ToString());
     }
 
     [TestMethod]

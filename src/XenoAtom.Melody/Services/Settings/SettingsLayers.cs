@@ -96,7 +96,7 @@ internal static class SettingsLayers
     internal static JsonObject Assemble(SettingsSchema schema, IEnumerable<(string Path, string Text)> texts, List<SettingProblem> problems)
     {
         var result = new JsonObject();
-        var wrong = new List<string[]>();
+        var last = new Dictionary<string, (Target Target, string Text)>(StringComparer.Ordinal);
         foreach ((string path, string text) in texts)
         {
             if (FindTarget(schema, path, out string? problem) is not { } target)
@@ -105,11 +105,20 @@ internal static class SettingsLayers
                 continue;
             }
 
+            last[SettingPath.Join(target.Names)] = (target, text);
+        }
+
+        var wrong = new List<string[]>();
+        foreach ((Target target, string text) in last.Values)
+        {
             int count = problems.Count;
             if (CreateEdit(target, text, problems) is { } edit && ApplyOne(result, below: [], target, edit.Path, edit, problems) is { } refused) problems.Add(new SettingProblem(edit.Path, refused));
             if (problems.Count > count && target.Names.Length > 1) wrong.Add(target.Names);
         }
-        foreach (string[] names in wrong) (result[names[0]] as JsonObject)?.Remove(names[1]);
+        foreach (string[] names in wrong)
+        {
+            if (result[names[0]] is JsonObject entries && entries.Remove(names[1]) && entries.Count == 0) result.Remove(names[0]);
+        }
 
         // Only now an entry has all of its members.
         return SettingsChecker.Read(schema, ToElement(result), isLayer: true, problems);
@@ -269,6 +278,10 @@ internal static class SettingsLayers
             if (Parse(edit.Value) is not { } json) return "The value is not JSON.";
             if (!SettingsChecker.TryRead(type, json, path, problems, out value)) return null;
         }
+        else if (edit.Kind is not (SettingEditKind.Remove or SettingEditKind.Reset))
+        {
+            return "This kind of change is not known.";
+        }
         else if (edit.Value is not null)
         {
             return "Only an edit that sets something has a value.";
@@ -330,9 +343,8 @@ internal static class SettingsLayers
         bool isEntry = types[^2].Shape == SettingShape.Dictionary;
         string last = isEntry ? FindKey(parent, types[^2], names[^1]) : names[^1];
         if (FindUnknown(type, parent[last]) is { } unknown) return WouldLose(unknown);
-        if (kind == SettingEditKind.Set) parent[last] = value;
-        else if (isEntry) parent.Remove(last);
-        else return "Only an entry can be removed. Set this member to another value.";
+        if (kind == SettingEditKind.Remove && !isEntry) return "Only an entry can be removed. Set this member to another value.";
+        parent[last] = value;
         return null;
     }
 

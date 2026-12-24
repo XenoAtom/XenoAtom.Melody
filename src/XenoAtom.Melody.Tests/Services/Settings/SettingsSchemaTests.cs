@@ -124,6 +124,8 @@ public sealed class SettingsSchemaTests
     [DataRow("\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}", "{}", "an entry of 'x' is not an object")]
     [DataRow("\"type\":\"object\",\"additionalProperties\":{\"description\":\"A.\",\"type\":\"object\",\"properties\":{},\"additionalProperties\":true}", "{}", "an entry of 'x' must refuse what it does not know")]
     [DataRow("\"type\":\"object\",\"additionalProperties\":{\"description\":\"A.\",\"type\":\"object\",\"properties\":{},\"required\":[\"a\"],\"additionalProperties\":false}", "{}", "an entry of 'x' requires 'a', which it does not have")]
+    [DataRow("\"type\":\"array\",\"items\":{\"type\":\"string\"}", "[\"private\"]", "the default value of 'x' must be an empty list")]
+    [DataRow("\"type\":\"object\",\"additionalProperties\":{\"description\":\"A.\",\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}", "{\"private\":{}}", "the default value of 'x' must be an empty dictionary")]
     public void WhatItRefuses(string type, string value, string message)
     {
         Assert.AreEqual(message, Assert.ThrowsExactly<InvalidDataException>(() => TestSchemas.One(type, value)).Message);
@@ -142,6 +144,7 @@ public sealed class SettingsSchemaTests
     [DataRow("\"X.\"", "\"\"", "'x' has no description")]
     [DataRow("\"x\":", "\"a=b\":", "the group has the member 'a=b'. A name has 1 to 64 characters, and no control characters and no '='")]
     [DataRow(",\"default\":1", "", "'x' has no default value")]
+    [DataRow("\"x-risk\":\"LosesConnection\"", "\"x-risk\":\"99\"", "the group has '99' for 'x-risk', which this version of Melody does not know")]
     public void WhatItRefusesOfTheGroup(string old, string changed, string message)
     {
         string schema = TestSchemas.Group("\"x\":{\"description\":\"X.\",\"type\":\"integer\",\"format\":\"int64\",\"default\":1}");

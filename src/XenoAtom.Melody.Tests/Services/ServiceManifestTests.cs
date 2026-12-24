@@ -197,6 +197,27 @@ public sealed class ServiceManifestTests
     }
 
     [TestMethod]
+    [DataRow("\"settings\": {", "\"settings\": {}, \"settings\": {", DisplayName = "The settings twice")]
+    [DataRow("\"sample.clock.night\": {", "\"sample.clock.night\": {}, \"sample.clock.night\": {", DisplayName = "A group twice")]
+    [DataRow("\"x-risk\": \"None\"", "\"x-risk\": \"LosesConnection\", \"x-risk\": \"None\"", DisplayName = "A keyword of a schema twice")]
+    [DataRow("\"settings\": {", "\"\\ud800\": {}, \"settings\": {", DisplayName = "Half of a character as a name")]
+    [DataRow("\"sample.clock.night\": {", "\"\\ud800\": {", DisplayName = "Half of a character as a group")]
+    [DataRow("\"The time servers.\"", "\"\\ud800\"", DisplayName = "Half of a character in a schema")]
+    public void JsonThatReadersUnderstandDifferently_IsRefused(string text, string replacement)
+    {
+        Assert.Contains(text, WithSettings);
+        Assert.ThrowsExactly<InvalidDataException>(() => Parse(WithSettings.Replace(text, replacement)));
+    }
+
+    [TestMethod]
+    public void FileAboveTheLimit_IsRefused()
+    {
+        Assert.AreEqual("sample.clock", Parse(Small.PadRight(ServiceManifest.MaxLength)).Id);
+        string message = Assert.ThrowsExactly<InvalidDataException>(() => Parse(Small.PadRight(ServiceManifest.MaxLength + 1))).Message;
+        Assert.AreEqual("service.json has more than 131072 bytes.", message);
+    }
+
+    [TestMethod]
     public void NetworkWithoutPorts_IsNotTheSameAsNone()
     {
         ServiceManifest manifest = Parse(Small) with { Use = new ServiceRequests { Network = new NetworkRequest() } };
