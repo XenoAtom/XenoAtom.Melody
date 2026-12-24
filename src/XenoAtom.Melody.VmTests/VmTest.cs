@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using ModelContextProtocol.Client;
@@ -126,6 +127,25 @@ public abstract class VmTest
         if (!text.StartsWith('{')) return default;
         JsonElement answer = JsonElement.Parse(text);
         return answer.TryGetProperty("data", out JsonElement data) ? data : answer;
+    }
+
+    /// <summary>
+    /// Waits for the end of a command that has nothing more to do.
+    /// </summary>
+    /// <param name="process">The process of the command.</param>
+    /// <param name="command">The command, for the message of a failure.</param>
+    /// <exception cref="AssertFailedException">It did not end in a minute.</exception>
+    protected async Task WaitForExitAsync(Process process, string command)
+    {
+        TimeSpan limit = TimeSpan.FromSeconds(60) * VmRun.Current.TimeoutFactor;
+        try
+        {
+            await process.WaitForExitAsync(TestContext.CancellationToken).WaitAsync(limit);
+        }
+        catch (TimeoutException)
+        {
+            Assert.Fail($"'{command}' did not end in {limit.TotalSeconds:0} s.");
+        }
     }
 
     /// <summary>

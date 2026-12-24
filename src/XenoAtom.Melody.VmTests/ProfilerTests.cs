@@ -142,7 +142,7 @@ public sealed class ProfilerTests : VmTest
 
             start = Stopwatch.GetTimestamp();
             TerminalKey.PressCtrlC(command, isStarter: false);
-            await command.WaitForExitAsync(TestContext.CancellationToken);
+            await WaitForExitAsync(command, "melody diagnostics");
             TestContext.WriteLine($"{service}: the command has ended {GetTime(start)} after Ctrl+C");
             Assert.AreEqual(0, command.ExitCode, await error);
             Assert.AreEqual("", await error);

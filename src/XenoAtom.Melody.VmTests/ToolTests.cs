@@ -48,7 +48,7 @@ public sealed class ToolTests : VmTest
                 });
 
                 TerminalKey.PressCtrlC(process);
-                await process.WaitForExitAsync(TestContext.CancellationToken);
+                await WaitForExitAsync(process, "dotnet run");
                 Assert.AreEqual(0, process.ExitCode);
                 Assert.AreEqual("The installed version of sample.hello is back.", lines.Last());
                 Assert.DoesNotContain("sample.hello", (await vm.Device.Open<IServices>().ListAsync(TestContext.CancellationToken)).Select(static service => service.Id));
@@ -59,7 +59,7 @@ public sealed class ToolTests : VmTest
             {
                 await RetryAsync("a blue screen", async _ => ((await vm.ScreenshotAsync()).ColorCount == 1 && (await vm.Open<IDisplay>().ListSurfacesAsync()) is [{ App: "sample.blue", HasFocus: true }, ..], 0));
                 await vm.PressKeysAsync("esc");
-                await process.WaitForExitAsync(TestContext.CancellationToken);
+                await WaitForExitAsync(process, "dotnet run");
                 Assert.AreEqual(0, process.ExitCode);
                 string[] last = [.. lines.TakeLast(2)];
                 Assert.AreSequenceEqual(["sample.blue has ended.", "The installed version of sample.blue is back."], last);

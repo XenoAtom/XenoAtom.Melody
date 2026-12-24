@@ -3,12 +3,13 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace XenoAtom.Melody.Sdk.Tests;
 
 /// <summary>The packages of the solution in a folder, for projects outside of the repository. Nothing of it gets into the package folder of the user: the next build can have the same version.</summary>
-internal sealed class MelodyPackages
+internal sealed partial class MelodyPackages
 {
     private MelodyPackages(string folder) => Folder = folder;
 
@@ -204,7 +205,7 @@ internal sealed class MelodyPackages
         }
     }
 
-    /// <summary>Creates a process that runs <c>dotnet</c>, which nobody has started yet.</summary>
+    /// <summary>Creates a process that runs <c>dotnet</c>, which nobody has started yet. The same thread has to start it: see <see cref="UnblockSignals"/>.</summary>
     /// <param name="folder">The folder in which it runs.</param>
     /// <param name="arguments">The arguments.</param>
     public static Process CreateDotnet(string folder, string[] arguments)
@@ -215,6 +216,23 @@ internal sealed class MelodyPackages
         start.Environment.Remove("NUGET_PACKAGES"); // It would replace the folder "packages" of the nuget.config, and the packages of the tests would stay in the folder of the user.
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0"; // It would be a child of the command, and end with it, in the middle of the builds of others: they fail then without a word.
         start.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en";
+        UnblockSignals();
         return new Process { StartInfo = start };
     }
+
+    /// <summary>Lets the processes that this thread starts get all signals.</summary>
+    /// <remarks>
+    /// A new process blocks the signals that the thread blocks which starts it. On macOS, the threads of the system block nearly all of them. The connections with TLS 1.3 call .NET on such a thread, and a thread
+    /// of the pool that .NET creates there blocks them too. A command from it gets no Ctrl+C, and does not notice the end of what it has started itself. This can go when .NET no longer passes them on.
+    /// </remarks>
+    private static void UnblockSignals()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        const int SetMask = 3;
+        int error = SetSignalMask(SetMask, 0, 0);
+        Assert.AreEqual(0, error, "The signals of the thread cannot be unblocked.");
+    }
+
+    [LibraryImport("libSystem.dylib", EntryPoint = "pthread_sigmask")]
+    private static partial int SetSignalMask(int how, in uint signals, nint previous);
 }
