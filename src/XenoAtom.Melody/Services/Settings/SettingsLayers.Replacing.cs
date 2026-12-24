@@ -128,6 +128,24 @@ internal static partial class SettingsLayers
     private static string? FindReplacement(SettingsSchema schema, Target target) =>
         schema.Root.Find(target.Names[0])?.ReplacedBy is { } name ? $"'{name}' replaces this setting. Change '{name}' instead." : null;
 
+    /// <summary>Gets the values of a source as if it had used the newer names of its dictionaries. So two versions of them can be compared entry by entry.</summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="overrides">The values of the source as they are stored. They are not changed.</param>
+    /// <param name="converted">The dictionaries that the service has converted from old settings of this source.</param>
+    /// <param name="below">The values that count without this source.</param>
+    internal static JsonObject WriteConverted(SettingsSchema schema, JsonObject overrides, JsonObject converted, JsonObject below)
+    {
+        JsonObject result = overrides.DeepClone().AsObject();
+        foreach ((string name, JsonNode? entries) in converted)
+        {
+            if (HasOnlyOld(schema, result, name)) WriteConverted(result, name, entries!.AsObject(), below);
+        }
+
+        // An old setting beside the newer one has no effect.
+        foreach (SettingMember old in schema.Root.Members.Where(member => member.ReplacedBy is { } name && result.ContainsKey(name))) result.Remove(old.Name);
+        return result;
+    }
+
     /// <summary>
     /// Writes the converted entries into a source that has only old settings, so that one of them can change. The entries of a weaker source that this hides now are hidden by a <see langword="null"/>
     /// then. So everything else counts as before.

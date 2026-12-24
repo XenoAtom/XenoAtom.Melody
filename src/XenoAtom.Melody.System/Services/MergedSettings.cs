@@ -60,6 +60,19 @@ internal sealed class MergedSettings
         Update();
     }
 
+    /// <summary>Copies values that still need conversions, so that nobody sees them before all are done.</summary>
+    /// <param name="other">The values. They are not changed.</param>
+    internal MergedSettings(MergedSettings other)
+    {
+        Schema = other.Schema;
+        _results = other._results;
+        _sources = other._sources;
+        _layers = [.. other._layers.Select(static layer => layer with { Values = layer.Values.DeepClone().AsObject() })];
+        _leftOut = [.. other._leftOut];
+        _refused = [.. other._refused];
+        Update();
+    }
+
     /// <summary>Gets the group.</summary>
     internal SettingsSchema Schema { get; }
 

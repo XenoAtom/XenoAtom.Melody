@@ -522,6 +522,68 @@ public sealed class SettingsReplacingTests
     }
 
     [TestMethod]
+    public async Task OtherClients_SeeTheResultsOfAPreviewOnlyWithANewView()
+    {
+        await using SettingsMachine machine = Create("""{"label1":"a","host1":"b"}""");
+        await machine.StartAsync();
+        machine.Owner = machine.Owner with { IsTemporary = true };
+        await machine.ReadAsync();
+        machine.Owner = machine.Owner with { IsTemporary = false };
+        SettingsState before = await machine.ReadAsync();
+
+        var second = new TaskCompletionSource<string>();
+        machine.Replace = (_, old) => old.Contains("host1", StringComparison.Ordinal) ? second.Task : Task.FromResult(ReplacedSettings.Convert(old));
+        machine.Conversions.Clear();
+        Task preview = await machine.Harness.RunAsync(_ => machine.Settings.CheckAsync(Clock, [Set("other", "true")]));
+        Assert.HasCount(2, machine.Conversions, "The first conversion is done, and the second one waits.");
+        SettingsState meanwhile = await machine.ReadAsync();
+        Assert.AreEqual((before.View, Describe(before), before.Notice), (meanwhile.View, Describe(meanwhile), meanwhile.Notice));
+
+        await machine.Harness.RunAsync(_ => second.SetResult("""{"hosts":["b"]}"""));
+        await RefusedAsync(SettingsErrorCodes.OldRevision, () => preview);
+        SettingsState after = await machine.ReadAsync();
+        Assert.AreNotEqual(before.View, after.View);
+        Assert.AreEqual("label=a@machine hosts=b@machine", Describe(after));
+    }
+
+    [TestMethod]
+    public async Task AConversionThatHangsInAPreview_IsNotTriedAgain()
+    {
+        await using SettingsMachine machine = Create("""{"label":"machine"}""", """{"label1":"image"}""");
+        await machine.StartAsync();
+        var answer = new TaskCompletionSource<string>();
+        machine.Replace = (_, _) => answer.Task;
+        ISettings client = machine.OpenEditor();
+        Task preview = client.CheckAsync(Clock, [Reset("label")]);
+        await machine.Harness.AdvanceAsync(5);
+        await RefusedAsync(JsonRpcErrorCodes.WrongState, () => preview);
+        await machine.Harness.RunAsync(_ => answer.SetException(new JsonRpcException(JsonRpcErrorCodes.DeadlineExceeded, "There was no answer in time.")));
+
+        machine.Replace = static (_, old) => Task.FromResult(ReplacedSettings.Convert(old));
+        SettingProblem problem = Assert.ContainsSingle(await client.CheckAsync(Clock, [Reset("label")]));
+        Assert.AreEqual("label1", problem.Path);
+        Assert.Contains("within 5 seconds", problem.Text);
+        Assert.HasCount(1, machine.Conversions);
+    }
+
+    [TestMethod]
+    public async Task AFailedCall_IsNoLostProcessAsLongAsItRuns()
+    {
+        await using SettingsMachine machine = Create("""{"label":"m","hosts":["m"]}""", """{"label1":"a","host1":"b"}""");
+        await machine.StartAsync();
+        machine.Replace = static (_, _) => throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "This is what the process says.");
+        ISettings client = machine.OpenEditor();
+
+        // More often than System accepts lost processes.
+        string[] names = ["label", "hosts", "label", "hosts"];
+        foreach (string name in names) await RefusedAsync(JsonRpcErrorCodes.WrongState, () => client.CheckAsync(Clock, [Reset(name)]));
+
+        machine.Replace = static (_, old) => Task.FromResult(ReplacedSettings.Convert(old));
+        foreach (string name in names) Assert.IsEmpty(await client.CheckAsync(Clock, [Reset(name)]));
+        Assert.AreEqual(ServiceState.Ready, await machine.Harness.GetStateAsync(Clock));
+    }
+
+    [TestMethod]
     public async Task AStartThatLosesItsOwner_CannotUseTheConversion()
     {
         await using SettingsMachine machine = Create("""{"label1":"a"}""");
@@ -785,6 +847,37 @@ public sealed class SettingsReplacingTests
     }
 
     [TestMethod]
+    public async Task ATrial_ShowsTheConversionsOfAnotherGroupTogether()
+    {
+        const string Display = SettingsMachine.Display;
+        await using var machine = new SettingsMachine(_folder, hasDisplay: true, members: ReplacedSettings.Members);
+        machine.Store("""{"label1":"a","host1":"b"}""");
+        await machine.ReadAsync();
+        machine.Harness.Launcher.Prepare = static process => process.OnPing = static () => throw new JsonRpcException(JsonRpcErrorCodes.InternalError, "It does not work.");
+        await machine.Harness.RunAsync(static manager => manager.Request(Clock, StartReason.Demand, "test"));
+        for (int i = 0; i < 60 && await machine.Harness.GetStateAsync(Clock) != ServiceState.Failed; i++) await machine.Harness.AdvanceAsync(1);
+        machine.Harness.Launcher.Prepare = null;
+        SettingsState before = await machine.ReadAsync();
+
+        var second = new TaskCompletionSource<string>();
+        machine.Replace = (_, old) => old.Contains("host1", StringComparison.Ordinal) ? second.Task : Task.FromResult(ReplacedSettings.Convert(old));
+        ISettings client = machine.OpenEditor();
+        string id = await SettingsMachine.BeginAsync(client, Display, Set("place", "\"hall\""));
+        await UntilAsync(client, id, "starting");
+        for (int i = 0; i < 100 && machine.Conversions.Count < 2; i++) await machine.Harness.AdvanceAsync(0.01);
+        Assert.HasCount(2, machine.Conversions, "The first conversion is done, and the second one waits.");
+        SettingsState meanwhile = await machine.ReadAsync();
+        Assert.AreEqual((before.View, Describe(before), before.Notice), (meanwhile.View, Describe(meanwhile), meanwhile.Notice));
+
+        await machine.Harness.RunAsync(_ => second.SetResult("""{"hosts":["b"]}"""));
+        await EndAsync(machine, client, id);
+        SettingsState after = await machine.ReadAsync();
+        Assert.AreNotEqual(before.View, after.View);
+        Assert.AreEqual("label=a@machine hosts=b@machine", Describe(after));
+        AssertJson("""{"label":"a","hosts":["b"]}""", GetStartSettings(machine));
+    }
+
+    [TestMethod]
     [DataRow("default")]
     [DataRow("image")]
     [DataRow("machine")]
@@ -956,6 +1049,38 @@ public sealed class SettingsReplacingTests
         await RefusedAsync(SettingsErrorCodes.Hidden, () => client.CheckAsync(Clock, [Reset("sources/a")]));
         await RefusedAsync(SettingsErrorCodes.Hidden, () => BeginAsync(client, Reset("sources/a")));
         Assert.AreEqual((1, """{"servers1":["a","b"]}"""), machine.ReadFile());
+    }
+
+    [TestMethod]
+    [DataRow("a", "sources/a", SettingEditKind.Reset, true)]
+    [DataRow("b", "sources/a", SettingEditKind.Reset, false, DisplayName = "The last entry goes, and the command line has another one")]
+    [DataRow("a", "sources", SettingEditKind.Reset, true)]
+    [DataRow("b", "sources", SettingEditKind.Reset, false)]
+    [DataRow("b", "sources/b", SettingEditKind.Remove, true, DisplayName = "Only the command line has the entry that is removed")]
+    [DataRow("b", "sources/a", SettingEditKind.Remove, false)]
+    public async Task TheCommandLineHidesOnlyTheEntriesThatItHas(string key, string path, SettingEditKind kind, bool hidden)
+    {
+        await using SettingsMachine machine = Create("""{"servers1":["a"]}""", commandLine: [new(Clock, $"sources/{key}/order", "9")], risk: SettingRisk.LosesConnection);
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        var edit = new SettingEdit(path, kind);
+        if (hidden) await RefusedAsync(SettingsErrorCodes.Hidden, () => client.CheckAsync(Clock, [edit]));
+        else Assert.IsEmpty(await client.CheckAsync(Clock, [edit]));
+    }
+
+    [TestMethod]
+    [DataRow("a", true)]
+    [DataRow("b", false)]
+    public async Task UndoOfTheLastReset_LooksAtTheConvertedEntries(string key, bool hidden)
+    {
+        await using SettingsMachine machine = Create("""{"servers1":["a"]}""", commandLine: [new(Clock, $"sources/{key}/order", "9")], risk: SettingRisk.LosesConnection);
+        machine.Store("""{"other":true}""");
+        machine.Store("{}");
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        var request = new UndoRequest(CreateId(), Clock, (await ReadAsync(client)).View, 1);
+        if (hidden) await RefusedAsync(SettingsErrorCodes.Hidden, () => client.UndoAsync(request));
+        else Assert.IsEmpty(await client.UndoAsync(request));
     }
 
     [TestMethod]

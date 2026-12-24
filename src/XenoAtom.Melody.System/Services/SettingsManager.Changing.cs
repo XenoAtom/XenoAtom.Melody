@@ -521,10 +521,6 @@ internal sealed partial class SettingsManager
             {
                 throw CreateCheckTimeout();
             }
-            catch (JsonRpcException exception)
-            {
-                throw CreateCheckFailure(exception);
-            }
             if (problems.Length == 0) continue;
 
             // A problem can name a private entry. The error of a trial is also sent with a late confirmation.
@@ -544,11 +540,16 @@ internal sealed partial class SettingsManager
         int before = trial.Candidate.Merged.LeftOut.Count;
         for (int i = 0; i < all.Length; i++)
         {
-            if (all[i].Pending.Count == 0) continue;
-            await ConvertAtStartAsync(trial.Loaded, all[i], process, isTrial: true, since, isOver);
+            Group group = trial.Loaded.Groups[i];
+            if (group == trial.Group)
+            {
+                await ConvertAtStartAsync(trial.Loaded, all[i], process, isTrial: true, since, isOver);
+                continue;
+            }
 
             // What another group has, is not a mistake of this change. A client sees the result there.
-            if (all[i] == trial.Loaded.Groups[i].Merged) Renew(trial.Loaded.Groups[i]);
+            await CompleteAsync(trial.Loaded, group, settings => ConvertAtStartAsync(trial.Loaded, settings, process, isTrial: true, since, isOver));
+            all[i] = group.Merged;
         }
         if (trial.Candidate.Merged.LeftOut.Skip(before).FirstOrDefault() is { } problem)
             trial.Refusal = $"{trial.Service.Id} cannot use the new settings: {GetFirstName(problem.Path)}: {problem.Text}";

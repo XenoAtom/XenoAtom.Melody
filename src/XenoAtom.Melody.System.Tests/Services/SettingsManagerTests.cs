@@ -213,6 +213,22 @@ public sealed class SettingsManagerTests
     }
 
     [TestMethod]
+    public async Task AnotherOwnerDuringTheCheck_EndsTheStart()
+    {
+        await using SettingsMachine machine = new(_folder, """{ "zone": "image" }""");
+        await machine.ReadAsync();
+        machine.Check = (_, _) =>
+        {
+            machine.Owner = machine.Owner with { Signer = "somebody else" };
+            return [];
+        };
+        await machine.Harness.RunAsync(static manager => manager.Request(Clock, StartReason.Demand, "test"));
+        Assert.AreEqual("sample.clock belongs to another owner now, and so do its settings.", (await machine.Harness.ExplainAsync(Clock)).LastFailure);
+        Assert.IsNull(machine.Harness.Launcher.Last(Clock).StartSettings);
+        await machine.Harness.ProcessAsync(Clock, static process => process.End(exitCode: 1));
+    }
+
+    [TestMethod]
     public async Task ErrorOfTheCheck_DoesNotGoToTheLog()
     {
         using var logs = new TestLog();
