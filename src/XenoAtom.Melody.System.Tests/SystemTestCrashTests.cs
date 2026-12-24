@@ -86,6 +86,7 @@ public sealed class SystemTestCrashTests
         ProcessUsage usage = ProcessUsage.Parse(TimeSpan.FromMilliseconds(1230), Memory);
         Assert.AreEqual(new ProcessUsage(TimeSpan.FromMilliseconds(1230), 2 << 20, 3 << 20), usage);
         Assert.AreEqual("1230 ms of processor time, 2.0 MiB of private memory, 3.0 MiB with its part of the shared memory", usage.ToString());
+        Assert.EndsWith("of the shared memory, and at most 4.5 MiB in its group", (usage with { GroupPeakBytes = 9 << 19 }).ToString());
 
         if (OperatingSystem.IsLinux()) Assert.IsGreaterThan(1 << 20, ProcessUsage.Read(Environment.ProcessId).PrivateBytes);
     }

@@ -473,7 +473,7 @@ string page = await book.ReadPageAsync(5);
 - **It ends with the process of the service.** Its calls then fail with `Unavailable`, and never go to the new process. Ask the contract, whose client goes on working, for a new object.
 - The methods can have the same attributes as those of a contract. `[RequiresPermission("write", …)]` in `IBook` is the permission `sample.library/write`.
 - To end an object from the service, call `JsonRpcConnection.Current!.CloseAsync(reason)` in one of its methods. The client gets the reason.
-- A client can open several connections to a service, and have [256 connections and objects](#limits) in all. When an object costs much, count those of each `ServiceCaller.Current.User`, and refuse one more with `Exhausted`.
+- A client can open several connections to a service, and have [96 connections and objects](#limits) in all. When an object costs much, count those of each `ServiceCaller.Current.User`, and refuse one more with `Exhausted`.
 
 ## Errors
 
@@ -686,14 +686,16 @@ surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
 | :--- | ---: |
 | One message: the parameters of a call, an answer, or one value of a stream | 64 KiB |
 | Open calls, open streams and objects of one connection | 256, 64, 64 |
-| Connections and objects of one client in one service, together | 256 |
+| Connections and objects of one client in one service, together | 96 |
 | Answers that one connection has not read | 64 KiB |
 | Calls in one group | 64 |
 | Descriptors in one message | 253 |
 
 - Send something larger as a stream, or as a descriptor of a file or of shared memory.
 - One object more than a client can have fails with `Exhausted`, and the connection goes on. The service has already created the object, and gets its `DisposeAsync`.
-- When more answers wait for a client, the service reads no further call of this connection until half of them have left. So a client that reads nothing holds little memory of the service, and nobody else waits for it. The answers of the calls that already run come on top: when many slow calls of one client can have large answers, limit how many of them run at once.
+- When more answers wait for a client, the service reads no further call of this connection until half of them have left. Nobody else waits for this client. The answers of the calls that already run come on top: when many slow calls of one client can have large answers, limit how many of them run at once.
+- **A client that reads nothing still costs memory:** for each connection or object the 64 KiB of answers, and about 220 KiB in the kernel, whose buffers count for the service too. With all 96, the service needs about 40 MiB more. So a service with a memory limit of 64 MiB survives one such client when it needs little itself.
+- **What is still possible:** several such clients together can use up a small service. A service that needs much memory itself has less room for even one. When the limit is reached, the kernel ends the process of the service, and System starts it again. A higher `MemoryMiB` in [`[ServiceLimits]`](#what-a-service-asks-for) gives more room.
 
 ## Errors of the Build
 

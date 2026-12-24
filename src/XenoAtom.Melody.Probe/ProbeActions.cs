@@ -292,18 +292,28 @@ public static partial class ProbeActions
         s_unread.Clear();
         int count = int.Parse(arguments[3]);
         var buffer = new byte[64 * 1024];
-        for (int i = 0; i < count; i++)
+        for (int attempts = 0; s_unread.Count < count;)
         {
             (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
             s_unread.Add(own);
             using (other) SendToSystem(CreateOpen(arguments[0], int.Parse(arguments[1])), other).ThrowIfError("sendmsg");
 
             // System lets only a few connections of a client wait, so the next one is for after the first answer.
-            TryCall(own, 0).ThrowIfError("call");
-            LinuxResult<UnixRecvResult> answer;
-            while ((answer = Receive(own)).Error == LinuxError.TryAgain) await Task.Delay(1, cancellationToken);
-            int length = answer.ThrowIfError("receive").BytesReceived;
-            if (length == 0 || !buffer.AsSpan(0, length).StartsWith("{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":"u8)) return $"refused: connection {i}: {Encoding.UTF8.GetString(buffer, 0, length)}";
+            LinuxResult<UnixRecvResult> answer = default;
+            bool isOpen = TryCall(own, 0).IsSuccess;
+            while (isOpen && (answer = Receive(own)).Error == LinuxError.TryAgain) await Task.Delay(1, cancellationToken);
+            int length = isOpen && answer.IsSuccess ? answer.Value.BytesReceived : 0;
+            if (length == 0 && ++attempts < 100)
+            {
+                // System closes one connection too many without a word, and counts those of the last time until it has seen their end.
+                s_unread.Remove(own);
+                own.Dispose();
+                await Task.Delay(20, cancellationToken);
+            }
+            else if (!buffer.AsSpan(0, length).StartsWith("{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":"u8))
+            {
+                return $"refused: connection {s_unread.Count}: {Encoding.UTF8.GetString(buffer, 0, length)}";
+            }
         }
 
         // The other side reads some calls, then no more. It is so far when nothing fits for a while.

@@ -42,7 +42,7 @@ internal sealed class ServiceHost : ProcessHost
     internal MelodyServiceInfo Service { get; }
 
     /// <summary>Gets how many connections and objects one client can have. A test has a smaller limit, because it also holds the other ends.</summary>
-    internal int MaxConnectionsOfClient { get; init; } = 256;
+    internal int MaxConnectionsOfClient { get; init; } = ServicePlatform.MaxConnectionsOfClient;
 
     internal override string Id => Service.Id;
 

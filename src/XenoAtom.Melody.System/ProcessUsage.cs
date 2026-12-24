@@ -11,7 +11,8 @@ namespace XenoAtom.Melody.SystemHost;
 /// <param name="ProcessorTime">The time that all its threads have run.</param>
 /// <param name="PrivateBytes">The memory that no other process has.</param>
 /// <param name="ProportionalBytes">The same with its part of the memory that it shares, so the sum of all processes counts each page once.</param>
-internal readonly record struct ProcessUsage(TimeSpan ProcessorTime, long PrivateBytes, long ProportionalBytes)
+/// <param name="GroupPeakBytes">The most that its control group has had until now, or <see langword="null"/> without one. The memory limit is for this: it also counts files and the buffers of the kernel.</param>
+internal readonly record struct ProcessUsage(TimeSpan ProcessorTime, long PrivateBytes, long ProportionalBytes, long? GroupPeakBytes = null)
 {
     /// <summary>Reads what a process has used until now.</summary>
     /// <param name="processId">The process.</param>
@@ -20,7 +21,14 @@ internal readonly record struct ProcessUsage(TimeSpan ProcessorTime, long Privat
     public static ProcessUsage Read(int processId)
     {
         using Process process = Process.GetProcessById(processId);
-        return Parse(process.TotalProcessorTime, File.ReadAllText($"/proc/{processId}/smaps_rollup"));
+        return Parse(process.TotalProcessorTime, File.ReadAllText($"/proc/{processId}/smaps_rollup")) with { GroupPeakBytes = ReadGroupPeak(File.ReadAllText($"/proc/{processId}/cgroup")) };
+    }
+
+    /// <summary>Reads the peak of a group from its line of <c>/proc</c>, such as <c>0::/melody/sample.clock</c>.</summary>
+    private static long? ReadGroupPeak(string group)
+    {
+        string path = $"/sys/fs/cgroup{group.AsSpan(group.IndexOf("::", StringComparison.Ordinal) + 2).Trim()}/memory.peak";
+        return File.Exists(path) ? long.Parse(File.ReadAllText(path), CultureInfo.InvariantCulture) : null;
     }
 
     /// <summary>Parses the lines of <c>smaps_rollup</c>, such as <c>Private_Dirty:  123 kB</c>.</summary>
@@ -41,5 +49,5 @@ internal readonly record struct ProcessUsage(TimeSpan ProcessorTime, long Privat
     }
 
     public override string ToString() => string.Create(CultureInfo.InvariantCulture,
-        $"{ProcessorTime.TotalMilliseconds:0} ms of processor time, {PrivateBytes / 1048576.0:0.0} MiB of private memory, {ProportionalBytes / 1048576.0:0.0} MiB with its part of the shared memory");
+        $"{ProcessorTime.TotalMilliseconds:0} ms of processor time, {PrivateBytes / 1048576.0:0.0} MiB of private memory, {ProportionalBytes / 1048576.0:0.0} MiB with its part of the shared memory{(GroupPeakBytes is { } peak ? $", and at most {peak / 1048576.0:0.0} MiB in its group" : "")}");
 }

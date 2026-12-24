@@ -195,7 +195,7 @@ public sealed class ServiceHostTests
         var sockets = new List<OwnedFd>();
         try
         {
-            for (int i = 0; i < 100; i++)
+            for (int i = 0; i < ServicePlatform.MaxConnectionsOfClient; i++)
             {
                 (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
                 sockets.Add(own);
@@ -220,7 +220,7 @@ public sealed class ServiceHostTests
 
             // The kernel reports 64 sockets at once, so the other client comes with the second turn. Each call takes the whole share of a turn.
             Assert.IsInRange(0, 3, int.Parse(await counted.WaitAsync(s_timeout)));
-            while (await counter.DoAsync("counted").WaitAsync(s_timeout) != "100") await Task.Delay(5);
+            while (await counter.DoAsync("counted").WaitAsync(s_timeout) != $"{sockets.Count}") await Task.Delay(5);
         }
         finally
         {

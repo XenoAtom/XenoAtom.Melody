@@ -241,7 +241,7 @@ public sealed class ObjectTests
         private readonly ServiceLoop _serviceLoop = ServiceLoop.Start("test.library");
         private readonly ServiceHost _host;
 
-        internal Machine(IOtherLibrary other, int maxConnectionsOfClient = 256)
+        internal Machine(IOtherLibrary other, int maxConnectionsOfClient = ServicePlatform.MaxConnectionsOfClient)
         {
             var platform = new MachinePlatform();
             _host = new ServiceHost(MelodyServiceInfo<LibraryService>.Info, _serviceLoop, platform.CreateTransport(_serviceLoop, TakeOther(), 16), platform) { MaxConnectionsOfClient = maxConnectionsOfClient };
