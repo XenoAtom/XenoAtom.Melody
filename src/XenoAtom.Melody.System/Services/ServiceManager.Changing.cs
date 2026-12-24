@@ -33,7 +33,7 @@ internal sealed partial class ServiceManager
 
     /// <summary>
     /// Replaces the plan and the policy. A service whose <see cref="ServiceEntry"/> is not the same object anymore, or that is gone, must not run. A changed one has no failures yet. It only starts
-    /// when somebody has asked for it since <see cref="StopToChangeAsync"/>. On the loop.
+    /// when somebody has asked for it since <see cref="StopToChangeAsync"/>, or when another service waits for a condition that it sets. On the loop.
     /// </summary>
     /// <param name="plan">The plan. Its targets have the same names as before.</param>
     /// <param name="policy">The policy.</param>
@@ -53,6 +53,15 @@ internal sealed partial class ServiceManager
         }
         UsePlan(plan, policy);
         _hasChanged = true;
+
+        // They have asked for the service before the change. Without another request, a required one would count as failed, and System would end.
+        foreach (Service waiting in Array.FindAll(_services, static service => service.State == ServiceState.Waiting))
+        {
+            foreach (string condition in waiting.Entry.Manifest.WaitFor)
+            {
+                if (_setters.TryGetValue(condition, out Service? setter) && setter.IsChanging) Want(setter, StartReason.Demand, waiting.Id);
+            }
+        }
 
         // First all states, as in StartTarget.
         Service[] wanted = Array.FindAll(_services, static service => service is { IsChanging: true, State: ServiceState.Stopped, Pending: not null });
