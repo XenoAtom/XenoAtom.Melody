@@ -98,8 +98,8 @@ public sealed class RightLevelsTests
     [TestMethod]
     public void ReadingAndChangingSettings_NeedDifferentLevelsOfTrust()
     {
-        ServiceManifest package = Manifest() with { Use = new() { Contracts = [new() { Contract = "melody.services", Version = new(1, 0), Permissions = ["read-settings", "change-settings"] }] } };
-        Assert.AreEqual("melody.services: Normal, melody.services/read-settings: Sensitive, melody.services/change-settings: Restricted", Show(package));
+        ServiceManifest package = Manifest() with { Use = new() { Contracts = [new() { Contract = "melody.settings", Version = new(1, 0), Permissions = ["read", "propose", "change"] }] } };
+        Assert.AreEqual("melody.settings: Normal, melody.settings/read: Sensitive, melody.settings/propose: Sensitive, melody.settings/change: Restricted", Show(package));
     }
 
     [TestMethod]

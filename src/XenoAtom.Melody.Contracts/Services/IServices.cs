@@ -68,31 +68,6 @@ public interface IServices
     [Deadline(75)]
     Task RestartAsync(string service, CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// Gets a group of settings, with the values that its service has or gets at its next start. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when no service of the machine has the group.
-    /// </summary>
-    /// <param name="service">The name of the group, such as <c>melody.network</c>. It is the id of the service, or this id and one more word.</param>
-    /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>All settings of the group, also those of each entry that it has now. There are none for the id of a service without settings.</returns>
-    [Idempotent]
-    [RequiresPermission("read-settings", PermissionLevel.Sensitive)]
-    Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Changes the value of this machine for a setting. A service that runs with another value starts again, and the call waits until it is ready. It fails with
-    /// <see cref="JsonRpcErrorCodes.NotFound"/> when the machine has no such setting, with <see cref="JsonRpcErrorCodes.InvalidParams"/> when the setting cannot have the value, and with
-    /// <see cref="JsonRpcErrorCodes.WrongState"/> when the value cannot be saved. It fails with <see cref="ServicesErrorCodes.Busy"/> while System changes something else, with <see cref="ServicesErrorCodes.StartFailed"/> and the reason when the service does not start, or when
-    /// it refuses the value. The value is saved all the same.
-    /// </summary>
-    /// <param name="service">The name of the group, such as <c>melody.network</c>.</param>
-    /// <param name="name">The path of the setting, such as <c>nameServers</c>, or <c>cards/52:54:00:12:34:56/address</c> for a member of an entry.</param>
-    /// <param name="value">The value. The items of a list are separated by commas. <see langword="null"/> removes the value of this machine, so that the one of the image or of the service counts again.</param>
-    /// <param name="cancellationToken">Stops to wait.</param>
-    /// <returns>A task that ends when the value is saved, and the service has it.</returns>
-    [RequiresPermission("change-settings", PermissionLevel.Restricted)]
-    [Deadline(75)]
-    Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken = default);
-
     /// <summary>Stops all services and switches the machine off.</summary>
     /// <param name="cancellationToken">Has no effect after the machine has begun to stop.</param>
     /// <returns>A task that ends when the machine has begun to stop.</returns>
@@ -192,20 +167,10 @@ public sealed record ServiceTrace(string Service, string Reason, string Requeste
 /// <param name="Permissions">The permissions that some of its methods need.</param>
 public sealed record ContractInfo(string Name, string Version, string Provider, string[] Permissions);
 
-/// <summary>A setting of a service.</summary>
-/// <param name="Name">The path in its group, such as <c>servers</c>, or <c>cards/52:54:00:12:34:56/address</c> for a member of an entry. It is empty for a <paramref name="Problem"/> of the whole group.</param>
-/// <param name="Value">The value that counts, as a text, or <see langword="null"/> when nobody sets one. The items of a list are separated by commas. It is never a secret.</param>
-/// <param name="Source">Who sets it: <c>default</c> is the service itself, <c>image</c> the image, <c>machine</c> a value of <see cref="IServices.ChangeSettingAsync"/>, and <c>command-line</c> the
-/// kernel parameter <c>melody.set</c>. The later one of these wins. There can be more of them in the future.</param>
-/// <param name="Description">What the setting does and what a value looks like.</param>
-/// <param name="Problem">Why something that was set does not count, or <see langword="null"/>. Then <paramref name="Value"/> is the one that counts instead. It does not repeat the wrong value.</param>
-public sealed record ServiceSetting(string Name, string? Value, string Source, string Description, string? Problem = null);
-
 /// <summary>The types of <see cref="IServices"/>.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(ServiceStatus[]))]
 [JsonSerializable(typeof(ServiceExplanation))]
 [JsonSerializable(typeof(BootTrace))]
 [JsonSerializable(typeof(ContractInfo[]))]
-[JsonSerializable(typeof(ServiceSetting[]))]
 public sealed partial class ServicesJson : JsonSerializerContext;

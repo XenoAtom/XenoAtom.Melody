@@ -87,9 +87,7 @@ internal sealed partial class SettingsManager : ISettings
     {
         Loaded loaded = await LoadAsync(service);
         ThrowIfStopped(service, process);
-        MergedSettings[] before = Array.ConvertAll(loaded.Groups, static group => group.Merged);
-        MergedSettings[] all = Array.ConvertAll(loaded.Groups, group => Merge(service, group));
-        FitIntoMessage(all);
+        MergedSettings[] all = MergeAll();
         if (Array.Exists(all, static settings => settings.Values.Count > 0))
         {
             await WaitUntilItAnswersAsync(service, process);
@@ -97,7 +95,14 @@ internal sealed partial class SettingsManager : ISettings
             using var isOver = new CancellationTokenSource(CheckTimeout, _time);
             try
             {
-                foreach (MergedSettings settings in all) await CheckAsync(service, settings, all, process, since, isOver.Token);
+                MergedSettings[] before;
+                do
+                {
+                    before = GetCurrent();
+                    all = MergeAll();
+                    foreach (MergedSettings settings in all) await CheckAsync(service, settings, all, process, since, isOver.Token);
+                }
+                while (!before.AsSpan().SequenceEqual(GetCurrent())); // Meanwhile, somebody has saved the same values from another source, or the file has changed.
             }
             catch (Exception exception) when (exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
             {
@@ -107,152 +112,17 @@ internal sealed partial class SettingsManager : ISettings
         for (int i = 0; i < all.Length; i++)
         {
             Report(all[i]);
-
-            // A change can have replaced them while the process has answered. Then the service starts again.
-            if (loaded.Groups[i].Merged == before[i]) Use(loaded.Groups[i], all[i]);
+            Use(loaded.Groups[i], all[i]);
         }
         return all.ToDictionary(static settings => settings.Schema.Name, static settings => settings.Values.ToJsonString());
-    }
 
-    /// <summary>Lists the settings of a group with the values that the service has, or gets at its next start.</summary>
-    /// <param name="name">The name of the group.</param>
-    /// <returns>The settings. There are none for the id of a service that has no settings at all.</returns>
-    /// <exception cref="JsonRpcException">No service has the group (<see cref="JsonRpcErrorCodes.NotFound"/>).</exception>
-    internal async Task<ServiceSetting[]> ListSettingsAsync(string name)
-    {
-        if (_manager.Plan.Find(name) is { Manifest.Settings.Count: 0 } && FindService(name) is null) return [];
-        Loaded loaded = await LoadAsync(FindService(name) ?? throw NotFound(name));
-        Group group = loaded.Find(name);
-        Dictionary<string, string> problems = DescribeProblems(group.Uncertainty ?? group.Stored.Problem, group.Merged);
-        var settings = new List<ServiceSetting>();
-        foreach (LayeredValue value in group.Merged.List())
+        MergedSettings[] GetCurrent() => Array.ConvertAll(loaded.Groups, static group => group.Merged);
+
+        MergedSettings[] MergeAll()
         {
-            problems.Remove(value.Path, out string? problem);
-            settings.Add(new ServiceSetting(value.Path, value.Value is null ? null : SettingText.Write(value.Value), value.Source, value.Description, problem));
-        }
-
-        // Something that is not there, such as an entry of which nothing counts.
-        foreach ((string path, string problem) in problems.OrderBy(static item => item.Key, StringComparer.Ordinal))
-            settings.Add(new ServiceSetting(path, null, group.Merged.LeftOut.FirstOrDefault(item => item.Path == path)?.Source ?? SettingsLayers.Machine, group.Schema.Description, problem));
-        return [.. settings];
-    }
-
-    /// <summary>Changes what this machine sets, and saves it before it counts.</summary>
-    /// <param name="name">The name of the group.</param>
-    /// <param name="path">The path of the setting.</param>
-    /// <param name="text">The value as a text, or <see langword="null"/> to go back to the one of the image or of the service.</param>
-    /// <param name="author">Who changes it.</param>
-    /// <param name="cancellationToken">Stops to wait for another change. The change itself cannot be cancelled.</param>
-    /// <returns>The service that has to start again to get other values, or <see langword="null"/> when they stay, for example because the command line decides.</returns>
-    /// <exception cref="JsonRpcException">The group or the setting does not exist (<see cref="JsonRpcErrorCodes.NotFound"/>), the setting cannot have the value (<see cref="JsonRpcErrorCodes.InvalidParams"/>), or it cannot be
-    /// saved (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
-    internal async Task<string?> ChangeSettingAsync(string name, string path, string? text, SettingsAuthor author, CancellationToken cancellationToken)
-    {
-        if (Mode != SettingsMode.Normal) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
-        if (await FindTrial() is { } trial) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, trial);
-        await _files.WaitAsync(cancellationToken);
-        try
-        {
-            ServiceEntry service = FindService(name) ?? throw NotFound(name);
-            SettingsOwner owner = _findOwner(service.Id);
-            if (owner.IsTemporary || owner.Signer is not { } signer)
-                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeTemporary(service.Id));
-
-            Loaded loaded = await LoadUnderLockAsync(service);
-
-            // The file lock serializes changes to settings, not deployments or changes of the installed packages.
-            if (!IsCurrent())
-                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The version of {service.Id} changed while System was reading its settings. Read them again before changing them.");
-
-            Group group = loaded.Find(name);
-            var problems = new List<SettingProblem>();
-            if (SettingsLayers.CreateEdit(group.Schema, path, text, problems, out bool exists) is not { } edit)
-                throw new JsonRpcException(exists ? JsonRpcErrorCodes.InvalidParams : JsonRpcErrorCodes.NotFound, Describe(name, problems));
-
-            JsonObject stored = group.Overrides;
-            JsonObject below = new MergedSettings(group.Schema, ReadLayers(service, group, stored, []).Where(static layer => layer.Source is SettingsLayers.Image), []).Values;
-            if (SettingsLayers.Apply(group.Schema, stored, below, [edit], problems) is not { } changed) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, Describe(name, problems));
-            JsonObject before = group.Merged.Values;
-            MergedSettings after;
-            SavedSettings saved;
-            StoredSettings? reread = null;
-            try
-            {
-                if (StoredSettings.SameValues(stored, changed))
-                {
-                    // A repeated request must not report success for a value that the file no longer has.
-                    reread = await Task.Run(() => _store.Load(service.Id, name, signer), CancellationToken.None);
-                    group.Stored.VerifyCurrent(reread.Current, reread.Problem);
-                    ThrowIfRefused(name, edit.Path, service.Id);
-                    return null;
-                }
-
-                after = Merge(service, group, changed);
-                if (SettingsChecker.GetSizeInMessage(after.Values) > SettingsChecker.GetSizeInMessage(before)
-                    && MessageSize(loaded.Groups.Select(other => other == group ? after : other.Merged)) > SettingsChecker.MaxBytes)
-                    throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"With this value, the settings of {service.Id} would not fit into the {SettingsChecker.MaxBytes} bytes that a service can get at its start.");
-
-                // A disk can need longer than the loop may stand still.
-                saved = await Task.Run(() => _store.Save(service.Id, name, signer, changed, author, group.Earlier, group.Stored), CancellationToken.None);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or LinuxException)
-            {
-                Log.Error(exception, $"The settings of this machine for {name} cannot be written.");
-
-                // The disk can have either version now. Keep the results of Check for every group that did not change.
-                reread ??= await Task.Run(() => _store.Load(service.Id, name, signer), CancellationToken.None);
-                if (!group.Stored.Matches(reread.Current, reread.Problem))
-                {
-                    group.Stored = reread;
-                    group.Merged = Merge(service, group);
-                    Renew(group);
-                }
-                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The setting was not saved: {exception.Message}");
-            }
-            group.Stored = new StoredSettings(saved.Revision, saved.Notice);
-            group.Merged = after;
-            Renew(group);
-
-            // Without the value and without the key of an entry: whoever reads the log may not have the right to read the settings.
-            string setting = SettingPath.Parse(edit.Path)![0];
-            Log.Info(text is null ? $"{author.By} removes what this machine sets for '{setting}' of {name}." : $"{author.By} sets '{setting}' of {name}.");
-            if (saved.Notice is { } notice) Log.Warn($"The settings of this machine for {name}: {notice}");
-            // A replacement that started during the write gets its own settings. Do not restart it for its predecessor.
-            return IsCurrent() && !JsonNode.DeepEquals(before, after.Values) ? service.Id : null;
-
-            bool IsCurrent() => ReferenceEquals(service, FindService(name)) && _findOwner(service.Id) == owner;
-        }
-        finally
-        {
-            _files.Release();
-        }
-    }
-
-    /// <summary>Reports a refusal to the caller, also when the same change is sent again.</summary>
-    internal void ThrowIfRefused(string name, string path, string service)
-    {
-        if (FindRefusal(name, path) is { } refusal) throw new JsonRpcException(ServicesErrorCodes.StartFailed, $"The value is saved, but it does not count, because {service} refuses it: {refusal}");
-    }
-
-    /// <summary>Finds out why something that this machine sets does not count, although it was saved: the service refuses it. This is known after the start of the service.</summary>
-    /// <param name="name">The name of the group.</param>
-    /// <param name="path">The path of a setting.</param>
-    /// <returns>What the service says, or <see langword="null"/>.</returns>
-    internal string? FindRefusal(string name, string path)
-    {
-        if (FindService(name) is not { } service || FindLoaded(service) is not { } loaded || SettingPath.Parse(path) is not { } names) return null;
-        Group group = loaded.Find(name);
-        if (group.Schema.Root.Find(names[0]) is not { } member) return null;
-        LeftOutSetting[] refused = [.. group.Merged.LeftOut.Where(item => item is { IsFromService: true, Source: SettingsLayers.Machine } && Affects(item.Path)).Take(SettingProblems.MaxCount)];
-        return refused.Length == 0 ? null : string.Join(' ', refused.Select(static item => new SettingProblem(item.Path, item.Text).ToString()));
-
-        // A refusal of a member rejects its whole entry, not every entry of the dictionary.
-        bool Affects(string refusedPath)
-        {
-            if (refusedPath.Length == 0) return true;
-            if (SettingPath.Parse(refusedPath) is not { } other || other[0] != names[0]) return false;
-            return names.Length == 1 || other.Length == 1 || member.Type.Shape != SettingShape.Dictionary
-                || SettingsChecker.NormalizeKey(member.Type, names[1]) == SettingsChecker.NormalizeKey(member.Type, other[1]);
+            MergedSettings[] merged = Array.ConvertAll(loaded.Groups, group => Merge(service, group));
+            FitIntoMessage(merged);
+            return merged;
         }
     }
 
@@ -465,9 +335,6 @@ internal sealed partial class SettingsManager : ISettings
         SettingsLayers.CommandLine => "the kernel command line",
         _ => "this machine",
     };
-
-    private static string Describe(string group, List<SettingProblem> problems) =>
-        $"{group}: {string.Join(' ', problems.Take(SettingProblems.MaxCount).Select(static problem => problem with { Text = SettingProblems.Shorten(problem.Text, SettingProblems.MaxTextLength) }))}";
 
     /// <summary>The settings of a service, as long as the plan has the same version of it.</summary>
     private sealed record Loaded(ServiceEntry Service, SettingsOwner Owner, Group[] Groups)

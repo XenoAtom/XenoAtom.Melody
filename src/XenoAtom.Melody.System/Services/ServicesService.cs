@@ -77,24 +77,6 @@ internal sealed class ServicesService : IServices
         return _manager.RestartAsync(service, ServiceCaller.Current.Component, cancellationToken);
     }
 
-    public Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken) => _settings.ListSettingsAsync(service);
-
-    public async Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken)
-    {
-        string by = ServiceCaller.Current.Component;
-        using ChangeGate.Pass pass = _gate.Enter($"A change of the settings by {by} runs. Wait until it has ended, and try again.", ServicesErrorCodes.Busy);
-        if (await _settings.ChangeSettingAsync(service, name, value, new SettingsAuthor(by), cancellationToken) is not { } changed) return;
-        try
-        {
-            await _manager.RenewAsync(changed, by, cancellationToken);
-        }
-        catch (TimeoutException)
-        {
-            throw new JsonRpcException(ServicesErrorCodes.StartFailed, $"The value is saved, but {changed} has not started again within a minute.");
-        }
-        _settings.ThrowIfRefused(service, name, changed);
-    }
-
     public Task PowerOffAsync(CancellationToken cancellationToken)
     {
         _end(new SystemMessage(SystemMessageKind.PowerOff), ServiceCaller.Current.Component);

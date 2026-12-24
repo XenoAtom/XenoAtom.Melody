@@ -130,7 +130,6 @@ public sealed class SettingsLayersTests
             isQuiet=false default
             label="img" image
             """.ReplaceLineEndings("\n"), Shorten(string.Join('\n', values.Select(static value => $"{value.Path}={value.Value?.ToJsonString() ?? "null"} {value.Source}"))));
-        Assert.AreEqual("The router.", values[2].Description);
     }
 
     /// <summary>A value that is the same as the default, one that was reset, and an entry that was removed are three things.</summary>

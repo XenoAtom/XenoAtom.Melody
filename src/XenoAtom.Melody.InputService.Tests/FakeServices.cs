@@ -46,9 +46,5 @@ internal sealed class FakeServices : IServices
 
     public Task RestartAsync(string service, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-    public Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken) => throw new NotSupportedException();
-
-    public Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken) => throw new NotSupportedException();
-
     public Task StartGenerationAsync(string? generation, CancellationToken cancellationToken) => throw new NotSupportedException();
 }

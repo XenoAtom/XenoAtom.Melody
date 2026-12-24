@@ -32,7 +32,7 @@ public sealed class SettingsChangeTests
     /// <summary>Starts the service with the zone Rome, which is already saved.</summary>
     private static async Task<ISettings> StartAsync(SettingsMachine machine)
     {
-        await machine.ChangeAsync("zone", "Rome", machine.Service);
+        machine.Store(Rome);
         Assert.AreEqual(Rome, await machine.StartAsync());
         Assert.AreEqual((1, Rome), machine.ReadFile());
         return machine.OpenEditor();
@@ -984,7 +984,7 @@ public sealed class SettingsChangeTests
     public async Task OtherGroupsOfTheService_StayAsTheyAre()
     {
         await using SettingsMachine machine = new(_folder, hasDisplay: true);
-        await machine.ChangeAsync("place", "wall", Display);
+        machine.Store("""{"place":"wall"}""", Display);
         ISettings client = await StartAsync(machine);
         string view = (await ReadAsync(client, Display)).View;
         string id = await BeginAsync(client, Zone("Paris"));

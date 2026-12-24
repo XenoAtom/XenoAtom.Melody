@@ -33,17 +33,20 @@ internal sealed class ToolHome : IAsyncDisposable
 
     internal FakeSettings Settings { get; }
 
-    internal static async Task<ToolHome> StartAsync(string name = "test-vm")
+    /// <summary>Starts a paired machine.</summary>
+    /// <param name="name">Its name.</param>
+    /// <param name="earlier">What a machine with an older image offers in place of <see cref="Services"/> and <see cref="Settings"/>, or <see langword="null"/>.</param>
+    internal static async Task<ToolHome> StartAsync(string name = "test-vm", EarlierServices? earlier = null)
     {
         var log = new FakeLog();
-        var services = new FakeServices(log) { Contracts = [new(FakeServices.UpdateContract, "1.0", FakeServices.UpdateContract, ["install"])] };
+        var services = new FakeServices(log) { Contracts = [new("melody.settings", "1.0", "melody.system", ["change", "propose", "read"]), new(FakeServices.UpdateContract, "1.0", FakeServices.UpdateContract, ["install"])] };
         var deploy = new FakeDeploy();
         var update = new FakeUpdate();
         var display = new FakeDisplay();
         var input = new FakeInput();
         var storage = new FakeStorage();
         var settings = new FakeSettings();
-        PairedMachine machine = await PairedMachine.StartAsync(name, log, services, deploy, update, display, input, storage, settings, new FakeCrashes(), new FakeDevices());
+        PairedMachine machine = await PairedMachine.StartAsync(name, [log, deploy, update, display, input, storage, new FakeCrashes(), new FakeDevices(), .. earlier is null ? (object[])[services, settings] : [earlier]]);
         update.Restart = machine.RestartAsync;
         var home = new ToolHome(machine, log, services, deploy, update, display, input, storage, settings);
         Environment.SetEnvironmentVariable(MelodyHome.Variable, machine.Folder);

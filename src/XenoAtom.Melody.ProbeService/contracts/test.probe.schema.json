@@ -1,0 +1,31 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "test.probe",
+  "x-jsonrpc-schema": true,
+  "description": "The settings of the probe, for the tests of settings that do not work.",
+  "type": "object",
+  "properties": {
+    "label": {
+      "description": "A text that changes nothing.",
+      "type": ["string", "null"],
+      "default": null
+    },
+    "end": {
+      "description": "When the process of the probe ends by itself.",
+      "type": "string",
+      "enum": [
+        "Never",
+        "AtStart",
+        "WhenReady"
+      ],
+      "x-enum-descriptions": {
+        "Never": "Not by itself.",
+        "AtStart": "Before the probe is ready.",
+        "WhenReady": "A second after the probe was ready."
+      },
+      "default": "Never"
+    }
+  },
+  "additionalProperties": false,
+  "x-risk": "None"
+}

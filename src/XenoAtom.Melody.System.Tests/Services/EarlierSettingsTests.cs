@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Services;
@@ -18,7 +19,7 @@ public sealed class EarlierSettingsTests
     private const string Network = "melody.network", Time = "melody.time", Display = "melody.display", Update = "melody.update";
     private const string Image = """{ "servers": ["image.example.com"] }""";
 
-    private static readonly SettingsAuthor s_author = new("test");
+    private static readonly SettingsCaller s_caller = new("test");
 
     private string _folder = null!;
 
@@ -62,7 +63,8 @@ public sealed class EarlierSettingsTests
         string old = Write($$"""{ "{{Time}}": { "servers": "a.example.com" }, "{{Network}}": { "dns": "10.0.0.53" } }""");
         await using (Machine machine = new(this))
         {
-            Assert.AreEqual(Time, await machine.ChangeAsync(Time, "servers", null));
+            await machine.StartAsync(Time);
+            await machine.ResetAsync(Time, "servers");
             Assert.AreEqual(("image.example.com", "image"), await machine.FindAsync(Time, "servers"));
         }
 
@@ -106,7 +108,9 @@ public sealed class EarlierSettingsTests
         {
             Assert.AreSequenceEqual([.. network, .. update], await machine.GetWarningsAsync(Network));
             Assert.IsEmpty(await machine.GetWarningsAsync(Network), "Once for a start of the machine.");
-            await machine.ChangeAsync(Network, "nameServers", null);
+            await machine.StartAsync(Time);
+            Assert.AreEqual(("10.9.8.53", "machine"), await machine.FindAsync(Network, "nameServers"));
+            machine.Store(Network);
         }
 
         await using (Machine machine = new(this))
@@ -161,6 +165,7 @@ public sealed class EarlierSettingsTests
     {
         private readonly ManagerHarness _harness;
         private readonly SettingsManager _settings;
+        private readonly SettingsStore _store;
 
         internal Machine(EarlierSettingsTests test, string owner = ServiceRule.ImageSigner)
         {
@@ -169,8 +174,8 @@ public sealed class EarlierSettingsTests
                 Create(Time, """ "servers": { "description": "The servers.", "type": "array", "items": { "type": "string", "x-format": "HostAndPort" }, "maxItems": 8, "default": [] } """, Image),
                 Create(Display, """ "useGpu": { "description": "Whether it uses the GPU.", "type": "boolean", "default": true } """, """{ "useGpu": false }"""),
                 ManagerHarness.Service(Update));
-            string root = Path.Combine(test._folder, "state", "settings");
-            _settings = new SettingsManager(_harness.Manager, new ChangeGate(_harness.Manager.Loop), _ => new SettingsOwner(owner, IsTemporary: false), [], new SettingsStore(root, TimeProvider.System), test.EarlierPath, _harness.Time);
+            _store = new SettingsStore(Path.Combine(test._folder, "state", "settings"), TimeProvider.System);
+            _settings = new SettingsManager(_harness.Manager, new ChangeGate(_harness.Manager.Loop), _ => new SettingsOwner(owner, IsTemporary: false), [], _store, test.EarlierPath, _harness.Time);
             _harness.Manager.GetSettings = _settings.GetForStartAsync;
 
             static ServiceEntry Create(string id, string members, string image = "{}")
@@ -184,14 +189,29 @@ public sealed class EarlierSettingsTests
             }
         }
 
-        internal async Task<(string? Value, string Source)> FindAsync(string group, string path)
+        internal async Task<(string Value, string Source)> FindAsync(string group, string path)
         {
-            ServiceSetting setting = (await RunAsync(settings => settings.ListSettingsAsync(group))).Single(setting => setting.Name == path);
-            Assert.IsNull(setting.Problem);
-            return (setting.Value, setting.Source);
+            SettingValue setting = (await ReadAsync(group)).Values.Single(setting => setting.Path == path);
+            return (SettingText.Write(JsonNode.Parse(setting.Value)!), setting.Source);
         }
 
-        internal Task<string?> ChangeAsync(string group, string path, string? text) => RunAsync(settings => settings.ChangeSettingAsync(group, path, text, s_author, CancellationToken.None));
+        internal Task StartAsync(string service) => RunAsync(async _ =>
+        {
+            await _harness.Manager.StartAsync(service, "test");
+            return true;
+        });
+
+        /// <summary>Resets a setting of a service that runs, and waits until this is saved.</summary>
+        internal async Task ResetAsync(string group, string path)
+        {
+            string id = SettingsMachine.CreateId(), view = (await ReadAsync(group)).View;
+            Assert.IsEmpty(await RunAsync(settings => settings.ChangeAsync(new SettingsRequest(id, group, view, [new SettingEdit(path, SettingEditKind.Reset)]), s_caller, CancellationToken.None)));
+            await _harness.AdvanceAsync(3);
+            Assert.AreEqual(SettingsResult.Saved, (await RunAsync(settings => LastAsync(settings.WatchChangeAsync(id, s_caller, CancellationToken.None)))).Result);
+        }
+
+        /// <summary>Gives a group a file in which this machine sets nothing.</summary>
+        internal void Store(string group) => _store.Save(group, group, ServiceRule.ImageSigner, [], new SettingsAuthor("test"), []);
 
         /// <summary>Gets what the log says when the settings of a service are read for its start.</summary>
         internal async Task<string[]> GetWarningsAsync(string service)
@@ -200,6 +220,23 @@ public sealed class EarlierSettingsTests
             await await _harness.RunAsync(manager => manager.StartAsync(service, "test")).WaitAsync(ManagerHarness.Timeout);
             await await _harness.RunAsync(manager => manager.StopAsync(service)).WaitAsync(ManagerHarness.Timeout);
             return [.. logs.Entries.Select(static entry => entry.Message).Where(static message => message.Contains("earlier version"))];
+        }
+
+        private Task<SettingsState> ReadAsync(string group) => RunAsync(async settings =>
+        {
+            await foreach (SettingsState state in settings.WatchAsync(group))
+            {
+                Assert.IsEmpty(state.Problems.Where(static problem => problem.Path.Length > 0));
+                return state;
+            }
+            throw new InvalidOperationException("The stream has ended.");
+        });
+
+        private static async Task<T> LastAsync<T>(IAsyncEnumerable<T> items)
+        {
+            T last = default!;
+            await foreach (T item in items) last = item;
+            return last;
         }
 
         private async Task<T> RunAsync<T>(Func<SettingsManager, Task<T>> action) => await await _harness.RunAsync(_ => action(_settings)).WaitAsync(ManagerHarness.Timeout);

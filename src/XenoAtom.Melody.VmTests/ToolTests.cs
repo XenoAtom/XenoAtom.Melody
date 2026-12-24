@@ -115,7 +115,8 @@ public sealed class ToolTests : VmTest
     [TestMethod]
     public async Task The_command_line_and_the_MCP_server_answer()
     {
-        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, KernelArguments = ["melody.set=Melody.time:servers=7c1e0b52", "melody.set=melody.time:Servers=7c1e0b52"] });
+        using var disk = await VmDisk.CreatePreparedAsync();
+        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, Disk = disk, KernelArguments = ["melody.set=Melody.time:servers=7c1e0b52", "melody.set=melody.time:Servers=7c1e0b52"] });
         await vm.Device.WaitForStartAsync(cancellationToken: TestContext.CancellationToken);
 
         // The commands are read by a person, and with --json by a program.
@@ -126,10 +127,10 @@ public sealed class ToolTests : VmTest
         Assert.AreEqual("The first version.", answer.GetProperty("values")[0].GetProperty("text").GetString());
 
         // The PC can change a setting. The log tells it without the value.
-        Assert.StartsWith("servers is '10.0.2.2:1123', from: machine.", await RunAsync("services", "set", "melody.time", "servers", "10.0.2.2:1123"));
-        Assert.Contains("10.0.2.2:1123", await RunAsync("services", "settings", "melody.time"));
+        Assert.Contains("servers is '10.0.2.2:1123', from: machine.", await RunAsync("settings", "set", "melody.time", "servers=10.0.2.2:1123"));
+        Assert.Contains("10.0.2.2:1123", await RunAsync("settings", "get", "melody.time"));
         List<LogEntry> messages = await ReadAsync(vm.Open<ILog>(), new LogQuery(Component: "melody.system", Count: 1000));
-        Assert.ContainsSingle(static entry => entry.Text == "melody.devlink sets 'servers' of melody.time.", messages);
+        Assert.ContainsSingle(static entry => entry.Text == "melody.devlink changes 'servers' of melody.time.", messages);
 
         // A capital letter makes the first kernel parameter invalid, and the second one is for a setting that does not exist. The warnings of System name them without their values.
         Assert.DoesNotContain(static entry => entry.Text.Contains("7c1e0b52", StringComparison.Ordinal), messages);
@@ -147,8 +148,9 @@ public sealed class ToolTests : VmTest
         Assert.AreEqual("Done", result.GetProperty("result").GetString());
         result = await CallToolAsync(agent, "contract_call", new() { ["method"] = "test.probe/getVersion" });
         Assert.AreEqual("The newer version.", result.GetProperty("values")[0].GetProperty("text").GetString());
-        result = await CallToolAsync(agent, "service_set", new() { ["service"] = "melody.time", ["setting"] = "servers" });
-        Assert.AreEqual("default", result.GetProperty("settings").EnumerateArray().Single().GetProperty("source").GetString());
+        string view = (await CallToolAsync(agent, "settings_get", new() { ["group"] = "melody.time" })).GetProperty("state").GetProperty("view").GetString()!;
+        result = await CallToolAsync(agent, "settings_undo", new() { ["group"] = "melody.time", ["view"] = view });
+        Assert.AreEqual("default", result.GetProperty("state").GetProperty("values").EnumerateArray().Single().GetProperty("source").GetString());
     }
 
     [TestMethod]

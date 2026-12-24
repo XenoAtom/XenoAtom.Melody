@@ -16,8 +16,7 @@ internal sealed record SettingsLayer(string Source, JsonObject Values);
 /// <param name="Path">The setting, or a member of an entry.</param>
 /// <param name="Value">The value.</param>
 /// <param name="Source">Where it comes from, such as <see cref="SettingsLayers.Machine"/>.</param>
-/// <param name="Description">What the setting is for.</param>
-internal sealed record LayeredValue(string Path, JsonNode? Value, string Source, string Description);
+internal sealed record LayeredValue(string Path, JsonNode? Value, string Source);
 
 /// <summary>
 /// Puts the values of several sources together, and changes the ones of this machine. The last source that has a setting wins. A setting comes from one source as a whole, and so does an entry of a
@@ -61,11 +60,11 @@ internal static class SettingsLayers
             }
             else if (Find(member.Name, layers) is { } layer)
             {
-                values.Add(new LayeredValue(path, layer.Values[member.Name], layer.Source, member.Type.Description));
+                values.Add(new LayeredValue(path, layer.Values[member.Name], layer.Source));
             }
             else
             {
-                values.Add(new LayeredValue(path, ToNode(member.Default), Default, member.Type.Description));
+                values.Add(new LayeredValue(path, ToNode(member.Default), Default));
             }
         }
         return values;
@@ -79,7 +78,7 @@ internal static class SettingsLayers
                 if (member.Type.Shape != SettingShape.Dictionary)
                 {
                     bool isSet = record.TryGetPropertyValue(member.Name, out JsonNode? value);
-                    values.Add(new LayeredValue(memberPath, isSet ? value : ToNode(member.Default), isSet ? source : Default, member.Type.Description));
+                    values.Add(new LayeredValue(memberPath, isSet ? value : ToNode(member.Default), isSet ? source : Default));
                 }
                 else if (record[member.Name] is JsonObject entries)
                 {
@@ -88,7 +87,7 @@ internal static class SettingsLayers
             }
 
             // Even an entry without a single leaf changes which keys the service sees.
-            if (values.Count == before) values.Add(new LayeredValue(path, new JsonObject(), source, type.Description));
+            if (values.Count == before) values.Add(new LayeredValue(path, new JsonObject(), source));
         }
     }
 
@@ -105,7 +104,7 @@ internal static class SettingsLayers
         (string Key, JsonNode? Entry, string Source)[] entries = [.. MergeEntries(member.Name, layers).Where(entry => target.Length == 1 || entry.Key == target[1])];
         if (entries.Length == 0) return null;
         JsonNode? value = target.Length > 1 ? entries[0].Entry : new JsonObject(entries.Select(static entry => KeyValuePair.Create(entry.Key, entry.Entry?.DeepClone())));
-        return new LayeredValue(path, value, entries[^1].Source, member.Type.Description);
+        return new LayeredValue(path, value, entries[^1].Source);
     }
 
     /// <summary>Gets what one source sets for a setting or for an entry, as it is stored.</summary>
@@ -166,15 +165,12 @@ internal static class SettingsLayers
     /// <summary>Reads what a person has written to change a setting.</summary>
     /// <param name="schema">The group.</param>
     /// <param name="path">The path of the setting.</param>
-    /// <param name="text">The value as a text, or <see langword="null"/> to reset the setting.</param>
+    /// <param name="text">The value as a text.</param>
     /// <param name="problems">Gets what is wrong.</param>
-    /// <param name="exists">Whether the group has the setting.</param>
     /// <returns>The change for <see cref="Apply"/>, or <see langword="null"/> when something is wrong.</returns>
-    internal static SettingEdit? CreateEdit(SettingsSchema schema, string path, string? text, List<SettingProblem> problems, out bool exists)
+    internal static SettingEdit? CreateEdit(SettingsSchema schema, string path, string text, List<SettingProblem> problems)
     {
-        Target? target = FindTarget(schema, path, out string? problem);
-        exists = target is not null;
-        if (target is not null) return text is null ? new SettingEdit(SettingPath.Join(target.Names), SettingEditKind.Reset) : CreateEdit(target, text, problems);
+        if (FindTarget(schema, path, out string? problem) is { } target) return CreateEdit(target, text, problems);
         problems.Add(new SettingProblem(path, problem!));
         return null;
     }

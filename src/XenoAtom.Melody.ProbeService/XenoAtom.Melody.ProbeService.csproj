@@ -1,7 +1,7 @@
 <Project>
   <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
 
-  <!-- A service that does on request what a bad one does. Only the image of the boot tests has it, and grants it nothing but the display. -->
+  <!-- A service that does on request what a bad one does. Only the image of the boot tests has it, and lets it only show something and ask a person for other settings. -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>MelodyService</OutputType>

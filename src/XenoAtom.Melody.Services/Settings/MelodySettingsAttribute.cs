@@ -15,7 +15,7 @@ namespace XenoAtom.Melody.Services;
 /// <para>What is changed together belongs into one group. The initial value of a property is its default, so the service also starts when nobody has set anything.</para>
 /// <para>The comments of the record and of its properties are the texts that a person sees. The build writes them into <c>service.json</c>, together with the types and the limits.
 /// A property without a comment is an error.</para>
-/// <para>A service gets its settings only at its start. After a change it starts again. Never put a secret in a setting: a client with <c>melody.services/read-settings</c> can read the values of
+/// <para>A service gets its settings only at its start. After a change it starts again. Never put a secret in a setting: a client with <c>melody.settings/read</c> can read the values of
 /// all services.</para>
 /// </remarks>
 /// <example>

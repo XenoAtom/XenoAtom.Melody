@@ -130,9 +130,15 @@ internal static class SettingsCommand
     /// <summary>Tells what to do after an error of <see cref="ISettings"/>.</summary>
     /// <param name="exception">What the machine has answered.</param>
     /// <param name="device">The machine.</param>
+    /// <param name="cancellationToken">Stops to ask the machine whether it is too old for settings.</param>
     /// <returns>The error for a person or an agent.</returns>
-    internal static MelodyDeviceException Explain(JsonRpcException exception, MelodyDevice device)
+    internal static async Task<MelodyDeviceException> ExplainAsync(JsonRpcException exception, MelodyDevice device, CancellationToken cancellationToken)
     {
+        if (exception.Code == JsonRpcErrorCodes.NotFound && !await device.HasContractAsync("melody.settings", cancellationToken))
+        {
+            return new MelodyDeviceException($"The version of Melody on {device.Name} has no melody.settings, so this version of 'melody' can neither show nor change its settings.",
+                $"Install a newer image on it: 'melody update <folder> --device {device.Name}'. 'melody status' shows its version.", exception);
+        }
         string? nextStep = exception.Code switch
         {
             SettingsErrorCodes.Busy => "Nothing was changed. Do it again when this has ended.",
@@ -157,7 +163,7 @@ internal static class SettingsCommand
         }
         catch (JsonRpcException exception)
         {
-            throw Explain(exception, device);
+            throw await ExplainAsync(exception, device, run.CancellationToken);
         }
     }
 
@@ -174,7 +180,7 @@ internal static class SettingsCommand
             // A path has no equals sign.
             int end = assignment.IndexOf('=');
             if (end < 0) problems.Add(new SettingProblem(assignment, "This has no value. Write an equals sign and the value behind it."));
-            else if (SettingsLayers.CreateEdit(schema, assignment[..end], assignment[(end + 1)..], problems, out _) is { } edit) edits.Add(edit);
+            else if (SettingsLayers.CreateEdit(schema, assignment[..end], assignment[(end + 1)..], problems) is { } edit) edits.Add(edit);
         }
         return problems.Count == 0 ? [.. edits] : throw new MelodyDeviceException($"Nothing was changed.\n{string.Join('\n', problems)}", $"'melody settings get {group}' shows the settings.");
     }

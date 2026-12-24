@@ -16,8 +16,6 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     internal static readonly DateTimeOffset Since = new(2026, 12, 23, 10, 0, 0, TimeSpan.Zero);
 
-    private string? _text;
-
     internal List<string> Calls { get; } = [];
 
     /// <summary>Gets the contracts besides the one of System.</summary>
@@ -25,9 +23,6 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     /// <summary>Gets or sets the state of <c>test.sample</c>, which exists only while it is deployed, and why it has failed.</summary>
     internal (ServiceState State, string? Failure)? Sample { get; set; }
-
-    /// <summary>Gets the settings of other groups. A change writes the path in small letters, as System does with a hardware address.</summary>
-    internal Dictionary<string, List<ServiceSetting>> Groups { get; } = [];
 
     internal Action? OnPowerOff { get; init; }
 
@@ -58,7 +53,7 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     public Task<BootTrace> GetBootTraceAsync(CancellationToken cancellationToken) => Task.FromResult(new BootTrace("normal", [new("test.good", "boot", "normal", 100_000, 150_000, 400_000)]));
 
-    public Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken) => Task.FromResult<ContractInfo[]>([new("melody.services", "1.0", "melody.system", ["change-settings", "control", "power", "read-settings"]), .. Contracts]);
+    public Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken) => Task.FromResult<ContractInfo[]>([new("melody.services", "1.0", "melody.system", ["control", "power"]), .. Contracts]);
 
     public async Task StartAsync(string service, CancellationToken cancellationToken)
     {
@@ -74,30 +69,6 @@ internal sealed class FakeServices(FakeLog log) : IServices
     public Task StopAsync(string service, CancellationToken cancellationToken) => Record($"stop {service}");
 
     public Task RestartAsync(string service, CancellationToken cancellationToken) => EndConnectionAsync($"restart {service}", cancellationToken);
-
-    /// <summary>Only <c>test.good</c> has settings: <c>text</c>, and <c>fixed</c> with a value of the kernel command line.</summary>
-    public async Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken)
-    {
-        if (Groups.TryGetValue(service, out List<ServiceSetting>? group)) return [.. group];
-        await ExplainAsync(service, cancellationToken);
-        return service != "test.good" ? [] : [new("text", _text ?? "hello", _text is null ? "default" : "machine", "What it says."), new("fixed", "1", "command-line", "It never changes.")];
-    }
-
-    public async Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken)
-    {
-        if (Groups.TryGetValue(service, out List<ServiceSetting>? group))
-        {
-            if (name.StartsWith("cards/", StringComparison.Ordinal)) name = name.Replace('-', ':');
-            group.RemoveAll(setting => $"{setting.Name}/".StartsWith($"{name}/", StringComparison.OrdinalIgnoreCase));
-            if (value is not null) group.Add(new ServiceSetting(name.ToLowerInvariant(), value, "machine", "What it is."));
-            return;
-        }
-        if ((await ListSettingsAsync(service, cancellationToken)).All(setting => setting.Name != name)) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"{service} has no setting '{name}'.");
-        if (name == "text") _text = value;
-        await Record($"set {service} {name}={value ?? "nothing"}");
-        log.Add(service, $"It starts with '{value}'.");
-        if (value == "bad") throw new JsonRpcException(ServicesErrorCodes.StartFailed, "The service test.good does not like the text.");
-    }
 
     public Task StartGenerationAsync(string? generation, CancellationToken cancellationToken) => throw new NotSupportedException();
 

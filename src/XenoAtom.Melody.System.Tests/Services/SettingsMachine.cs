@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Linux;
@@ -23,6 +24,7 @@ internal sealed class SettingsMachine : IAsyncDisposable
     private readonly TestSockets _sockets = TestSockets.Create(isReal: false);
     private readonly List<JsonRpcConnection> _connections = [];
     private readonly BrokerClient _devlink = new("melody.devlink", 908, null);
+    private ISettings? _reader, _editor;
 
     // The services that call melody.settings, with what the image grants to them. They never run here.
     private readonly Dictionary<string, string[]> _granted = new(StringComparer.Ordinal)
@@ -62,7 +64,6 @@ internal sealed class SettingsMachine : IAsyncDisposable
         Settings = new SettingsManager(Harness.Manager, Gate, _ => Owner, commandLine ?? [], new SettingsStore(Root, Harness.Time, step => OnSave?.Invoke(step)), Root + ".json", Harness.Time)
         {
             Mode = mode,
-            AllowsChanges = true,
             FindTrial = () => FindTrial(),
         };
         Harness.Manager.GetSettings = Settings.GetForStartAsync;
@@ -172,11 +173,15 @@ internal sealed class SettingsMachine : IAsyncDisposable
         throw new InvalidOperationException("The stream has ended.");
     }
 
-    /// <summary>Begins a change against the values that count now.</summary>
+    /// <summary>Begins a change of the first group against the values that count now.</summary>
     /// <returns>Its id.</returns>
-    internal static async Task<string> BeginAsync(ISettings client, params SettingEdit[] edits)
+    internal static async Task<string> BeginAsync(ISettings client, params SettingEdit[] edits) => await BeginAsync(client, (await client.ListAsync()).First().Name, edits);
+
+    /// <summary>Begins a change of a group against the values that count now.</summary>
+    /// <returns>Its id.</returns>
+    internal static async Task<string> BeginAsync(ISettings client, string group, params SettingEdit[] edits)
     {
-        string group = (await client.ListAsync()).First().Name, id = CreateId();
+        string id = CreateId();
         SettingProblem[] problems = await client.ChangeAsync(new SettingsRequest(id, group, (await ReadAsync(client, group)).View, edits)).WaitAsync(ManagerHarness.Timeout);
         Assert.IsEmpty(problems, string.Join('|', (IEnumerable<SettingProblem>)problems));
         return id;
@@ -236,15 +241,37 @@ internal sealed class SettingsMachine : IAsyncDisposable
 
     internal async Task<T> RunAsync<T>(Func<SettingsManager, Task<T>> action) => await await Harness.RunAsync(_ => action(Settings)).WaitAsync(ManagerHarness.Timeout);
 
-    internal Task<ServiceSetting[]> ListAsync(string group = Clock) => RunAsync(settings => settings.ListSettingsAsync(group));
+    /// <summary>Saves what this machine sets for a group, as an earlier start of the machine has done, or the other copy of the system.</summary>
+    /// <param name="values">All of them, as JSON.</param>
+    /// <param name="group">The group, or <see langword="null"/> for the first one.</param>
+    internal void Store(string values, string? group = null) =>
+        new SettingsStore(Root, TimeProvider.System).Save(Service, group ?? Service, "image", JsonNode.Parse(values)!.AsObject(), new SettingsAuthor("test"), []);
 
-    internal async Task<(string? Value, string Source)> FindAsync(string name)
+    /// <summary>Reads the state of a group.</summary>
+    internal Task<SettingsState> ReadAsync(string group = Clock) => ReadAsync(_reader ??= Open(permissions: "read"), group);
+
+    /// <summary>Finds what counts for a setting of the first group, with the value as a person writes it.</summary>
+    internal async Task<(string Value, string Source)> FindAsync(string path)
     {
-        ServiceSetting setting = (await ListAsync()).Single(setting => setting.Name == name);
-        return (setting.Value, setting.Source);
+        SettingValue setting = (await ReadAsync(Service)).Values.Single(setting => setting.Path == path);
+        return (SettingText.Write(JsonNode.Parse(setting.Value)!), setting.Source);
     }
 
-    internal Task<string?> ChangeAsync(string path, string? text, string group = Clock) => RunAsync(settings => settings.ChangeSettingAsync(group, path, text, new SettingsAuthor("test"), CancellationToken.None));
+    /// <summary>Changes a setting over the contract, and waits until the change has ended.</summary>
+    /// <param name="path">The setting.</param>
+    /// <param name="value">Its value, or <see langword="null"/> to reset it.</param>
+    /// <param name="group">The group, or <see langword="null"/> for the first one.</param>
+    /// <returns>What has become of the change.</returns>
+    internal async Task<SettingsChange> ChangeAsync(string path, JsonNode? value, string? group = null)
+    {
+        _editor ??= OpenEditor();
+        string id = await BeginAsync(_editor, group ?? Service, value is null ? new SettingEdit(path, SettingEditKind.Reset) : new SettingEdit(path, SettingEditKind.Set, value.ToJsonString()));
+        await foreach (SettingsChange change in _editor.WatchChangeAsync(id).WithTimeout())
+        {
+            if (change.Step == "watching") await Harness.AdvanceAsync(3);
+        }
+        return await EndAsync(_editor, id);
+    }
 
     /// <summary>Starts the service, and gets the values of its first group.</summary>
     internal async Task<string> StartAsync()

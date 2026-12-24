@@ -101,12 +101,12 @@ public sealed class SettingsReadingTests
         var states = new List<SettingsState>();
         Task watching = WatchAsync();
         await UntilAsync(1);
-        await machine.ChangeAsync("zone", "new");
+        await machine.ChangeAsync("zone", "UTC");
         await UntilAsync(2);
-        Assert.AreEqual((1, """{"zone":"new"}"""), (states[1].Revision, states[1].Overrides));
+        Assert.AreEqual((1, """{"zone":"UTC"}"""), (states[1].Revision, states[1].Overrides));
 
         // A change of another group and a start with the same values are nothing new.
-        await machine.ChangeAsync("place", "there", Display);
+        await machine.ChangeAsync("place", "", Display);
         await machine.StartAsync();
         await machine.StopAsync();
         machine.Check = static (_, values) => values.Contains("image") ? [new SettingProblem("place", "Not there.")] : [];
@@ -201,7 +201,7 @@ public sealed class SettingsReadingTests
     public async Task Check_IsAboutTheChange_AndNotAboutWhatWasWrongBefore()
     {
         await using SettingsMachine machine = new(_folder, """{ "place": "wrong" }""");
-        await machine.ChangeAsync($"cards/{Card}/address", "10.0.0.1/8");
+        machine.Store($$"""{"cards":{"{{Card}}":{"address":"10.0.0.1/8"} } }""");
         machine.Check = static (_, values) => [.. values.Contains("wrong") ? [new SettingProblem("place", "Not there.")] : Array.Empty<SettingProblem>(),
             .. values.Contains("10.0.0.1") ? [new SettingProblem($"cards/{Card}", "Not this address.")] : Array.Empty<SettingProblem>()];
         Assert.AreEqual("{}", await machine.StartAsync());

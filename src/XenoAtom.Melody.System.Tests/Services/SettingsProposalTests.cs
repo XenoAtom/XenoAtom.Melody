@@ -28,7 +28,7 @@ public sealed class SettingsProposalTests
     /// <summary>Starts the service with the zone Rome, which is already saved.</summary>
     private static async Task<(ISettings Asker, ISettings Person)> StartAsync(SettingsMachine machine)
     {
-        await machine.ChangeAsync("zone", "Rome", machine.Service);
+        machine.Store("""{"zone":"Rome"}""");
         Assert.Contains("\"zone\":\"Rome\"", await machine.StartAsync());
         return (machine.OpenAsker(), machine.OpenEditor());
     }

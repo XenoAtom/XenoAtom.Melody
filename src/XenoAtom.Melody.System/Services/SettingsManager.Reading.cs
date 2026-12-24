@@ -175,25 +175,21 @@ internal sealed partial class SettingsManager
         return new SettingsCaller(caller.Component, caller.Pc?.Key, caller.Pc?.Name);
     }
 
-    /// <summary>Gets whether a client can change something. Until the old methods of <see cref="IServices"/> are gone, they are the only writer.</summary>
-    internal bool AllowsChanges { get; init; }
-
-    // The next steps of the plan of the settings bring the rest.
     /// <inheritdoc />
     public Task<SettingProblem[]> ChangeAsync(SettingsRequest request, CancellationToken cancellationToken = default) =>
-        AllowsChanges ? ChangeAsync(request, GetCaller(ReadPermission, ChangePermission), cancellationToken) : throw NotYet();
+        ChangeAsync(request, GetCaller(ReadPermission, ChangePermission), cancellationToken);
 
     /// <inheritdoc />
     public Task<SettingProblem[]> UndoAsync(UndoRequest request, CancellationToken cancellationToken = default) =>
-        AllowsChanges ? UndoAsync(request, GetCaller(ReadPermission, ChangePermission), cancellationToken) : throw NotYet();
+        UndoAsync(request, GetCaller(ReadPermission, ChangePermission), cancellationToken);
 
     /// <inheritdoc />
     public Task<SettingProblem[]> ProposeAsync(SettingsRequest request, CancellationToken cancellationToken = default) =>
-        AllowsChanges ? ProposeAsync(request, GetCaller(ReadPermission, ProposePermission), cancellationToken) : throw NotYet();
+        ProposeAsync(request, GetCaller(ReadPermission, ProposePermission), cancellationToken);
 
     /// <inheritdoc />
     public Task<SettingProblem[]> ProposeUndoAsync(UndoRequest request, CancellationToken cancellationToken = default) =>
-        AllowsChanges ? ProposeUndoAsync(request, GetCaller(ReadPermission, ProposePermission), cancellationToken) : throw NotYet();
+        ProposeUndoAsync(request, GetCaller(ReadPermission, ProposePermission), cancellationToken);
 
     /// <inheritdoc />
     public IAsyncEnumerable<SettingsProposal[]> WatchProposalsAsync(CancellationToken cancellationToken = default)
@@ -235,8 +231,6 @@ internal sealed partial class SettingsManager
         Confirm(id, GetCaller(ReadPermission, ChangePermission));
         return Task.CompletedTask;
     }
-
-    private static JsonRpcException NotYet() => new(JsonRpcErrorCodes.WrongState, "This version of Melody cannot do this over melody.settings yet.");
 
     private IEnumerable<(ServiceEntry Service, SettingsSchema Schema)> GetGroups() =>
         _manager.Plan.Services.SelectMany(GetSchemas, static (service, schema) => (service, schema)).OrderBy(static item => item.schema.Name, StringComparer.Ordinal);

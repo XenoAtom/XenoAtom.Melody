@@ -24,7 +24,6 @@ internal static partial class McpText
         ("power reboot", "device_power", null, "reboot"),
         ("services why", "service_why", "service", null),
         ("services log", "service_log", "service", null),
-        ("services settings", "service_settings", "service", null),
         ("services start", "service_restart", "service", "start"),
         ("services stop", "service_restart", "service", "stop"),
         ("services restart", "service_restart", "service", null),

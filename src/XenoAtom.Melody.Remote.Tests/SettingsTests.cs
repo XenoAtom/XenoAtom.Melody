@@ -29,6 +29,27 @@ public sealed class SettingsTests
         Assert.AreEqual("1-1", (await machine.Device.GetSettingsAsync(FakeSettings.Time)).View);
     }
 
+    /// <summary>A machine with an older image has only the old way to change a setting, which has no way back. The library does not use it.</summary>
+    [TestMethod]
+    public async Task AnOlderMachine_HasNoSettings()
+    {
+        var services = new EarlierServices();
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: services);
+        foreach (Func<Task> call in (Func<Task>[])
+        [
+            () => machine.Device.ListSettingsGroupsAsync(),
+            () => machine.Device.GetSettingsAsync(FakeSettings.Network),
+            () => machine.Device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits),
+            () => machine.Device.ProposeSettingsAsync(FakeSettings.Network, "1-1", s_edits, null),
+        ])
+        {
+            Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await Assert.ThrowsExactlyAsync<JsonRpcException>(call)).Code);
+        }
+        Assert.IsFalse(await machine.Device.HasContractAsync("melody.settings"));
+        Assert.IsTrue(await machine.Device.HasContractAsync("melody.services"));
+        Assert.AreEqual(0, services.Changes);
+    }
+
     [TestMethod]
     public async Task AChangeThatCanCutTheConnection_IsConfirmedOverANewOne()
     {

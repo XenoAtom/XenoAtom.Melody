@@ -7,10 +7,13 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Probe;
+using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -137,7 +140,7 @@ public sealed class NetworkTests : VmTest
     [TestMethod]
     public async Task A_fixed_address_and_a_name_server_are_used()
     {
-        const string Card = $"cards/{HardwareAddress}";
+        const string Group = "melody.network", Card = $"cards/{HardwareAddress}";
         using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await MelodyVm.StartAsync(new()
         {
@@ -150,17 +153,19 @@ public sealed class NetworkTests : VmTest
         CollectionAssert.DoesNotContain(state.Cards.Single().Addresses, Address);
 
         // A value of this machine counts at once. The probe is the name server, and asks it with the C library.
-        IServices services = vm.Open<IServices>();
-        await services.ChangeSettingAsync("melody.network", "nameServers", "127.0.0.1");
+        SettingsState before = await vm.Device.GetSettingsAsync(Group);
+        SettingsOutcome outcome = await vm.Device.ChangeSettingsAsync(Group, before.View, [new("nameServers", SettingEditKind.Set, """["127.0.0.1"]""")]);
+        Assert.AreEqual(SettingsResult.Saved, outcome.Change?.Result, outcome.Change?.Error);
         IGrantedProbe granted = vm.Open<IGrantedProbe>();
         Assert.AreEqual("allowed", await granted.TryAsync("answer-names", "melody.test 10.9.8.7"));
         Assert.AreEqual("allowed: 10.9.8.7", await granted.TryAsync("resolve", "melody.test"));
         Assert.StartsWith("refused: ", await granted.TryAsync("resolve", "other.test"));
         Assert.Contains("127.0.0.1", await granted.TryAsync("resolve", "localhost"));
 
-        // The command line is stronger, and pins the whole entry of the card. The other value of this machine counts also after the next start.
-        await services.ChangeSettingAsync("melody.network", $"{Card}/address", "10.0.2.51/24");
+        // The command line is stronger, and pins the whole entry of the card. Nobody could try another address now, so it is refused. The other value of this machine counts also after the next start.
         await AssertSettingsAsync();
+        JsonRpcException hidden = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => vm.Device.ChangeSettingsAsync(Group, outcome.State!.View, [new($"{Card}/address", SettingEditKind.Set, "\"10.0.2.51/24\"")]));
+        Assert.AreEqual(SettingsErrorCodes.Hidden, hidden.Code, hidden.Message);
         await vm.ResetAsync();
         await vm.Console.WaitForAsync("The data of Melody is on ");
         await vm.Console.WaitForAsync("Confirmed active generation");
@@ -172,8 +177,8 @@ public sealed class NetworkTests : VmTest
             Assert.AreEqual(Router, state.Cards.Single().Gateway);
             CollectionAssert.Contains(state.Cards.Single().Addresses, "10.0.2.50/24");
             CollectionAssert.AreEqual(new[] { "127.0.0.1" }, state.DnsServers);
-            ServiceSetting[] settings = await RetryAsync("the settings", async cancellationToken => (true, await services.ListSettingsAsync("melody.network", cancellationToken)));
-            CollectionAssert.AreEquivalent(new[] { "nameServers=127.0.0.1 machine", $"{Card}/address=10.0.2.50/24 command-line", $"{Card}/gateway={Router} command-line" }, settings.Select(static setting => $"{setting.Name}={setting.Value} {setting.Source}").ToArray());
+            SettingsState settings = await RetryAsync("the settings", async cancellationToken => (true, await vm.Device.GetSettingsAsync(Group, cancellationToken)));
+            CollectionAssert.AreEquivalent(new[] { """nameServers=["127.0.0.1"] machine""", $"{Card}/address=\"10.0.2.50/24\" command-line", $"{Card}/gateway=\"{Router}\" command-line" }, settings.Values.Select(static setting => $"{setting.Path}={setting.Value} {setting.Source}").ToArray());
         }
     }
 

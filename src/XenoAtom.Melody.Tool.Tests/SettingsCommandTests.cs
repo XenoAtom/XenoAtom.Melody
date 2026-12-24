@@ -57,6 +57,21 @@ public sealed class SettingsCommandTests
         Assert.StartsWith("There is no group 'test.other'.\n'melody settings' lists the groups", error);
     }
 
+    /// <summary>The old way to change a setting has no way back, so nothing uses it in place of the new one.</summary>
+    [TestMethod]
+    public async Task AnOlderMachine_HasNoSettings()
+    {
+        var services = new EarlierServices();
+        await using ToolHome home = await ToolHome.StartAsync(earlier: services);
+        foreach (string[] arguments in (string[][])[[], ["get", Network], ["set", Network, "retries=4"], ["undo", Network], ["history", Network], ["proposals"]])
+        {
+            (int exitCode, string output, string error) = await ToolHome.RunAsync(["settings", .. arguments]);
+            Assert.AreEqual((1, ""), (exitCode, output));
+            Assert.StartsWith("The version of Melody on test-vm has no melody.settings, so this version of 'melody' can neither show nor change its settings.\nInstall a newer image on it: 'melody update <folder> --device test-vm'.", error);
+        }
+        Assert.AreEqual(0, services.Changes);
+    }
+
     [TestMethod]
     public async Task SeveralValues_AreOneChange()
     {

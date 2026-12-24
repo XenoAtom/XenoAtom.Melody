@@ -172,6 +172,26 @@ public sealed partial class MelodyDevice : IAsyncDisposable
     /// <exception cref="JsonRpcException">The machine does not answer.</exception>
     public Task ReleaseAsync(CancellationToken cancellationToken = default) => Open<IDevlink>().ReleaseAsync(_options.Owner, cancellationToken);
 
+    /// <summary>
+    /// Finds out whether the machine has a contract, after an error with <see cref="JsonRpcErrorCodes.NotFound"/>. This can mean that a service does not know what it was asked for, or that no service offers
+    /// the contract, as on a machine with an older version of Melody.
+    /// </summary>
+    /// <param name="contract">The name of the contract, such as <c>melody.settings</c>.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns><see langword="false"/> if the machine says that it has none. It is <see langword="true"/> when the machine does not answer, because the first error tells more then.</returns>
+    public async Task<bool> HasContractAsync(string contract, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(contract);
+        try
+        {
+            return (await Open<IServices>().ListContractsAsync(cancellationToken).ConfigureAwait(false)).Any(info => info.Name == contract);
+        }
+        catch (JsonRpcException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>Makes an error of a call understandable: what failed, and what to do next.</summary>
     /// <param name="exception">What a call to this machine has thrown.</param>
     /// <returns>The exception for a person or an agent.</returns>

@@ -209,8 +209,6 @@ public static class SystemContracts
             Permissions = new(StringComparer.Ordinal)
             {
                 ["control"] = PermissionLevel.Restricted,
-                ["read-settings"] = PermissionLevel.Sensitive,
-                ["change-settings"] = PermissionLevel.Restricted,
                 ["power"] = PermissionLevel.Restricted,
             },
         },
