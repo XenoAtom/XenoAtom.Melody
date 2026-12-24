@@ -148,10 +148,10 @@ internal static partial class SettingsLayers
             if (old.ReplacedBy is { } name && (result.ContainsKey(name) || (schema.Root.Find(name)!.Type.Shape == SettingShape.Dictionary && !isPending(name)))) result.Remove(old.Name);
         }
 
-        // A source adds its entries to those of the others, so an empty dictionary changes nothing.
+        // A source adds its entries to those of the others, so an empty dictionary changes nothing. The service can make something of an old one.
         foreach (SettingMember member in schema.Root.Members)
         {
-            if (member.Type.Shape == SettingShape.Dictionary && result[member.Name] is null or JsonObject { Count: 0 }) result.Remove(member.Name);
+            if (member.ReplacedBy is null && member.Type.Shape == SettingShape.Dictionary && result[member.Name] is null or JsonObject { Count: 0 }) result.Remove(member.Name);
         }
         return result;
     }

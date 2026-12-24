@@ -592,6 +592,7 @@ public sealed class SettingsReplacingTests
     [TestMethod]
     [DataRow("ping")]
     [DataRow("check")]
+    [DataRow("check for nobody")]
     public async Task AProcessThatStillAnswersAfterAFailedCall_DoesNotEndBecauseOfIt(string answer)
     {
         await using SettingsMachine machine = Create("""{"label":"m"}""", """{"label1":"a"}""");
@@ -602,7 +603,18 @@ public sealed class SettingsReplacingTests
 
         // System asks each process every few seconds whether it still works. Another answer tells the same.
         if (answer == "ping") await machine.Harness.AdvanceAsync(6);
-        else Assert.IsEmpty(await client.CheckAsync(Clock, [Set("other", "true")]));
+        if (answer == "check") Assert.IsEmpty(await client.CheckAsync(Clock, [Set("other", "true")]));
+        if (answer == "check for nobody")
+        {
+            var late = new TaskCompletionSource<SettingProblem[]>();
+            machine.Harness.Launcher.Last(Clock).OnCheckSettings = (_, _) => late.Task;
+            string id = CreateId();
+            Task change = client.ChangeAsync(new(id, Clock, (await ReadAsync(client)).View, [Set("other", "true")]));
+            await UntilAsync(client, id, "checking");
+            await machine.GrantAsync("sample.editor", "read");
+            await machine.Harness.RunAsync(_ => late.SetResult([]));
+            await RefusedAsync(JsonRpcErrorCodes.Denied, () => change);
+        }
         Assert.AreEqual(ServiceState.Ready, await machine.Harness.GetStateAsync(Clock));
         await machine.Harness.ProcessAsync(Clock, static process => process.End(signal: 11));
         await machine.Harness.AdvanceAsync(2);
@@ -1216,6 +1228,37 @@ public sealed class SettingsReplacingTests
         Assert.AreEqual(SettingsResult.Saved, end.Result, end.Error);
         Assert.Contains("The kernel command line of this start sets 'label'", end.Notice!);
         Assert.IsEmpty(machine.Conversions);
+    }
+
+    [TestMethod]
+    public async Task AChangeBehindTheCommandLine_NeedsNoValueOfAnotherSetting()
+    {
+        await using SettingsMachine machine = Create("""{"servers1":["good"]}""", """{"servers1":["bad"]}""", [new(Clock, "label", "kernel")]);
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        SettingsChange end = await machine.EndAsync(client, await BeginAsync(client, Set("label", "\"new\"")));
+        Assert.AreEqual(SettingsResult.Saved, end.Result, end.Error);
+        Assert.Contains("good", Assert.ContainsSingle(machine.Conversions));
+    }
+
+    /// <summary>An old dictionary without entries is a value like each other one, and the service makes something of it.</summary>
+    [TestMethod]
+    public async Task AResetOfAnEmptyOldDictionary_CanBeHidden()
+    {
+        await using var machine = new SettingsMachine(_folder, commandLine: [new(Clock, "open", "true")], risk: SettingRisk.LosesConnection, members: """
+            "ports1": {
+              "description": "The open ports.", "type": "object", "default": {}, "deprecated": true, "x-replaced-by": "open",
+              "additionalProperties": { "description": "A port.", "type": "object", "properties": { "number": { "description": "The number.", "type": "integer", "format": "int32", "default": 0 } }, "additionalProperties": false }
+            },
+            "open": { "description": "Whether a port is open.", "type": "boolean", "default": true }
+            """)
+        {
+            Replace = static (_, _) => Task.FromResult("""{"open":false}"""),
+        };
+        machine.Store("""{"ports1":{}}""");
+        await machine.StartAsync();
+        JsonRpcException refusal = await RefusedAsync(SettingsErrorCodes.Hidden, () => machine.OpenEditor().CheckAsync(Clock, [Reset("open")]));
+        Assert.Contains("'open'", refusal.Message);
     }
 
     [TestMethod]

@@ -147,9 +147,9 @@ internal sealed partial class SettingsManager
             MergedSettings unmasked = await MergeAgainAsync(overrides, upTo: SettingsLayers.Machine, names);
             MergedSettings earlier = await MergeAgainAsync(group.Overrides, upTo: SettingsLayers.Machine, names);
 
-            // What a weaker source has counts only for a converted dictionary.
+            // What a weaker source has counts only for a converted dictionary that this compares.
             JsonObject convertedBefore = earlier.GetConverted(SettingsLayers.Machine), convertedNow = unmasked.GetConverted(SettingsLayers.Machine);
-            string[] dictionaries = [.. convertedBefore.Concat(convertedNow).Select(static item => item.Key).Distinct()];
+            string[] dictionaries = [.. convertedBefore.Concat(convertedNow).Select(static item => item.Key).Intersect(names)];
             JsonObject below = dictionaries.Length == 0 ? [] : (await MergeAgainAsync(overrides, upTo: SettingsLayers.Image, dictionaries)).Values;
 
             // The first change of a converted dictionary writes all of its entries, and an undo takes them away again. So this compares the entries, whichever of the two names the file has.
@@ -194,23 +194,27 @@ internal sealed partial class SettingsManager
         {
             // Nobody sets anything, and the service knows its defaults.
             if (settings.Values.Count == 0) continue;
-            SettingProblem[] problems = ReadAnswer(settings.Schema, await check.AskAsync(process => AskAsync(process, settings)));
-            _manager.TrustConversion(check.Loaded.Service, check.Process!.Control);
+            SettingProblem[] problems = ReadAnswer(settings.Schema, await check.AskAsync(process => AskAsync(check.Loaded.Service, process, settings)));
             if (problems.Length > 0) return problems;
         }
         return [];
     }
 
-    private static async Task<SettingProblem[]> AskAsync(IMelodyProcess process, MergedSettings settings)
+    private async Task<SettingProblem[]> AskAsync(ServiceEntry service, IMelodyProcess process, MergedSettings settings)
     {
+        SettingProblem[] problems;
         try
         {
-            return await process.CheckSettingsAsync(settings.Schema.Name, settings.Values.ToJsonString(), CancellationToken.None);
+            problems = await process.CheckSettingsAsync(settings.Schema.Name, settings.Values.ToJsonString(), CancellationToken.None);
         }
         catch (JsonRpcException exception) when (exception.Code is not (JsonRpcErrorCodes.DeadlineExceeded or JsonRpcErrorCodes.Unavailable))
         {
-            return [new SettingProblem(string.Empty, exception.Code == JsonRpcErrorCodes.NotFound ? "The program has no such settings." : "The service could not check these values.")];
+            problems = [new SettingProblem(string.Empty, exception.Code == JsonRpcErrorCodes.NotFound ? "The program has no such settings." : "The service could not check these values.")];
         }
+
+        // The process works, also when the client does not wait any more.
+        _manager.TrustConversion(service, process);
+        return problems;
     }
 
     /// <summary>Reads the answer of a process, which can be anything.</summary>
