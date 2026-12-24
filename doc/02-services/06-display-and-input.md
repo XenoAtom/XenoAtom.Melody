@@ -22,9 +22,25 @@ For each image it takes the first way that is possible:
 
 The log says why when the way changes. `ListSurfacesAsync` tells the way and its reason for each surface, and how many images the screen has shown until when: two calls tell how fast an app draws.
 
-The setting `way=copy` of `melody.display` allows only the last one, for a machine whose graphics driver has a fault. Then the display does not load a driver at all. It also copies when the card has no pointer of its own.
+The setting `way=copy` of `melody.display` allows only the last one, for a machine whose graphics driver has a fault. Then the display does not load a driver at all. It also copies when the card has no [cursor](#the-cursor) of its own, or refuses one. If it refuses one while apps show images of a GPU, their surfaces end, and `AppSurface` creates them again with shared memory.
 
 The display loads the driver of a GPU when an app first creates a surface, and only if the card has a GPU. The card of a virtual machine says itself whether the host gives it one with Vulkan.
+
+### The Cursor
+
+The card lays the cursor over the picture of the screen. So a movement of the mouse costs no picture, neither of the app nor of the display. When the card has no cursor of its own, or refuses one, the CPU draws it into each picture, and each movement is a new picture. The log says it.
+
+- **Which one:** Each surface has its own cursor, and the screen shows the one of the surface with the focus. It changes together with the focus, at most two refreshes later. A new surface has the arrow. When a surface ends, also with a crash of its app, nothing of its cursor stays.
+- **Shapes:** An app names a `CursorShape`, such as `Hand` or `Hidden`, and the display draws it: white with a black border, 1.5 times as large on a screen with 1,620 lines or more, and twice as large from 2,160 lines on. A newer app can name a shape that the display does not know. This is the arrow.
+- **A picture of the app** has at most 64 x 64 pixels, which every card can show. They are pixels of the screen, so an app that wants a larger one on a 4K screen looks at the size of its surface. The picture is a part of the message, and not in memory that the app could change or cut off later. A wrong one ends the surface with the reason.
+- **The hotspot** is the pixel of the cursor that points at something. It lies at the position that the app gets with `SurfaceEvent.Pointer`, also at the edges of the screen, where a part of the cursor is not visible.
+- **Many changes:** Only the last one counts. `AppSurface` sends the next cursor only when the connection has taken the one before. The card gets at most one new picture for each refresh, and never in the buffer that it still reads. Some drivers wait for the screen in each call. This happens on another thread, so nobody else waits.
+- **Pictures of the screen:** `CaptureAsync` draws the same cursor at the same place. The `screendump` of QEMU only has it when the CPU has drawn it, because QEMU gets the cursor of a virtual card apart from the picture.
+
+The kernel wants to know where the corner of the cursor is, and ignores the hotspot on a real card. A virtual card also gives the hotspot to its host, because a window of QEMU shows the cursor where the mouse of the host is. So the display always sends both, with the picture and the position, in one step (`DRM_IOCTL_MODE_CURSOR2`).
+
+> [!NOTE]
+> The smallest cursor of a card has 64 x 64 pixels. So the shapes are not larger than twice on an 8K screen, where they look half as large as on a 4K one.
 
 ### An App Is Not Trusted
 
@@ -37,6 +53,12 @@ The display loads the driver of a GPU when an app first creates a surface, and o
 ### A Crash Is Only a Pause
 
 System keeps a descriptor of the card, so the last picture stays on the screen. The next process takes this card, shows its own picture, and then removes the framebuffers and the buffers of the process before. The apps go on and create their surfaces again. The display also keeps the order of the apps: the one that was in front has 2 seconds to come back. In this time nobody gets the keys, and new surfaces stay behind it. A new version of the display that comes [from the PC](04-from-the-pc.md) takes over in the same way.
+
+The cursor stays at its place too. Each movement writes the position into a small memory file, which System also keeps, and which the next process maps. This process limits the position to its screen, and tells it to the app that gets the focus. The user sees this:
+
+1. **Until the next process has found the card,** the old picture stays with the old cursor.
+2. **Until the app in front is back,** at most 2 seconds, the old picture stays. A cursor of the card is hidden meanwhile. One that the CPU has drawn is a part of this picture, so it stays too.
+3. **With the first picture** the cursor is there again, at most two refreshes later. It is already the one of the app, because `AppSurface` sends it before the image. For an app that sends it later, it is the arrow until then, and also when no app comes back.
 
 A machine without a screen is not a fault: the service runs, `WatchScreensAsync` gives an empty list, and a surface gets its size when a monitor is plugged in.
 

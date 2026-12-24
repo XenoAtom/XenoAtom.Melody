@@ -45,6 +45,18 @@ public interface IProbe
     /// <returns>A task that ends when the image is on its way to the display.</returns>
     Task ShowAsync(int color, CancellationToken cancellationToken = default);
 
+    /// <summary>Chooses the cursor over the surface.</summary>
+    /// <param name="shape">The shape.</param>
+    /// <param name="cancellationToken">Ends the call.</param>
+    /// <returns>A task that ends when the cursor is on its way to the display.</returns>
+    Task SetCursorAsync(CursorShape shape, CancellationToken cancellationToken = default);
+
+    /// <summary>Gives the surface a cursor of its own.</summary>
+    /// <param name="image">The cursor.</param>
+    /// <param name="cancellationToken">Ends the call.</param>
+    /// <returns>A task that ends when the cursor is on its way to the display.</returns>
+    Task SetCursorImageAsync(CursorImage image, CancellationToken cancellationToken = default);
+
     /// <summary>Ends the surface.</summary>
     Task HideAsync(CancellationToken cancellationToken = default);
 
@@ -70,5 +82,7 @@ public sealed record ProbeVersion(string Text, Guid SharedModule);
 [JsonSerializable(typeof(ProbeVersion))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(SurfaceEvent[]))]
+[JsonSerializable(typeof(CursorShape))]
+[JsonSerializable(typeof(CursorImage))]
 [JsonSerializable(typeof(ProbePicture))]
 public sealed partial class ProbeJson : JsonSerializerContext;

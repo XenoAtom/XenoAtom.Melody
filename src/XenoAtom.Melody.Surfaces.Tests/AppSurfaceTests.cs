@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 namespace XenoAtom.Melody.Surfaces.Tests;
 
@@ -224,6 +225,173 @@ public sealed class AppSurfaceTests
         await PresentAsync(screen, images);
         screen.Display.Surface.Send(new SurfaceEvent(CloseRequested: true));
         Assert.AreEqual("A up, close", await ReadUntilAsync(screen, "close"));
+    }
+
+    [TestMethod]
+    public async Task Cursor_IsSentOnce_AndAgainToTheNextDisplay()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        FakeSurface surface = screen.Display.Surface!;
+        screen.Surface.SetCursor(CursorShape.Arrow); // It has this one already.
+        for (int i = 0; i < 3; i++) screen.Surface.SetCursor(CursorShape.Hand);
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 1);
+        screen.Surface.SetCursor(CursorShape.Hidden);
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 2);
+        CollectionAssert.AreEqual(new[] { "Hand", "Hidden" }, surface.Cursors);
+
+        // The example of the documentation. The app draws the next one into the same array.
+        uint[] pixels = new uint[9 * 9];
+        Array.Fill(pixels, 0x80FF0000);
+        for (int i = 0; i < 3; i++) screen.Surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 3);
+        pixels[0] = 0x01020304;
+        screen.Surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 4);
+        screen.Surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 0, hotspotY: 4);
+        Array.Clear(pixels);
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 5);
+        AssertImage(surface.Cursors[2], 4, [0, 0, 0xFF, 0x80]);
+        AssertImage(surface.Cursors[3], 4, [4, 3, 2, 1]);
+        AssertImage(surface.Cursors[4], 0, [4, 3, 2, 1]);
+
+        await screen.Display.RestartAsync();
+        surface = screen.Display.Surface!;
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 1);
+        AssertImage(surface.Cursors[0], 0, [4, 3, 2, 1]);
+        screen.Surface.SetCursor(CursorShape.Wait);
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 2);
+        await screen.Display.RestartAsync();
+        surface = screen.Display.Surface!;
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 1);
+        Assert.AreEqual("Wait", surface.Cursors[0]);
+
+        static void AssertImage(object cursor, int hotspotX, byte[] firstPixel)
+        {
+            var image = (CursorImage)cursor;
+            Assert.AreEqual((9, 9, hotspotX, 4), (image.Width, image.Height, image.HotspotX, image.HotspotY));
+            CollectionAssert.AreEqual(firstPixel, image.Pixels[..4].ToArray());
+            CollectionAssert.AreEqual(new byte[] { 0, 0, 0xFF, 0x80 }, image.Pixels[^4..].ToArray());
+        }
+    }
+
+    [TestMethod]
+    public async Task Cursor_WithoutADisplay_IsForTheNextOne()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        for (int i = 0; i < 5; i++) screen.Display.Failures.Enqueue(new JsonRpcException(JsonRpcErrorCodes.Unavailable, "starts again"));
+        FakeSurface previous = screen.Display.Surface!;
+        await previous.EndAsync();
+        await screen.Display.WaitForAsync(() => screen.Display.OpenCount == 0);
+        screen.Surface.SetCursor(CursorShape.Text);
+        screen.Surface.SetCursor(CursorShape.Cross);
+        await screen.Display.WaitForAsync(() => screen.Display.Surface != previous && screen.Display.Surface!.Cursors.Count == 1);
+        Assert.AreEqual("Cross", screen.Display.Surface!.Cursors[0]);
+        Assert.IsEmpty(previous.Cursors);
+    }
+
+    [TestMethod]
+    public async Task ManyCursors_ForADisplayThatDoesNotRead_EndWithTheLastOne()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        FakeSurface surface = screen.Display.Surface!;
+        const int count = 500; // Together 11 MiB, and a connection has room for 1 MiB.
+        lock (screen.Display.Gate)
+        {
+            for (int i = 1; i <= count; i++) screen.Surface.SetCursor(Enumerable.Repeat((uint)i, 64 * 64).ToArray(), 64, 64, 0, 0);
+        }
+        await screen.Display.WaitForAsync(() => surface.Cursors.LastOrDefault() is CursorImage image && BitConverter.ToInt32(image.Pixels.Span) == count, "the last cursor");
+        Assert.IsLessThan(count, surface.Cursors.Count, "Those that nobody has seen are not sent.");
+        Assert.AreSame(surface, screen.Display.Surface);
+    }
+
+    [TestMethod]
+    public async Task CursorAfterTheLastEvent_WithAFullConnection_DoesNotHoldTheApp()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        FakeSurface surface = screen.Display.Surface!;
+        Task reading = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (SurfaceEvent item in screen.Surface.ReadEventsAsync())
+                {
+                    if (item.Scroll is not null) SetCursor(1);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // The surface does not know yet that it has to end: this runs in the middle of the cancellation.
+                SetCursor(2);
+            }
+        });
+        surface.Send(new SurfaceEvent(Scroll: new ScrollEvent(0, 1)));
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 1);
+
+        Task? end = null;
+        bool hasRead = false;
+        await FillConnectionAsync(screen, () =>
+        {
+            end = screen.Surface.DisposeAsync().AsTask();
+            hasRead = reading.Wait(TimeSpan.FromSeconds(10));
+        });
+        Assert.IsTrue(hasRead, "SetCursor does not return.");
+        await end!.WaitAsync(TestScreen.Timeout);
+
+        void SetCursor(uint color) => screen.Surface.SetCursor(Enumerable.Repeat(color, 64 * 64).ToArray(), 64, 64, 0, 0);
+    }
+
+    [TestMethod]
+    public async Task Cursor_ThatAFullConnectionRefuses_IsSentAgain()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        FakeSurface surface = screen.Display.Surface!;
+        const uint color = 0xFF123456;
+        await FillConnectionAsync(screen, () => screen.Surface.SetCursor(Enumerable.Repeat(color, 64 * 64).ToArray(), 64, 64, 0, 0));
+        await screen.Display.WaitForAsync(() => surface.Cursors.Any(static cursor => cursor is CursorImage image && BitConverter.ToUInt32(image.Pixels.Span) == color), "the cursor of the app");
+        Assert.AreSame(surface, screen.Display.Surface);
+    }
+
+    /// <summary>Does something while the connection of the surface is full, because the display does not read. An <see cref="AppSurface"/> alone cannot fill it: only one cursor is on its way.</summary>
+    private static async Task FillConnectionAsync(TestScreen screen, Action action)
+    {
+        ISurface connection = GetConnection(screen.Surface)!;
+        var large = new CursorImage(64, 64, 0, 0, new byte[64 * 64 * 4]);
+        using var isFull = new ManualResetEventSlim();
+        bool isEnough = false, wasFull;
+        Task filling;
+        lock (screen.Display.Gate)
+        {
+            // It goes on meanwhile, so each place that gets free is taken at once.
+            filling = Task.Run(() =>
+            {
+                while (!Volatile.Read(ref isEnough))
+                {
+                    if (connection.SetCursorImageAsync(large).Exception is not null) isFull.Set();
+                }
+            });
+            wasFull = isFull.Wait(TestScreen.Timeout);
+            action();
+            Volatile.Write(ref isEnough, true);
+        }
+        await filling;
+        Assert.IsTrue(wasFull, "The connection was not full.");
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_surface")]
+        static extern ref ISurface? GetConnection(AppSurface surface);
+    }
+
+    [TestMethod]
+    public async Task WrongCursor_FailsAtOnce_AndTheLastOneStays()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        screen.Surface.SetCursor(CursorShape.Move);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => screen.Surface.SetCursor((CursorShape)99));
+        Assert.Contains("1 to 64 pixels", Assert.ThrowsExactly<ArgumentException>(() => screen.Surface.SetCursor(new uint[65], 65, 1, 0, 0)).Message);
+        Assert.Contains("outside of the cursor", Assert.ThrowsExactly<ArgumentException>(() => screen.Surface.SetCursor(new uint[4], 2, 2, 2, 0)).Message);
+        Assert.Contains("has 16 bytes, and not 12", Assert.ThrowsExactly<ArgumentException>(() => screen.Surface.SetCursor(new uint[3], 2, 2, 0, 0)).Message);
+        await screen.Display.RestartAsync();
+        await screen.Display.WaitForAsync(() => screen.Display.Surface!.Cursors.Count == 1);
+        Assert.AreEqual("Move", screen.Display.Surface!.Cursors[0]);
     }
 
     [TestMethod]

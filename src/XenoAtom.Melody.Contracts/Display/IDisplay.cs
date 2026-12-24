@@ -84,6 +84,26 @@ public interface ISurface : IAsyncDisposable
     Task PresentAsync(int image, OwnedFd? rendered, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Chooses one of the cursors of the system for the surface, or hides the cursor. The screen shows the cursor of the surface that has the focus. A new surface has the arrow.
+    /// </summary>
+    /// <param name="shape">
+    /// The name of a <see cref="CursorShape"/>, such as <c>Hand</c>. It is a text, because an app can be newer than the display: a name that the display does not know is the arrow.
+    /// </param>
+    /// <param name="cancellationToken">Not used, because there is no answer.</param>
+    /// <returns>A task that ends when the message is sent.</returns>
+    [OneWay]
+    Task SetCursorAsync(string shape, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gives the surface a cursor that the app has drawn, instead of one of the system. The screen shows at most one new cursor for each refresh, so only the last one counts.
+    /// </summary>
+    /// <param name="image">The cursor. One in which <see cref="CursorImage.FindFault"/> finds something ends the surface with <see cref="JsonRpcErrorCodes.InvalidParams"/> and the reason.</param>
+    /// <param name="cancellationToken">Not used, because there is no answer.</param>
+    /// <returns>A task that ends when the message is sent.</returns>
+    [OneWay]
+    Task SetCursorImageAsync(CursorImage image, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Gives what happens to the surface, in the right order. The first events tell its size, or later when the machine gets a screen, and whether it has the focus. There is one reader. The display ends the surface with
     /// <see cref="JsonRpcErrorCodes.Exhausted"/> when 1,000 events wait for it.
     /// </summary>
@@ -205,6 +225,7 @@ public sealed record ShownImage(int Image, TimeSpan Time, TimeSpan RefreshTime);
 [JsonSerializable(typeof(SurfaceInfo[]))]
 [JsonSerializable(typeof(SurfaceImage[]))]
 [JsonSerializable(typeof(CapturedImage))]
+[JsonSerializable(typeof(CursorImage))]
 [JsonSerializable(typeof(SurfaceEvent))]
 [JsonSerializable(typeof(TimeSpan))]
 [JsonSerializable(typeof(bool))]

@@ -18,6 +18,11 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
     private bool _isAttaching;
     private bool _hasEnded;
 
+    // The picture is of the app, and is made when the screen shows it for the first time. Without an image, the shape counts.
+    private CursorShape _cursorShape;
+    private CursorImage? _cursorImage;
+    private PointerPicture? _cursorPicture;
+
     /// <summary>Gets the number for <see cref="IDisplay.CaptureAsync"/>.</summary>
     internal int Id => id;
 
@@ -127,11 +132,28 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
         }
     }
 
+    public Task SetCursorAsync(string shape, CancellationToken cancellationToken)
+    {
+        // Enum.TryParse also takes numbers and lists.
+        SetCursor(Enum.TryParse(shape, ignoreCase: true, out CursorShape known) && shape.Equals(Enum.GetName(known), StringComparison.OrdinalIgnoreCase) ? known : CursorShape.Arrow, image: null);
+        return Task.CompletedTask;
+    }
+
+    public Task SetCursorImageAsync(CursorImage image, CancellationToken cancellationToken)
+    {
+        SetCursor(default, image);
+        return Task.CompletedTask;
+    }
+
     public IAsyncEnumerable<SurfaceEvent> ReadEventsAsync(CancellationToken cancellationToken)
     {
         BeginCall();
         return _events.ReadAsync(cancellationToken);
     }
+
+    /// <summary>Gets the picture of the pointer over this surface, or <see langword="null"/> when the app hides it.</summary>
+    /// <param name="screenHeight">The height of the screen in pixels.</param>
+    internal PointerPicture? GetCursor(int screenHeight) => _cursorImage is null ? PointerPicture.Get(_cursorShape, screenHeight) : _cursorPicture ??= new PointerPicture(_cursorImage);
 
     /// <summary>Tells the app that the screen shows an image for the first time.</summary>
     internal void OnShown(ShownImage shown)
@@ -164,6 +186,19 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
     {
         Release();
         return ValueTask.CompletedTask;
+    }
+
+    private void SetCursor(CursorShape shape, CursorImage? image)
+    {
+        if (_hasEnded) return;
+        BeginCall();
+        if (image?.FindFault() is { } fault)
+        {
+            End(new JsonRpcException(JsonRpcErrorCodes.InvalidParams, fault));
+            return;
+        }
+        (_cursorShape, _cursorImage, _cursorPicture) = (shape, image, null);
+        display.OnCursorChanged(this);
     }
 
     private void BeginCall()

@@ -87,6 +87,7 @@ internal sealed unsafe class VirtualScreen : IDisposable
     internal uint[] Read() => Read(Card, Width, Height);
 
     /// <summary>Reads what is on the screen of a card. Its owner can have the same open file, and must not look for monitors meanwhile: it would find another one, which is where this method copies the screen to.</summary>
+    /// <remarks>Nobody may change the pointer meanwhile. The driver copies the screen at the next refresh, and forgets it when the pointer changes before. This copy and all later ones then never end.</remarks>
     internal static uint[] Read(ScreenCard screen, int width, int height)
     {
         using CardBuffer buffer = screen.CreateBuffer(width, height);

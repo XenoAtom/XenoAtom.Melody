@@ -197,6 +197,7 @@ internal sealed class DashboardApp
             if (e.Resized is not null) NotifyChange();
             if (e.HasFocus is false) Update(static state => state with { IsButtonHovered = false }); // The pointer is in another app.
             if (e.Pointer is { } pointer) Update(state => state with { IsButtonHovered = IsOnButton(pointer) });
+            _surface.SetCursor(GetState().IsButtonHovered ? CursorShape.Hand : CursorShape.Arrow);
             if (e.Key is { IsDown: true, Key: KeyNames.Enter or KeyNames.Space } || (e.Button is { IsDown: true, Button: PointerButton.Left } && GetState().IsButtonHovered)) _ = StartDemoAsync();
         }
     }

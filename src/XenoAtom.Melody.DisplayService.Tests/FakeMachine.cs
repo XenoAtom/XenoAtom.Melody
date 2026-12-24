@@ -17,6 +17,7 @@ namespace XenoAtom.Melody.DisplayService.Tests;
 internal sealed class FakeMachine(ServiceContext context, TestDisplay test) : DisplayMachine
 {
     private static readonly ConcurrentDictionary<int, string> s_files = [];
+    private static readonly ConcurrentDictionary<int, long[]> s_positions = [];
     private static int s_number = 10_000;
 
     private readonly DrmMachine _kernel = new(context);
@@ -53,6 +54,21 @@ internal sealed class FakeMachine(ServiceContext context, TestDisplay test) : Di
     }
 
     internal override string ReadFile(OwnedFd file) => LinuxRuntimeInfo.IsSupportedLinuxTarget ? _kernel.ReadFile(file) : s_files[file.DangerousGetRawFd()];
+
+    internal override KeptPosition OpenPosition(OwnedFd? kept)
+    {
+        if (test.HasNoDescriptors) throw new LinuxException(LinuxError.TooManyOpenFiles);
+        return test.Position = LinuxRuntimeInfo.IsSupportedLinuxTarget ? _kernel.OpenPosition(kept) : new FakePosition(kept ?? CreateDescriptor());
+    }
+
+    private sealed class FakePosition(OwnedFd file) : KeptPosition
+    {
+        private readonly long[] _memory = s_positions.GetOrAdd(file.DangerousGetRawFd(), static _ => new long[1]);
+
+        internal override OwnedFd File => file;
+
+        protected override ref long Number => ref _memory[0];
+    }
 }
 
 /// <summary>A file that the service has written for its next process.</summary>
@@ -88,19 +104,32 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
     internal int MostPreparations { get; private set; }
 
     private int _preparations;
+    private bool _isSettingPointer;
 
-    internal bool HasNoPointer { get; init; }
+    /// <summary>Gets or sets whether the pointer has to be in each picture.</summary>
+    internal bool HasNoPointer { get; set; }
+
+    /// <summary>Gets or sets whether the card does not take the next pointer, although it has one.</summary>
+    internal bool RefusesPointer { get; set; }
+
+    /// <summary>Gets or sets whether the next pointer is for a screen that is replaced meanwhile.</summary>
+    internal bool LosesScreen { get; set; }
 
     internal bool IsDisposed { get; private set; }
 
-    /// <summary>Gets where the card has put the pointer.</summary>
-    internal ConcurrentQueue<(int X, int Y)> Pointers { get; } = [];
+    /// <summary>Gets each pointer that the card has got: for itself, or for a picture with <see cref="HasNoPointer"/>. It is <see langword="null"/> when the pointer was hidden.</summary>
+    internal ConcurrentQueue<Pointer?> Pointers { get; } = [];
+
+    /// <summary>Gets the pointer of the last capture.</summary>
+    internal Pointer? Captured { get; private set; }
 
     internal override OwnedFd Descriptor => _descriptor;
 
     internal override ScreenInfo? Screen => _screen;
 
     internal override bool DrawsPointer => HasNoPointer;
+
+    internal override Pointer? Pointer => HasNoPointer ? null : Pointers.LastOrDefault();
 
     /// <summary>Waits for the next picture.</summary>
     /// <returns>The user and the number of the image, or zeros for a black screen.</returns>
@@ -124,9 +153,10 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
         return Refusal;
     }
 
-    internal override Task<FramePlan> ShowAsync(AppImage? image, (int X, int Y)? pointer)
+    internal override Task<FramePlan> ShowAsync(AppImage? image, Pointer? pointer)
     {
-        if (pointer is { } position) Pointers.Enqueue(position);
+        if (DrawsPointer) Pointers.Enqueue(pointer);
+        else Assert.IsNull(pointer);
         OnShow?.Invoke(image);
         if (image is not null && WhyNoWay is { } reason) return Task.FromResult(new FramePlan(FrameWay.None, reason));
         _shown.Writer.TryWrite((image?.User ?? 0, image?.Number ?? 0));
@@ -140,10 +170,21 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
         return TimeSpan.FromSeconds(1);
     }
 
-    internal override void MovePointer(int x, int y) => Pointers.Enqueue((x, y));
-
-    internal override Task<CapturedImage> CaptureAsync(AppImage? image, int width, int height, (int X, int Y)? pointer)
+    internal override async Task<bool> SetPointerAsync(Pointer? pointer)
     {
+        Assert.IsFalse(DrawsPointer || _isSettingPointer);
+        _isSettingPointer = true;
+        await Task.Yield();
+        _isSettingPointer = false;
+        if (LosesScreen) return LosesScreen = false;
+        if (RefusesPointer) HasNoPointer = true;
+        else Pointers.Enqueue(pointer);
+        return !RefusesPointer;
+    }
+
+    internal override Task<CapturedImage> CaptureAsync(AppImage? image, int width, int height, Pointer? pointer)
+    {
+        Captured = pointer;
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         return Task.FromResult(new CapturedImage(width, height, image?.Number ?? 0, image?.User ?? 0, FakeMachine.CreateDescriptor()));
     }

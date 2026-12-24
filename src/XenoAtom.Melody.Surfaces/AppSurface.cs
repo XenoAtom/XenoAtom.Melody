@@ -5,6 +5,7 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace XenoAtom.Melody.Surfaces;
 
@@ -12,7 +13,7 @@ namespace XenoAtom.Melody.Surfaces;
 /// The place on the screen where an app shows its images, and the keys and the pointer of the user. A <see cref="PixelSwapchain"/> or a <see cref="MelodySwapchain"/> draws the images.
 /// </summary>
 /// <remarks>
-/// <para>The display can start again at any time. The surface then connects again by itself and shows the last image. The app sees at most <see cref="SurfaceEvent.Resized"/>, and the keys that were down
+/// <para>The display can start again at any time. The surface then connects again by itself and shows the last image and the last cursor. The app sees at most <see cref="SurfaceEvent.Resized"/>, and the keys that were down
 /// go up.</para>
 /// <para>One thread can draw while another one reads the events. What waits ends with the <see cref="OperationCanceledException"/> of <see cref="MelodyClient.Stopping"/>, which can leave
 /// <c>Main</c>.</para>
@@ -38,6 +39,10 @@ public sealed class AppSurface : IAsyncDisposable
     private TaskCompletionSource? _changed;
     private ISurface? _surface; // Null while there is no display.
     private SurfaceImages? _images;
+    private CursorShape _cursorShape;
+    private CursorImage? _cursorImage; // It counts instead of the shape.
+    private bool _hasNewCursor;
+    private ISurface? _cursorReceiver; // Where a cursor is on its way.
     private SurfaceSize _size = new(0, 0);
     private ImageFormats _formats = new(null, [], []);
     private bool _hasShown;
@@ -132,6 +137,48 @@ public sealed class AppSurface : IAsyncDisposable
             lock (_gate) changed = _events.TryRead(out surfaceEvent) ? null : GetChange();
             if (changed is not null) await changed.WaitAsync(stopping.Token).ConfigureAwait(false);
             else yield return surfaceEvent!;
+        }
+    }
+
+    /// <summary>Chooses the cursor over the surface. It is the arrow before the first call. The app can call it with each event: when it is the same shape as before, nothing is sent.</summary>
+    /// <param name="shape">What the cursor tells the user, or <see cref="CursorShape.Hidden"/>.</param>
+    /// <exception cref="ArgumentOutOfRangeException">There is no such shape.</exception>
+    public void SetCursor(CursorShape shape)
+    {
+        if (!Enum.IsDefined(shape)) throw new ArgumentOutOfRangeException(nameof(shape), shape, "There is no such cursor.");
+        lock (_gate)
+        {
+            if (_cursorImage is null && _cursorShape == shape) return;
+            (_cursorShape, _cursorImage) = (shape, null);
+            SendCursor();
+        }
+    }
+
+    /// <summary>Gives the surface a cursor that the app has drawn. When it is the same one as before, nothing is sent.</summary>
+    /// <param name="pixels">
+    /// The lines from top to bottom, without a gap: <c>0xAARRGGBB</c> for each pixel, whose colors are not multiplied with alpha. They are pixels of the screen, so the cursor does not get larger on a
+    /// screen with more of them. The app can change them after the call.
+    /// </param>
+    /// <param name="width">The width in pixels, from 1 to <see cref="CursorImage.MaxSize"/>.</param>
+    /// <param name="height">The height in pixels, from 1 to <see cref="CursorImage.MaxSize"/>.</param>
+    /// <param name="hotspotX">The column of the pixel that points at something. It is at the position of <see cref="SurfaceEvent.Pointer"/>.</param>
+    /// <param name="hotspotY">The row of this pixel.</param>
+    /// <exception cref="ArgumentException">The size is not possible, the hotspot is outside of the picture, or the number of pixels is not the one of the size.</exception>
+    public void SetCursor(ReadOnlySpan<uint> pixels, int width, int height, int hotspotX, int hotspotY)
+    {
+        ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(pixels);
+        lock (_gate)
+        {
+            if (_cursorImage is { } last && (last.Width, last.Height, last.HotspotX, last.HotspotY) == (width, height, hotspotX, hotspotY) && last.Pixels.Span.SequenceEqual(bytes)) return;
+        }
+
+        // The next display needs them too.
+        var image = new CursorImage(width, height, hotspotX, hotspotY, bytes.ToArray());
+        if (image.FindFault() is { } fault) throw new ArgumentException(fault);
+        lock (_gate)
+        {
+            _cursorImage = image;
+            SendCursor();
         }
     }
 
@@ -331,6 +378,9 @@ public sealed class AppSurface : IAsyncDisposable
             {
                 _formats = formats;
                 _surface = surface;
+
+                // Before the image, so that the screen never shows the image with another one.
+                if (_cursorImage is not null || _cursorShape != default) SendCursor();
                 if (images is null) return;
                 if (first is null)
                 {
@@ -344,6 +394,47 @@ public sealed class AppSurface : IAsyncDisposable
         finally
         {
             _attaching.Release();
+        }
+    }
+
+    /// <summary>Sends the cursor to the display. Without one, the next display gets it. The caller holds the lock.</summary>
+    private void SendCursor()
+    {
+        _hasNewCursor = true;
+        if (_surface is null || _surface == _cursorReceiver) return;
+        _cursorReceiver = _surface;
+        _ = SendCursorsAsync(_surface);
+    }
+
+    /// <summary>Sends the cursor until the display has the last one. Only one is on its way, so an app that changes it all the time does not fill the connection.</summary>
+    private async Task SendCursorsAsync(ISurface surface)
+    {
+        while (true)
+        {
+            Task message;
+            lock (_gate)
+            {
+                // The next display gets the cursor from BeginAsync. When the app stops, there is none, and the pause below does not wait anymore: this loop would never give back the lock of its caller.
+                if (_surface != surface || _stopping.IsCancellationRequested) return;
+                if (!_hasNewCursor)
+                {
+                    _cursorReceiver = null;
+                    return;
+                }
+                _hasNewCursor = false;
+                message = _cursorImage is { } image ? surface.SetCursorImageAsync(image) : surface.SetCursorAsync(_cursorShape.ToString());
+            }
+
+            try
+            {
+                await message.ConfigureAwait(false);
+            }
+            catch (JsonRpcException)
+            {
+                // Either the display has ended, which the loop of the events sees soon, or other messages fill the connection.
+                lock (_gate) _hasNewCursor |= _surface == surface;
+                await Task.Delay(s_firstDelay, _stopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
         }
     }
 

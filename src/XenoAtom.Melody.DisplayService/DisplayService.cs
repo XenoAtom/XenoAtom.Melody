@@ -4,6 +4,7 @@
 
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Graphics.Screens;
 using XenoAtom.Melody.Graphics.Surfaces;
 using XenoAtom.Melody.Linux;
 
@@ -30,6 +31,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     private const int MaxTitleLength = 200;
     private const string CardName = "card";
     private const string OrderName = "order";
+    private const string PositionName = "pointer";
 
     private readonly ServiceContext _context;
     private readonly IInput _input;
@@ -39,9 +41,11 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     private readonly SurfaceStack<Surface> _stack;
     private readonly InputRouter _router;
     private readonly Presenter _presenter;
+    private readonly PointerPresenter _pointer;
     private readonly List<Surface> _surfaces = [];
     private readonly Watched<ScreenInfo[]> _screens = new([]);
     private readonly Watched<string> _order;
+    private readonly KeptPosition? _position;
     private readonly TaskCompletionSource _hasLooked = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _capture = new(1), _preparation = new(1);
     private DisplayCard? _card;
@@ -58,8 +62,10 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         _table = new SurfaceTable(new SurfaceLimits(), _machine.Inspect);
         using (OwnedFd? order = context.TakeDescriptor(OrderName)) _order = new Watched<string>(order is null ? "" : _machine.ReadFile(order));
         _stack = new SurfaceStack<Surface>(_order.Value.Split('\n', StringSplitOptions.RemoveEmptyEntries));
-        _router = new InputRouter { OnNextSurface = ShowNextSurface, OnPointerMoved = OnPointerMoved };
-        _presenter = new Presenter(context, _stack) { GetPointer = () => _router.Pointer, OnCardChanged = OnCardChanged, OnShown = OnShown };
+        _position = OpenPosition(context.TakeDescriptor(PositionName));
+        _router = new InputRouter(_position?.Value) { OnNextSurface = ShowNextSurface, OnPointerMoved = OnPointerMoved };
+        _presenter = new Presenter(context, _stack) { GetPointer = GetPointer, OnCardChanged = OnCardChanged, OnShown = OnShown };
+        _pointer = new PointerPresenter(context, _presenter) { GetPointer = () => GetPointer(_router!.Focused), OnRefused = OnPointerRefused };
     }
 
     internal Logger Log => _context.Log;
@@ -70,9 +76,11 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     public Task StartAsync(CancellationToken cancellationToken)
     {
         _context.RunInBackground(_presenter.RunAsync);
+        _context.RunInBackground(_pointer.RunAsync);
         _context.RunInBackground(WatchCardsAsync);
         _context.RunInBackground(ReadInputAsync);
         _context.RunInBackground(KeepOrderAsync);
+        if (_position is not null) _context.RunInBackground(KeepPositionAsync);
         if (_stack.IsWaiting) _context.RunInBackground(StopWaitingAsync);
         return Task.CompletedTask;
     }
@@ -104,7 +112,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         .. from surface in _stack.Surfaces
            let image = surface.Images.Newest
            where image is not null
-           select new SurfaceInfo(surface.Id, surface.App, surface.Title, image.Width, image.Height, _router.HasFocus(surface), surface.ShownImages, surface.LastShown, surface.Way?.ToString()),
+           select new SurfaceInfo(surface.Id, surface.App, surface.Title, image.Width, image.Height, surface == _router.Focused, surface.ShownImages, surface.LastShown, surface.Way?.ToString()),
     ]);
 
     public async Task<CapturedImage> CaptureAsync(int? surface, CancellationToken cancellationToken)
@@ -120,14 +128,14 @@ internal sealed class DisplayService : IDisplay, IServiceStart
                 return await CopyAsync(card, image, image.Width, image.Height, pointer: null);
             }
             ScreenInfo screen = card.Screen ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "The machine has no screen.");
-            return await CopyAsync(card, _presenter.Shown, screen.Width, screen.Height, _router.Pointer);
+            return await CopyAsync(card, _presenter.Shown, screen.Width, screen.Height, GetPointer(_router.Focused));
         }
         finally
         {
             _capture.Release();
         }
 
-        static async Task<CapturedImage> CopyAsync(DisplayCard card, AppImage? image, int width, int height, (int X, int Y)? pointer)
+        static async Task<CapturedImage> CopyAsync(DisplayCard card, AppImage? image, int width, int height, Pointer? pointer)
         {
             image?.Use();
             try
@@ -206,11 +214,18 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         }
     }
 
+    /// <summary>For <see cref="Surface"/>: it has another cursor.</summary>
+    internal void OnCursorChanged(Surface surface)
+    {
+        if (surface == _router.Focused) _pointer.OnChanged();
+    }
+
     /// <summary>For <see cref="Surface"/>: it has ended.</summary>
     internal void Remove(Surface surface)
     {
         _surfaces.Remove(surface);
         _router.Remove(surface);
+        _pointer.OnChanged();
         if (_stack.Remove(surface)) OnOrderChanged();
     }
 
@@ -227,13 +242,40 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     }
 
     /// <summary>From the presenter: the keys go to what somebody sees in front of the screen. A surface that the card cannot show does not get them.</summary>
-    private void OnShown(Surface? surface) => _router.Focus(surface is { HasEnded: false } ? surface : null);
+    private void OnShown(Surface? surface)
+    {
+        _router.Focus(surface is { HasEnded: false } ? surface : null);
+        _pointer.OnChanged(); // It can also be the first picture of the screen, and before it the card shows no pointer.
+    }
 
     private void OnPointerMoved()
     {
-        if (_presenter.Card is not { } card) return;
-        if (card.DrawsPointer) _presenter.Refresh();
-        else if (_router.Pointer is { } pointer) card.MovePointer(pointer.X, pointer.Y);
+        if (_position is not null) _position.Value = _router.Pointer;
+        _pointer.OnChanged();
+    }
+
+    /// <summary>Gets where the pointer is, and how it looks over a surface. Where no surface is, it is the arrow.</summary>
+    private Pointer? GetPointer(Surface? surface)
+    {
+        if (_router.Pointer is not { } position || _presenter.Card?.Screen is not { } screen) return null;
+        PointerPicture? picture = surface is null ? PointerPicture.Get(CursorShape.Arrow, screen.Height) : surface.GetCursor(screen.Height);
+        return picture is null ? null : new Pointer(position.X, position.Y, picture);
+    }
+
+    /// <summary>From the presenter of the pointer: the CPU has to draw it, and it can only draw into a copy of an image.</summary>
+    private void OnPointerRefused()
+    {
+        Log.Warn($"The card {_presenter.Card!.ToString()} does not take the picture of the pointer. From now on, the CPU draws it into each picture of the screen.");
+        EndGpuSurfaces(new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The display only copies images in shared memory from now on, because the card does not draw the cursor. Create the surface again."));
+    }
+
+    /// <summary>Ends the surfaces with images that cannot be shown anymore. Their apps create them again, like after a crash.</summary>
+    private void EndGpuSurfaces(JsonRpcException reason)
+    {
+        foreach (Surface surface in _surfaces.ToArray())
+        {
+            if (surface.Images.HasGpuMemory) surface.End(reason);
+        }
     }
 
     /// <summary>From the presenter, between two pictures.</summary>
@@ -242,15 +284,13 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         DisplayCard? card = _presenter.Card;
         if (card != _card)
         {
-            // Only the card of before knows their images. The apps create their surfaces again, like after a crash.
-            foreach (Surface surface in _surfaces.ToArray())
-            {
-                if (surface.Images.HasGpuMemory) surface.End(CreateCardChanged());
-            }
+            // Only the card of before knows their images.
+            EndGpuSurfaces(CreateCardChanged());
             _card = card;
         }
 
         string state = card is null ? "There is no card that can show something." : $"The card {card} has {(card.Screen is { } monitor ? $"the screen {monitor.Name} with {monitor.Width} x {monitor.Height} pixels at {monitor.RefreshRate:0.##} Hz" : "no monitor")}.";
+        if (card is { Screen: not null, DrawsPointer: true }) state += " It has no cursor, so the CPU draws it into each picture.";
         if (state != _state) Log.Info(state);
         _state = state;
 
@@ -262,7 +302,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
             foreach (Surface surface in _surfaces.ToArray()) surface.Notify(new SurfaceEvent(Resized: new SurfaceSize(screen.Width, screen.Height)));
         }
         _router.Resize(screen.Width, screen.Height);
-        OnPointerMoved();
+        _pointer.OnChanged();
     }
 
     private async Task WatchCardsAsync(CancellationToken stopping)
@@ -334,6 +374,26 @@ internal sealed class DisplayService : IDisplay, IServiceStart
                 Log.Warn($"The order of the apps is not kept for the next start: {exception.Message}");
             }
         }
+    }
+
+    private KeptPosition? OpenPosition(OwnedFd? kept)
+    {
+        try
+        {
+            return _machine.OpenPosition(kept);
+        }
+        catch (LinuxException exception)
+        {
+            Log.Warn($"The position of the pointer is not kept for the next start: {exception.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Gives System the memory once. Each movement then writes into it.</summary>
+    private async Task KeepPositionAsync(CancellationToken stopping)
+    {
+        using OwnedFd file = _position!.File;
+        await _context.KeepAsync(PositionName, file, stopping);
     }
 
     private async Task StopWaitingAsync(CancellationToken stopping)
