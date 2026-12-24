@@ -30,6 +30,7 @@ internal sealed class PackagesService : IPackages
     private readonly IPackagesMachine _machine;
     private readonly string? _refusal;
     private readonly Func<bool> _isStrict;
+    private readonly Func<string, Task<bool>> _deleteSettings;
     private readonly TaskCompletionSource _trialConfirmed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string? _busy;
     private bool _hasOrderedTrial;
@@ -40,13 +41,15 @@ internal sealed class PackagesService : IPackages
     /// <param name="machine">The disk and the firmware.</param>
     /// <param name="refusal">Why no package runs in this mode, or <see langword="null"/> in the normal system.</param>
     /// <param name="isStrict">Gets whether the paired PC is refused, as in a release image: the setting <c>melody.update:strict</c>.</param>
-    internal PackagesService(DeploymentManager deployments, DeploymentPlan image, IPackagesMachine machine, string? refusal, Func<bool> isStrict)
+    /// <param name="deleteSettings">Deletes what this machine sets for a service that is gone. See <see cref="SettingsManager.DeleteAsync"/>.</param>
+    internal PackagesService(DeploymentManager deployments, DeploymentPlan image, IPackagesMachine machine, string? refusal, Func<bool> isStrict, Func<string, Task<bool>> deleteSettings)
     {
         _deployments = deployments;
         _image = image;
         _machine = machine;
         _refusal = refusal ?? (machine.IsStored ? null : "The machine runs without its disk, so the packages are not there. Repair or prepare the disk in the rescue mode.");
         _isStrict = isStrict;
+        _deleteSettings = deleteSettings;
         if (machine.WaitingTrial is null) _trialConfirmed.SetResult();
     }
 
@@ -109,7 +112,9 @@ internal sealed class PackagesService : IPackages
             throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} is there, so its data stays. Remove the package first.");
         try
         {
-            if (await Task.Run(() => _machine.DeleteState(package, user), CancellationToken.None)) Log.Info($"The data of the removed package {package} is deleted.");
+            // A package without a directory for its data can have settings.
+            bool hadSettings = await _deleteSettings(package);
+            if (await Task.Run(() => _machine.DeleteState(package, user), CancellationToken.None) || hadSettings) Log.Info($"The data of the removed package {package} is deleted.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or LinuxException)
         {

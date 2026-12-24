@@ -16,6 +16,27 @@ internal static class TestSettings
     /// <summary>Another setting.</summary>
     internal const string Place = """ "place": { "description": "Where it is.", "type": "string", "default": "" } """;
 
+    /// <summary>A dictionary with at most two entries by the hardware address of a card.</summary>
+    internal const string Cards = """
+        "cards": {
+          "description": "The cards.",
+          "type": "object",
+          "maxProperties": 2,
+          "additionalProperties": {
+            "description": "A card.",
+            "type": "object",
+            "properties": {
+              "address": { "description": "The address.", "type": "string", "x-format": "IPv4Prefix" },
+              "gateway": { "description": "The router.", "type": ["string", "null"], "default": null, "x-format": "IPv4Address" }
+            },
+            "required": ["address"],
+            "additionalProperties": false
+          },
+          "default": {},
+          "x-key-format": "HardwareAddress"
+        }
+        """;
+
     /// <summary>Writes the schema of a group.</summary>
     internal static string Schema(string name, string members, SettingRisk risk = SettingRisk.None) =>
         $$"""{ "$schema": "http://json-schema.org/draft-07/schema#", "title": "{{name}}", "x-jsonrpc-schema": true, "description": "The settings.", "type": "object", "properties": { {{members}} }, "additionalProperties": false, "x-risk": "{{risk}}" }""";

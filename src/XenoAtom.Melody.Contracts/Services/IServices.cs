@@ -191,7 +191,8 @@ public sealed record ContractInfo(string Name, string Version, string Provider, 
 /// <param name="Source">Who sets it: <c>default</c> is the service itself, <c>image</c> the image, <c>machine</c> a value of <see cref="IServices.ChangeSettingAsync"/>, and <c>command-line</c> the
 /// kernel parameter <c>melody.set</c>. The later one of these wins. There can be more of them in the future.</param>
 /// <param name="Description">What the setting does and what a value looks like.</param>
-public sealed record ServiceSetting(string Name, string? Value, string Source, string Description);
+/// <param name="Problem">Why something that was set does not count, or <see langword="null"/>. Then <paramref name="Value"/> is the one that counts instead. It does not repeat the wrong value.</param>
+public sealed record ServiceSetting(string Name, string? Value, string Source, string Description, string? Problem = null);
 
 /// <summary>The types of <see cref="IServices"/>.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]

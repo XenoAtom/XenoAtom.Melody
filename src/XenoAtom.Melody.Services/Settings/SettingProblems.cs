@@ -36,13 +36,13 @@ public sealed class SettingProblems
         {
             if (name is null || !SettingPath.IsName(name)) throw new ArgumentException($"A name in the path of a setting has {SettingPath.NameRule}.", nameof(path));
         }
-        if (_problems.Count < MaxCount) _problems.Add(new SettingProblem(SettingPath.Join(path.ToArray()), Shorten(text)));
+        if (_problems.Count < MaxCount) _problems.Add(new SettingProblem(SettingPath.Join(path.ToArray()), Shorten(text, MaxTextLength)));
     }
 
     /// <summary>Makes one line of a text that is not too long and has no half of a character.</summary>
-    private static string Shorten(string text)
+    internal static string Shorten(string text, int maxLength)
     {
-        int length = Math.Min(text.Length, MaxTextLength);
+        int length = Math.Min(text.Length, maxLength);
         return string.Create(length, text, static (line, text) =>
         {
             for (int i = 0; i < line.Length; i++)

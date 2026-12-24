@@ -43,7 +43,8 @@ internal sealed class SystemServices
     private readonly SelfHostService? _selfHost;
     private readonly SystemLink? _link;
     private readonly MachineReport? _report;
-    private readonly ServiceSettings _settings;
+    private readonly SettingsManager _settings;
+    private readonly ServiceSettings _oldSettings;
     private readonly Action<SystemEnd, string?> _end;
     private readonly GenerationStore _generations;
     private readonly BootTarget _target;
@@ -61,7 +62,7 @@ internal sealed class SystemServices
         TimeProvider time = TimeProvider.System;
         var launcher = new LinuxServiceLauncher(settings, sockets);
         ServiceManager? manager = null;
-        _settings = ServiceSettings.Load(() => manager?.Plan ?? plan, config.Settings, ServiceSettings.FilePath);
+        _oldSettings = ServiceSettings.Load(() => manager?.Plan ?? plan, config.Settings, ServiceSettings.FilePath);
         var image = new DeploymentPlan(plan, policy, null);
         bool isStored = !IsInMemory();
         PackagePlan packages = ReadPackages(image, target, isStored, IsStrict);
@@ -70,15 +71,17 @@ internal sealed class SystemServices
         _logs = new ServiceLogs(plan, _manager, _broker, sockets, time);
         _system = new SystemClient(_manager, _broker, sockets, time);
         _crashes = new ServiceCrashes(plan, _manager, _system, new LinuxCrashFiles(), time);
-        launcher.Attach(_manager, _broker, _logs, _crashes, _kept, _settings);
+        launcher.Attach(_manager, _broker, _logs, _crashes, _kept, _oldSettings);
 
         // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
         var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
         var machine = new LinuxDeploymentMachine(_system, message => End(message, SystemContracts.Provider));
         _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time, packages) { Refusal = DescribeRefusal(target) };
+        _settings = new SettingsManager(() => _manager.Plan, _deployments.FindSettingsOwner, config.Settings, new SettingsStore(SettingsStore.Folder, time), _manager.Loop.Time);
+        _manager.GetSettings = _settings.GetForStartAsync;
         if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
         _packages = new PackagesService(_deployments, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),
-            DescribePackagesRefusal(target, plan), IsStrict);
+            DescribePackagesRefusal(target, plan), IsStrict, _settings.DeleteAsync);
 
         // The setup mode has no network, and what it does is on the screen.
         if (plan.Find(MachineReport.DevlinkService) is not null && config.Copy is { } copy && target.Disk is null)
@@ -87,7 +90,7 @@ internal sealed class SystemServices
         TimeSpan confirmAfter = SystemTestCrash.NeverGetsReady(config, settings.GenerationId) ? Timeout.InfiniteTimeSpan : config.ConfirmPeriod;
         _reporter = new SystemReporter(_manager, Send, settings.GenerationId, confirmAfter, Task.WhenAll(_deployments.CanBeReady, _packages.CanBeReady), reason => _end(reason, null), time);
 
-        bool IsStrict() => plan.Find(PackageLayout.UpdateService) is not null && _settings.Get(PackageLayout.UpdateService).GetValueOrDefault(PackageLayout.StrictSetting) == "1";
+        bool IsStrict() => plan.Find(PackageLayout.UpdateService) is not null && _oldSettings.Get(PackageLayout.UpdateService).GetValueOrDefault(PackageLayout.StrictSetting) == "1";
     }
 
     /// <summary>Tells why nothing can be deployed, or <see langword="null"/> in the normal system.</summary>
@@ -277,7 +280,7 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string? target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, End)
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _oldSettings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, End)
         {
             FindLeftOut = id => Array.Find(_deployments.Packages.LeftOut, package => package.Id == id)?.Reason,
         });

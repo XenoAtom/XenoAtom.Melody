@@ -6,6 +6,7 @@ using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Control;
 
 namespace XenoAtom.Melody.SystemHost;
 
@@ -75,6 +76,11 @@ internal sealed partial class ServiceManager : IAsyncDisposable
 
     /// <summary>Gets or sets what decides, at each start of a process, whether it is one for development. Without it, no process is. On the loop.</summary>
     internal Func<ServiceEntry, DevelopmentLaunch?>? Development { get; set; }
+
+    /// <summary>
+    /// Gets or sets what gives a new process the values of its groups of settings, before <see cref="IMelodyProcess.StartAsync"/>. A <see cref="TimeoutException"/> means that the process hangs. On the loop.
+    /// </summary>
+    internal Func<ServiceEntry, IMelodyProcess, Task<Dictionary<string, string>>>? GetSettings { get; set; }
 
     /// <summary>Gets the loop of the manager. From any thread.</summary>
     internal ServiceLoop Loop { get; }

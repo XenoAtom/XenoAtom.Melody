@@ -105,16 +105,38 @@ internal static class SettingsLayers
                 continue;
             }
 
-            string usual = SettingPath.Join(target.Names);
             int count = problems.Count;
-            if (!SettingText.TryParse(target.Types[^1], text, out JsonNode? value, out problem)) problems.Add(new SettingProblem(usual, problem!));
-            else if (ApplyOne(result, below: [], target, usual, new SettingEdit(usual, SettingEditKind.Set, value?.ToJsonString() ?? "null"), problems) is { } refused) problems.Add(new SettingProblem(usual, refused));
+            if (CreateEdit(target, text, problems) is { } edit && ApplyOne(result, below: [], target, edit.Path, edit, problems) is { } refused) problems.Add(new SettingProblem(edit.Path, refused));
             if (problems.Count > count && target.Names.Length > 1) wrong.Add(target.Names);
         }
         foreach (string[] names in wrong) (result[names[0]] as JsonObject)?.Remove(names[1]);
 
         // Only now an entry has all of its members.
         return SettingsChecker.Read(schema, ToElement(result), isLayer: true, problems);
+    }
+
+    /// <summary>Reads what a person has written to change a setting.</summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="path">The path of the setting.</param>
+    /// <param name="text">The value as a text, or <see langword="null"/> to reset the setting.</param>
+    /// <param name="problems">Gets what is wrong.</param>
+    /// <param name="exists">Whether the group has the setting.</param>
+    /// <returns>The change for <see cref="Apply"/>, or <see langword="null"/> when something is wrong.</returns>
+    internal static SettingEdit? CreateEdit(SettingsSchema schema, string path, string? text, List<SettingProblem> problems, out bool exists)
+    {
+        Target? target = FindTarget(schema, path, out string? problem);
+        exists = target is not null;
+        if (target is not null) return text is null ? new SettingEdit(SettingPath.Join(target.Names), SettingEditKind.Reset) : CreateEdit(target, text, problems);
+        problems.Add(new SettingProblem(path, problem!));
+        return null;
+    }
+
+    private static SettingEdit? CreateEdit(Target target, string text, List<SettingProblem> problems)
+    {
+        string path = SettingPath.Join(target.Names);
+        if (SettingText.TryParse(target.Types[^1], text, out JsonNode? value, out string? problem)) return new SettingEdit(path, SettingEditKind.Set, value?.ToJsonString() ?? "null");
+        problems.Add(new SettingProblem(path, problem!));
+        return null;
     }
 
     /// <summary>Changes the values of one source. All edits count together, or none does.</summary>

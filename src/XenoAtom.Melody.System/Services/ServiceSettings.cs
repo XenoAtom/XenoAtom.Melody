@@ -47,6 +47,8 @@ internal sealed class ServiceSettings
         BootPlan plan = getPlan();
         foreach (BootSetting setting in commandLine)
         {
+            // The SettingsManager has these.
+            if (Array.Exists(plan.Services, service => service.Manifest.Settings.ContainsKey(setting.Group))) continue;
             string? problem = plan.Find(setting.Group) is { } service ? service.FindSettingProblem(setting.Path, setting.Text) : $"The image has no service '{setting.Group}'.";
             if (problem is null) settings._commandLine[(setting.Group, setting.Path)] = setting.Text;
             else Log.Warn($"The kernel parameter melody.set={setting.Group}:{setting.Path} has no effect. {problem}");

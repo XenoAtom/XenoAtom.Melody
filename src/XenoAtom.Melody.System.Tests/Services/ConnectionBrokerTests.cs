@@ -676,6 +676,15 @@ public sealed class ConnectionBrokerTests
         await machine.Harness.ProcessAsync(Log, static process => process.End(exitCode: 1));
         await services.ChangeSettingAsync(Log, "level", "debug");
         Assert.AreEqual(ServiceState.Ready, (await services.ListAsync()).Single().State);
+
+        // One that knows its values refuses them before it starts. It runs with the value below, and the caller hears that too.
+        launcher.Prepare = static process => process.OnCheckSettings = static (_, values) => Task.FromResult<SettingProblem[]>(values.Contains("loud") ? [new SettingProblem("level", "There is no such level.")] : []);
+        exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => services.ChangeSettingAsync(Log, "level", "loud"));
+        Assert.AreEqual((ServicesErrorCodes.StartFailed, "The value is saved, but it does not count, because melody.log refuses it: level: There is no such level."), (exception.Code, exception.Message));
+        Assert.AreEqual(ServiceState.Ready, (await services.ListAsync()).Single().State);
+        Assert.AreEqual(new ServiceSetting("level", "info", "default", "What is stored.", "What this machine sets does not count: There is no such level."), (await services.ListSettingsAsync(Log)).Single());
+        await services.ChangeSettingAsync(Log, "level", "warn");
+        Assert.AreEqual(new ServiceSetting("level", "warn", "machine", "What is stored."), (await services.ListSettingsAsync(Log)).Single());
         await services.StopAsync(Log);
     }
 
@@ -730,17 +739,19 @@ public sealed class ConnectionBrokerTests
                 Manifest = log.Manifest with
                 {
                     Provides = [log.Manifest.Provides[0] with { Permissions = new() { ["read"] = PermissionLevel.Sensitive, ["add-source"] = PermissionLevel.Restricted } }],
-                    OldSettings = [new SettingDefinition { Name = "level", Description = "What is stored.", Default = "info" }],
+                    Settings = new(StringComparer.Ordinal) { [Log] = TestSettings.Json(TestSettings.Schema(Log, """ "level": { "description": "What is stored.", "type": "string", "default": "info" } """)) },
                 },
             };
             Harness = new ManagerHarness(log);
             _broker = new ConnectionBroker(Harness.Manager, Sockets, Harness.Time);
-            var settings = ServiceSettings.Load(() => Harness.Manager.Plan, [], Path.Combine(_folder, "settings.json"));
+            var oldSettings = ServiceSettings.Load(() => Harness.Manager.Plan, [], Path.Combine(_folder, "settings.json"));
+            var settings = new SettingsManager(() => Harness.Manager.Plan, static _ => new SettingsOwner("image", IsTemporary: false), [], new SettingsStore(Path.Combine(_folder, "state", "settings"), Harness.Time), Harness.Time);
+            Harness.Manager.GetSettings = settings.GetForStartAsync;
             Serve = (connection, _, _) => connection.Serve<ILog>(this);
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {
-                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, id => { BeforeSearch(); return ServicesService.FindGeneration(Generations, id); }, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}"))
+                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, oldSettings, id => { BeforeSearch(); return ServicesService.FindGeneration(Generations, id); }, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}"))
                 {
                     FindLeftOut = id => LeftOut.GetValueOrDefault(id),
                 });

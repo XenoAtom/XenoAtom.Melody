@@ -53,6 +53,21 @@ public sealed class DeploymentManagerTests
         Assert.IsTrue(list.All(static state => state.Messages.Length == 0));
     }
 
+    /// <summary>The settings of a service stay the ones of its installed version, and a name alone gives none.</summary>
+    [TestMethod]
+    public async Task SettingsOwner_IsWhoVouchesForTheInstalledVersion()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        Assert.AreEqual(new SettingsOwner(ServiceRule.ImageSigner, IsTemporary: false), await FindAsync(Clock));
+        await machine.DeployAsync(Clock);
+        Assert.AreEqual(new SettingsOwner(ServiceRule.ImageSigner, IsTemporary: true), await FindAsync(Clock));
+        await machine.DeployAsync("sample.new");
+        Assert.AreEqual(new SettingsOwner(null, IsTemporary: true), await FindAsync("sample.new"));
+        Assert.AreEqual(new SettingsOwner(null, IsTemporary: false), await FindAsync("sample.nobody"));
+
+        Task<SettingsOwner> FindAsync(string service) => machine.Harness.RunAsync(_ => machine.Deployments.FindSettingsOwner(service));
+    }
+
     [TestMethod]
     public async Task Steps_ComeInTheirOrder()
     {

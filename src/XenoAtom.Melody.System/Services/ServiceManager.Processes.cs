@@ -7,6 +7,7 @@ using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Control;
 
 namespace XenoAtom.Melody.SystemHost;
 
@@ -180,7 +181,8 @@ internal sealed partial class ServiceManager
         Exception? failure = null;
         try
         {
-            await (instance.Started = instance.Process.Control.StartAsync(instance.Process.StartInfo, CancellationToken.None));
+            await (instance.Started = GetSettings is not null && instance.Service.Entry.Manifest.Settings.Count > 0 ? StartWithSettingsAsync(instance, GetSettings)
+                : instance.Process.Control.StartAsync(instance.Process.StartInfo, CancellationToken.None));
         }
         catch (Exception exception)
         {
@@ -197,6 +199,10 @@ internal sealed partial class ServiceManager
         {
             OnHang(instance, "It did not answer to its start in time.");
         }
+        else if (failure is TimeoutException)
+        {
+            OnHang(instance, failure.Message);
+        }
         else if (failure is not null)
         {
             OnFailed(instance, Clean(failure.Message));
@@ -205,6 +211,18 @@ internal sealed partial class ServiceManager
         {
             OnReady(instance);
         }
+    }
+
+    /// <summary>Starts the service in a process after the process has checked its settings.</summary>
+    private static async Task StartWithSettingsAsync(Instance instance, Func<ServiceEntry, IMelodyProcess, Task<Dictionary<string, string>>> getSettings)
+    {
+        IServiceProcess process = instance.Process;
+        Dictionary<string, string> settings = await getSettings(instance.Service.Entry, process.Control);
+
+        // It can have been asked to stop meanwhile, and nobody waits for this start then.
+        if (!instance.IsCurrent || instance.IsStopWanted || instance.Failure is not null) return;
+        foreach ((string name, string value) in process.StartInfo.Settings) settings.TryAdd(name, value);
+        await process.Control.StartAsync(process.StartInfo with { Settings = settings }, CancellationToken.None);
     }
 
     private void OnReady(Instance instance)
