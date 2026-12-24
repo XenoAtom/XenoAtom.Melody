@@ -47,9 +47,9 @@ internal sealed class SandboxMachine : IDisposable
     /// <param name="environment">More variables that System sets.</param>
     internal SandboxedService Spawn(ServiceManifest manifest, ServiceRule rule, Dictionary<string, string>? environment = null)
     {
-        // Only the contracts need the other services of the plan, and the sandbox does not know them. Nobody there sets a condition.
+        // Only the contracts need the other services of the plan, and the sandbox does not know them. Nobody there sets a condition. The settings have the name of the real service.
         BootPlan plan = BootPlanBuilder.Build(new ImageDeclaration { Grants = [new() { Id = "a.other", Uid = 950 }], Targets = [new("main", ["a.other"]) { IsDefault = true }] },
-            [new() { Path = "services/a.other", Manifest = manifest with { Id = "a.other", Entry = "other.dll", Use = new(), WaitFor = [] } }]).Plan!;
+            [new() { Path = "services/a.other", Manifest = manifest with { Id = "a.other", Entry = "other.dll", Use = new(), WaitFor = [], Settings = [] } }]).Plan!;
         return new SandboxedService(_supervisor, manifest, ServiceRights.Compute(plan, manifest, rule), environment ?? []);
     }
 
