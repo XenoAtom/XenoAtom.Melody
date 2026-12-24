@@ -60,7 +60,13 @@ internal sealed class TestProcess
             // System asks before the start too. It would then leave out what the service refuses, but a test wants to know it.
             foreach (MelodySettingsInfo group in Host.Service.Settings)
             {
-                SettingProblem[] problems = await Contract.CheckSettingsAsync(group.Name, info.Settings[group.Name], CancellationToken.None).ConfigureAwait(false);
+                // System must be able to fall back to the defaults, even when this test supplies every value.
+                SettingProblem[] problems = await Contract.CheckSettingsAsync(group.Name, "{}", CancellationToken.None).ConfigureAwait(false);
+                if (problems.Length > 0) throw new ArgumentException($"The service '{info.Id}' does not accept the defaults of {group.Type.Name}: {string.Join(" ", problems.AsEnumerable())}", "options");
+
+                string values = info.Settings[group.Name];
+                if (values == "{}") continue;
+                problems = await Contract.CheckSettingsAsync(group.Name, values, CancellationToken.None).ConfigureAwait(false);
                 if (problems.Length > 0) throw new ArgumentException($"The service '{info.Id}' does not accept the settings {group.Type.Name}: {string.Join(" ", problems.AsEnumerable())}", "options");
             }
             await Contract.StartAsync(info, CancellationToken.None).ConfigureAwait(false);

@@ -156,6 +156,17 @@ public sealed class SettingsTests
     }
 
     [TestMethod]
+    public async Task SuppliedValues_DoNotHideAnInvalidDefault()
+    {
+        var options = new TestMachineOptions { Settings = [new UnusableDefaults { Name = "clock" }] };
+        ArgumentException error = await Assert.ThrowsExactlyAsync<ArgumentException>(async () =>
+        {
+            await using TestMachine machine = await TestMachine.StartAsync<NeedsNameService>(options);
+        });
+        Assert.Contains("The service 'sample.name' does not accept the defaults of UnusableDefaults: name: A name is required.", error.Message);
+    }
+
+    [TestMethod]
     public async Task SettingsThatTheServiceRefuses_AreAnErrorBeforeItsStart()
     {
         ProbeService.Created = 0;
@@ -303,7 +314,27 @@ internal sealed class ProbeService : INames
         Task.FromResult($"{_settings.Greeting}, servers: {string.Join(' ', _cards.NameServers)}, cards: {string.Join(' ', _cards.Cards.Select(static card => $"{card.Key} {card.Value.Address}"))}, zone: {_cards.Zone ?? "none"}, way: {_cards.Way}, tries: {_cards.Tries}");
 }
 
+/// <summary>A group whose default the service cannot use.</summary>
+[MelodySettings("sample.name", SettingRisk.None, Json = typeof(SettingsTestsJson))]
+internal sealed record UnusableDefaults : ICheckSettings
+{
+    /// <summary>The name to return.</summary>
+    public string Name { get; init; } = "";
+
+    public void Check(SettingProblems problems)
+    {
+        if (Name.Length == 0) problems.Add("A name is required.", "name");
+    }
+}
+
+[MelodyService("sample.name")]
+internal sealed class NeedsNameService(UnusableDefaults settings) : INames
+{
+    public Task<string> GetAsync(CancellationToken cancellationToken) => Task.FromResult(settings.Name);
+}
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(UnusableDefaults))]
 [JsonSerializable(typeof(ProbeCards))]
 [JsonSerializable(typeof(ProbeSettings))]
 [JsonSerializable(typeof(SettingProblem[]))]
