@@ -164,7 +164,8 @@ public sealed class ServiceSettingsTests
         await settings.ChangeAsync(Clock, "greeting", Value, "a.client", CancellationToken.None);
         await settings.ChangeAsync(Clock, "greeting", null, "a.client", CancellationToken.None);
         await settings.ChangeAsync(Clock, "zone", Other, "a.client", CancellationToken.None);
-        await Assert.ThrowsExactlyAsync<JsonRpcException>(() => settings.ChangeAsync(Clock, "greeting", Value + "\n", "a.client", CancellationToken.None));
+        JsonRpcException error = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => settings.ChangeAsync(Clock, "greeting", Value + "\n", "a.client", CancellationToken.None));
+        Assert.DoesNotContain(Value, error.Message);
 
         string[] messages = [.. logs.Entries.Select(static entry => entry.Message)];
         Assert.HasCount(4, messages);

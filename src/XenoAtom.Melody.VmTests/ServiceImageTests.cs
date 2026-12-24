@@ -42,8 +42,11 @@ public sealed class ServiceImageTests : VmTest
 
         // The dashboard may start the demo. Only the PC may read and change the settings.
         Assert.AreSequenceEqual(["control"], GetServicesPermissions("melody.dashboard"));
-        string[] withSettings = [.. plan.Services.Select(static service => service.Id).Where(service => GetServicesPermissions(service).Any(static permission => permission.EndsWith("-settings", StringComparison.Ordinal)))];
-        Assert.AreSequenceEqual(["melody.devlink"], withSettings);
+        foreach (string permission in new[] { "read-settings", "change-settings" })
+        {
+            string[] granted = [.. plan.Services.Select(static service => service.Id).Where(service => GetServicesPermissions(service).Contains(permission))];
+            Assert.AreSequenceEqual(["melody.devlink"], granted, permission);
+        }
 
         // The machine compares every file of a generation with its hash before it starts System.
         using var disk = VmDisk.CreateBlank();
