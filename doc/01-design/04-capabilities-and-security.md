@@ -171,6 +171,7 @@ Everybody who gets the contract `melody.services` can see [which services run, a
 | `melody.services/power` | Switching the machine off, starting it again, and starting another generation | `melody.input`, for the power button |
 
 - **None of them includes another one.** The dashboard can start a service, but neither read nor change its settings.
+- **System writes no value of a setting to the log.** It writes who has changed which setting. A service can still name what it uses: `melody.network` writes the addresses of the cards.
 - **Each PC that a development image [lets in](#access-from-the-pc)** has all four permissions.
 
 ### Screen and Keys

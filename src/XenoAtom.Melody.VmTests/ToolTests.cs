@@ -125,9 +125,11 @@ public sealed class ToolTests : VmTest
         JsonElement answer = await RunForJsonAsync("call", "test.probe/getVersion");
         Assert.AreEqual("The first version.", answer.GetProperty("values")[0].GetProperty("text").GetString());
 
-        // The PC can change a setting.
+        // The PC can change a setting. The log tells it without the value.
         Assert.StartsWith("servers is '10.0.2.2:1123', from: machine.", await RunAsync("services", "set", "melody.time", "servers", "10.0.2.2:1123"));
         Assert.Contains("10.0.2.2:1123", await RunAsync("services", "settings", "melody.time"));
+        List<LogEntry> changes = await ReadAsync(vm.Open<ILog>(), new LogQuery(Component: "melody.system"));
+        Assert.ContainsSingle(static entry => entry.Text == "melody.devlink sets 'servers' of melody.time.", changes);
         await RunAsync("release"); // The change has claimed the machine for this person, and the agent is somebody else.
 
         // An agent sees only the MCP server. A broken version does not start: the answer has the reason, and the version from before runs.
