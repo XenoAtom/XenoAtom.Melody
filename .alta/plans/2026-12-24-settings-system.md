@@ -409,7 +409,7 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
   - Claim the machine before applying, not when asking. A [claim](../../src/XenoAtom.Melody.Remote/MelodyDevice.cs#L147) is not authorization. Claiming on proposal could keep the second PC from answering for ten minutes.
   - Adapt [FollowAsync and ConfirmAsync](../../src/XenoAtom.Melody.Remote/MelodyDevice.Deploy.cs#L161) for following a change across a lost connection. If System has restarted or forgotten the id, show what counts now and say that the outcome is unknown. A client must not repeat the edit against a new view.
   - After the service has applied the change, the PC opens a new connection to the paired machine. For a new fixed address, try that address, not the [first endpoint](../../src/XenoAtom.Melody.Remote/DeviceLink.cs#L237) to answer. Tell the person which address answered. The client, not System, checks that the connection is new. It proves neither DNS nor human approval.
-- [ ] 3.7 **The command**, in place of `melody services settings` and `melody services set`:
+- [x] 3.7 **The command**, in place of `melody services settings` and `melody services set`, which step 3.9 removes:
 
   ```text
   melody settings                                     all declared groups
@@ -424,7 +424,7 @@ Steps 2.4 to 2.6 add support for records beside the old settings. Switch the ser
   melody settings refuse <number>
   ```
 
-  On `NeedsPerson` the command offers to submit a proposal, which another PC or the settings page of phase 6 answers. `allow` reads the question again and asks the person at a terminal. For `LosesScreen` the command also asks after the change: "Do you see the screen? Keep the change?" Neither prompt can be skipped with a flag.
+  On `NeedsPerson` the command offers to submit a proposal, which another PC or the settings page of phase 6 answers. The command gives its claim back then, because the other PC needs the machine for its answer. `allow` reads the question again and asks the person at a terminal. For `LosesScreen` the command also asks after the change: "Do you see the screen? Keep the change?" Neither prompt can be skipped with a flag.
 - [ ] 3.8 **The development MCP server.** Replace `service_settings` and `service_set` with `settings_search`, `settings_get` (schema and state), `settings_change`, `settings_undo` and `settings_confirm`. Keep [GetNote](../../src/XenoAtom.Melody.Tool/Mcp/MelodyMcpTools.cs#L397) and update `McpText`.
   - This server is a tool for developers. It has the key of a development PC, which can even replace System, so the machine cannot distinguish the agent from its user. The MCP client asks the user, as for a deployment: the last three tools have `Destructive = true`. They change directly, against the view that the agent read.
   - The tools confirm `LosesConnection` by themselves, like the command. For `LosesScreen` the answer has the id and the seconds left. The description of `settings_confirm` says to call it only when a person sees the screen. On `NeedsPerson` the answer names the command to use, and no tool submits or answers a proposal.

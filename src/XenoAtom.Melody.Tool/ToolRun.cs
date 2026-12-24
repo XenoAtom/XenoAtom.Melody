@@ -66,10 +66,15 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, TextReader? a
 
     /// <summary>Asks a person, who has to say yes.</summary>
     /// <param name="question">The question, without the possible answers.</param>
-    public async Task<bool> AskAsync(string question)
+    public Task<bool> AskAsync(string question) => AskAsync(question, cancellationToken);
+
+    /// <summary>Asks a person as long as the answer counts.</summary>
+    /// <param name="question">The question, without the possible answers.</param>
+    /// <param name="ended">Ends the wait for the answer. The end of the command has to end it too.</param>
+    public async Task<bool> AskAsync(string question, CancellationToken ended)
     {
         Tell($"{question} [y/N]");
-        return (await ReadAnswerAsync())?.Trim().ToLowerInvariant() is "y" or "yes";
+        return (await ReadAnswerAsync(ended))?.Trim().ToLowerInvariant() is "y" or "yes";
     }
 
     /// <summary>Asks a person for a text.</summary>
@@ -78,11 +83,11 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, TextReader? a
     public async Task<string?> AskForTextAsync(string question)
     {
         lock (_gate) error.Write($"{question} ");
-        return await ReadAnswerAsync();
+        return await ReadAnswerAsync(cancellationToken);
     }
 
     /// <summary>Reads a line. A console does not end its wait for one when the command ends.</summary>
-    private Task<string?> ReadAnswerAsync() => Task.Run(answers!.ReadLine, cancellationToken).WaitAsync(cancellationToken);
+    private Task<string?> ReadAnswerAsync(CancellationToken ended) => Task.Run(answers!.ReadLine, ended).WaitAsync(ended);
 
     /// <summary>Writes what has failed: the data, or a text for a person.</summary>
     public void WriteError(ToolError failure) => error.WriteLine(options.IsJson ? JsonSerializer.Serialize(failure, ToolJson.Lines.ToolError) : ToolText.Clean($"{failure.Error}\n{failure.NextStep}"));

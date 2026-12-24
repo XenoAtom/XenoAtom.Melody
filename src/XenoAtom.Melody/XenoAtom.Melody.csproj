@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.Tests" />
+    <InternalsVisibleTo Include="melody" /> <!-- XenoAtom.Melody.Tool -->
     <InternalsVisibleTo Include="XenoAtom.Melody.Builder" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Bootstrap" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Bootstrap.Tests" />

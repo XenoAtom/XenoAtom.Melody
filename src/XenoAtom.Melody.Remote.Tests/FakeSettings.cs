@@ -34,8 +34,17 @@ internal sealed class FakeSettings : ISettings
 
     internal string View { get; set; } = "1-1";
 
+    /// <summary>Gets or sets what else a client reads of a group, such as its problems. The version, the view and the values are not from here.</summary>
+    internal SettingsState More { get; set; } = new("", 0, "", "{}", [], []);
+
+    /// <summary>Gets or sets the versions of each group, the current one first.</summary>
+    internal SettingsRevision[] History { get; set; } = [];
+
     /// <summary>Gets or sets the answer to a request, which comes after it was stored.</summary>
     internal Func<SettingsRequest, Task<SettingProblem[]>> Answer { get; set; } = static _ => Task.FromResult<SettingProblem[]>([]);
+
+    /// <summary>Gets or sets what refuses a direct change. It has no effect on a question, and on what a person allows.</summary>
+    internal Action OnChange { get; set; } = static () => { };
 
     /// <summary>Gets or sets what happens when a client follows a change, such as an error. It gets the number of the call, from 1.</summary>
     internal Func<int, Task> OnWatch { get; set; } = static _ => Task.CompletedTask;
@@ -58,11 +67,17 @@ internal sealed class FakeSettings : ISettings
         if (group is not (Network or Display or Time)) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"There is no group '{group}'.");
         SettingsChange now = _now.Value;
         bool isTried = now is { Result: SettingsResult.Running, Step: not "checking" } or { Result: SettingsResult.Saved };
-        yield return new SettingsState(group, now.Revision ?? 12, View, "{}", isTried ? Values.Tried : Values.Before, []);
+        yield return More with { Group = group, Revision = now.Revision ?? 12, View = View, Values = isTried ? Values.Tried : Values.Before };
         await Task.Delay(Timeout.Infinite, cancellationToken);
     }
 
-    public async Task<SettingProblem[]> ChangeAsync(SettingsRequest request, CancellationToken cancellationToken)
+    public Task<SettingProblem[]> ChangeAsync(SettingsRequest request, CancellationToken cancellationToken)
+    {
+        OnChange();
+        return BeginAsync(request);
+    }
+
+    private async Task<SettingProblem[]> BeginAsync(SettingsRequest request)
     {
         lock (Requests) Requests.Add(request);
         SettingProblem[] problems = await Answer(request);
@@ -120,11 +135,28 @@ internal sealed class FakeSettings : ISettings
         return Task.CompletedTask;
     }
 
-    public Task<string> DescribeAsync(string group, CancellationToken cancellationToken) => throw new NotSupportedException();
+    /// <summary>Describes each group in the same way: a list, a number, and cards with an address.</summary>
+    public Task<string> DescribeAsync(string group, CancellationToken cancellationToken) => Task.FromResult($$"""
+        {
+          "$schema": "http://json-schema.org/draft-07/schema#", "title": "{{group}}", "x-jsonrpc-schema": true, "description": "The network.", "type": "object",
+          "properties": {
+            "nameServers": { "description": "The name servers.", "type": "array", "maxItems": 3, "items": { "type": "string", "x-format": "IPAddress" }, "default": [] },
+            "retries": { "description": "How often it tries.", "type": "integer", "format": "int32", "minimum": 1, "maximum": 10, "default": 3 },
+            "cards": {
+              "description": "The cards.", "type": "object", "maxProperties": 4, "x-key-format": "HardwareAddress", "default": {},
+              "additionalProperties": {
+                "description": "A card.", "type": "object", "additionalProperties": false, "required": ["address"],
+                "properties": { "address": { "description": "Its address.", "type": "string", "x-format": "IPv4Prefix" } }
+              }
+            }
+          },
+          "additionalProperties": false, "x-risk": "LosesConnection"
+        }
+        """);
 
     public Task<SettingMatch[]> SearchAsync(string words, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-    public IAsyncEnumerable<SettingsRevision> GetHistoryAsync(string group, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public IAsyncEnumerable<SettingsRevision> GetHistoryAsync(string group, CancellationToken cancellationToken) => History.ToAsyncEnumerable();
 
     public Task<SettingProblem[]> CheckAsync(string group, SettingEdit[] edits, CancellationToken cancellationToken) => throw new NotSupportedException();
 
@@ -152,7 +184,7 @@ internal sealed class FakeSettings : ISettings
     public Task<SettingsQuestion> GetProposalAsync(int proposal, CancellationToken cancellationToken) => Task.FromResult(Find(proposal, View));
 
     public Task<SettingProblem[]> AllowAsync(int proposal, string view, string id, CancellationToken cancellationToken) =>
-        ChangeAsync(new SettingsRequest(id, Requests.Exists(request => request.Id == id) ? Question!.Proposal.Group : Find(proposal, view).Proposal.Group, view, []), cancellationToken);
+        BeginAsync(new SettingsRequest(id, Requests.Exists(request => request.Id == id) ? Question!.Proposal.Group : Find(proposal, view).Proposal.Group, view, []));
 
     public Task RefuseAsync(int proposal, string view, CancellationToken cancellationToken)
     {
