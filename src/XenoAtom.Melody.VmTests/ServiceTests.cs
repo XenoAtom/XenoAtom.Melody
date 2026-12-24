@@ -193,7 +193,8 @@ public sealed class ServiceTests : VmTest
     }
 
     /// <summary>
-    /// The clock has 64 MiB of memory, as the services with the least of it, and gives a client 96 connections. The other contract is one of System, which gives it 128.
+    /// The clock has 64 MiB of memory, as the services with the least of it, and gives a client 96 connections. The other contract is one of System, which gives it 128. The client also asks for the largest
+    /// buffers that the kernel allows.
     /// </summary>
     [TestMethod]
     public async Task A_client_that_reads_no_answer_ends_nobody()
@@ -210,6 +211,7 @@ public sealed class ServiceTests : VmTest
         {
             string result = await granted.TryAsync("never-read", method);
             Assert.StartsWith("allowed: ", result, method);
+            Assert.EndsWith(" 212992 bytes in the socket of an answer", result, "The default of the kernel");
 
             // Now the answers of all these connections wait. The others go on.
             var time = Stopwatch.StartNew();

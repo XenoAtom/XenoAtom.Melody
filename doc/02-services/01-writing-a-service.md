@@ -688,6 +688,7 @@ surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
 | Open calls, open streams and objects of one connection | 256, 64, 64 |
 | Connections and objects of one client in one service, together | 96 |
 | Answers that one connection has not read | 64 KiB |
+| Send buffer of a socket with `SO_SNDBUF` | 212,992 bytes |
 | Calls in one group | 64 |
 | Descriptors in one message | 253 |
 
@@ -696,6 +697,7 @@ surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
 - When more answers wait for a client, the service reads no further call of this connection until half of them have left. Nobody else waits for this client. The answers of the calls that already run come on top: when many slow calls of one client can have large answers, limit how many of them run at once.
 - **A client that reads nothing still costs memory:** for each connection or object the 64 KiB of answers, and about 220 KiB in the kernel, whose buffers count for the service too. With all 96, the service needs about 40 MiB more. So a service with a memory limit of 64 MiB survives one such client when it needs little itself.
 - **What is still possible:** several such clients together can use up a small service. A service that needs much memory itself has less room for even one. When the limit is reached, the kernel ends the process of the service, and System starts it again. A higher `MemoryMiB` in [`[ServiceLimits]`](#what-a-service-asks-for) gives more room.
+- **`SO_SNDBUF`** cannot make the send buffer of a socket larger than it is by default: the kernel takes 106,496 bytes at most and doubles them. So a client [cannot raise](../01-design/04-capabilities-and-security.md#sandbox-of-a-service) what its connections cost. A TCP connection grows its buffer by itself, up to 4 MiB, but no longer when the option is set.
 
 ## Errors of the Build
 

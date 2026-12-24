@@ -100,6 +100,7 @@ namespace XenoAtom.Melody.Tests
             "make-pipe" => WithPath(args[0], static path => LinuxSyscall.RawSyscall4(MknodAt, -100, path, 0x11B0 /* a named pipe, 0660 */, 0)),
             "connect-unix" => Connect(1, int.Parse(args[0]), UnixAddress(args[1])),
             "send-unix" => SendTo(UnixAddress(args[0])),
+            "send-buffer" => MakeSendBufferLarge(int.Parse(args[0])),
             "set-time" => SetTime(),
             "abort-connections" => AbortConnections(int.Parse(args[0])),
             "received-read" => WithReceived(static fd => { byte* buffer = stackalloc byte[8192]; return LinuxSyscall.Syscall3(LinuxSyscallId.Read, fd, (nint)buffer, 8192); }),
@@ -265,6 +266,23 @@ namespace XenoAtom.Melody.Tests
             BinaryPrimitives.WriteUInt16LittleEndian(address, (ushort)family);
             BinaryPrimitives.WriteUInt16BigEndian(address.AsSpan(2), (ushort)port);
             return address;
+        }
+
+        /// <summary>Asks for a send buffer of 4 MiB with an option, and answers with the size that the socket has then, or with the error number. The option 0 asks for nothing.</summary>
+        private static string MakeSendBufferLarge(int option)
+        {
+            const int Level = 1, SendBuffer = 7; // SOL_SOCKET, SO_SNDBUF
+            (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
+            using (own)
+            using (other)
+            using (FdLease lease = own.Borrow())
+            {
+                int bytes = 4 << 20, length = sizeof(int);
+                nint result = option == 0 ? 0 : LinuxSyscall.Syscall5(LinuxSyscallId.SetSockOpt, lease.RawFd, Level, option, (nint)(&bytes), sizeof(int));
+                if (result < 0) return $"error {Error(result)}";
+                LinuxSyscall.Syscall5(LinuxSyscallId.GetSockOpt, lease.RawFd, Level, SendBuffer, (nint)(&bytes), (nint)(&length));
+                return bytes.ToString();
+            }
         }
 
         // A name that starts with '@' is an abstract one.

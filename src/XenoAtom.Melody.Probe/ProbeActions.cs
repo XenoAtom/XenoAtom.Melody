@@ -282,7 +282,8 @@ public static partial class ProbeActions
     }
 
     /// <summary>
-    /// Opens many connections to a contract, and calls a method on each of them until no further call fits. It does not read the answers. The connections stay open until this is called again, or the other side ends them.
+    /// Opens many connections to a contract, with the largest buffers that the kernel allows, and calls a method on each of them until no further call fits. It does not read the answers. The connections stay
+    /// open until this is called again, or the other side ends them.
     /// </summary>
     /// <param name="arguments">The contract, its major version, the method, and how many connections.</param>
     /// <param name="cancellationToken">Stops to call.</param>
@@ -291,11 +292,13 @@ public static partial class ProbeActions
         foreach (OwnedFd socket in s_unread) socket.Dispose();
         s_unread.Clear();
         int count = int.Parse(arguments[3]);
+        int sendBuffer = 0;
         var buffer = new byte[64 * 1024];
         for (int attempts = 0; s_unread.Count < count;)
         {
             (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
             s_unread.Add(own);
+            sendBuffer = MakeSendBufferLarge(other);
             using (other) SendToSystem(CreateOpen(arguments[0], int.Parse(arguments[1])), other).ThrowIfError("sendmsg");
 
             // System lets only a few connections of a client wait, so the next one is for after the first answer.
@@ -328,7 +331,19 @@ public static partial class ProbeActions
             }
             await Task.Delay(20, cancellationToken);
         }
-        return $"allowed: {calls} calls";
+        return $"allowed: {calls} calls, {sendBuffer} bytes in the socket of an answer";
+
+        // The answers wait in the end that the other side gets. This side has created it, so it can ask for a larger buffer.
+        static int MakeSendBufferLarge(OwnedFd socket)
+        {
+            const int Level = 1, SendBuffer = 7; // SOL_SOCKET, SO_SNDBUF
+            using FdLease lease = socket.Borrow();
+            using var view = new Socket(new SafeSocketHandle(lease.RawFd, ownsHandle: false));
+            view.SetRawSocketOption(Level, SendBuffer, BitConverter.GetBytes(4 << 20));
+            var size = new byte[sizeof(int)];
+            view.GetRawSocketOption(Level, SendBuffer, size);
+            return BitConverter.ToInt32(size);
+        }
 
         LinuxResult<int> TryCall(OwnedFd socket, int id)
         {

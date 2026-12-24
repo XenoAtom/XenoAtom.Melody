@@ -350,18 +350,25 @@ internal sealed class SystemServices
         return plan.DefaultTarget;
     }
 
-    private static void PrepareKernel(BootConfig config)
+    /// <summary>Changes the settings of the kernel that the services need. One that the kernel refuses is only logged, because most services do not notice it.</summary>
+    /// <param name="config">The parameters of the kernel.</param>
+    internal static void PrepareKernel(BootConfig config)
     {
-        try
+        Set("number of open files", static () => ProcessLimits.RaiseOpenFiles(MaxOpenFiles));
+        Set("first port for everybody", ServiceNetwork.AllowLowPorts);
+        Set("largest send buffer", ServiceNetwork.LimitSendBuffers);
+        Set("name of the machine", () => LinuxProcess.SetHostName(Encoding.UTF8.GetBytes(config.MachineName)).ThrowIfError("sethostname")); // Each service starts with a copy of it.
+
+        static void Set(string name, Action set)
         {
-            ProcessLimits.RaiseOpenFiles(MaxOpenFiles);
-            ServiceNetwork.AllowLowPorts();
-            LinuxProcess.SetHostName(Encoding.UTF8.GetBytes(config.MachineName)).ThrowIfError("sethostname"); // Each service starts with a copy of it.
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or LinuxException)
-        {
-            // Most services do not notice it.
-            Log.Error(exception, "Some services may fail, because the kernel has refused a setting.");
+            try
+            {
+                set();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or LinuxException)
+            {
+                Log.Error(exception, $"The kernel has refused a setting, so some services may fail: {name}.");
+            }
         }
     }
 }
