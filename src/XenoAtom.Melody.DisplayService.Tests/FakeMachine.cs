@@ -20,7 +20,7 @@ internal sealed class FakeMachine(ServiceContext context, TestDisplay test) : Di
     private static readonly ConcurrentDictionary<int, long[]> s_positions = [];
     private static int s_number = 10_000;
 
-    private readonly DrmMachine _kernel = new(context, new DisplaySettings());
+    private readonly DrmMachine _kernel = new(context);
 
     /// <summary>Creates a descriptor. On Linux it has to be a real one, because each message copies it.</summary>
     internal static OwnedFd CreateDescriptor() => LinuxRuntimeInfo.IsSupportedLinuxTarget ? MemFd.Create("test"u8, MemFdFlags.CloExec).ThrowIfError("memfd") : OwnedFd.CreateForTesting(Interlocked.Increment(ref s_number), static _ => 0);
@@ -100,11 +100,17 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
     /// <summary>Gets or sets why there is no way to the screen for an image, although the card has taken it.</summary>
     internal string? WhyNoWay { get; set; }
 
+    /// <summary>Gets whether the card can use its GPU. Otherwise it takes only shared memory.</summary>
+    internal bool UsesGpu { get; private set; } = true;
+
+    /// <summary>Gets or sets what each <see cref="PrepareAsync"/> waits for.</summary>
+    internal Task Preparation { get; set; } = Task.CompletedTask;
+
     /// <summary>Gets how many images the card has prepared at the same time.</summary>
     internal int MostPreparations { get; private set; }
 
     private int _preparations;
-    private bool _isSettingPointer;
+    private bool _isSettingPointer, _isShowing;
 
     /// <summary>Gets or sets whether the pointer has to be in each picture.</summary>
     internal bool HasNoPointer { get; set; }
@@ -141,16 +147,23 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
     /// <summary>Lets the screen show the picture that waits.</summary>
     internal void Refresh() => _refreshes.Release();
 
+    internal override void AllowGpu(bool isAllowed)
+    {
+        Assert.IsFalse(_isShowing);
+        UsesGpu = isAllowed;
+    }
+
     internal override void UpdateScreen() => _screen = Monitor;
 
-    internal override Task<ImageFormats> GetFormatsAsync() => Task.FromResult(new ImageFormats("226:128", [], []));
+    internal override Task<ImageFormats> GetFormatsAsync() => Task.FromResult(new ImageFormats(UsesGpu ? "226:128" : null, [], []));
 
     internal override async Task<string?> PrepareAsync(AppImage image)
     {
         MostPreparations = Math.Max(MostPreparations, ++_preparations);
         await Task.Yield();
+        await Preparation;
         _preparations--;
-        return Refusal;
+        return UsesGpu ? Refusal : "There is no GPU.";
     }
 
     internal override Task<FramePlan> ShowAsync(AppImage? image, Pointer? pointer)
@@ -159,15 +172,24 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
         else Assert.IsNull(pointer);
         OnShow?.Invoke(image);
         if (image is not null && WhyNoWay is { } reason) return Task.FromResult(new FramePlan(FrameWay.None, reason));
+        Assert.IsTrue(UsesGpu || image?.Memory != ImageMemory.DmaBuf);
+        _isShowing = true;
         _shown.Writer.TryWrite((image?.User ?? 0, image?.Number ?? 0));
         return Task.FromResult(new FramePlan(FrameWay.Copied, "It is a test."));
     }
 
     internal override async Task<TimeSpan> WaitUntilShownAsync(CancellationToken cancellationToken)
     {
-        if (NeverShows) throw new InvalidOperationException("The card did not say that the screen shows the picture.");
-        if (IsSlow) await _refreshes.WaitAsync(cancellationToken);
-        return TimeSpan.FromSeconds(1);
+        try
+        {
+            if (NeverShows) throw new InvalidOperationException("The card did not say that the screen shows the picture.");
+            if (IsSlow) await _refreshes.WaitAsync(cancellationToken);
+            return TimeSpan.FromSeconds(1);
+        }
+        finally
+        {
+            _isShowing = false;
+        }
     }
 
     internal override async Task<bool> SetPointerAsync(Pointer? pointer)

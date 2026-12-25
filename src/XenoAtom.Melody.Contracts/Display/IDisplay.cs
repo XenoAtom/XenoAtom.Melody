@@ -19,7 +19,7 @@ public interface IDisplay
 
     /// <summary>Gets which images the display can show.</summary>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>The formats. They can be others after the display has started again.</returns>
+    /// <returns>The formats. They can be others for the next surface: after the display has started again, or has ended a surface with <see cref="JsonRpcErrorCodes.Unavailable"/>.</returns>
     [Idempotent]
     Task<ImageFormats> GetFormatsAsync(CancellationToken cancellationToken = default);
 
@@ -28,7 +28,10 @@ public interface IDisplay
     /// </summary>
     /// <param name="options">What the surface is.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>The surface. It ends with its client, and its images are then free.</returns>
+    /// <returns>
+    /// The surface. It ends with its client, and its images are then free. The display can end it with <see cref="JsonRpcErrorCodes.Unavailable"/>, for example when it cannot show images of a GPU anymore. The app then
+    /// creates another one, as after a crash of the display, and gets its place on the screen again.
+    /// </returns>
     Task<ISurface> CreateSurfaceAsync(SurfaceOptions options, CancellationToken cancellationToken = default);
 
     /// <summary>Gets the surfaces of all apps.</summary>

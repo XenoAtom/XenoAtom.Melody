@@ -27,6 +27,12 @@ internal sealed class RealDisplay : IAsyncDisposable
 
     internal FakeInput Input { get; } = new();
 
+    /// <summary>Gets the loop of the service.</summary>
+    internal ServiceLoop Loop { get; private set; } = null!;
+
+    /// <summary>Gets the card that the service uses. Only its <see cref="Loop"/> can call it.</summary>
+    internal DisplayCard Card => _recorder.Card!;
+
     /// <summary>Gets the cards of the service.</summary>
     internal DrmMachine Cards { get; private set; } = null!;
 
@@ -49,10 +55,15 @@ internal sealed class RealDisplay : IAsyncDisposable
             {
                 Provide = [display.Input, display._devices], Output = display.Log.Enqueue, Settings = [new DisplaySettings { UseGpu = useGpu }],
             },
-            context => DisplayService.Create(context, context.Melody.Open<IInput>(), context.Melody.Open<IDevices>(), display._recorder = new Recorder(display.Cards = new DrmMachine(context, context.GetSettings<DisplaySettings>(), isSoftwareGpuAllowed: true))));
+            context =>
+            {
+                display.Loop = context.Loop;
+                display._recorder = new Recorder(display.Cards = new DrmMachine(context, isSoftwareGpuAllowed: true));
+                return DisplayService.Create(context, context.Melody.Open<IInput>(), context.Melody.Open<IDevices>(), display._recorder);
+            });
         display.All = TestSurface.Open(display.Machine, 0, "melody.display/capture");
         await display.All.GetFormatsAsync();
-        display._reader = ScreenCard.Take(Pictures.Copy(display._recorder.Card!.Descriptor), DrmNodeDiscovery.DiscoverNodes())!;
+        display._reader = ScreenCard.Take(Pictures.Copy(display.Card.Descriptor), DrmNodeDiscovery.DiscoverNodes())!;
         return display;
     }
 

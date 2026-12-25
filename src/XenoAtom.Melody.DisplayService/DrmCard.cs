@@ -24,10 +24,11 @@ internal sealed class DrmCard : DisplayCard
     private readonly DrmMachine _machine;
     private readonly ScreenCard _card;
     private readonly LoopWatch _events;
-    private readonly bool _onlyCopies;
     private readonly StoppedGpus _stoppedGpus = new();
     private DrmResources? _found;
     private CardScreen? _screen;
+    private bool _isGpuAllowed = true;
+    private int _timesOff; // A driver that is still loading is not for the next time when the GPU is allowed.
     private Task<GpuComposer?>? _gpuStart;
     private GpuComposer? _gpu;
     private bool _hasCleanedUp;
@@ -40,13 +41,12 @@ internal sealed class DrmCard : DisplayCard
     private bool _usesLinearPictures;
     private bool _isDisposed;
 
-    internal DrmCard(ServiceContext context, DrmMachine machine, ScreenCard card, bool onlyCopies)
+    internal DrmCard(ServiceContext context, DrmMachine machine, ScreenCard card)
     {
         _context = context;
         _machine = machine;
         _card = card;
         _events = context.Loop.Watch(card.Descriptor);
-        _onlyCopies = onlyCopies;
     }
 
     internal override OwnedFd Descriptor => _card.Descriptor;
@@ -58,7 +58,7 @@ internal sealed class DrmCard : DisplayCard
     internal override Pointer? Pointer => _screen?.Pointer;
 
     /// <summary>Gets why only the CPU makes the pictures, or <see langword="null"/>.</summary>
-    private string? WhyOnlyCopies => _onlyCopies ? "The settings of the display turn the GPU off." : DrawsPointer ? "The card has no pointer of its own, so the CPU draws it into the picture." : null;
+    private string? WhyOnlyCopies => !_isGpuAllowed ? "The settings of the display turn the GPU off." : DrawsPointer ? "The card has no pointer of its own, so the CPU draws it into the picture." : null;
 
     internal bool IsAt(DrmNodeInfo node) => node.Kind == DrmNodeKind.Primary && node.DevMajor == _card.Node.DevMajor && node.DevMinor == _card.Node.DevMinor;
 
@@ -68,6 +68,19 @@ internal sealed class DrmCard : DisplayCard
     {
         _found = await Task.Run(_card.ReadResources);
         return CardScreen.HasMonitor(_found);
+    }
+
+    internal override void AllowGpu(bool isAllowed)
+    {
+        if (isAllowed == _isGpuAllowed) return;
+        _isGpuAllowed = isAllowed;
+        if (isAllowed) return;
+
+        // The picture on the screen can be one of the GPU. It stays until the next one is there.
+        _timesOff++;
+        _gpu?.Dispose();
+        _gpu = null;
+        _gpuStart = null;
     }
 
     internal override void UpdateScreen()
@@ -88,8 +101,8 @@ internal sealed class DrmCard : DisplayCard
     internal override async Task<ImageFormats> GetFormatsAsync()
     {
         uint[] shared = [.. SurfaceTable.Formats.ToArray().Select(static format => (uint)format)];
+        GpuComposer? gpu = WhyOnlyCopies is null ? await GetGpuAsync() : null;
         if (WhyOnlyCopies is not null) return new ImageFormats(null, [], shared);
-        GpuComposer? gpu = await GetGpuAsync();
         FormatModifiers[] formats =
         [
             .. from format in SurfaceTable.Formats.ToArray()
@@ -366,7 +379,7 @@ internal sealed class DrmCard : DisplayCard
     private async Task ReadWithGpuAsync(AppImage image, int width, int height, MemoryMapping memory, int stride)
     {
         if (await ImportAsync(image) is { } reason) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, reason);
-        GpuComposer gpu = (await GetGpuAsync())!;
+        GpuComposer gpu = await GetGpuAsync() ?? throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The display does not use its GPU anymore.");
         try
         {
             if (!await gpu.ReadAsync((GpuImage)image.OnGpu!, width, height, (y, line) => line.CopyTo(memory.AsSpan()[(y * stride)..]), _machine.DrawTimeout)) throw OnGpuTooSlow(gpu, image);
@@ -390,38 +403,46 @@ internal sealed class DrmCard : DisplayCard
     }
 
     /// <summary>Loads the driver of the GPU the first time. The display works without it.</summary>
-    private Task<GpuComposer?> GetGpuAsync()
+    private async Task<GpuComposer?> GetGpuAsync()
     {
-        ObjectDisposedException.ThrowIf(_isDisposed, this);
-        if (_gpuStart is null && _stoppedGpus.IsFull) return Task.FromResult<GpuComposer?>(null);
-        return _gpuStart ??= StartAsync();
-
-        async Task<GpuComposer?> StartAsync()
+        while (true)
         {
-            string? reason = _machine.IsSoftwareGpuAllowed ? null : GpuComposer.WhyNoGpu(_card.Node);
-            try
-            {
-                if (reason is null)
-                {
-                    long start = _context.Time.GetTimestamp();
-                    GpuComposer gpu = await GpuComposer.StartAsync(_card.Node, _machine.IsSoftwareGpuAllowed);
-                    reason = await WhyNotForScreenAsync(gpu);
-                    if (reason is null && !_isDisposed)
-                    {
-                        _context.Log.Info($"The GPU is {gpu.Name}. Its driver was loaded in {_context.Time.GetElapsedTime(start).TotalMilliseconds:0} ms.");
-                        return _gpu = gpu;
-                    }
-                    gpu.Dispose();
-                    ObjectDisposedException.ThrowIf(_isDisposed, this);
-                }
-            }
-            catch (InvalidOperationException exception) when (exception is not ObjectDisposedException)
-            {
-                reason = exception.Message;
-            }
-            _context.Log.Info($"The display uses no GPU. {reason}");
-            return null;
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
+            if (!_isGpuAllowed || (_gpuStart is null && _stoppedGpus.IsFull)) return null;
+            Task<GpuComposer?> start = _gpuStart ??= StartGpuAsync();
+            GpuComposer? gpu = await start;
+
+            // Meanwhile, the settings can have turned the GPU off, and on again.
+            if (start == _gpuStart) return gpu;
         }
+    }
+
+    private async Task<GpuComposer?> StartGpuAsync()
+    {
+        int timesOff = _timesOff;
+        string? reason = _machine.IsSoftwareGpuAllowed ? null : GpuComposer.WhyNoGpu(_card.Node);
+        try
+        {
+            if (reason is null)
+            {
+                long start = _context.Time.GetTimestamp();
+                GpuComposer gpu = await GpuComposer.StartAsync(_card.Node, _machine.IsSoftwareGpuAllowed);
+                reason = await WhyNotForScreenAsync(gpu);
+                if (reason is null && !_isDisposed && timesOff == _timesOff)
+                {
+                    _context.Log.Info($"The GPU is {gpu.Name}. Its driver was loaded in {_context.Time.GetElapsedTime(start).TotalMilliseconds:0} ms.");
+                    return _gpu = gpu;
+                }
+                gpu.Dispose();
+                ObjectDisposedException.ThrowIf(_isDisposed, this);
+            }
+        }
+        catch (InvalidOperationException exception) when (exception is not ObjectDisposedException)
+        {
+            reason = exception.Message;
+        }
+        if (timesOff == _timesOff) _context.Log.Info($"The display uses no GPU. {reason}");
+        return null;
     }
 
     /// <summary>Tries whether the screen can show what the GPU draws. Otherwise an app would get this error with each of its images, and not once with the reason.</summary>

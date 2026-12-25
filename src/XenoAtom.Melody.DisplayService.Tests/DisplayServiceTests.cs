@@ -501,6 +501,139 @@ public sealed class DisplayServiceTests
     }
 
     [TestMethod]
+    [DataRow("card")]
+    [DataRow("GPU")]
+    public async Task SurfaceThatGetsImagesOfAGpu_WhileTheyBecomeOld_EndsAndKeepsItsPlace(string changed)
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await using TestSurface app = await display.ShowSurfaceAsync(1), front = await display.ShowSurfaceAsync(2);
+        FakeCard before = display.Card!;
+        var preparation = new TaskCompletionSource();
+        before.Preparation = preparation.Task;
+        Task<int> attach = app.AttachAsync(memory: ImageMemory.DmaBuf);
+        await TestDisplay.WaitUntilAsync(() => before.MostPreparations == 1);
+        if (changed == "card")
+        {
+            display.Card = new FakeCard(TestDisplay.Screen);
+            display.Devices.Change();
+            await TestDisplay.WaitUntilAsync(() => before.IsDisposed);
+        }
+        else
+        {
+            await display.Machine.UseSettingsAsync(new DisplaySettings { UseGpu = false });
+        }
+        preparation.SetResult();
+        JsonRpcException reason = await app.WaitForEndAsync();
+        Assert.AreEqual((JsonRpcErrorCodes.Unavailable, "The display can show other images now than a moment ago. Create the surface again."), (reason.Code, reason.Message));
+        await Assert.ThrowsAsync<JsonRpcException>(() => attach);
+
+        TestSurface next = await display.CreateSurfaceAsync(1);
+        await next.AttachAsync();
+        await next.Surface.PresentAsync(1, null);
+        Assert.AreEqual("app.2 app.1", string.Join(' ', (await display.OpenForCapture().ListSurfacesAsync()).Select(static surface => surface.App)));
+    }
+
+    /// <summary>The setting is live, so no app loses its window or its place.</summary>
+    [TestMethod]
+    public async Task GpuThatIsTurnedOffAndOn_KeepsEachAppAtItsPlace()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        IDisplay all = display.OpenForCapture();
+        TestSurface back = await display.ShowSurfaceAsync(1, ImageMemory.DmaBuf), middle = await display.ShowSurfaceAsync(2), front = await display.ShowSurfaceAsync(3, ImageMemory.DmaBuf);
+        for (int i = 0; i < 4; i++) await display.Card!.NextAsync();
+        Assert.AreEqual("226:128", (await all.GetFormatsAsync()).RenderNode);
+
+        Task change = display.Machine.UseSettingsAsync(new DisplaySettings { UseGpu = false });
+        JsonRpcException reason = await back.WaitForEndAsync();
+        Assert.AreEqual((JsonRpcErrorCodes.Unavailable, "The display only copies images in shared memory from now on, because its settings turn the GPU off. Create the surface again."), (reason.Code, reason.Message));
+        await front.WaitForEndAsync();
+        Assert.IsNull((await all.GetFormatsAsync()).RenderNode);
+        Assert.IsFalse(display.Card!.UsesGpu);
+        back = await display.CreateSurfaceAsync(1);
+        Assert.Contains("There is no GPU.", (await Assert.ThrowsAsync<JsonRpcException>(() => back.AttachAsync(memory: ImageMemory.DmaBuf))).Message);
+        await back.AttachAsync();
+        await back.Surface.PresentAsync(1, null);
+
+        // The next keys are for the app in front, so they do not go to the one behind it, and the picture stays.
+        await display.Input.SendAsync(Key("A", KeyA, isDown: true, text: "a"));
+        Assert.HasCount(2, await all.ListSurfacesAsync());
+        Assert.IsFalse(display.Card.HasNext || change.IsCompleted);
+        front = await display.ShowSurfaceAsync(3);
+        await change.WaitAsync(TestSurface.Timeout);
+        Assert.AreEqual("app.3 app.2 app.1", string.Join(' ', (await all.ListSurfacesAsync()).Select(static surface => surface.App)));
+        Assert.IsFalse(middle.TakeAll().Any(static item => item.Key is not null));
+
+        // Nobody has confirmed it. Now all apps have to ask again what the display can show.
+        change = display.Machine.UseSettingsAsync(new DisplaySettings());
+        foreach (TestSurface surface in (TestSurface[])[back, middle, front]) Assert.AreEqual("The display can show images of the GPU from now on. Create the surface again.", (await surface.WaitForEndAsync()).Message);
+        Assert.IsTrue(display.Card.UsesGpu);
+        front = await display.ShowSurfaceAsync(3, ImageMemory.DmaBuf);
+        await change.WaitAsync(TestSurface.Timeout);
+        middle = await display.CreateSurfaceAsync(2);
+        await middle.AttachAsync();
+        await middle.Surface.PresentAsync(1, null);
+
+        // The first app does not come back, and has its place for two seconds.
+        await TestDisplay.WaitUntilAsync(() => display.LastFile!.Text == "app.3\napp.2\napp.1");
+        await display.AdvanceAsync(DisplayService.ReturnTime);
+        await TestDisplay.WaitUntilAsync(() => display.LastFile!.Text == "app.3\napp.2");
+        Assert.IsTrue(display.Card.UsesGpu);
+    }
+
+    [TestMethod]
+    public async Task OtherUseOfTheGpu_IsConfirmedByAPictureAfterIt()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await using TestSurface app = await display.CreateSurfaceAsync(1);
+        await app.AttachAsync();
+        FakeCard card = display.Card!;
+        await card.NextAsync();
+        await TestDisplay.WaitUntilAsync(() => display.Log.Any(static line => line.Contains("The way to the screen")));
+        card.IsSlow = true;
+        await app.Surface.PresentAsync(1, null);
+        await card.NextAsync();
+        Task change = display.Machine.UseSettingsAsync(new DisplaySettings { UseGpu = false });
+        await display.OpenForCapture().ListSurfacesAsync();
+        Assert.IsTrue(card.UsesGpu, "The picture before is still on its way.");
+        card.Refresh();
+        Assert.AreEqual((1u, 1), await card.NextAsync());
+        await display.OpenForCapture().ListSurfacesAsync();
+        Assert.IsFalse(card.UsesGpu || change.IsCompleted);
+        card.Refresh();
+        await change.WaitAsync(TestSurface.Timeout);
+
+        // The next card has the same settings from its first picture on, and a machine without a screen has nothing to show.
+        display.Card = new FakeCard(null);
+        display.Devices.Change();
+        await TestDisplay.WaitUntilAsync(() => card.IsDisposed);
+        Assert.IsFalse(display.Card.UsesGpu);
+        await display.Machine.UseSettingsAsync(new DisplaySettings()).WaitAsync(TestSurface.Timeout);
+        Assert.IsTrue(display.Card.UsesGpu);
+    }
+
+    /// <summary>The driver of the card can fail without the GPU too. The answer comes when the picture is there, or System takes the values back.</summary>
+    [TestMethod]
+    public async Task OtherUseOfTheGpu_WaitsForACardThatFails()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await using TestSurface app = await display.ShowSurfaceAsync(1);
+        display.Card!.NeverShows = true;
+        Task change = display.Machine.UseSettingsAsync(new DisplaySettings { UseGpu = false });
+        await TestDisplay.WaitUntilAsync(() => display.Clock.IsWaiting(TimeSpan.FromMilliseconds(100)));
+        Assert.IsFalse(change.IsCompleted);
+
+        // Without a screen, there is no picture to wait for.
+        display.Card = new FakeCard(null);
+        display.Devices.Change();
+        await TestDisplay.WaitUntilAsync(() =>
+        {
+            display.Time.Advance(TimeSpan.FromMilliseconds(100)); // The card is asked again and again, and the change of the card can come after any of these times.
+            return change.IsCompleted;
+        });
+        await change;
+    }
+
+    [TestMethod]
     public async Task CardThatFails_IsAskedAgain_AndIsInTheLogOnce()
     {
         await using TestDisplay display = await TestDisplay.StartAsync();

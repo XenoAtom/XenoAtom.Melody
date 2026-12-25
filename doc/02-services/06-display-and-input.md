@@ -22,9 +22,18 @@ For each image it takes the first way that is possible:
 
 The log says why when the way changes. `ListSurfacesAsync` tells the way and its reason for each surface, and how many images the screen has shown until when: two calls tell how fast an app draws.
 
-The setting `useGpu=false` of `melody.display` allows only the last one, for a machine whose graphics driver has a fault. Then the display does not load a driver at all. It also copies when the card has no [cursor](#the-cursor) of its own, or refuses one. If it refuses one while apps show images of a GPU, their surfaces end, and `AppSurface` creates them again with shared memory.
+The setting [`useGpu=false`](#without-the-gpu) of `melody.display` allows only the last one. The display also copies when the card has no [cursor](#the-cursor) of its own, or refuses one. If it refuses one while apps show images of a GPU, it [ends their surfaces](#a-crash-is-only-a-pause), and they come back with shared memory.
 
 The display loads the driver of a GPU when an app first creates a surface, and only if the card has a GPU. The card of a virtual machine says itself whether the host gives it one with Vulkan.
+
+### Without the GPU
+
+For a machine whose graphics driver has a fault, `melody settings set melody.display useGpu=false` lets the display only copy images. It then does not load a driver, and forgets the one that it has. The setting is [live](09-settings.md#live-groups): all windows stay open, and nothing starts again.
+
+- **Off:** The display ends the surfaces with images of a GPU. **On:** It ends all surfaces, because each app can have better images now. In both cases `AppSurface` creates them again at once, as after a [crash of the display](#a-crash-is-only-a-pause), and gets the new formats. `MelodySwapchain` then creates other images when it can. The app sees at most a `Resized` event.
+- **Each app keeps its place.** Until the app in front is back, at most 2 seconds, the old picture stays and nobody gets the keys.
+- **The display confirms the change** to System when the screen has shown a picture in the new way. The setting has the risk `LosesScreen`, so a person has to see the screen too. Otherwise the display goes back in the same way.
+- An app that has started without the GPU draws with the CPU until its next start, also when the GPU is on again. Only the display itself uses the GPU at once.
 
 ### The Cursor
 
@@ -52,7 +61,7 @@ The kernel wants to know where the corner of the cursor is, and ignores the hots
 
 ### A Crash Is Only a Pause
 
-System keeps a descriptor of the card, so the last picture stays on the screen. The next process takes this card, shows its own picture, and then removes the framebuffers and the buffers of the process before. The apps go on and create their surfaces again. The display also keeps the order of the apps: the one that was in front has 2 seconds to come back. In this time nobody gets the keys, and new surfaces stay behind it. A new version of the display that comes [from the PC](04-from-the-pc.md) takes over in the same way.
+System keeps a descriptor of the card, so the last picture stays on the screen. The next process takes this card, shows its own picture, and then removes the framebuffers and the buffers of the process before. The apps go on and create their surfaces again. The display also keeps the order of the apps: the one that was in front has 2 seconds to come back. In this time nobody gets the keys, and new surfaces stay behind it. The same happens when the display itself ends surfaces, because it [cannot show their images anymore](#without-the-gpu) or has another card. A new version of the display that comes [from the PC](04-from-the-pc.md) takes over in the same way.
 
 The cursor stays at its place too. Each movement writes the position into a small memory file, which System also keeps, and which the next process maps. This process limits the position to its screen, and tells it to the app that gets the focus. The user sees this:
 

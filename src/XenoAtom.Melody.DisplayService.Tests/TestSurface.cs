@@ -65,9 +65,9 @@ internal sealed class TestSurface : IAsyncDisposable
     internal Task SetCursorAsync(CursorShape shape) => _surface.SetCursorAsync(shape.ToString());
 
     /// <summary>Attaches images and shows the first one.</summary>
-    internal async Task ShowAsync()
+    internal async Task ShowAsync(ImageMemory memory = ImageMemory.SharedMemory)
     {
-        int first = await AttachAsync();
+        int first = await AttachAsync(memory: memory);
         await _surface.PresentAsync(first, null);
         await WaitForAsync(item => item.Shown?.Image == first);
     }

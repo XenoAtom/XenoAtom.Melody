@@ -65,10 +65,10 @@ internal sealed class TestDisplay : IAsyncDisposable
     internal Task<TestSurface> CreateSurfaceAsync(uint user, bool isReading = true) => TestSurface.CreateAsync(Machine, user, isReading);
 
     /// <summary>Creates a surface and shows its first image, so it is in front.</summary>
-    internal async Task<TestSurface> ShowSurfaceAsync(uint user)
+    internal async Task<TestSurface> ShowSurfaceAsync(uint user, ImageMemory memory = ImageMemory.SharedMemory)
     {
         TestSurface surface = await CreateSurfaceAsync(user);
-        await surface.ShowAsync();
+        await surface.ShowAsync(memory);
         return surface;
     }
 

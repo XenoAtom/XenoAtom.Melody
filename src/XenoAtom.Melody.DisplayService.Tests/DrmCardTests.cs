@@ -81,6 +81,74 @@ public sealed class DrmCardTests
         Assert.IsFalse(display.Log.Any(static line => line.Contains("GPU")));
     }
 
+    /// <summary>The same with a change while the service runs, in both directions.</summary>
+    [TestMethod]
+    public async Task GpuThatIsTurnedOffAndOn_IsUsedAgain_AndLeavesNothing()
+    {
+        await using RealDisplay display = await RealDisplay.StartAsync();
+        (int width, int height) = (display.Width, display.Height);
+        using var gpu = new VirtualGpu();
+        using VirtualBuffer large = gpu.CreateBuffer(width, height, static (x, y) => GetPixel(1, x, y)), small = gpu.CreateBuffer(320, 200, static (x, y) => GetPixel(2, x, y));
+        ImageFormats formats = await display.All.GetFormatsAsync();
+        for (int i = 0; i < 3; i++)
+        {
+            await using TestSurface direct = await display.ShowAsync(1, large.Describe());
+            await using TestSurface drawn = await display.ShowAsync(2, small.Describe());
+            Assert.Contains(": Drawn.", display.GetWay());
+            AssertPicture(2, display.Read(), width, 320, 200);
+
+            Task change = display.Machine.UseSettingsAsync(new DisplaySettings { UseGpu = false });
+            await direct.WaitForEndAsync();
+            await drawn.WaitForEndAsync();
+            Assert.IsEmpty((await display.All.GetFormatsAsync()).DmaBuf);
+            await using TestSurface refused = await TestSurface.CreateAsync(display.Machine, 1);
+            Assert.Contains("The settings of the display turn the GPU off.", (await Assert.ThrowsAsync<JsonRpcException>(() => refused.AttachAsync(large.Describe()))).Message);
+            AssertPicture(2, display.Read(), width, 320, 200); // Until the app is back.
+            await using TestSurface copied = await display.ShowAsync(2, CreateShared(3, width, height));
+            await change.WaitAsync(TestSurface.Timeout);
+            Assert.Contains(": Copied. The image is in shared memory.", display.GetWay());
+            AssertPicture(3, display.Read(), width);
+
+            change = display.Machine.UseSettingsAsync(new DisplaySettings());
+            await copied.WaitForEndAsync();
+            ImageFormats again = await display.All.GetFormatsAsync();
+            Assert.AreEqual(formats.RenderNode, again.RenderNode);
+            CollectionAssert.AreEqual(formats.DmaBuf.SelectMany(static format => format.Composed).ToArray(), again.DmaBuf.SelectMany(static format => format.Composed).ToArray());
+            await using TestSurface shown = await display.ShowAsync(2, large.Describe());
+            await change.WaitAsync(TestSurface.Timeout);
+            Assert.Contains(": Direct.", display.GetWay());
+            AssertPicture(1, display.Read(), width);
+        }
+        Assert.AreEqual((0, 0), await display.UnplugAsync());
+    }
+
+    /// <summary>A person can change the settings faster than a driver is loaded. The answer is the one for the last change.</summary>
+    [TestMethod]
+    [DataRow(false, DisplayName = "Off")]
+    [DataRow(true, DisplayName = "Off and on")]
+    public async Task GpuThatIsTurnedOff_WhileItsDriverLoads(bool isOnAgain)
+    {
+        await using RealDisplay display = await RealDisplay.StartAsync();
+        for (int i = 0; i < 5; i++)
+        {
+            await display.Loop.InvokeAsync(async () =>
+            {
+                display.Card.AllowGpu(false);
+                display.Card.AllowGpu(true);
+                Task<ImageFormats> early = display.Card.GetFormatsAsync();
+                Assert.IsFalse(early.IsCompleted, "The driver is loading.");
+                display.Card.AllowGpu(false);
+                if (isOnAgain) display.Card.AllowGpu(true);
+                Assert.AreEqual(isOnAgain, HasGpu(await early));
+                display.Card.AllowGpu(true);
+                Assert.IsTrue(HasGpu(await display.Card.GetFormatsAsync()), string.Join('\n', display.Log));
+            });
+        }
+        Assert.AreEqual((0, 0), await display.UnplugAsync());
+
+        static bool HasGpu(ImageFormats formats) => formats.DmaBuf.Any(static format => format.Composed.Length > 0);
+    }
+
     [TestMethod]
     [DataRow(true, DisplayName = "The app tells the fence")]
     [DataRow(false, DisplayName = "The app hides the fence")]
