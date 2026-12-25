@@ -182,6 +182,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart, IUseSettings<Dis
             await _preparation.WaitAsync(cancellationToken); // The next picture waits for one image at most, however many the apps bring.
             try
             {
+                CheckImages(); // A different card can have taken over while this image waited for its turn.
                 reason = await AskAsync(card.PrepareAsync(image));
             }
             finally
@@ -190,8 +191,13 @@ internal sealed class DisplayService : IDisplay, IServiceStart, IUseSettings<Dis
                 await Task.Run(static () => { }, CancellationToken.None);
                 _preparation.Release();
             }
-            if (changes != _imageChanges) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The display can show other images now than a moment ago. Create the surface again.");
+            CheckImages();
             if (reason is not null) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, reason);
+        }
+
+        void CheckImages()
+        {
+            if (changes != _imageChanges) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The display can show other images now than a moment ago. Create the surface again.");
         }
     }
 
@@ -268,6 +274,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart, IUseSettings<Dis
     /// <summary>From the presenter of the pointer: the CPU has to draw it, and it can only draw into a copy of an image.</summary>
     private void OnPointerRefused()
     {
+        _imageChanges++; // Also invalidate GPU images whose attachment is still in progress.
         Log.Warn($"The card {_presenter.Card!.ToString()} does not take the picture of the pointer. From now on, the CPU draws it into each picture of the screen.");
         EndSurfaces(GetSurfacesOfAGpu(), new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The display only copies images in shared memory from now on, because the card does not draw the cursor. Create the surface again."));
     }

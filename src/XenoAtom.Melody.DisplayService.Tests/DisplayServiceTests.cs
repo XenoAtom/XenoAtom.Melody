@@ -547,6 +547,7 @@ public sealed class DisplayServiceTests
     [TestMethod]
     [DataRow("card")]
     [DataRow("GPU")]
+    [DataRow("pointer")]
     public async Task SurfaceThatGetsImagesOfAGpu_WhileTheyBecomeOld_EndsAndKeepsItsPlace(string changed)
     {
         await using TestDisplay display = await TestDisplay.StartAsync();
@@ -562,14 +563,20 @@ public sealed class DisplayServiceTests
             display.Devices.Change();
             await TestDisplay.WaitUntilAsync(() => before.IsDisposed);
         }
+        else if (changed == "pointer")
+        {
+            before.RefusesPointer = true;
+            await display.Input.SendAsync(new InputEvent(1, Pointer: new PointerEvent(0.5, 0.5)));
+            await TestDisplay.WaitUntilAsync(() => display.Log.Any(static line => line.Contains("does not take the picture of the pointer")));
+        }
         else
         {
             await display.Machine.UseSettingsAsync(new DisplaySettings { UseGpu = false });
         }
         preparation.SetResult();
+        await Assert.ThrowsAsync<JsonRpcException>(() => attach);
         JsonRpcException reason = await app.WaitForEndAsync();
         Assert.AreEqual((JsonRpcErrorCodes.Unavailable, "The display can show other images now than a moment ago. Create the surface again."), (reason.Code, reason.Message));
-        await Assert.ThrowsAsync<JsonRpcException>(() => attach);
 
         TestSurface next = await display.CreateSurfaceAsync(1);
         await next.AttachAsync();
@@ -821,6 +828,28 @@ public sealed class DisplayServiceTests
         display.Card.Monitor = TestDisplay.Screen;
         display.Devices.Change();
         Assert.AreEqual(new SurfaceEvent(HasFocus: true), await app.WaitForAsync(static item => item.HasFocus is not null));
+    }
+
+    [TestMethod]
+    public async Task PreparationWaitingForItsTurn_DoesNotUseAReplacedCard()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await using TestSurface first = await display.ShowSurfaceAsync(1), second = await display.ShowSurfaceAsync(2);
+        FakeCard before = display.Card!;
+        var preparation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        before.Preparation = preparation.Task;
+        Task<int> drawing = first.AttachAsync(memory: ImageMemory.DmaBuf);
+        await TestDisplay.WaitUntilAsync(() => before.MostPreparations == 1);
+        Task<int> waiting = second.AttachAsync(memory: ImageMemory.DmaBuf);
+        // The second call on this connection proves the first one has entered AttachImagesAsync.
+        Assert.AreEqual(JsonRpcErrorCodes.WrongState, (await Assert.ThrowsAsync<JsonRpcException>(() => second.AttachAsync())).Code);
+        display.Card = new FakeCard(TestDisplay.Screen);
+        display.Devices.Change();
+        await TestDisplay.WaitUntilAsync(() => before.IsDisposed);
+        preparation.SetResult();
+        await Assert.ThrowsAsync<JsonRpcException>(() => drawing);
+        await Assert.ThrowsAsync<JsonRpcException>(() => waiting);
+        Assert.IsFalse(before.PreparedAfterDisposal);
     }
 
     [TestMethod]

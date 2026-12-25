@@ -31,7 +31,7 @@ The display loads the driver of a GPU when an app first creates a surface, and o
 For a machine whose graphics driver has a fault, `melody settings set melody.display useGpu=false` lets the display only copy images. It then does not load a driver, and forgets the one that it has. The setting is [live](09-settings.md#live-groups): all windows stay open, and nothing starts again.
 
 - **Off:** The display ends the surfaces with images of a GPU. **On:** It ends all surfaces, because each app can have better images now. In both cases `AppSurface` creates them again at once, as after a [crash of the display](#a-crash-is-only-a-pause), and gets the new formats. `MelodySwapchain` then creates other images when it can. The app sees at most a `Resized` event.
-- **Each app keeps its place.** Until the app in front is back, at most 2 seconds, the old picture stays and nobody gets the keys.
+- **Each app has up to 2 seconds to reclaim its place.** Until the app in front is back or the wait ends, the old picture stays and nobody gets the keys. An app that returns later gets a new place.
 - **The display confirms the change** to System when the screen has shown a picture in the new way. The setting has the risk `LosesScreen`, so a person has to see the screen too. Otherwise the display goes back in the same way.
 - An app that has started without the GPU draws with the CPU until its next start, also when the GPU is on again. Only the display itself uses the GPU at once.
 

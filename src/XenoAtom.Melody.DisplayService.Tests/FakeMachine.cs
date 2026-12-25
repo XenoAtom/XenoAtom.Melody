@@ -109,6 +109,8 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
     /// <summary>Gets how many images the card has prepared at the same time.</summary>
     internal int MostPreparations { get; private set; }
 
+    internal bool PreparedAfterDisposal { get; private set; }
+
     private int _preparations;
     private bool _isSettingPointer, _isShowing;
 
@@ -159,6 +161,7 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
 
     internal override async Task<string?> PrepareAsync(AppImage image)
     {
+        PreparedAfterDisposal |= IsDisposed;
         MostPreparations = Math.Max(MostPreparations, ++_preparations);
         await Task.Yield();
         await Preparation;
