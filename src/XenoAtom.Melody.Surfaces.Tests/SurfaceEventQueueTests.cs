@@ -21,6 +21,24 @@ public sealed class SurfaceEventQueueTests
         Assert.AreEqual("pointer 2, Left down, pointer 4, Left up", ReadAll());
     }
 
+    /// <summary>The user can have moved the pointer by one pixel only, from a place that a program has chosen.</summary>
+    [TestMethod]
+    public void PointerOfAProgram_IsNotHiddenByTheNextPosition()
+    {
+        _queue.Add(Pointer(1) with { IsFromProgram = true });
+        _queue.Add(Pointer(2));
+        _queue.Add(Pointer(3));
+        _queue.Add(Button(isDown: true));
+        _queue.Add(Pointer(4));
+        bool[] marks = new bool[3];
+        for (int i = 0; i < marks.Length; i++)
+        {
+            Assert.IsTrue(_queue.TryRead(out SurfaceEvent? item));
+            marks[i] = item.IsFromProgram;
+        }
+        CollectionAssert.AreEqual(new[] { true, false, false }, marks);
+    }
+
     [TestMethod]
     public void State_KeepsOnlyTheLastValue()
     {

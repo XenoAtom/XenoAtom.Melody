@@ -146,6 +146,50 @@ public sealed class DisplayServiceTests
         Assert.AreEqual(down.Key, (await app.NextAsync()).Key);
     }
 
+    /// <summary>The app that asks a person whether something is allowed must not take the answer of a program.</summary>
+    [TestMethod]
+    public async Task InputOfAProgram_HasAMark()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await using TestSurface one = await display.ShowSurfaceAsync(1);
+        ButtonEvent press = new(PointerButton.Left, IsDown: true), release = press with { IsDown = false };
+        InputEvent down = Key("A", KeyA, isDown: true, text: "a"), up = Key("A", KeyA, isDown: false);
+        await display.Input.SendAsync(down with { Device = 0 }, up with { Device = 0 }, down, up);
+        await display.Input.SendAsync(new InputEvent(0, Button: press), new InputEvent(0, Button: release), new InputEvent(1, Button: press), new InputEvent(1, Button: release));
+        foreach (bool isFromProgram in (bool[])[true, true, false, false, true, true, false, false]) Assert.AreEqual(isFromProgram, (await one.WaitForAsync(static item => item.Key is not null || item.Button is not null)).IsFromProgram);
+
+        // Both movements can come as one.
+        await display.Input.SendAsync(new InputEvent(0, Pointer: new PointerEvent(0.5, 0.5)), new InputEvent(1, Moved: new PointerMovement(1, 0)));
+        Assert.IsTrue((await one.WaitForAsync(static item => item.Pointer == new PointerEvent(321, 240) || item is { Pointer: not null, IsFromProgram: true })).IsFromProgram);
+
+        // The next app gets the pointer where a program has moved it.
+        foreach ((int device, int x) in ((int, int)[])[(0, 326), (1, 331)])
+        {
+            await using TestSurface two = await display.ShowSurfaceAsync(2);
+            await display.Input.SendAsync(new InputEvent(device, Moved: new PointerMovement(5, 0)));
+            await two.WaitForAsync(item => item.Pointer == new PointerEvent(x, 240));
+            await two.DisposeAsync();
+            Assert.AreEqual(device == 0, (await one.WaitForAsync(item => item.Pointer == new PointerEvent(x, 240))).IsFromProgram);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void JoinedEvents_KeepTheMarkOfAProgram(bool isFirst)
+    {
+        foreach (SurfaceEvent item in (SurfaceEvent[])[new SurfaceEvent(Pointer: new PointerEvent(1, 1)), new SurfaceEvent(Scroll: new ScrollEvent(0, 1))])
+        {
+            var queue = new SurfaceEventQueue();
+            queue.TryAdd(item with { IsFromProgram = isFirst });
+            queue.TryAdd(item with { IsFromProgram = !isFirst });
+            queue.TryAdd(item);
+            IAsyncEnumerator<SurfaceEvent> events = queue.ReadAsync(CancellationToken.None).GetAsyncEnumerator();
+            Assert.IsTrue(events.MoveNextAsync().AsTask().IsCompletedSuccessfully);
+            Assert.IsTrue(events.Current.IsFromProgram);
+        }
+    }
+
     [TestMethod]
     public async Task Pointer_IsInPixels_AndTheCardMovesIt()
     {

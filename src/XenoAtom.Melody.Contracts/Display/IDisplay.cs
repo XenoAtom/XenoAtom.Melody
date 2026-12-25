@@ -187,7 +187,7 @@ public enum ImageMemory
 public sealed record CapturedImage(int Width, int Height, int Stride, uint Format, OwnedFd Pixels);
 
 /// <summary>
-/// What happened to a surface: one member is set, and the others are not sent. Without one, it is an event of a newer display, which the app ignores.
+/// What happened to a surface: one member is set besides <paramref name="IsFromProgram"/>, and the others are not sent. Without one, it is an event of a newer display, which the app ignores.
 /// </summary>
 /// <param name="Resized">The surface has this size now. The app attaches images of this size.</param>
 /// <param name="Shown">An image is on the screen.</param>
@@ -198,6 +198,8 @@ public sealed record CapturedImage(int Width, int Height, int Stride, uint Forma
 /// <param name="Pointer">The pointer is at this position, in pixels of the surface: it has moved, or the surface has just got the keys.</param>
 /// <param name="Button">A button of the pointer went down or up.</param>
 /// <param name="Scroll">A wheel has turned.</param>
+/// <param name="IsFromProgram">Whether a program has made the key, the position, the click or the turn with <see cref="IInput"/>, for example for a PC, and not a person at a device. An app in which a person
+/// allows something does not count it. When one event stands for several movements, it is enough that one of them comes from a program.</param>
 public sealed record SurfaceEvent(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SurfaceSize? Resized = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ShownImage? Shown = null,
@@ -207,7 +209,8 @@ public sealed record SurfaceEvent(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] KeyEvent? Key = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PointerEvent? Pointer = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ButtonEvent? Button = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ScrollEvent? Scroll = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ScrollEvent? Scroll = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IsFromProgram = false);
 
 /// <summary>The size of a surface.</summary>
 /// <param name="Width">The width in pixels.</param>

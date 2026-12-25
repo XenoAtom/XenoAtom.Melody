@@ -56,7 +56,11 @@ internal sealed class SurfaceEventQueue
                 AddButton(surfaceEvent, button);
                 break;
             case { Pointer: not null }:
-                if (_events is [.., { Pointer: not null }]) _events.RemoveAt(_events.Count - 1);
+                if (_events is [.., { Pointer: not null } last])
+                {
+                    _events.RemoveAt(_events.Count - 1);
+                    if (last.IsFromProgram) surfaceEvent = surfaceEvent with { IsFromProgram = true };
+                }
                 AddInput(surfaceEvent);
                 break;
             case { Scroll: not null }:
