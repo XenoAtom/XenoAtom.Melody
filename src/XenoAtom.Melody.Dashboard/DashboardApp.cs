@@ -210,7 +210,11 @@ internal sealed class DashboardApp
         await foreach (SurfaceEvent e in _surface.ReadEventsAsync(_ended))
         {
             if (e.CloseRequested is true) return;
-            if (e.Resized is not null) NotifyChange();
+            if (e.Resized is not null)
+            {
+                Update(static state => state with { Hovered = null });
+                NotifyChange(); // The layout also changes when no button was under the pointer.
+            }
             if (e.HasFocus is false) Update(static state => state with { Hovered = null, StartFault = null }); // The pointer is in another app.
             if (e.Pointer is { } pointer)
             {

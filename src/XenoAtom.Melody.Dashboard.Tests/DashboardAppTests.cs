@@ -139,7 +139,9 @@ public sealed class DashboardAppTests
         _display.Surface!.Send(s_enter);
         Rectangle button = DashboardView.GetPlace(DashboardButton.Settings, Samples.Width, Samples.Height);
         _display.Surface!.Send(new SurfaceEvent(Pointer: new PointerEvent(button.X + 0.5, button.Y + 0.5)));
-        await ExpectAsync(state => state with { Hovered = DashboardButton.Settings }); // So the app has seen the second key too.
+        // A disabled button has no hover color. Only the cursor proves the app has read the second key.
+        await _display.WaitForAsync(() => _display.Surface!.Cursors.LastOrDefault() is "Hand");
+        await ExpectAsync(state => state with { Hovered = DashboardButton.Settings });
         _services.StartResult.SetException(new JsonRpcException(ServicesErrorCodes.StartFailed, "The demo has no driver."));
         await ExpectAsync(state => state with { Starting = null, StartFault = "The demo has no driver." });
         Assert.AreEqual(1, _services.StartCount);
@@ -159,6 +161,20 @@ public sealed class DashboardAppTests
         _display.Surface!.Send(new SurfaceEvent(HasFocus: true));
         _display.Surface!.Send(new SurfaceEvent(HasFocus: false));
         await ExpectAsync(state => state with { StartFault = null });
+    });
+
+    [TestMethod]
+    public Task Resize_DropsTheButtonAtTheOldPosition() => RunAsync(async () =>
+    {
+        Rectangle button = DashboardView.GetPlace(DashboardButton.Settings, Samples.Width, Samples.Height);
+        _display.Surface!.Send(new SurfaceEvent(Pointer: new PointerEvent(button.X + 1, button.Y + 1)));
+        await ExpectAsync(state => state with { Hovered = DashboardButton.Settings });
+        _display.Size = new SurfaceSize(1024, 400);
+        _display.Surface.Send(Button(isDown: true));
+        Rectangle next = DashboardView.GetPlace(DashboardButton.Demo, 1024, 400);
+        _display.Surface.Send(new SurfaceEvent(Pointer: new PointerEvent(next.X + 1, next.Y + 1)));
+        await ExpectAsync(state => state with { Hovered = DashboardButton.Demo });
+        Assert.AreEqual(0, _services.StartCount);
     });
 
     [TestMethod]
