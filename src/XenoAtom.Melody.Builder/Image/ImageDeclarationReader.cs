@@ -45,6 +45,7 @@ internal static class ImageDeclarationReader
                     Contracts = grant.GetArray<string>(nameof(GrantAttribute.Contracts)),
                     Network = grant.Get(nameof(GrantAttribute.Network), false),
                     ListenPorts = grant.GetArray<int>(nameof(GrantAttribute.ListenPorts)),
+                    Secrets = grant.Get(nameof(GrantAttribute.Secrets), false),
                     CreateScopes = grant.GetArray<string>(nameof(GrantAttribute.CreateScopes)),
                     Limits = new ResourceLimits
                     {

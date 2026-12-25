@@ -176,6 +176,8 @@ public sealed class DeploymentManagerTests
     [DataRow("grant", "PLAN004: sample.clock asks for the kernel right SetTime")]
     [DataRow("risk", "PLAN008: A change of the settings sample.clock has the risk LosesScreen in the installed version, and None in sample.clock 2.0.0.")]
     [DataRow("client", "PLAN001: sample.clock uses sample.log 1.0, and no service offers it.")]
+    [DataRow("password", "PLAN004: sample.clock asks for the passwords in its settings and the image does not grant it. If it should, its grant needs Secrets = true.")]
+    [DataRow("newPassword", "PLAN004: sample.hello asks for the passwords in its settings and the image does not grant it. If it should, its grant needs Secrets = true.")]
     public async Task RefusedDeployment_ChangesNothing(string mistake, string expected)
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
@@ -187,6 +189,8 @@ public sealed class DeploymentManagerTests
             "entry" => machine.CreateRequest(Clock, static manifest => manifest with { Entry = "Other.dll" }),
             "grant" => machine.CreateRequest(Clock, static manifest => manifest with { Use = manifest.Use with { Kernel = [KernelRight.SetTime] } }),
             "risk" => machine.CreateRequest(Clock, static manifest => manifest with { Settings = new() { [Clock] = TestSettings.Json(TestSettings.Schema(Clock, TestSettings.Zone)) } }),
+            "password" => machine.CreateRequest(Clock, static manifest => manifest with { Settings = new() { [Clock] = TestSettings.Json(TestSettings.Schema(Clock, $"{TestSettings.Zone}, {TestSettings.Password}", SettingRisk.LosesScreen)) } }),
+            "newPassword" => machine.CreateRequest(Hello, static manifest => manifest with { Settings = new() { [Hello] = TestSettings.Json(TestSettings.Schema(Hello, $"{TestSettings.Zone}, {TestSettings.Password}")) } }),
             "client" => machine.CreateRequest(LogId, static manifest => manifest with { Provides = [] }),
             _ => machine.CreateRequest(Clock),
         };

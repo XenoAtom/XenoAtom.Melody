@@ -16,6 +16,9 @@ internal static class TestSettings
     /// <summary>Another setting.</summary>
     internal const string Place = """ "place": { "description": "Where it is.", "type": "string", "default": "" } """;
 
+    /// <summary>A password that belongs to <see cref="Zone"/>.</summary>
+    internal const string Password = """ "password": { "description": "The password of the zone.", "type": ["string", "null"], "default": null, "writeOnly": true, "x-secret": true, "x-belongs-to": ["zone"] } """;
+
     /// <summary>A dictionary with at most two entries by the hardware address of a card.</summary>
     internal const string Cards = """
         "cards": {

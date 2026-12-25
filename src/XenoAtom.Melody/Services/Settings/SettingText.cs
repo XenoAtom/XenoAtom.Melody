@@ -42,6 +42,11 @@ internal static class SettingText
         }
 
         if (text.Length == 0 && type.CanBeNull) return true;
+        if (type.Shape == SettingShape.Secret)
+        {
+            problem = "This is a password. Whoever sets it types it at a terminal that does not show it, so leave its text out here.";
+            return false;
+        }
         value = type.Shape switch
         {
             SettingShape.Text or SettingShape.Choice => JsonValue.Create(text),

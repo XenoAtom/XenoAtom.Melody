@@ -32,8 +32,8 @@ public abstract class MelodySettingsInfo
     /// <exception cref="InvalidOperationException">The values do not fit the record, or there is no result.</exception>
     internal virtual string? Replace(string json) => null;
 
-    /// <summary>Writes the record with all its values, for a test.</summary>
-    internal abstract string Write(object settings);
+    /// <summary>Writes the record with all its values and with the texts of its passwords, for a test.</summary>
+    internal abstract string WriteWithSecrets(object settings);
 
     /// <summary>Writes the record that a service gets when nobody has set anything, for a test.</summary>
     internal abstract string WriteDefault();
@@ -46,6 +46,7 @@ public abstract class MelodySettingsInfo
 public class MelodySettingsInfo<T>(string name, JsonSerializerContext context) : MelodySettingsInfo(name) where T : class
 {
     private readonly JsonSerializerOptions _options = JsonRpcTypes.ForRequests(context);
+    private JsonSerializerOptions? _withSecrets;
 
     internal sealed override Type Type => typeof(T);
 
@@ -74,7 +75,15 @@ public class MelodySettingsInfo<T>(string name, JsonSerializerContext context) :
         return problems.ToArray();
     }
 
-    internal sealed override string Write(object settings) => JsonSerializer.Serialize((T)settings, JsonRpcTypes.Get<T>(_options));
+    /// <summary>Writes the record. A password is only <c>(secret)</c>.</summary>
+    internal string Write(T settings) => JsonSerializer.Serialize(settings, JsonRpcTypes.Get<T>(_options));
+
+    internal sealed override string WriteWithSecrets(object settings)
+    {
+        // A converter of the options wins over the one of the type.
+        _withSecrets ??= new JsonSerializerOptions(_options) { Converters = { new SecretTextConverter() } };
+        return JsonSerializer.Serialize((T)settings, JsonRpcTypes.Get<T>(_withSecrets));
+    }
 
     internal sealed override string WriteDefault() => Write(Read("{}"));
 }

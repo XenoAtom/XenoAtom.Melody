@@ -169,6 +169,7 @@ public sealed class BootPlanBuilderTests
     [DataRow("program", "the program mkfs.fat and the image does not grant it. If it should, its grant needs Programs = [\"mkfs.fat\"].")]
     [DataRow("network", "the network and the image does not grant it. If it should, its grant needs Network = true.")]
     [DataRow("port", "the port 7701 and the image does not grant it. If it should, its grant needs ListenPorts = [7701].")]
+    [DataRow("password", "the passwords in its settings and the image does not grant it. If it should, its grant needs Secrets = true.")]
     public void WhatIsNotGranted_IsRefused(string what, string message)
     {
         (ServiceRequests request, ServiceRule grant) = what switch
@@ -180,9 +181,11 @@ public sealed class BootPlanBuilderTests
             "kernel" => (new ServiceRequests { Kernel = [KernelRight.SetTime] }, Grant("a.client", 900) with { KernelRights = [KernelRight.ReadKernelLog] }),
             "program" => (new ServiceRequests { Programs = ["mke2fs", "mkfs.fat"] }, Grant("a.client", 900) with { Programs = ["mke2fs"] }),
             "network" => (new ServiceRequests { Network = new() }, Grant("a.client", 900)),
+            "password" => (new ServiceRequests(), Grant("a.client", 900)),
             _ => (new ServiceRequests { Network = new() { Listen = [7700, 7701] } }, Grant("a.client", 900) with { ListenPorts = [7700] }),
         };
         ServiceEntry client = new() { Path = "client", Manifest = Manifest("a.client") with { Use = request } };
+        if (what == "password") client = client with { Manifest = client.Manifest with { Settings = new() { ["a.client"] = Schema("a.client", Password) } } };
         ServiceEntry clock = Service("a.clock", provides: [Provides("a.clock", permissions: ("set", PermissionLevel.Restricted))]);
         AssertErrors([grant, Grant("a.clock", 901)], [client, clock], $"PLAN004: a.client asks for {message}");
     }
@@ -360,6 +363,25 @@ public sealed class BootPlanBuilderTests
         // The names, delimiters and quotes around the two JSON texts take another 28 bytes.
         AssertSettingsError([service], "PLAN008: The values of the image for a.net have 49153 bytes in the message that a service gets at its start, and at most 49152 are possible.", new("a.net", "x", text), new("a.net.more", "x", text[83..]));
         Assert.IsEmpty(BuildWithSettings([service], [new("a.net", "x", text), new("a.net.more", "x", text[84..])]).Errors);
+    }
+
+    private const string Password = "\"password\": { \"description\": \"The password.\", \"type\": [\"string\", \"null\"], \"default\": null, " + SecretSchemaTests.Marks + " }";
+
+    [TestMethod]
+    [DataRow("hunter2-Zq8", null, "This is a password. Whoever sets it types it at a terminal that does not show it, so leave its text out here.")]
+    [DataRow(null, """{ "password": { "$secret": 14 } }""", "A password cannot come from the image, because everybody who has the image could read it.")]
+    [DataRow(null, """{ "password": { "$secret": true } }""", "A password cannot come from the image, because everybody who has the image could read it.")]
+    [DataRow(null, """{ "password": "hunter2-Zq8" }""", "This is a password. Its text cannot be here: only the method for passwords accepts it, for example with 'melody settings set'.")]
+    public void PasswordOfTheImage_IsRefused(string? text, string? values, string message)
+    {
+        ServiceEntry service = new() { Path = "a", Manifest = Manifest("a.net") with { Settings = new() { ["a.net"] = Schema("a.net", Password) } } };
+        ServiceEntry withValues = values is null ? service : service with { Settings = new() { ["a.net"] = TestSchemas.Json(values) } };
+        ImageDeclaration image = Declare([Grant("a.net", 900) with { Secrets = true }], [service], []);
+        BootPlanResult result = BootPlanBuilder.Build(image with { Settings = text is null ? [] : [new("a.net", "password", text)] }, [withValues]);
+        Assert.AreEqual($"PLAN008: The value of the image for 'password' of a.net is not possible. {message}", result.Errors.Single().ToString());
+
+        // Without a value, the policy says who can get a password.
+        Assert.IsTrue(ServicePolicy.Parse(Encoding.UTF8.GetBytes(BootPlanBuilder.Build(image, [service]).Policy!.ToJson())).Find("a.net")!.Secrets);
     }
 
     [TestMethod]

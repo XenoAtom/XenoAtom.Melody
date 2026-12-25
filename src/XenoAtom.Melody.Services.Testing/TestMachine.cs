@@ -37,6 +37,9 @@ public sealed class TestMachine : IAsyncDisposable
     private readonly Func<ServiceContext, object>? _create;
     private readonly Dictionary<string, string> _settings = [];
     private readonly Dictionary<string, SettingsSchema> _schemas = [];
+
+    // The passwords in the settings, by their number. As on a machine, the service gets them only at its start.
+    private readonly List<string> _secrets = [];
     private readonly TestOutput _output;
     private readonly TestDescriptors _descriptors = new();
     private readonly TestPlatform _platform;
@@ -393,7 +396,7 @@ public sealed class TestMachine : IAsyncDisposable
             descriptors = [.. _kept.Select(static kept => new NamedDescriptor(kept.Key, kept.Value))];
             (isTrial, _isTrial) = (_isTrial, false);
         }
-        return process.StartAsync(new StartInfo(_service.Id, _options.Version, _options.IsDevelopment, _stateDirectory, [.. _provided.Keys], descriptors) { Settings = _settings, IsTrial = isTrial, ImageTime = _options.ImageTime }, _schemas);
+        return process.StartAsync(new StartInfo(_service.Id, _options.Version, _options.IsDevelopment, _stateDirectory, [.. _provided.Keys], descriptors) { Settings = _settings, IsTrial = isTrial, ImageTime = _options.ImageTime }, _schemas, number => _secrets[number - 1]);
     }
 
     /// <summary>Gives the service the connection of a client, as System does.</summary>
@@ -496,7 +499,7 @@ public sealed class TestMachine : IAsyncDisposable
             VerifyDefaults(group, schema);
             object[] given = [.. _options.Settings.Where(settings => settings.GetType() == group.Type)];
             if (given.Length > 1) throw new ArgumentException($"The settings {group.Type.Name} are there twice.", "options");
-            _settings.Add(group.Name, given.Length == 0 ? "{}" : Read(schema, group.Write(given[0]), $"A machine does not accept the settings {group.Type.Name}"));
+            _settings.Add(group.Name, given.Length == 0 ? "{}" : Read(schema, group.WriteWithSecrets(given[0]), $"A machine does not accept the settings {group.Type.Name}"));
             _schemas.Add(group.Name, schema);
         }
         VerifySize(_service.Id, _settings);
@@ -542,11 +545,24 @@ public sealed class TestMachine : IAsyncDisposable
     /// <summary>Reads values as System does.</summary>
     /// <returns>The values in their usual spelling.</returns>
     /// <exception cref="ArgumentException">Something is wrong with them.</exception>
-    private static string Read(SettingsSchema schema, string values, string message)
+    private string Read(SettingsSchema schema, string values, string message)
     {
         var problems = new List<SettingProblem>();
-        using JsonDocument document = JsonDocument.Parse(values);
-        JsonObject result = SettingsChecker.Read(schema, document.RootElement, isLayer: false, problems);
+        JsonObject given = JsonNode.Parse(values)!.AsObject();
+        foreach (SecretPlace place in SettingsLayers.FindSecrets(schema, given))
+        {
+            if (place.Value is not JsonValue secret)
+            {
+                // A setting itself is always there, but System leaves an entry out.
+                if (place.IsInEntry) problems.Add(new SettingProblem(place.Path, "The password is lost. An entry with it does not reach the service."));
+                continue;
+            }
+            string text = secret.GetValue<string>();
+            if (SettingsChecker.FindSecretProblem(place.Member.Type, text) is { } problem) problems.Add(new SettingProblem(place.Path, problem));
+            _secrets.Add(text);
+            place.Value = SecretReference.Create(_secrets.Count);
+        }
+        JsonObject result = SettingsChecker.Read(schema, SettingsLayers.ToElement(given), isLayer: false, problems);
         if (problems.Count > 0) throw new ArgumentException($"{message}: {string.Join(" ", problems)}", "options");
 
         // A record has all settings. An old one, or one that replaces it, is there for a machine only when somebody has set it.

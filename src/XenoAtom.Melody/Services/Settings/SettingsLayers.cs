@@ -310,7 +310,7 @@ internal static partial class SettingsLayers
         return document.RootElement.Clone();
     }
 
-    private static JsonNode? ToNode(JsonElement? value) => value is { ValueKind: not JsonValueKind.Null } element ? JsonNode.Parse(element.GetRawText()) : null;
+    internal static JsonNode? ToNode(JsonElement? value) => value is { ValueKind: not JsonValueKind.Null } element ? JsonNode.Parse(element.GetRawText()) : null;
 
     private static SettingsLayer? Find(string name, ReadOnlySpan<SettingsLayer> layers)
     {

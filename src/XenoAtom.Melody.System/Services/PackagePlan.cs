@@ -204,6 +204,8 @@ internal sealed record PackagePlan(BootPlan Image, DeploymentPlan Installed, Pac
             return Error(PlanError.WrongPackage, $"{entry.Id} {entry.Version} asks for {PackagesContract}, which System gives to {PackageLayout.UpdateService} alone: it would install packages without their checks.");
         if (files.Manifest.Use.AllContracts || Array.Exists(files.Manifest.Use.Contracts, static request => request.Contract == SettingsContract && request.Permissions.Contains(ChangePermission)))
             return Error(PlanError.WrongPackage, $"{entry.Id} {entry.Version} asks for {(files.Manifest.Use.AllContracts ? "all contracts, and so for " : string.Empty)}{SettingsContract}/{ChangePermission}, which no package gets: it could answer for a person. It can ask for {SettingsContract}/propose, and then a person decides.");
+        if (files.Manifest.HasSecrets())
+            return Error(PlanError.WrongPackage, $"{entry.Id} {entry.Version} has a password among its settings. Only a service of the image can get one, and no package can, whatever its name is.");
         if (entry.Id == SettingsPage) return Error(PlanError.WrongPackage, $"No package can be {entry.Id}: it answers for a person whether a change of settings is allowed. Only an image brings it.");
 
         int uid = entry.User;

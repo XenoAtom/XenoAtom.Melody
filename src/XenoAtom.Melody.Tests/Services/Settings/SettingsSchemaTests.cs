@@ -96,7 +96,7 @@ public sealed class SettingsSchemaTests
     [DataRow("\"type\":\"string\",\"$ref\":\"#/a\"", "\"\"", "'x' has '$ref', which this version of Melody does not know there")]
     [DataRow("\"type\":\"string\",\"x-format\":\"Color\"", "\"\"", "'x' has 'Color' for 'x-format', which this version of Melody does not know")]
     [DataRow("\"type\":\"string\",\"x-format\":\"0\"", "\"\"", "'x' has '0' for 'x-format', which this version of Melody does not know")]
-    [DataRow("\"type\":\"string\",\"x-secret\":true", "\"\"", "'x' has 'x-secret', which this version of Melody does not know there")]
+    [DataRow("\"type\":\"boolean\",\"x-secret\":true", "false", "'x' has 'x-secret', which this version of Melody does not know there")]
     [DataRow("\"type\":\"string\",\"minimum\":1", "\"\"", "'x' has 'minimum', which this version of Melody does not know there")]
     [DataRow("\"type\":\"string\",\"minLength\":3,\"maxLength\":2", "\"\"", "'x' has a minimum length above the maximum")]
     [DataRow("\"type\":\"string\",\"maxLength\":-1", "\"\"", "'x' has a 'maxLength' that is not possible")]

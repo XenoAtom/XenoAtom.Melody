@@ -24,7 +24,7 @@
     <PackageVersion Include="XenoAtom.Interop.libdrm" Version="1.2.1" />
     <PackageVersion Include="XenoAtom.Interop.sqlite" Version="1.2.1" />
     <PackageVersion Include="XenoAtom.Interop.vulkan" Version="1.4.1" />
-    <PackageVersion Include="XenoAtom.JsonRpc" Version="1.3.0" />
+    <PackageVersion Include="XenoAtom.JsonRpc" Version="1.4.0" />
     <PackageVersion Include="XenoAtom.Logging" Version="2.0.0" />
     <PackageVersion Include="XenoAtom.Mdns" Version="1.0.0" />
     <PackageVersion Include="XenoAtom.Qmp" Version="1.0.0" />
