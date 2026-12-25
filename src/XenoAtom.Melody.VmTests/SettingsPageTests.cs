@@ -132,7 +132,7 @@ public sealed class SettingsPageTests : VmTest
             await SeeAsync(vm, "The new settings are saved.", picture: "13-password-saved");
             Assert.AreEqual(("me", Hash(password)), await ReadVaultAsync());
             await vm.PressKeysAsync("esc");
-            await SeeAsync(vm, "password: password, from: machine");
+            await SeeAsync(vm, "password: (password), from: machine");
 
             // Another account, in the way that the page says.
             await SeeAsync(vm, "The password 'password' belongs to this. Reset the password first", picture: "14-account-with-password");

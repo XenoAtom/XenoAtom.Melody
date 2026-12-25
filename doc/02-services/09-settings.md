@@ -229,7 +229,7 @@ melody settings set sample.login account=me password
 > Melody does not encrypt its disk yet. **Whoever takes the disk, or a copy of it, can read each password.** This can include one that you have replaced or removed, because the disk only marks its space as free.
 
 - **There is no other way in.** A password does not go into an argument, a file or a script, because each of them keeps it. An agent cannot set one either. A question for [another person](#ask-a-person) never has one.
-- **There is no way out.** `melody settings get` shows `(password)`. In JSON, `{ "$secret": true }` stands for a password, and `null` for none.
+- **There is no way out.** `melody settings get` and the [settings page](#the-settings-page) show `(password)`. In JSON, `{ "$secret": true }` stands for a password, and `null` for none.
 - **Only a service of the image can get one**, and only when the image [grants](02-service-manager.md#grants) it `Secrets = true`. A package cannot, also when it replaces a service of the image or has its name. A version deployed from the PC gets none, because the PC can read its memory.
 - **A password comes only from the machine.** The image and the kernel command line cannot set one. A list cannot have passwords, but each entry of a dictionary can.
 
@@ -246,7 +246,7 @@ A password is only for the account or the network that it was typed for. The ser
 
 ### A lost password
 
-A password can be set, but not usable: its file is missing or damaged, or a kernel parameter changes what it belongs to. This is not the same as no password, so System does not hide it. `melody settings get` shows `(password that cannot be used any more)`, and in JSON it is `{ "$secret": false }`. The service learns that [its password is lost](01-writing-a-service.md#a-password). System leaves out an entry of a dictionary whose password is lost, also when the image has the same entry.
+A password can be set, but not usable: its file is missing or damaged, or a kernel parameter changes what it belongs to. This is not the same as no password, so System does not hide it. `melody settings get` and the settings page show `(password that cannot be used any more)`, and in JSON it is `{ "$secret": false }`. The service learns that [its password is lost](01-writing-a-service.md#a-password). System leaves out an entry of a dictionary whose password is lost, also when the image has the same entry.
 
 A lost password still belongs to the same settings. To change them, set the password again in the same change or explicitly clear it. System refuses to install Melody on another disk while a password is lost.
 

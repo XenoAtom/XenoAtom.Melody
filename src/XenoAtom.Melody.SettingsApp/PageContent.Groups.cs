@@ -64,7 +64,9 @@ internal sealed partial record PageContent
         if (canEdit && obstacle is not null) yield return new PageLine(2, TextRun.Foreign(obstacle, Ink.Muted));
     }
 
-    private static TextRun[] Describe(SettingValue value, Ink ink = Ink.Normal) => [": ", TextRun.Foreign(QuestionText.FindPassword(value.Value) ?? value.Value, ink), new TextRun(", from: ", Ink.Muted), TextRun.Foreign(value.Source, Ink.Muted)];
+    /// <summary>Writes a value and its source. The words for a password have brackets and the color of <c>, from:</c>, so that nobody takes them for its text.</summary>
+    private static TextRun[] Describe(SettingValue value, Ink ink = Ink.Normal) =>
+        [": ", QuestionText.FindPassword(value.Value) is { } password ? new TextRun($"({password})", Ink.Muted) : TextRun.Foreign(value.Value, ink), new TextRun(", from: ", Ink.Muted), TextRun.Foreign(value.Source, Ink.Muted)];
 
     private static PageContent Create(PageState state, EditPage page)
     {

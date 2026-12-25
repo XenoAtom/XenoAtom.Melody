@@ -33,9 +33,12 @@ public sealed class PageViewTests
         ScreenText text = Samples.Read(new PageState { Page = page });
         foreach (string line in (string[])[
             "Settings of each kind.", "This is version 2 of what this machine sets.", "isOn: true, from: default", "  Whether it does something.", "mode: \"Fast\", from: image", "count: 4, from: machine",
-            "zone: null, from: default", """servers: ["a.example","b.example"], from: image""", "account: \"me\", from: machine", "password: password, from: machine",
+            "zone: null, from: default", """servers: ["a.example","b.example"], from: image""", "account: \"me\", from: machine", "password: (password), from: machine",
         ]) Assert.IsTrue(text.Has(line), $"{line} is not in\n{text}");
         Assert.IsFalse(text.Has("server:") || text.Has("$secret"), "An old setting and a password have nothing to show.");
+        Assert.AreEqual(Palette.MutedText, text.GetColor("(password)"), "It must not look like the text of the password.");
+        text = Samples.Read(new PageState { Page = page with { State = Samples.State with { Values = [new("password", """{"$secret":false}""", "machine")] } } });
+        Assert.IsTrue(text.Has("password: (password that cannot be used any more), from: machine"), text.ToString());
         text = Samples.Read(new PageState { Page = page }, 1920, 1080);
         Assert.IsTrue(text.Has("  cards/eth0/address: \"10.0.0.2/24\", from: machine"), text.ToString());
 
@@ -100,7 +103,7 @@ public sealed class PageViewTests
     [DataRow("mode", "How it does it.|Now: \"Fast\", from: image|(x) Fast  In a hurry.|( ) Slow  With care.", null)]
     [DataRow("zone", "The time zone.|Now: null, from: default|An empty field stands for nothing.", null)]
     [DataRow("servers", "The servers.|There can be at most 3.|> a.example_|> b.example", null)]
-    [DataRow("password", "The password of the account.|Now: password, from: machine|It is for: account \"me\"|which is not encrypted|This page shows nothing of what you type|Password: _|Again:", "Reset")]
+    [DataRow("password", "The password of the account.|Now: (password), from: machine|It is for: account \"me\"|which is not encrypted|This page shows nothing of what you type|Password: _|Again:", "Reset")]
     public void Editor_SaysWhatIsPossible(string name, string lines, string? reset)
     {
         PageState state = Edit(name);
