@@ -473,11 +473,11 @@ public sealed class LampService(LampSettings settings) : IUseSettings<LampSettin
 }
 ```
 
-- **The end of the method says that the service uses the values**, so do not end it before that is true. It has 10 seconds. When it throws an exception, the person who made the change sees its message.
+- **The end of the method says that the service uses the values**, so do not end it before that is true. It has 10 seconds. When it throws an exception, the person who made the change sees its message. Do not include passwords. The log shows the exception type and stack without the message.
 - **The values can go back.** They are on trial like those of each other change. When the trial fails, the same method [gets the old values](09-settings.md#live-groups), also after an exception or when it has needed too long. `context.SettingsSaved` tells when the new ones are saved.
 - **So the method has to find its way back from a change that is only half done.** Do not compare the new values with those of the last call to decide what there is to do, because that call may not have finished. Compare them with what the service really uses. When the method does not use the old values within 10 seconds either, System starts the service again with them.
 - **The method runs on the event loop**, after `StartAsync` has ended, and never twice at the same time. Its token ends when System no longer waits for it, or when the service stops. End the method then, because the old values wait for that.
-- **A new start stays possible.** The constructor still gets the first values, and a change of a password always needs a new process. So both ways have to lead to the same state.
+- **A new start stays possible.** The constructor still gets the first values. Only a new process can receive a new password or get one back. Both ways of applying settings must lead to the same state.
 - In a test, `UseSettingsAsync` of the [test machine](#testing) gives the service other values, and a second call brings the old ones back.
 
 The analyzer [`MEL012`](#errors-of-the-build) checks that the declaration and the class fit together.
@@ -843,6 +843,8 @@ surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
 | `Open<T>(new ServiceCaller(…))` | A client that the service sees as this caller |
 | `WaitForConditionAsync`, `GetCondition` | The conditions that the service sets; they become false when it stops, fails or restarts |
 | `RestartAsync` | Ends the service as a crash does, in the middle of its work, and starts it again. Its state directory and the descriptors that it kept are still there. |
+| `UseSettingsAsync` | Gives a live group new values. The service has 10 seconds to use them. If it refuses or times out, the test machine sends the old values. It restarts the service if that fails too. |
+| `SaveSettingsAsync` | Saves a trial after the service accepts its values. For a failed change by the service itself, the test calls `RestartAsync` if the old values cannot come back live. This lets the test see the original exception first. |
 | `WaitForFailureAsync` | Waits until the service fails, and returns the exception |
 | `StopAsync` | Stops the service as a machine does |
 | `ConnectAppAsync()` | The `MelodyClient` of an [app](#apps), which uses the service and the objects of `provide`. `StopAsync` cancels its token `Stopping` too. |

@@ -292,13 +292,16 @@ public sealed class TestMachine : IAsyncDisposable
     /// </summary>
     /// <returns>A task that ends when the new process is ready.</returns>
     /// <exception cref="InvalidOperationException">The service cannot start again.</exception>
-    public async Task RestartAsync()
+    public Task RestartAsync() => RestartProcessAsync(null);
+
+    private async Task RestartProcessAsync(TestProcess? failed)
     {
         TestProcess previous, next;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
 
+            if (failed is not null && failed != _process) return;
             // First, so that a call that the crash interrupts already waits for the new process.
             previous = _process;
             _process = next = CreateProcess();
@@ -340,11 +343,32 @@ public sealed class TestMachine : IAsyncDisposable
         {
             SettingProblem[] problems = await process.Contract.CheckSettingsAsync(group.Name, marked, CancellationToken.None).ConfigureAwait(false);
             if (problems.Length > 0) throw new ArgumentException($"The service '{_service.Id}' does not accept the settings {type}: {string.Join(" ", problems.AsEnumerable())}", nameof(settings));
-            string? problem = await process.Contract.UseSettingsAsync(group.Name, marked, CancellationToken.None).ConfigureAwait(false);
-            if (problem is not null) await process.Contract.UseSettingsAsync(group.Name, old, CancellationToken.None).ConfigureAwait(false);
-            lock (_gate) _change = problem is null && !isBack ? new SettingsTrial(group.Name, values.ToJsonString(), IsUsed: true) : null;
-            if (problem is null && !isBack) return;
-            await KeepSettingsAsync(process).ConfigureAwait(false);
+            // Saving must not acknowledge values while the service still decides whether it can use them.
+            var trial = new SettingsTrial(group.Name, values.ToJsonString());
+            lock (_gate)
+            {
+                if (process != _process || !ReferenceEquals(change, _change) || saved != _settings[group.Name]) throw new InvalidOperationException("The process or its settings changed during the check.");
+                _change = trial;
+            }
+            string? problem = await TryUseAsync(process, group.Name, marked).ConfigureAwait(false);
+            if (problem is null && !isBack)
+            {
+                lock (_gate)
+                {
+                    if (!ReferenceEquals(trial, _change)) throw new InvalidOperationException("The process has restarted during the change.");
+                    _change = trial with { IsUsed = true };
+                }
+                return;
+            }
+            if (problem is not null && (isBack || await TryUseAsync(process, group.Name, old).ConfigureAwait(false) is not null))
+            {
+                await RestartProcessAsync(process).ConfigureAwait(false);
+            }
+            else
+            {
+                await KeepSettingsAsync(process).ConfigureAwait(false);
+                lock (_gate) if (ReferenceEquals(trial, _change)) _change = null;
+            }
             if (problem is not null) throw new InvalidOperationException($"The service '{_service.Id}' cannot use the settings {type}: {problem}");
         }
         catch (JsonRpcException) when (process.Ended.IsCompleted)
@@ -352,7 +376,23 @@ public sealed class TestMachine : IAsyncDisposable
             throw CreateEnded(process, "so it cannot use other settings");
         }
 
-        HashSet<(string, string)> FindPasswords(JsonObject values) => [.. SettingsLayers.FindSecrets(schema, values).Where(static place => place.Number > 0).Select(place => (place.Path, _secrets[place.Number - 1]))];
+        HashSet<(string, string, string)> FindPasswords(JsonObject values) => [.. SettingsLayers.FindSecrets(schema, values).Where(static place => place.Number > 0)
+            .Select(place => (place.Path, place.GetBinding(), _secrets[place.Number - 1]))];
+    }
+
+    private async Task<string?> TryUseAsync(TestProcess process, string group, string marked)
+    {
+        using var limit = new CancellationTokenSource(s_timeout, _options.Time ?? TimeProvider.System);
+        try
+        {
+            string? problem = await process.Contract.UseSettingsAsync(group, marked, limit.Token).ConfigureAwait(false);
+            if (!limit.IsCancellationRequested) return problem;
+        }
+        catch (Exception exception) when (limit.IsCancellationRequested && exception is OperationCanceledException or JsonRpcException)
+        {
+            // A late answer cannot keep the values.
+        }
+        return "The service did not use the settings in time.";
     }
 
     /// <summary>
@@ -675,14 +715,17 @@ public sealed class TestMachine : IAsyncDisposable
         List<SettingProblem> problems = SettingsLayers.CheckSecretNumbers(request.Edits);
         if (problems.Count > 0) return new ServiceSettingsAnswer([.. problems]);
         JsonObject? values = SettingsLayers.Apply(schema, before, [], request.Edits, problems);
+        bool canRestore = false;
         if (values is not null)
         {
             SettingsLayers.RestoreSecrets(schema, values, before, "There is no password here that could stay, and a service cannot set one.", problems);
 
             // An entry that is removed is still there as null.
             values = SettingsLayers.Merge(schema, new SettingsLayer(SettingsLayers.Machine, values));
-            List<SecretPlace> known = SettingsLayers.FindSecrets(schema, before);
-            problems.AddRange(SettingsLayers.FindSecrets(schema, values).Where(place => place.Number > 0 && known.Find(other => other.Path == place.Path)?.GetBinding() != place.GetBinding())
+            List<SecretPlace> known = SettingsLayers.FindSecrets(schema, before), next = SettingsLayers.FindSecrets(schema, values);
+            // After a password removal only a new start can bring its text back.
+            canRestore = schema.IsLive && known.All(place => place.Number == 0 || next.Exists(other => other.Path == place.Path && other.Number == place.Number));
+            problems.AddRange(next.Where(place => place.Number > 0 && known.Find(other => other.Path == place.Path)?.GetBinding() != place.GetBinding())
                 .Select(static place => new SettingProblem(place.Path, place.DescribeOtherBinding())));
         }
         if (values is null || problems.Count > 0) return new ServiceSettingsAnswer([.. problems]);
@@ -691,23 +734,38 @@ public sealed class TestMachine : IAsyncDisposable
         string marked = SettingsLayers.HideSecrets(schema, values).ToJsonString();
         SettingProblem[] refused = await process.Contract.CheckSettingsAsync(request.Group, marked, CancellationToken.None).ConfigureAwait(true);
         if (refused.Length > 0) return new ServiceSettingsAnswer(refused);
-        lock (_gate) _change = new SettingsTrial(request.Group, values.ToJsonString());
+        string? restore = canRestore ? SettingsLayers.HideSecrets(schema, before).ToJsonString() : null;
+        lock (_gate)
+        {
+            if (_process != process || _change is not null || saved != _settings[request.Group]) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The process or its settings changed during the check.");
+            _change = new SettingsTrial(request.Group, values.ToJsonString(), Restore: restore);
+        }
         return new ServiceSettingsAnswer([], marked);
     }
 
-    private void UseSettings(string? problem)
+    private async Task AnswerOwnChangeAsync(string? problem)
     {
+        TestProcess process;
+        SettingsTrial trial;
         lock (_gate)
         {
             if (_change is not { IsUsed: false } change) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The machine does not wait for the service to use other settings.");
-
-            // A machine starts the service again now. In a test, the caller sees the exception first.
-            _change = problem is null ? change with { IsUsed = true } : null;
+            if (problem is null)
+            {
+                _change = change with { IsUsed = true };
+                return;
+            }
+            (process, trial) = (_process, change);
         }
+
+        // If a restart is necessary the test calls RestartAsync after it has seen the exception in the service.
+        if (trial.Restore is null || await TryUseAsync(process, trial.Group, trial.Restore).ConfigureAwait(false) is not null) return;
+        await KeepSettingsAsync(process).ConfigureAwait(false);
+        lock (_gate) if (ReferenceEquals(trial, _change)) _change = null;
     }
 
     /// <summary>A change while the service runs that is not saved.</summary>
-    private sealed record SettingsTrial(string Group, string Values, bool IsUsed = false);
+    private sealed record SettingsTrial(string Group, string Values, bool IsUsed = false, string? Restore = null);
 
     /// <summary>What System does for the service. It runs on the loop of the machine.</summary>
     private sealed class MachineSystem(TestMachine machine) : IMelodySystem
@@ -738,11 +796,7 @@ public sealed class TestMachine : IAsyncDisposable
 
         public Task<ServiceSettingsAnswer> ChangeSettingsAsync(ServiceSettingsRequest request, CancellationToken cancellationToken) => machine.ChangeSettingsAsync(request);
 
-        public Task UseSettingsAsync(string? problem, CancellationToken cancellationToken)
-        {
-            machine.UseSettings(problem);
-            return Task.CompletedTask;
-        }
+        public Task UseSettingsAsync(string? problem, CancellationToken cancellationToken) => machine.AnswerOwnChangeAsync(problem);
     }
 
     /// <summary>What System does for an app. It runs on the loop of the machine.</summary>

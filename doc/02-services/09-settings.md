@@ -195,7 +195,7 @@ A service with a live group still starts again in these cases:
 
 - The change sets, removes or moves a password. Only a new process can receive one.
 - The service is not ready, for example because it has failed.
-- The process has other values than those that count now, or the service still has to [convert](#replaced-settings) one.
+- The process did not receive this group at startup, or the service still has to [convert](#replaced-settings) an old value.
 
 ### Changes by the service itself
 
@@ -210,7 +210,7 @@ A service can [change its own settings](01-writing-a-service.md#the-service-chan
 | The new values are the same as the present ones | It saves the change, and the service has nothing to do. |
 
 - **The service gets no more rights by this.** It can change only its own groups. It cannot set a password or confirm its own change. A group with `WeakensSecurity` still needs [a person's approval](#ask-a-person).
-- **Only a new process can receive a password.** If the change would make a lost password usable again, use `melody settings set` instead. System then starts the service again with that password.
+- **Only a new process can receive a password.** If the change would make a lost password usable again, System refuses it. Use `melody settings set` instead. A service can remove a password while it runs. If that change fails, even a live group needs a new process to get the password back.
 - **An app can follow and confirm the change** without a permission for `melody.settings`. It gives the service a random id for the change, and uses the same id with `WatchChangeAsync` and `ConfirmAsync`. This works only for a change that a service makes in its own settings.
 - **A service can ask for 10 changes, and then for one more every 5 minutes.** Each request counts, even when System is busy or refuses it. System keeps at most five [earlier versions](#files) from the service itself. This leaves room for changes made by a person.
 - **Only the version that is installed can do this**, and only in the normal system. A version deployed from the PC cannot, because nothing of it is saved.

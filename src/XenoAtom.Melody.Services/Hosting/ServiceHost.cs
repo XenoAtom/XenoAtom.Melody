@@ -105,12 +105,12 @@ internal sealed class ServiceHost : ProcessHost
         CancellationToken isOver = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Stopping).Token;
         try
         {
-            await _context!.UseSettingsAsync(settings, values, values => settings.UseAsync(_instance!, values, isOver), isOver);
+            await _context!.UseSettingsAsync(settings, values, settings.BindUse(_instance!, isOver), isOver);
             return null;
         }
         catch (Exception exception) when (!isOver.IsCancellationRequested)
         {
-            Platform.Report(Id, LogLevel.Error, $"The service cannot use other settings of '{group}'.", exception);
+            ReportFailure("live change", group, exception);
             return exception.Message;
         }
     }

@@ -5,6 +5,7 @@
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Time.Testing;
 using XenoAtom.JsonRpc;
 using XenoAtom.JsonRpc.Generated;
 using XenoAtom.Melody.Services.Testing;
@@ -105,6 +106,108 @@ public sealed class LiveSettingsTests
     }
 
     [TestMethod]
+    public async Task RefusalMessage_IsNotLogged()
+    {
+        var log = new List<string>();
+        await using Lamp lamp = await Lamp.StartAsync(output: log.Add);
+        lamp.Service.OnUse = static (settings, _) => settings.Color == "blue" ? throw new FormatException("Private detail 8a3d.") : Task.CompletedTask;
+        InvalidOperationException refusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => lamp.Machine.UseSettingsAsync(s_before with { Color = "blue" }));
+        Assert.Contains("Private detail 8a3d.", refusal.Message);
+        Assert.IsTrue(log.Exists(static item => item.Contains("FormatException")));
+        Assert.IsFalse(log.Exists(static item => item.Contains("8a3d")));
+    }
+
+    [TestMethod]
+    public async Task NonLiveGroup_DoesNotChangeTheContext()
+    {
+        await using Lamp lamp = await Lamp.StartAsync();
+        ServiceContext context = lamp.Service.Context;
+        Task saved = context.SettingsSaved;
+        Assert.IsNotNull(await lamp.Machine.Process.UseSettingsAsync("sample.lamp.switch", """{"isOn":false}""", default));
+        Assert.IsTrue(context.GetSettings<LampSwitch>().IsOn);
+        Assert.AreSame(saved, context.SettingsSaved);
+    }
+
+    [TestMethod]
+    public async Task LiveChange_CannotBeSavedBeforeTheAnswer()
+    {
+        await using Lamp lamp = await Lamp.StartAsync();
+        TaskCompletionSource entered = new(), release = new();
+        lamp.Service.OnUse = (_, _) =>
+        {
+            entered.SetResult();
+            return release.Task;
+        };
+        Task change = lamp.Machine.UseSettingsAsync(s_before with { Color = "blue" });
+        await entered.Task.WaitAsync(s_timeout);
+        try
+        {
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(lamp.Machine.SaveSettingsAsync);
+        }
+        finally
+        {
+            release.SetResult();
+            await change.WaitAsync(s_timeout);
+        }
+        Assert.IsFalse(lamp.Service.Context.SettingsSaved.IsCompleted);
+    }
+
+    [TestMethod]
+    public async Task FailedRollback_RestartsWithSavedSettings()
+    {
+        await using Lamp lamp = await Lamp.StartAsync();
+        LampService first = lamp.Service;
+        first.OnUse = static (_, _) => throw new FormatException("No light.");
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => lamp.Machine.UseSettingsAsync(s_before with { Color = "blue" }));
+        Assert.AreNotSame(first, lamp.Service);
+        Assert.AreEqual("red", lamp.Service.Context.GetSettings<LampSettings>().Color);
+    }
+
+    [TestMethod]
+    public async Task FailedOwnChange_UsesTheOldLiveValues()
+    {
+        await using Lamp lamp = await Lamp.StartAsync();
+        LampService first = lamp.Service;
+        first.OnUse = static (settings, _) => settings.Color == "blue" ? throw new FormatException("No blue.") : Task.CompletedTask;
+        await Assert.ThrowsExactlyAsync<FormatException>(() => first.Context.ChangeSettingsAsync<LampSettings>(new(SettingEdit.Set("color", "blue")), first.UseSettingsAsync));
+        Assert.AreSame(first, lamp.Service);
+        Assert.AreEqual("red blue red", string.Join(' ', first.Colors));
+        Assert.IsTrue(first.Context.SettingsSaved.IsCompletedSuccessfully);
+    }
+
+    [TestMethod]
+    public async Task FailedOwnRollback_CannotBeSaved()
+    {
+        await using Lamp lamp = await Lamp.StartAsync();
+        LampService first = lamp.Service;
+        first.OnUse = static (_, _) => throw new FormatException("No light.");
+        await Assert.ThrowsExactlyAsync<FormatException>(() => first.Context.ChangeSettingsAsync<LampSettings>(new(SettingEdit.Set("color", "blue")), first.UseSettingsAsync));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(lamp.Machine.SaveSettingsAsync);
+        await lamp.Machine.RestartAsync();
+        Assert.AreEqual("red", lamp.Service.Context.GetSettings<LampSettings>().Color);
+    }
+
+    [TestMethod]
+    public async Task TestMachine_IgnoresAnAnswerAfterTheLiveDeadline()
+    {
+        var time = new FakeTimeProvider();
+        await using Lamp lamp = await Lamp.StartAsync(time);
+        TaskCompletionSource entered = new(), release = new();
+        lamp.Service.OnUse = (settings, _) =>
+        {
+            if (settings.Color != "blue") return Task.CompletedTask;
+            entered.SetResult();
+            return release.Task;
+        };
+        Task change = lamp.Machine.UseSettingsAsync(s_before with { Color = "blue" });
+        await entered.Task.WaitAsync(s_timeout);
+        time.Advance(TimeSpan.FromSeconds(10));
+        release.SetResult();
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => change.WaitAsync(s_timeout));
+        Assert.AreEqual("red blue red", string.Join(' ', lamp.Service.Colors));
+    }
+
+    [TestMethod]
     public async Task WhatNoMachineDoes_IsAnError()
     {
         await using Lamp lamp = await Lamp.StartAsync();
@@ -112,6 +215,7 @@ public sealed class LiveSettingsTests
         await AssertAsync("does not get the settings ProbeCards", new ProbeCards());
         await AssertAsync("The settings LampSettings have another password than before.", s_before with { Password = new Secret("another-52d8") });
         await AssertAsync("The settings LampSettings have another password than before.", s_before with { Password = null });
+        await AssertAsync("The settings LampSettings have another password than before.", s_before with { Account = "other" });
         await AssertAsync("A machine does not accept the settings LampSettings: color: This must have at most 10 characters.", s_before with { Color = "ultraviolet" });
         await AssertAsync("The service 'sample.lamp' does not accept the settings LampSettings: color: This is no color.", s_before with { Color = "none" });
         Assert.AreEqual("red", string.Join(' ', lamp.Service.Colors));
@@ -128,10 +232,10 @@ public sealed class LiveSettingsTests
         await using Lamp lamp = await Lamp.StartAsync();
         LampService service = lamp.Service;
         TaskCompletionSource entered = new(), release = new();
-        CancellationToken isOver = default;
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         service.OnUse = async (_, cancellationToken) =>
         {
-            isOver = cancellationToken;
+            using var registration = cancellationToken.Register(() => cancelled.TrySetResult());
             entered.TrySetResult();
             await release.Task;
         };
@@ -143,7 +247,7 @@ public sealed class LiveSettingsTests
         if (!isOwnChange)
         {
             await Assert.ThrowsAsync<Exception>(() => first);
-            while (!isOver.IsCancellationRequested) await Task.Delay(1);
+            await cancelled.Task.WaitAsync(s_timeout);
         }
         Task<string?> second = UseAsync("red", CancellationToken.None);
         await lamp.Machine.Process.PingAsync(CancellationToken.None);
@@ -151,6 +255,7 @@ public sealed class LiveSettingsTests
         service.OnUse = null;
         release.SetResult();
         Assert.IsNull(await second.WaitAsync(s_timeout));
+        if (isOwnChange) await first.WaitAsync(s_timeout);
         Assert.AreEqual("red blue red", string.Join(' ', service.Colors));
         Assert.AreEqual("red", service.Context.GetSettings<LampSettings>().Color);
 
@@ -187,10 +292,10 @@ public sealed class LiveSettingsTests
 
         internal LampService Service => _services[^1];
 
-        internal static async Task<Lamp> StartAsync()
+        internal static async Task<Lamp> StartAsync(TimeProvider? time = null, Action<string>? output = null)
         {
             var lamp = new Lamp();
-            lamp.Machine = await TestMachine.StartAsync<LampService>(new TestMachineOptions { Settings = [s_before] }, context =>
+            lamp.Machine = await TestMachine.StartAsync<LampService>(new TestMachineOptions { Settings = [s_before], Time = time, Output = output }, context =>
             {
                 var service = new LampService(context.GetSettings<LampSettings>(), context.GetSettings<LampSwitch>(), context);
                 lamp._services.Add(service);
@@ -211,7 +316,11 @@ internal sealed record LampSettings : ICheckSettings
     [System.ComponentModel.DataAnnotations.StringLength(10)]
     public string Color { get; init; } = "white";
 
+    /// <summary>Whose lamp it is.</summary>
+    public string Account { get; init; } = "owner";
+
     /// <summary>What opens the lamp.</summary>
+    [BelongsTo(nameof(Account))]
     public Secret? Password { get; init; }
 
     public void Check(SettingProblems problems)

@@ -32,7 +32,8 @@ internal sealed partial class SettingsManager
         string service = trial.Loaded.Holder.Id;
         SetStep(trial, Step.Using, UseTimeout);
         if (!_manager.BeginTrial(service, process, launch)) return $"{service} has ended before it has used the new settings.";
-        return await UseAsync(trial, launch, process, trial.Candidate.Merged, "new", sends: trial.Own is null);
+        if (await UseAsync(trial, launch, process, trial.Candidate.Merged, "new", sends: trial.Own is null) is not var (what, why)) return null;
+        return why is null ? $"{what}." : $"{what}: {why}";
     }
 
     /// <summary>Gives the old values back to the process on trial, which then goes on with them.</summary>
@@ -41,15 +42,17 @@ internal sealed partial class SettingsManager
     {
         (Group group, string service) = (trial.Group, trial.Loaded.Holder.Id);
         if (trial.Launch is not { } launch || trial.Use is null || !_manager.IsReady(service, launch) || FindLive(trial.Loaded, group, group.Merged) is not { } process) return false;
-        if (await UseAsync(trial, launch, process, group.Merged, "old", sends: true) is { } problem)
+        if (await UseAsync(trial, launch, process, group.Merged, "old", sends: true) is var (what, _))
         {
-            Log.Warn($"{service} starts again, because it does not go back to its settings while it runs: {problem}");
+            Log.Warn($"{what}, so it starts again.");
             return false;
         }
         return trial.Loaded.Holder.Keep(trial);
     }
 
-    private async Task<string?> UseAsync(Trial trial, ServiceTrial launch, IMelodyProcess process, MergedSettings values, string which, bool sends)
+    /// <summary>Lets a process use values, and waits until it does.</summary>
+    /// <returns><see langword="null"/> when it uses them. Otherwise what has happened, and the reason if there is one. The reason can repeat a private value of the service, so it is not for the log.</returns>
+    private async Task<(string What, string? Why)?> UseAsync(Trial trial, ServiceTrial launch, IMelodyProcess process, MergedSettings values, string which, bool sends)
     {
         (Group group, string service) = (trial.Group, trial.Loaded.Holder.Id);
         var use = new ServiceUse(process, _time.GetElapsedTime(0) + UseTimeout);
@@ -59,8 +62,8 @@ internal sealed partial class SettingsManager
         if (sends) _ = SendAsync();
         await WaitAsync(Task.WhenAny((Task)use.Used, launch.Failed), UseTimeout);
         isOver.Cancel();
-        if (use.Used.IsCompleted) return await use.Used is { } problem ? $"{service} cannot use the {which} settings: {SettingProblems.Shorten(problem.Length == 0 ? "It gives no reason." : problem, SettingProblems.MaxTextLength)}" : null;
-        return launch.Failed.IsCompleted ? $"{service} has failed before it has used the {which} settings: {await launch.Failed}" : $"{service} has not used the {which} settings after {UseTimeout.TotalSeconds:0} seconds.";
+        if (use.Used.IsCompleted) return await use.Used is { } problem ? ($"{service} cannot use the {which} settings", SettingProblems.Shorten(problem.Length == 0 ? "It gives no reason." : problem, SettingProblems.MaxTextLength)) : null;
+        return launch.Failed.IsCompleted ? ($"{service} has failed before it has used the {which} settings", await launch.Failed) : ($"{service} has not used the {which} settings after {UseTimeout.TotalSeconds:0} seconds", null);
 
         async Task SendAsync()
         {

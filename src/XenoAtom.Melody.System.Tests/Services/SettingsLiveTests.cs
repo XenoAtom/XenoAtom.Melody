@@ -8,6 +8,7 @@ using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Services.Control;
 using XenoAtom.Melody.SystemHost;
+using XenoAtom.Melody.Tests;
 using static XenoAtom.Melody.System.Tests.SettingsMachine;
 
 namespace XenoAtom.Melody.System.Tests;
@@ -198,11 +199,12 @@ public sealed class SettingsLiveTests
     }
 
     [TestMethod]
-    [DataRow("refuses")]
-    [DataRow("hangs")]
-    [DataRow("ends")]
-    public async Task AProcessThatCannotGoBack_StartsAgain(string how)
+    [DataRow("refuses", "cannot use the old settings")]
+    [DataRow("hangs", "has not used the old settings after 10 seconds")]
+    [DataRow("ends", "has failed before it has used the old settings")]
+    public async Task AProcessThatCannotGoBack_StartsAgain(string how, string reason)
     {
+        using var log = new TestLog();
         await using SettingsMachine machine = await StartAsync();
         FakeProcess process = Last(machine);
         process.OnUseSettings = (values, _) =>
@@ -223,6 +225,9 @@ public sealed class SettingsLiveTests
         SettingsChange end = await machine.EndAsync(editor, id);
         Assert.AreEqual((SettingsResult.Undone, "sample.clock cannot use the new settings: The card is gone."), (end.Result, end.Error));
         await AssertUndoneAsync(machine, 2, Paris, Rome);
+        string[] lines = [.. log.Entries.Select(static entry => entry.Message)];
+        Assert.ContainsSingle(line => line == $"sample.clock {reason}, so it starts again.", lines);
+        Assert.IsFalse(lines.Any(static line => line.Contains("The old one too.")), "What a service says can have a private value.");
     }
 
     [TestMethod]

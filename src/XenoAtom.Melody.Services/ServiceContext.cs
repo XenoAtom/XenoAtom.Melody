@@ -80,8 +80,8 @@ public sealed class ServiceContext
     /// </remarks>
     /// <typeparam name="T">A record with a <see cref="MelodySettingsAttribute"/> that is a parameter of the constructor of the service.</typeparam>
     /// <param name="change">The change.</param>
-    /// <param name="use">Uses the new values. It runs on the <see cref="Loop"/>, and gets <see cref="Stopping"/>. When it throws an exception, whoever follows the change sees the message, and so does the log. It must
-    /// not have a password.</param>
+    /// <param name="use">Uses the new values. It runs on the <see cref="Loop"/>, and gets <see cref="Stopping"/>. When it throws an exception, whoever follows the change sees the message, so it must not have a
+    /// password. This method throws the same exception again. The log has its message only when your code lets it end a call.</param>
     /// <returns>What is wrong with the change. Then nothing has happened. Without a problem, the service uses the new values now. When they are the same as before, <paramref name="use"/> was not called.</returns>
     /// <exception cref="InvalidOperationException">The constructor has no such parameter.</exception>
     /// <exception cref="JsonRpcException">System cannot make this change now. Its <see cref="JsonRpcException.Code"/> is one of <c>melody.settings</c>, or <see cref="JsonRpcErrorCodes.Exhausted"/> after too many
