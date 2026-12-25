@@ -372,6 +372,7 @@ A report has up to two parts, which become one file, whichever comes first:
 - **Limits:** 5 crashes per component in 60 seconds, 5 reports per component and 50 in total, and 64 Ki characters per report. The two parts of a crash count once.
 - **Disk errors:** Up to 16 reports of dumps stay in memory. The service writes them again each minute and when it stops. `AddFileAsync` and `AddExitAsync` fail instead, so that System tries again.
 - **Files:** `<number>-<component>-<pid>.txt` in the state directory of the service. The first line is what `ListAsync` shows, in JSON. They hold data of the process, so no other service can read them.
+- **Passwords:** A report has no memory of the process, so it does not have the text of a [password](../02-services/09-settings.md#where-the-text-can-be). The registers of the crashed thread can have a few characters of one. The files in `/melody/crash-early` are complete dumps of Stage 2, and System has a password in its memory during a change and at a start of its service.
 
 ### No Crash Is Lost
 

@@ -43,7 +43,7 @@ The detailed ordering and user-namespace barrier are in [03](03-linux-uapi.md#sa
 - Landlock does not retroactively confine pre-opened files. `IOCTL_DEV` rights attach when a device is opened; a pre-opened device grant does not gain a per-ioctl sandbox merely by passing it to a confined child.[^landlock]
 - Before exec, seccomp denies kernel administration, mounts, namespace creation, key rings and selected cross-process operations with `EPERM`. `clone3` returns `ENOSYS` so libc can fall back to flag-checked `clone`. Numbers above the pinned tables also return `ENOSYS` for supported ABIs. `SeccompProfileTests` checks the compiled filter against the reviewed list on both architectures. Keep `io_uring` policy consistent with [03](03-linux-uapi.md#io_uring-optional-performance-explicit-authority).
 - Enforce cgroup memory/CPU/pids limits, FD limits, and IPC/buffer quotas. Bound logs and [crash reports](02-boot-and-self-hosting.md#crash-reports). Resource exhaustion is part of the isolation model.
-- Reports can expose command lines and register values; full dumps also contain process memory. Root owns the directories (`0700`) and files (`0600`). A confined component has neither them nor the [coredump socket](03-linux-uapi.md#core-dumps) in [its view](#component-file-view), and no Landlock rule for them.
+- Reports can expose command lines and register values, and so a few characters of a [password](../02-services/09-settings.md#where-the-text-can-be). Full dumps also contain process memory. Root owns the directories (`0700`) and files (`0600`). A confined component has neither them nor the [coredump socket](03-linux-uapi.md#core-dumps) in [its view](#component-file-view), and no Landlock rule for them.
 - Launch with an environment allowlist. Do not inherit `LD_PRELOAD`, loader search paths, CLR profiling/startup hooks, or arbitrary .NET host overrides from editable source/config.
 
 ### Component File View
@@ -122,7 +122,7 @@ A service that a developer works on has the sandbox that it will have when it is
 
 | | Every service | During development |
 | :--- | :--- | :--- |
-| Diagnostics of .NET | Off | On, without those for a debugger. Their socket is in `/run/melody/diagnostics/<id>`, the only folder where Landlock allows one. It is a file system of its own for each process, and also its `TMPDIR`. The kernel removes it with the process, also after a crash |
+| Diagnostics of .NET | Off | On, without those for a debugger. Their socket is in `/run/melody/diagnostics/<id>`, the only folder where Landlock allows one. It is a file system of its own for each process, and also its `TMPDIR`. The kernel removes it with the process, also after a crash. Such a process never gets a [password](../02-services/07-hot-reload-and-profilers.md#passwords) |
 | `listen` | Only with a granted port | Allowed, because the diagnostics listen on a Unix socket |
 | TCP | Only with the network | With Hot Reload, one port on `127.0.0.1`. Without the right to the network, the service still has a network of its own: System creates it before the process, listens in it, and Landlock allows only this port |
 
@@ -175,7 +175,8 @@ Every client of `melody.services` can see [which services run and why](../02-ser
 - **In a development image,** `melody.devlink` has all of these permissions. Each [paired PC](#access-from-the-pc) uses them through this service, which tells System which PC it is.
 - **Nobody answers their own question.** System knows who asks from the connection, and for a PC from its paired key.
 - **When a setting changes,** System logs the caller, the group and the name of the setting. It omits the value, and the key of an entry. For a change from a PC, the caller is `melody.devlink`. The history also has the name of the PC, the reason, and who has allowed the change.
-- **Settings are not secrets.** The kernel logs its command line, including `melody.set`. A service can also report what it uses. For example, `melody.network` logs the addresses of the cards.
+- **Passwords are not among these values.** Every client sees only whether there is one. Only a service of the image with `Secrets = true` in its grant gets the text, at its start. [Passwords](../02-services/09-settings.md#passwords) has the limits: the disk is not encrypted, and a paired PC of a development image can replace the service or System.
+- **All other settings are not secrets.** The kernel logs its command line, including `melody.set`. A service can also report what it uses. For example, `melody.network` logs the addresses of the cards.
 
 ### Screen and Keys
 

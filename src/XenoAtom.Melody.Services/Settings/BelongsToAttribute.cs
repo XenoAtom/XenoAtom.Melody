@@ -8,7 +8,7 @@ namespace XenoAtom.Melody.Services;
 
 /// <summary>
 /// Says what a <see cref="Secret"/> is for: the settings beside it that name the other side, such as the name of a network and the kind of its protection. System keeps a password only together with these
-/// values. When one of them changes and nobody types the password again, System drops it. So nobody can lead the password of one network to another one.
+/// values. It refuses a change of one of them, unless a person sets the password again in the same change, or sets it to <see langword="null"/>. So nobody can lead the password of one network to another one.
 /// </summary>
 /// <param name="names">The names of the properties in C#, at least one, such as <c>nameof(Ssid)</c>. They are in the same record. None of them is a <see cref="Secret"/> or a dictionary, and none has a <see cref="ReplacedByAttribute"/> or replaces another one.</param>
 /// <example>

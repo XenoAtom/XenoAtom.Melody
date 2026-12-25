@@ -19,7 +19,8 @@ namespace XenoAtom.Melody.Services;
 /// line cannot set it. <see cref="BelongsToAttribute"/> says what the password is for. The image has to approve the service with <c>Secrets = true</c> in its <c>[assembly: Grant]</c>.</para>
 /// <para>Only <see cref="Reveal"/> gives the text. So a line in the log, the message of an exception or JSON does not have it by mistake. This does not protect the memory of the service: whoever can read that, or a dump
 /// of it, can read the password too. Call <see cref="Reveal"/> only where the text is needed, and do not keep the result.</para>
-/// <para>In <see cref="ICheckSettings.Check"/>, the text is not known.</para>
+/// <para>In <see cref="ICheckSettings.Check"/>, the text is not known. The method has to accept a password that <see cref="IsLost"/>, because otherwise the other values of the group do not count either.</para>
+/// <para>A version of the service that was deployed from the PC gets no password, because the PC can read its memory. <see cref="IsLost"/> is <see langword="true"/> there.</para>
 /// </remarks>
 [JsonConverter(typeof(SecretConverter)), JsonRpcSchemaString(IsWriteOnly = true), SecretSetting(true), DebuggerDisplay(SecretConverter.Shown)]
 public sealed class Secret
