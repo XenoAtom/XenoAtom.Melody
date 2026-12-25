@@ -80,6 +80,28 @@ public sealed class ServicesTests
         Assert.AreEqual(JsonRpcErrorCodes.DeadlineExceeded, exception.Code);
     }
 
+    /// <summary>A machine that loses its power ends no connection, so the first call on each old one fails. Nobody sends a change twice, so it needs a connection that works.</summary>
+    [TestMethod]
+    [DataRow(true, false)]
+    [DataRow(true, true, DisplayName = "The claim has a new connection already")]
+    [DataRow(false, false, DisplayName = "The claim has had no connection")]
+    public async Task AChange_AfterALossOfPower_IsMadeOnce(bool hasClaimed, bool hasRead)
+    {
+        await using PairedMachine machine = await StartAsync();
+        await using var cable = new Cable(machine.Known.Port);
+        await using var device = new MelodyDevice(machine.Known with { Port = cable.Port }, machine.Key);
+        if (hasClaimed) await device.ClaimAsync(TestContext.CancellationToken);
+        await device.Open<IServices>().ListContractsAsync(TestContext.CancellationToken);
+
+        cable.ResetMachine();
+        if (hasRead) await device.Open<IDevlink>().GetDeviceAsync(TestContext.CancellationToken);
+        await device.PowerOffAsync(TestContext.CancellationToken);
+        Assert.AreSequenceEqual(["power off"], _services.Calls);
+
+        cable.ResetMachine();
+        await device.ReleaseAsync(TestContext.CancellationToken);
+    }
+
     [TestMethod]
     public async Task AChange_IsRefused_WhileSomebodyElseWorksWithTheMachine()
     {
