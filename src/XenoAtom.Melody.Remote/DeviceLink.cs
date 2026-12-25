@@ -369,7 +369,7 @@ internal sealed class DeviceLink : IDisposable
         }
         catch (Exception exception)
         {
-            if (stream is not null && !OperatingSystem.IsMacOS()) await stream.DisposeAsync().ConfigureAwait(false); // See MacOSTlsStream.
+            if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false); // Also on macOS, because the handshake has failed: see MacOSTlsStream.End.
             socket.Dispose();
             if (isOther) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"The computer at {device.Address}:{device.Port} is not {device.Name}: it has another key. Nothing was sent to it.", exception);
             throw;

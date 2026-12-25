@@ -4,18 +4,28 @@
 
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 
 namespace XenoAtom.Melody.Remote;
 
 /// <summary>
-/// A connection with TLS 1.3 on macOS. Its end closes the socket, and never disposes the <see cref="SslStream"/>: .NET 11 would free a handle that a pending callback of the framework Network still
-/// uses, and this ends the whole process (https://github.com/dotnet/runtime/issues/139655). Some memory and an open file stay for each connection instead, until the process ends, and after some hundred
-/// connections each new one is slower. .NET 12 waits for the callbacks: remove this class then.
+/// A connection with TLS 1.3 on macOS, which ends without a crash of the process and leaves no open file. .NET 11 can do only one of both (https://github.com/dotnet/runtime/issues/139655):
+/// <list type="bullet">
+/// <item>To dispose the <see cref="SslStream"/> frees a handle that a pending callback of the framework Network still uses. To shut it down while a read waits and the machine sends completes this read
+/// twice. Both end the process.</item>
+/// <item>To close only the socket leaves the connection of the framework open. After some hundred connections, no new one gets through.</item>
+/// </list>
+/// So the end closes the socket, which ends all reads and writes. The last one of them shuts the stream down, and nothing disposes it: some memory stays until the process ends. .NET 12 waits for the
+/// callbacks: remove this class then.
 /// </summary>
 /// <param name="stream">The stream after its handshake.</param>
 /// <param name="socket">The socket below it.</param>
 internal sealed class MacOSTlsStream(SslStream stream, Socket socket) : Stream
 {
+    // The reads and writes that have not returned, and one more until the stream is disposed.
+    private int _uses = 1;
+    private int _isDisposed;
+
     public override bool CanRead => stream.CanRead;
 
     public override bool CanWrite => stream.CanWrite;
@@ -26,21 +36,77 @@ internal sealed class MacOSTlsStream(SslStream stream, Socket socket) : Stream
 
     public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
-    public override int Read(byte[] buffer, int offset, int count) => stream.Read(buffer, offset, count);
+    /// <summary>Ends TLS on macOS, when nothing reads or writes any more.</summary>
+    /// <param name="stream">The stream. It is disposed when that is safe: after a handshake that has failed, because no callback of a read or a write can be pending, and with TLS 1.2, for which .NET does
+    /// not use the framework Network.</param>
+    internal static void End(SslStream stream)
+    {
+        if (stream is { IsAuthenticated: true, SslProtocol: SslProtocols.Tls13 }) _ = stream.ShutdownAsync(); // It has cancelled the connection when it returns.
+        else stream.Dispose();
+    }
 
-    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => stream.ReadAsync(buffer, offset, count, cancellationToken);
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        BeginUse();
+        try
+        {
+            return stream.Read(buffer, offset, count);
+        }
+        finally
+        {
+            EndUse();
+        }
+    }
 
-    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => stream.ReadAsync(buffer, cancellationToken);
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
-    public override void Write(byte[] buffer, int offset, int count) => stream.Write(buffer, offset, count);
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        BeginUse();
+        try
+        {
+            return await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            EndUse();
+        }
+    }
 
-    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => stream.WriteAsync(buffer, offset, count, cancellationToken);
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        BeginUse();
+        try
+        {
+            stream.Write(buffer, offset, count);
+        }
+        finally
+        {
+            EndUse();
+        }
+    }
 
-    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => stream.WriteAsync(buffer, cancellationToken);
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
-    public override void Flush() => stream.Flush();
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        BeginUse();
+        try
+        {
+            await stream.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            EndUse();
+        }
+    }
 
-    public override Task FlushAsync(CancellationToken cancellationToken) => stream.FlushAsync(cancellationToken);
+    // SslStream has nothing to flush: a write goes to the socket at once.
+    public override void Flush()
+    {
+    }
+
+    public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
 
@@ -48,7 +114,27 @@ internal sealed class MacOSTlsStream(SslStream stream, Socket socket) : Stream
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) socket.Dispose();
+        if (disposing && Interlocked.Exchange(ref _isDisposed, 1) == 0)
+        {
+            socket.Dispose();
+            EndUse();
+        }
         base.Dispose(disposing);
+    }
+
+    private void BeginUse()
+    {
+        for (int uses = Volatile.Read(ref _uses); ;)
+        {
+            ObjectDisposedException.ThrowIf(uses == 0, this);
+            int found = Interlocked.CompareExchange(ref _uses, uses + 1, uses);
+            if (found == uses) return;
+            uses = found;
+        }
+    }
+
+    private void EndUse()
+    {
+        if (Interlocked.Decrement(ref _uses) == 0) End(stream);
     }
 }
