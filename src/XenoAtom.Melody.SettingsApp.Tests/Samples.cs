@@ -28,7 +28,8 @@ internal static class Samples
             "count": { "description": "How often.", "type": "integer", "format": "int32", "minimum": 1, "maximum": 10, "default": 3 },
             "zone": { "description": "The time zone.", "type": ["string", "null"], "maxLength": 20, "default": null },
             "servers": { "description": "The servers.", "type": "array", "maxItems": 3, "items": { "type": "string", "minLength": 1 }, "default": [] },
-            "password": { "description": "The password of the zone.", "type": ["string", "null"], "minLength": 4, "default": null, "writeOnly": true, "x-secret": true, "x-belongs-to": ["zone"] },
+            "account": { "description": "Whose password it is.", "type": ["string", "null"], "default": null },
+            "password": { "description": "The password of the account.", "type": ["string", "null"], "minLength": 4, "default": null, "writeOnly": true, "x-secret": true, "x-belongs-to": ["account"] },
             "cards": {
               "description": "The cards.", "type": "object", "default": {},
               "additionalProperties": { "description": "A card.", "type": "object", "properties": { "address": { "description": "Its address.", "type": "string" } }, "required": ["address"], "additionalProperties": false }
@@ -40,10 +41,10 @@ internal static class Samples
         """;
 
     /// <summary>What counts for <see cref="Schema"/>.</summary>
-    internal static readonly SettingsState State = new("test.all", 2, "1-5", """{"count":4}""",
+    internal static readonly SettingsState State = new("test.all", 2, "1-5", """{"count":4,"account":"me","password":{"$secret":true}}""",
     [
         new("isOn", "true", "default"), new("mode", "\"Fast\"", "image"), new("count", "4", "machine"), new("zone", "null", "default"), new("servers", """["a.example","b.example"]""", "image"),
-        new("password", """{"$secret":true}""", "machine"), new("cards/eth0/address", "\"10.0.0.2/24\"", "machine"),
+        new("account", "\"me\"", "machine"), new("password", """{"$secret":true}""", "machine"), new("cards/eth0/address", "\"10.0.0.2/24\"", "machine"),
     ], []);
 
     /// <summary><see cref="Schema"/> for a group whose change can make the machine less safe. Such a group cannot have a password.</summary>

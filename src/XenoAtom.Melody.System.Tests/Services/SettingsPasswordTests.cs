@@ -467,6 +467,31 @@ public sealed class SettingsPasswordTests
         await ChangeAsync(machine, client, Reset("zone"), Edit("password", "null"));
     }
 
+    /// <summary>The settings page changes one setting at a time, so a person gets to another account in three steps. No step depends on the text of the old password.</summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task WhatThePasswordBelongsTo_CanChangeAfterAReset(bool isLost)
+    {
+        await using (SettingsMachine before = Create())
+        {
+            await before.StartAsync();
+            await SetAsync(before, before.OpenEditor(), "password", First, Edit("zone", "\"Rome\""));
+        }
+        if (isLost) File.Delete(SecretsFile);
+        await using SettingsMachine machine = Create();
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        Assert.AreEqual(isLost ? Lost : Set, JsonNode.Parse((await ReadAsync(client)).Overrides)!["password"]!.ToJsonString());
+        Assert.StartsWith("password:", await RefusedAsync(client, Edit("zone", "\"Paris\"")));
+        await ChangeAsync(machine, client, Reset("password"));
+        await ChangeAsync(machine, client, Edit("zone", "\"Paris\""));
+        Assert.IsNull(Started(machine)["password"]);
+        await SetAsync(machine, client, "password", Second);
+        Assert.AreEqual(("Paris", Second), (Started(machine)["zone"]!.GetValue<string>(), Started(machine)["password"]!.GetValue<string>()));
+        Assert.IsEmpty((await ReadAsync(client)).Problems);
+    }
+
     [TestMethod]
     public async Task APreviewShowsTheSameLostPasswordAsTheGroup()
     {

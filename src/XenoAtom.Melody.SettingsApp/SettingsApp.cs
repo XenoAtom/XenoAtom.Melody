@@ -37,11 +37,11 @@ internal sealed class SettingsApp
     private readonly Lock _gate = new();
     private PageState _state = new();
     private readonly Dictionary<PageCommand, long> _enabledFrom = []; // Under _gate: the first picture with this answer enabled.
+    private readonly PasswordInput _password = new(); // Under _gate, see Update.
 
     // Only the loop of the events uses them.
     private PointerEvent? _pointer; // Null when a program has moved it, until a person does.
     private double _wheel;
-    private readonly PasswordInput _password = new();
     private CancellationTokenSource _pageEnded = new(); // Ends what follows the page on the screen.
 
     private SettingsApp(MelodyClient melody, AppSurface surface, TimeProvider clock, CancellationToken ended)
@@ -69,7 +69,7 @@ internal sealed class SettingsApp
         await ended.CancelAsync();
         await surface.DisposeAsync(); // Ends the wait for the screen.
         await Task.WhenAll(parts).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        app._password.Clear();
+        lock (app._gate) app._password.Clear();
         await first;
     }
 
@@ -165,13 +165,11 @@ internal sealed class SettingsApp
             {
                 _pointer = null;
                 Update(static state => state.Resize());
-                ForgetPassword();
             }
             if (e.HasFocus is { } hasFocus)
             {
                 _pointer = null;
                 Update(state => state.Interrupt() with { HasFocus = hasFocus });
-                ForgetPassword();
                 if (hasFocus) _reloads.Writer.TryWrite(true);
             }
             if (e.IsFromProgram)
@@ -179,7 +177,6 @@ internal sealed class SettingsApp
                 // Its pointer can be over a button, so the next click does not count before a person has moved it.
                 if (e.Pointer is not null) _pointer = null;
                 Update(static state => state.Interrupt() with { IsProgramTyping = true });
-                ForgetPassword();
             }
             else if (GetState().HasFocus)
             {
@@ -259,8 +256,8 @@ internal sealed class SettingsApp
                 if (!key.IsRepeat) Select(next < (isPassword ? PasswordInput.Fields : page.Texts.Length) ? new PageAction(PageCommand.Type, next) : new PageAction(PageCommand.Save));
                 return true;
             case KeyNames.Backspace when isPassword:
-                _password.RemoveLast(field);
-                break;
+                TypePassword(field, null);
+                return true;
             case KeyNames.Backspace when field < page.Texts.Length && page.Texts[field] is { Length: > 0 } before:
                 int count = before.Length > 1 && char.IsSurrogatePair(before[^2], before[^1]) ? 2 : 1;
                 Update(state => state.WithText(field, before[..^count]));
@@ -268,26 +265,38 @@ internal sealed class SettingsApp
             case not KeyNames.Backspace when text.Length == 0:
                 return false;
             case not KeyNames.Backspace when isPassword:
-                _password.Add(field, text);
-                break;
+                TypePassword(field, text);
+                return true;
             case not KeyNames.Backspace when field < page.Texts.Length && page.Texts[field].Length + text.Length <= SettingEditor.MaxLength:
                 Update(state => state.WithText(field, page.Texts[field] + text));
                 break;
         }
-        if (isPassword) ShowProblem(null);
         Select(new PageAction(PageCommand.Type, field)); // The row can have become longer than the page.
         return true;
     }
 
-    /// <summary>After an interruption, nothing is chosen any more, and nobody sees how much of a password was there.</summary>
-    private void ForgetPassword()
+    /// <summary>Lets a key change the password.</summary>
+    /// <param name="field">The number of the field.</param>
+    /// <param name="text">What the key adds, or <see langword="null"/> to remove the last character.</param>
+    private void TypePassword(int field, string? text) => Update(state =>
     {
-        if (!_password.HasText) return;
-        _password.Clear();
-        ShowProblem("Another app or a program came in between. Type the password again.");
-    }
+        // Other settings can have come since the key. Then nothing is chosen any more, and the key is no beginning of another password.
+        if (state is not { Page: EditPage { Before: { } before } page, Selected: { Command: PageCommand.Type, Number: var chosen } } || chosen != field) return state;
+        if (text is null) _password.RemoveLast(field);
+        else _password.Add(before, field, text);
+        return CreateView(state with { Page = page with { Problem = null } }).Select(new PageAction(PageCommand.Type, field));
+    });
 
-    private void ShowProblem(string? problem) => Update(state => state.Page is EditPage page ? state with { Page = page with { Problem = problem } } : state);
+    /// <summary>Forgets a password that is not complete, when the person has left the editor, has to look at the screen again, or has not seen the present settings before typing.</summary>
+    /// <param name="next">The next state.</param>
+    /// <param name="isInterrupted">Whether an app, a program or another size came in between.</param>
+    /// <returns>The state in which the page says so. Nothing is chosen, so the rest of what the person types goes nowhere.</returns>
+    private PageState ForgetPassword(PageState next, bool isInterrupted)
+    {
+        _password.Clear();
+        if (next.Page is not EditPage page) return next;
+        return next.Interrupt() with { Page = page with { Problem = isInterrupted ? "Another app or a program came in between. Type the password again." : PasswordInput.OtherSettings } };
+    }
 
     private void Select(int step) => Update(state => CreateView(state).Select(step));
 
@@ -377,7 +386,6 @@ internal sealed class SettingsApp
     {
         _pageEnded.Cancel();
         _pageEnded.Dispose();
-        _password.Clear();
         _pageEnded = CancellationTokenSource.CreateLinkedTokenSource(_ended);
         Update(state => state.Show(page));
         return _pageEnded.Token;
@@ -426,7 +434,7 @@ internal sealed class SettingsApp
         string id = CreateId();
         SettingsRequest? request = null;
         string path = string.Empty;
-        bool hasPassword = false;
+        string? password = null;
         Update(state =>
         {
             if (!Counts(state, command) || state.Page is not EditPage { Before: { } before, Setting: { } setting } page) return state;
@@ -434,21 +442,22 @@ internal sealed class SettingsApp
             SettingEdit? edit = new(path, SettingEditKind.Reset);
             if (command == PageCommand.Save)
             {
-                hasPassword = setting.Type.Shape == SettingShape.Secret;
-                (int Field, string Text)? problem = !hasPassword ? SettingEditor.FindProblem(setting, page.Texts, out edit) : _password.FindProblem(setting.Type) is { } wrong ? (0, wrong) : null;
+                bool isPassword = setting.Type.Shape == SettingShape.Secret;
+                (int Field, string Text)? problem = !isPassword ? SettingEditor.FindProblem(setting, page.Texts, out edit) : _password.FindProblem(setting.Type, before) is { } wrong ? (0, wrong) : null;
                 if (problem is var (field, text))
                 {
-                    if (hasPassword) _password.Clear();
+                    if (isPassword) _password.Clear();
                     PageAction first = SettingEditor.GetChoices(setting.Type).Length > 0 ? new(PageCommand.Choose, Name: page.Texts[0]) : new(PageCommand.Type, field);
                     return CreateView(state with { Page = page with { Problem = text } }).Select(first);
                 }
+                if (isPassword) password = _password.Take();
             }
-            request = new SettingsRequest(id, page.Group, before.View, hasPassword ? [] : [edit!]);
+            request = new SettingsRequest(id, page.Group, before.View, password is null ? [edit!] : []);
             return state.Show(new ChangePage(id, page.Group, page.Schema!.Risk.ToString()) { Editor = page with { Problem = null } });
         });
         if (request is null) return;
         _pageEnded.Cancel();
-        Task<bool> begun = hasPassword ? SetPasswordAsync(request, path, _password.Take()) : BeginAsync(id, () => _settings.ChangeAsync(request, _ended));
+        Task<bool> begun = password is not null ? SetPasswordAsync(request, path, password) : BeginAsync(id, () => _settings.ChangeAsync(request, _ended));
         Start(FollowChangeAsync(id, begun));
     }
 
@@ -644,12 +653,15 @@ internal sealed class SettingsApp
         lock (_gate) return _state;
     }
 
+    /// <summary>Goes to the next state. This is the only way to one, so each of them also decides about a password that is not complete.</summary>
     private void Update(Func<PageState, PageState> change)
     {
         lock (_gate)
         {
             PageState next = change(_state);
             if (next == _state) return;
+            bool isInterrupted = next.Interruptions != _state.Interruptions;
+            if (_password.HasText && (isInterrupted || _password.IsForOther(next.Question as SettingsState))) next = ForgetPassword(next, isInterrupted);
             if (!ReferenceEquals(next.Question, _state.Question) || next.Interruptions != _state.Interruptions) _enabledFrom.Clear();
             _state = next;
         }

@@ -34,7 +34,13 @@ internal sealed partial record PageContent
 
             // What the schema does not know is there too, without a description.
             string[] names = state.IsUncertain ? [] : [.. page.Schema?.Root.Members.Where(static member => member.ReplacedBy is null).Select(static member => member.Name) ?? []];
-            foreach (string name in names.Union(state.Values.Select(static value => GetSetting(value.Path)))) lines.AddRange([new PageLine(0), .. CreateSetting(page.Schema?.Root.Find(name), name, [.. state.Values.Where(value => GetSetting(value.Path) == name)], state, obstacle is null)]);
+            foreach (string name in names.Union(state.Values.Select(static value => GetSetting(value.Path))))
+            {
+                SettingMember? setting = page.Schema?.Root.Find(name);
+                SettingValue[] values = [.. state.Values.Where(value => GetSetting(value.Path) == name)];
+                string? reason = setting is null ? null : SettingEditor.FindObstacle(setting, page.Schema!, state);
+                lines.AddRange([new PageLine(0), .. CreateSetting(setting, name, values, reason, obstacle is null)]);
+            }
         }
         bool canEdit = lines.Exists(static line => line.Action is not null);
         return new PageContent(page.Group, [.. lines], [new PageButton("Back", new PageAction(PageCommand.Back))], $"{(canEdit ? "Up and Down choose a setting, and Enter changes it. Page Down shows more. " : string.Empty)}Press Escape to go back.");
@@ -42,9 +48,8 @@ internal sealed partial record PageContent
         static string GetSetting(string path) => SettingPath.Parse(path)?[0] ?? path;
     }
 
-    private static IEnumerable<PageLine> CreateSetting(SettingMember? setting, string name, SettingValue[] values, SettingsState state, bool canEdit)
+    private static IEnumerable<PageLine> CreateSetting(SettingMember? setting, string name, SettingValue[] values, string? obstacle, bool canEdit)
     {
-        string? obstacle = setting is null ? null : SettingEditor.FindObstacle(setting, state);
         // An entry of a dictionary has a value for each of its members.
         bool isSimple = values.Length == 1 && SettingPath.Parse(values[0].Path) is null or { Length: 1 };
         yield return new PageLine(0, [TextRun.Foreign(QuestionText.DescribePath(name), Ink.Accent), .. isSimple ? Describe(values[0]) : values.Length == 0 ? [": nothing"] : (TextRun[])[]])
@@ -70,7 +75,7 @@ internal sealed partial record PageContent
         if (page.State is not { } values) return new PageContent("Change a setting", [.. lines, new PageLine(0, "System is asked for the values.")], [cancel], Back);
 
         // Something else can have changed since the editor is open.
-        string? obstacle = SettingEditor.FindObstacle(page) ?? (page.Setting is { } known ? SettingEditor.FindObstacle(known, values) : "The service does not have this setting any more.");
+        string? obstacle = SettingEditor.FindObstacle(page) ?? (page.Setting is { } known ? SettingEditor.FindObstacle(known, page.Schema!, values) : "The service does not have this setting any more.");
         if (obstacle is not null) return new PageContent("Change a setting", [.. lines, new PageLine(0, TextRun.Foreign(obstacle.Length > 0 ? obstacle : "System accepts no change of this group now.", Ink.Bad))], [cancel], Back);
 
         SettingMember setting = page.Setting!;
@@ -78,6 +83,7 @@ internal sealed partial record PageContent
         bool isPassword = type.Shape == SettingShape.Secret, isSet = SettingEditor.IsSet(setting, values);
         lines.Add(new PageLine(0, TextRun.Foreign(type.Description)));
         lines.Add(new PageLine(0, ["Now", .. SettingEditor.Find(setting, values) is { } value ? Describe(value, Ink.Foreign) : [": nothing"]]));
+        if (setting.BelongsTo.Length > 0) lines.Add(new PageLine(0, "It is for: ", TextRun.Foreign(string.Join(", ", setting.BelongsTo.Select(name => $"{QuestionText.DescribePath(name)} {SettingEditor.Find(page.Schema!.Root.Find(name)!, values)?.Value ?? "nothing"}")))));
         if (page.Schema!.Risk != SettingRisk.None) lines.Add(new PageLine(0, QuestionText.DescribeRisk(page.Schema.Risk.ToString(), onPc: false)));
         if (isSet) lines.Add(new PageLine(0, new TextRun("Reset removes what this machine sets. Then the value of the image or the default counts.", Ink.Muted)));
         lines.Add(new PageLine(0));
@@ -101,9 +107,10 @@ internal sealed partial record PageContent
             }
             for (int i = 0; i < (isPassword ? PasswordInput.Fields : page.Texts.Length); i++)
             {
-                var action = new PageAction(PageCommand.Type, i);
+                // The page shows the settings of the other change while one runs, so it is not known what a password would be for.
+                PageAction? action = isPassword && values.Trial is not null ? null : new PageAction(PageCommand.Type, i);
                 string name = (isPassword, i) switch { (true, 0) => "Password: ", (true, _) => "Again:    ", _ => "> " };
-                lines.Add(new PageLine(0, name, TextRun.Foreign(isPassword ? string.Empty : page.Texts[i], Ink.Normal), new TextRun(state.Selected == action ? "_" : string.Empty, Ink.Accent)) { Action = action });
+                lines.Add(new PageLine(0, name, TextRun.Foreign(isPassword ? string.Empty : page.Texts[i], Ink.Normal), new TextRun(action is not null && state.Selected == action ? "_" : string.Empty, Ink.Accent)) { Action = action });
             }
         }
         if (page.Problem is { } problem) lines.AddRange([new PageLine(0), .. PageLine.FromText(problem, Ink.Bad)]);

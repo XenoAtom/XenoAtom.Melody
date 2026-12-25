@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Globalization;
 using XenoAtom.Melody.Dashboard;
 
 namespace XenoAtom.Melody.SettingsApp.Tests;
@@ -206,7 +207,9 @@ public sealed partial class SettingsAppTests
         int count = 0;
         _settings.OnChange = async () =>
         {
-            if (++count == 1) await JsonRpcConnection.Current!.CloseAsync(new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The connection is lost."));
+            if (++count > 1) return [];
+            _settings.Values.Value = Create(account: "other"); // It is too late to change what the person has decided.
+            await JsonRpcConnection.Current!.CloseAsync(new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The connection is lost."));
             return [];
         };
         await EditAsync(isPassword ? "password" : "count");
@@ -215,7 +218,7 @@ public sealed partial class SettingsAppTests
         Click(Save);
         string request = isPassword ? "password melody.time 1-5 password" : "Set melody.time 1-5 count 4";
         await ExpectRequestsAsync(request, $"{request} again");
-        if (isPassword) Assert.AreEqual("s3cret", _settings.Password);
+        if (isPassword) CollectionAssert.AreEqual((string[])["s3cret", "s3cret"], _settings.Passwords);
         _settings.Change.Value = new SettingsChange(SettingsResult.Saved, "saved", Revision: 3);
         await SeeAsync("The new settings are saved.");
     });
@@ -237,7 +240,7 @@ public sealed partial class SettingsAppTests
         Assert.AreEqual(before, Read().ToString());
         Press(KeyNames.Enter, KeyNames.Enter, KeyNames.Enter);
         await ExpectRequestsAsync("password melody.time 1-5 password");
-        Assert.AreEqual("s3cret", _settings.Password);
+        CollectionAssert.AreEqual((string[])["s3cret"], _settings.Passwords);
         await SeeAsync("System checks the change.");
     });
 
@@ -256,7 +259,7 @@ public sealed partial class SettingsAppTests
         await WritePasswordAsync("abcd", "abcd"); // Nothing of before is there any more.
         Click(Save);
         await ExpectRequestsAsync("password melody.time 1-5 password");
-        Assert.AreEqual("abcd", _settings.Password);
+        CollectionAssert.AreEqual((string[])["abcd"], _settings.Passwords);
     });
 
     /// <summary>Nobody sees which part of the password is there after an interruption, so nothing of it stays.</summary>
@@ -277,7 +280,78 @@ public sealed partial class SettingsAppTests
         await WritePasswordAsync("other", "other");
         Click(Save);
         await ExpectRequestsAsync("password melody.time 1-5 password");
-        Assert.AreEqual("other", _settings.Password);
+        CollectionAssert.AreEqual((string[])["other"], _settings.Passwords);
+    });
+
+    /// <summary>
+    /// A password is only for the settings under which the person began to type it. Otherwise it could go to an account or a server that the person has not seen, because System takes the values of the request for it.
+    /// </summary>
+    [TestMethod]
+    [DataRow("account", false)]
+    [DataRow("account", true)]
+    [DataRow("count", true)]
+    [DataRow("connection", false)]
+    [DataRow("connection", true)]
+    [DataRow("trial", true)]
+    public Task Password_IsOnlyForTheSettingsThatThePersonHasSeen(string change, bool isComplete) => RunAsync(async () =>
+    {
+        await EditAsync("password");
+        await GetReadyAsync(Save);
+        await WritePasswordAsync("s3cret", isComplete ? "s3cret" : string.Empty);
+        Press(KeyNames.Up);
+        await SeeAsync("Password: _"); // So the app has seen the keys.
+        string view = "1-5";
+        switch (change)
+        {
+            case "connection":
+                _settings.Values.Fail(JsonRpcErrorCodes.Unavailable, "System does not answer.");
+                await SeeAsync("System does not answer.");
+                await PassSecondAsync();
+                break;
+            case "trial":
+                _settings.Values.Value = Create(account: "other") with { Trial = new("melody.devlink", "desk", null, 9) };
+                await SeeAsync("Another change of this group runs now.");
+                _settings.Values.Value = Samples.State; // It is undone.
+                break;
+            default:
+                view = "1-6";
+                _settings.Values.Value = change == "account" ? Create(account: "other") : Create(count: 5);
+                break;
+        }
+        await SeeAsync("The settings can have changed since you began to type.", Palette.Bad);
+
+        // The rest of what the person types is not another password, and the way to the button is gone too.
+        Write("ret");
+        Press(KeyNames.Enter, KeyNames.Enter, KeyNames.Enter);
+        await GetReadyAsync(Save);
+        await SeeAsync("The settings can have changed since you began to type.", Palette.Bad);
+        Click(Save);
+        await SeeAsync("There is no password yet.", Palette.Bad);
+        Assert.IsEmpty(_settings.Requests);
+        await WritePasswordAsync("another", "another");
+        Click(Save);
+        await ExpectRequestsAsync($"password melody.time {view} password");
+        CollectionAssert.AreEqual((string[])["another"], _settings.Passwords);
+    });
+
+    /// <summary>The page shows the settings of the other change then, and nobody knows whether they stay.</summary>
+    [TestMethod]
+    public Task Password_CannotBeTypedDuringAnotherChange() => RunAsync(async () =>
+    {
+        await EditAsync("password");
+        _settings.Values.Value = Create(account: "other") with { Trial = new("melody.devlink", "desk", null, 9) };
+        await SeeAsync("Another change of this group runs now.");
+        Assert.IsFalse(Read().Has("Password: _"), "It has no cursor, so nobody expects that it takes a text.");
+        Write("s3cret");
+        Press(KeyNames.Enter, KeyNames.Down);
+        Write("s3cret");
+        await WaitForEventsDuringAnotherChangeAsync();
+        _settings.Values.Value = Samples.State;
+        await SeeAsync("Password: _");
+        await GetReadyAsync(Save);
+        Click(Save);
+        await SeeAsync("There is no password yet.", Palette.Bad);
+        Assert.IsEmpty(_settings.Requests);
     });
 
     /// <summary>A text that everybody can see stays when the display starts again. Of a password, nothing does.</summary>
@@ -324,6 +398,13 @@ public sealed partial class SettingsAppTests
         Assert.IsEmpty(_settings.Requests);
     });
 
+    /// <summary>Creates the settings after a change of somebody else.</summary>
+    private static SettingsState Create(string account = "me", int count = 4) => Samples.State with
+    {
+        View = "1-6",
+        Values = [.. Samples.State.Values.Select(value => value.Path switch { "account" => value with { Value = $"\"{account}\"" }, "count" => value with { Value = count.ToString(CultureInfo.InvariantCulture) }, _ => value })],
+    };
+
     private static SurfaceEvent Key(string name, string text) => new(Key: new KeyEvent(name, 28, IsDown: true, IsRepeat: false, KeyModifiers.None, text));
 
     /// <summary>Opens the editor of a setting with the keyboard.</summary>
@@ -336,6 +417,18 @@ public sealed partial class SettingsAppTests
         Press([.. Enumerable.Repeat(KeyNames.Down, Array.IndexOf(rows, setting) + 1), KeyNames.Enter]);
         await SeeAsync($"{setting} of melody.time");
         await SeeAsync("Now: ");
+    }
+
+    /// <summary>Waits until the app has seen all events. A key that does nothing changes no picture, but the pointer that comes after it changes its cursor.</summary>
+    private async Task WaitForEventsDuringAnotherChangeAsync()
+    {
+        FakeSurface surface = _display.Surface!;
+        foreach ((string text, bool isButton) in ((string, bool)[])[("Another change of this group", false), ("Cancel", true)])
+        {
+            (double x, double y) = PlaceOf(text);
+            Send(new SurfaceEvent(Pointer: new PointerEvent(x, y)));
+            await _display.WaitForAsync(() => surface.Cursors.LastOrDefault() is "Hand" == isButton, text);
+        }
     }
 
     /// <summary>Types into the field that is chosen.</summary>

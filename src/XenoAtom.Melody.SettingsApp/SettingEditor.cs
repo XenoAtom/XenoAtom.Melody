@@ -33,14 +33,15 @@ internal static class SettingEditor
     };
 
     /// <summary>Finds out why this page has no editor for a setting.</summary>
-    /// <returns>The reason in a sentence, or <see langword="null"/>.</returns>
-    internal static string? FindObstacle(SettingMember setting, SettingsState state) => FindObstacle(setting, state, s_isObserved);
+    /// <returns>The reason for a person, or <see langword="null"/>.</returns>
+    internal static string? FindObstacle(SettingMember setting, SettingsSchema schema, SettingsState state) => FindObstacle(setting, schema, state, s_isObserved);
 
-    /// <inheritdoc cref="FindObstacle(SettingMember, SettingsState)"/>
+    /// <inheritdoc cref="FindObstacle(SettingMember, SettingsSchema, SettingsState)"/>
     /// <param name="setting">The setting.</param>
+    /// <param name="schema">Its group.</param>
     /// <param name="state">What counts now.</param>
     /// <param name="isObserved">Whether others can read the memory of this page.</param>
-    internal static string? FindObstacle(SettingMember setting, SettingsState state, bool isObserved)
+    internal static string? FindObstacle(SettingMember setting, SettingsSchema schema, SettingsState state, bool isObserved)
     {
         SettingValue? value = Find(setting, state);
         return setting.Type switch
@@ -50,10 +51,15 @@ internal static class SettingEditor
             { Shape: SettingShape.Secret } when state.NoPasswords is { } reason => reason,
             { Shape: SettingShape.Secret } when isObserved => "The diagnostics of .NET are open for this page, so others could read a password in its memory. Start the page again to close them.",
             _ when value?.Source == "command-line" => "The kernel command line sets this, so a change would have no effect.",
+            _ when FindPassword(setting, schema, state) is { } password => $"The password '{password.Name}' belongs to this. Reset the password first, change this, and then set the password again.",
             { Shape: SettingShape.List } when value is not null && JsonNode.Parse(value.Value) is JsonArray list && list.Any(static item => SettingText.Write(item).Length == 0) => "This list has an empty value, which this page cannot write. Use 'melody settings set' on a paired PC.",
             _ => null,
         };
     }
+
+    /// <summary>Finds a password of this machine that belongs to a setting, also one that is lost. System does not change the setting without a new password, and this page cannot send both together.</summary>
+    private static SettingMember? FindPassword(SettingMember setting, SettingsSchema schema, SettingsState state) =>
+        Array.Find(schema.Root.Members, member => member.BelongsTo.Contains(setting.Name) && SecretReference.IsMark(JsonNode.Parse(state.Overrides)?[member.Name]));
 
     /// <summary>Gets the present value, or <see langword="null"/> when there is none.</summary>
     internal static SettingValue? Find(SettingMember setting, SettingsState state) => Array.Find(state.Values, value => SettingPath.Parse(value.Path) is [var name] && name == setting.Name);

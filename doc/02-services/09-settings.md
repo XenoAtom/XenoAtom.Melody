@@ -406,8 +406,9 @@ Choose a group, a setting and its new value, then "Save". "Reset" removes what t
 
 - A list has a field for each value. An empty field does not count.
 - The page checks the value before it asks System. If System refuses the change, "Edit again" goes back to what you typed.
-- When somebody else changes the group while you type, your text stays. The page shows the new values, and "Save" waits until you could see them.
-- Type a [password](#passwords) twice. When another app comes to the front or a program types, the page forgets what you typed.
+- When somebody else changes the group while you type, your text stays, except a password. The page shows the new values, and "Save" waits until you could see them.
+- Type a [password](#passwords) twice. The page shows [what it belongs to](#what-a-password-belongs-to), such as an account.
+- **A password goes only to an account that you have seen.** The page forgets what you typed when something else changes the group, or the connection to System is lost. It does the same when another app comes to the front, the size of the screen changes, or a program types.
 
 **The page has no editor for some settings,** and says why before you type anything:
 
@@ -416,6 +417,7 @@ Choose a group, a setting and its new value, then "Save". "Reset" removes what t
 - An entry of a dictionary, such as a network card. Use `melody settings set` on a paired PC.
 - A setting that the kernel command line sets, or that a newer one replaces.
 - A password that System would not take, for example because diagnostics are open.
+- A setting that a password of this machine [belongs to](#what-a-password-belongs-to), also a [lost](#a-lost-password) one. Reset the password, change the setting, and then set the password again. On a paired PC, `melody settings set` changes both together.
 
 ### Answer a question on the machine
 

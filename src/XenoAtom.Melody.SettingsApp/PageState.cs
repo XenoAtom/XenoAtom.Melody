@@ -85,7 +85,7 @@ internal sealed record EditPage(string Group, string Name) : ValuesPage(Group)
     internal string Path => SettingPath.Append(string.Empty, Name);
 
     /// <summary>Gets the values that a change is for, or <see langword="null"/> when there can be no change now.</summary>
-    internal SettingsState? Before => State is { Trial: null } state && Setting is { } setting && SettingEditor.FindObstacle(this) is null && SettingEditor.FindObstacle(setting, state) is null ? state : null;
+    internal SettingsState? Before => State is { Trial: null } state && Setting is { } setting && SettingEditor.FindObstacle(this) is null && SettingEditor.FindObstacle(setting, Schema!, state) is null ? state : null;
 }
 
 /// <summary>A question to the person in front of the screen.</summary>

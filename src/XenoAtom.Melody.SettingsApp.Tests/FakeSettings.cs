@@ -40,8 +40,8 @@ internal sealed class FakeSettings : ISettings
     /// <summary>Gets the id of the last change.</summary>
     internal string Id { get; private set; } = "";
 
-    /// <summary>Gets the text of the last password. The requests do not have it.</summary>
-    internal string? Password { get; private set; }
+    /// <summary>Gets the text of each password that a request had. The requests do not have it.</summary>
+    internal List<string> Passwords { get; } = [];
 
     /// <summary>Gets the requests until now.</summary>
     internal string[] Requests
@@ -141,7 +141,7 @@ internal sealed class FakeSettings : ISettings
     {
         Assert.IsEmpty(request.Edits);
         SettingPassword password = request.Passwords.Single();
-        Password = password.Text;
+        Passwords.Add(password.Text);
         return ChangeAsync(request.Id, $"password {request.Group} {request.View} {password.Path}");
     }
 

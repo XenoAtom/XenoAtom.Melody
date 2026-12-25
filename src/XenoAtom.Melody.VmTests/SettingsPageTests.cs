@@ -106,14 +106,18 @@ public sealed class SettingsPageTests : VmTest
             await SeeAsync(vm, "The new settings are saved.");
             Assert.AreEqual("default", (await vm.Device.GetSettingsAsync(Time)).Values.Single().Source);
 
-            // A password. Each picture is the same as before the first key.
+            // An account, and its password. Each picture is the same as before the first key of the password.
             Assert.IsNull((await GetVaultAsync(vm)).Password);
             await vm.PressKeysAsync("esc");
             await SeeAsync(vm, "servers: [], from: default");
             await vm.PressKeysAsync("esc");
             await OpenGroupAsync(vm, Vault);
             await SeeAsync(vm, "password: null, from: default");
-            await ChooseRowAsync(vm, rows: 2);
+            await ChooseRowAsync(vm, rows: 1);
+            await SeeAsync(vm, "account of test.vault");
+            await SaveAccountAsync("me", "me");
+            await ChooseRowAsync(vm, rows: 1);
+            await SeeAsync(vm, "It is for: account \"me\"");
             await SeeAsync(vm, "This page shows nothing of what you type");
             await SeeAsync(vm, "Save", Palette.Text);
             string before = await ReadScreenAsync(vm);
@@ -126,9 +130,47 @@ public sealed class SettingsPageTests : VmTest
             Assert.AreEqual(before, await ReadScreenAsync(vm));
             await SaveAsync(vm, fields: 2);
             await SeeAsync(vm, "The new settings are saved.", picture: "13-password-saved");
-            Assert.AreEqual(Hash(password), (await GetVaultAsync(vm)).Password);
+            Assert.AreEqual(("me", Hash(password)), await ReadVaultAsync());
             await vm.PressKeysAsync("esc");
             await SeeAsync(vm, "password: password, from: machine");
+
+            // Another account, in the way that the page says.
+            await SeeAsync(vm, "The password 'password' belongs to this. Reset the password first", picture: "14-account-with-password");
+            await vm.PressKeysAsync("ret");
+            await SeeAsync(vm, "Reset", Palette.Text);
+            await ChooseRowAsync(vm, rows: 3);
+            await SeeAsync(vm, "The new settings are saved.");
+            Assert.AreEqual(("me", null), await ReadVaultAsync());
+            await vm.PressKeysAsync("esc");
+            await SeeAsync(vm, "password: null, from: default");
+            await vm.PressKeysAsync("up");
+            await vm.PressKeysAsync("ret");
+            await SeeAsync(vm, "> me_");
+            await SaveAccountAsync("2", "me2");
+            await ChooseRowAsync(vm, rows: 1);
+            await SeeAsync(vm, "It is for: account \"me2\"");
+            await SeeAsync(vm, "Save", Palette.Text);
+            await TypeAsync(vm, password);
+            await vm.PressKeysAsync("ret");
+            await SeeAsync(vm, "Again:    _");
+            await TypeAsync(vm, password);
+            await vm.PressKeysAsync("up");
+            await SeeAsync(vm, "Password: _");
+            await SaveAsync(vm, fields: 2);
+            await SeeAsync(vm, "The new settings are saved.");
+            Assert.AreEqual(("me2", Hash(password)), await ReadVaultAsync());
+
+            async Task<(string, string?)> ReadVaultAsync() => await GetVaultAsync(vm) is var vault ? (vault.Account, vault.Password) : default;
+
+            async Task SaveAccountAsync(string text, string account)
+            {
+                await TypeAsync(vm, text);
+                await SeeAsync(vm, $"> {account}_");
+                await SaveAsync(vm, fields: 1);
+                await SeeAsync(vm, "The new settings are saved.");
+                await vm.PressKeysAsync("esc");
+                await SeeAsync(vm, $"account: \"{account}\", from: machine");
+            }
 
             log = await vm.LogsAsync();
             await vm.PressPowerButtonAsync();

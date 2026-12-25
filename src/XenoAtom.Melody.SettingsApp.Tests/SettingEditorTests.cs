@@ -112,10 +112,16 @@ public sealed class SettingEditorTests
         Assert.Contains("an empty value", FindObstacle("servers", state with { Values = [new("servers", """["a",""]""", "machine")] })!);
         Assert.AreEqual("The service runs as a PC wants.", FindObstacle("password", state with { NoPasswords = "The service runs as a PC wants." }));
         Assert.IsNull(FindObstacle("count", state with { NoPasswords = "The service runs as a PC wants." }));
-        Assert.Contains("The diagnostics of .NET are open for this page", SettingEditor.FindObstacle(Find("password"), state, isObserved: true)!);
-        Assert.IsNull(SettingEditor.FindObstacle(Find("count"), state, isObserved: true));
+        Assert.Contains("The diagnostics of .NET are open for this page", SettingEditor.FindObstacle(Find("password"), s_schema, state, isObserved: true)!);
+        Assert.IsNull(SettingEditor.FindObstacle(Find("count"), s_schema, state, isObserved: true));
 
-        static string? FindObstacle(string name, SettingsState state) => SettingEditor.FindObstacle(Find(name), state, isObserved: false);
+        // System changes this only together with the password, also with a lost one.
+        const string Password = "The password 'password' belongs to this. Reset the password first, change this, and then set the password again.";
+        Assert.AreEqual(Password, FindObstacle("account", state));
+        Assert.AreEqual(Password, FindObstacle("account", state with { Overrides = """{"password":{"$secret":false}}""" }));
+        foreach (string overrides in (string[])["{}", """{"account":"me","password":null}"""]) Assert.IsNull(FindObstacle("account", state with { Overrides = overrides }));
+
+        static string? FindObstacle(string name, SettingsState state) => SettingEditor.FindObstacle(Find(name), s_schema, state, isObserved: false);
     }
 
     [TestMethod]
@@ -144,17 +150,17 @@ public sealed class SettingEditorTests
         SettingNode type = Find("password").Type;
         var input = new PasswordInput();
         Assert.IsFalse(input.HasText);
-        Assert.AreEqual("There is no password yet. Type it twice.", input.FindProblem(type));
+        Assert.AreEqual("There is no password yet. Type it twice.", input.FindProblem(type, Samples.State));
         Type(input, 0, "s3cret \U0001F600");
         Assert.IsTrue(input.HasText);
-        Assert.Contains("not the same", input.FindProblem(type)!);
+        Assert.Contains("not the same", input.FindProblem(type, Samples.State)!);
         Type(input, 1, "s3cret \U0001F600x");
-        Assert.Contains("not the same", input.FindProblem(type)!);
+        Assert.Contains("not the same", input.FindProblem(type, Samples.State)!);
         input.RemoveLast(1);
-        Assert.IsNull(input.FindProblem(type));
+        Assert.IsNull(input.FindProblem(type, Samples.State));
         input.RemoveLast(0);
         input.RemoveLast(1); // Both halves of the character.
-        Assert.IsNull(input.FindProblem(type));
+        Assert.IsNull(input.FindProblem(type, Samples.State));
         Assert.AreEqual("s3cret ", input.Take());
         Assert.IsFalse(input.HasText);
         input.RemoveLast(0);
@@ -169,16 +175,33 @@ public sealed class SettingEditorTests
         if (text.Length > 3) text = string.Concat(Enumerable.Repeat(text, SettingsChecker.MaxSecretLength / text.Length + 1));
         var input = new PasswordInput();
         for (int field = 0; field < PasswordInput.Fields; field++) Type(input, field, text);
-        string? problem = input.FindProblem(Find("password").Type);
+        string? problem = input.FindProblem(Find("password").Type, Samples.State);
         Assert.IsNotNull(problem);
         Assert.DoesNotContain(text, problem);
         input.Clear();
         Assert.IsFalse(input.HasText);
     }
 
+    /// <summary>The first character decides for which settings the password is. The same values from another message are other settings.</summary>
+    [TestMethod]
+    public void Password_IsOnlyForTheSettingsOfItsFirstCharacter()
+    {
+        SettingNode type = Find("password").Type;
+        SettingsState later = Samples.State with { };
+        var input = new PasswordInput();
+        Type(input, 0, "s3cret");
+        input.Add(later, 1, "s3cret");
+        Assert.IsNull(input.FindProblem(type, Samples.State));
+        Assert.AreEqual(PasswordInput.OtherSettings, input.FindProblem(type, later));
+        input.Clear();
+        for (int field = 0; field < PasswordInput.Fields; field++) input.Add(later, field, "s3cret");
+        Assert.IsNull(input.FindProblem(type, later));
+        Assert.AreEqual(PasswordInput.OtherSettings, input.FindProblem(type, Samples.State));
+    }
+
     private static void Type(PasswordInput input, int field, string text)
     {
-        foreach (System.Text.Rune rune in text.EnumerateRunes()) input.Add(field, rune.ToString());
+        foreach (System.Text.Rune rune in text.EnumerateRunes()) input.Add(Samples.State, field, rune.ToString());
     }
 
     private static SettingMember Find(string name) => s_schema.Root.Find(name)!;

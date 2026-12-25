@@ -33,7 +33,7 @@ public sealed class PageViewTests
         ScreenText text = Samples.Read(new PageState { Page = page });
         foreach (string line in (string[])[
             "Settings of each kind.", "This is version 2 of what this machine sets.", "isOn: true, from: default", "  Whether it does something.", "mode: \"Fast\", from: image", "count: 4, from: machine",
-            "zone: null, from: default", """servers: ["a.example","b.example"], from: image""", "password: password, from: machine",
+            "zone: null, from: default", """servers: ["a.example","b.example"], from: image""", "account: \"me\", from: machine", "password: password, from: machine",
         ]) Assert.IsTrue(text.Has(line), $"{line} is not in\n{text}");
         Assert.IsFalse(text.Has("server:") || text.Has("$secret"), "An old setting and a password have nothing to show.");
         text = Samples.Read(new PageState { Page = page }, 1920, 1080);
@@ -66,6 +66,16 @@ public sealed class PageViewTests
         Assert.IsTrue(Read(page).Has("This page cannot change entries. Use 'melody settings set' on a paired PC."));
         CollectionAssert.AreEqual((string[])["isOn", "mode", "count", "zone", "servers"], GetEditors(page with { State = Samples.State with { NoPasswords = "Only a service of the image can have a password." } }));
 
+        // System refuses another account for the same password, also when it is lost.
+        const string Reason = "The password 'password' belongs to this. Reset the password first, change this, and then set the password again.";
+        Assert.IsTrue(Read(page).Has(Reason));
+        GroupPage lost = page with { State = Samples.State with { Overrides = Samples.State.Overrides.Replace("true", "false", StringComparison.Ordinal) } };
+        Assert.IsTrue(Read(lost).Has(Reason));
+        CollectionAssert.AreEqual((string[])["isOn", "mode", "count", "zone", "servers", "password"], GetEditors(lost));
+        GroupPage none = page with { State = Samples.State with { Overrides = """{"count":4,"account":"me","password":null}""" } };
+        Assert.IsFalse(Read(none).Has(Reason));
+        CollectionAssert.AreEqual((string[])["isOn", "mode", "count", "zone", "servers", "account", "password"], GetEditors(none));
+
         // Only a change that somebody tries finds out whether the disk works again.
         CollectionAssert.AreEqual((string[])["count"], GetEditors(page with { State = Samples.State with { IsUncertain = true, Values = [new("count", "4", "machine")], Problems = [new("", "The disk has failed during a change.")] } }));
 
@@ -90,7 +100,7 @@ public sealed class PageViewTests
     [DataRow("mode", "How it does it.|Now: \"Fast\", from: image|(x) Fast  In a hurry.|( ) Slow  With care.", null)]
     [DataRow("zone", "The time zone.|Now: null, from: default|An empty field stands for nothing.", null)]
     [DataRow("servers", "The servers.|There can be at most 3.|> a.example_|> b.example", null)]
-    [DataRow("password", "The password of the zone.|Now: password, from: machine|which is not encrypted|This page shows nothing of what you type|Password: _|Again:", "Reset")]
+    [DataRow("password", "The password of the account.|Now: password, from: machine|It is for: account \"me\"|which is not encrypted|This page shows nothing of what you type|Password: _|Again:", "Reset")]
     public void Editor_SaysWhatIsPossible(string name, string lines, string? reset)
     {
         PageState state = Edit(name);
@@ -115,6 +125,22 @@ public sealed class PageViewTests
         Assert.IsTrue(Read(new EditPage("test.all", "gone") { Schema = page.Schema, State = page.State }).Has("The service does not have this setting any more."));
 
         ScreenText Read(EditPage page) => Samples.Read(state with { Page = page });
+    }
+
+    /// <summary>The person sees where the password goes, before typing it.</summary>
+    [TestMethod]
+    [DataRow("""["account", "zone"]""", """It is for: account "me", zone null""")]
+    [DataRow("""["count"]""", "It is for: count 4")]
+    [DataRow(null, null)]
+    public void EditorOfAPassword_SaysWhatItIsFor(string? names, string? line)
+    {
+        PageState state = Edit("password");
+        string schema = Samples.Schema.Replace(""", "x-belongs-to": ["account"]""", names is null ? string.Empty : $", \"x-belongs-to\": {names}", StringComparison.Ordinal);
+        ScreenText text = Samples.Read(state with { Page = (EditPage)state.Page with { Schema = Samples.ParseSchema(schema) } });
+        Assert.AreEqual(line is not null, text.Has("It is for"), text.ToString());
+        if (line is null) return;
+        Assert.IsTrue(text.Has(line), text.ToString());
+        Assert.AreEqual(Palette.Busy, text.GetColor(line["It is for: ".Length..]), "All of it is from others.");
     }
 
     /// <summary>A description and a value of a service can say what they want, but not in the color of the page.</summary>

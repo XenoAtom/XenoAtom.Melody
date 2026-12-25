@@ -4,6 +4,7 @@
 
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.SettingsApp;
@@ -12,8 +13,15 @@ namespace XenoAtom.Melody.SettingsApp;
 /// The password that a person types, twice. It is not a part of the <see cref="PageState"/>, so no picture can have anything of it. The garbage collector does not move the texts, so there is no copy of them, and
 /// <see cref="Clear"/> overwrites them.
 /// </summary>
+/// <remarks>
+/// It is only for the settings under which the person has typed the first character. System gives a password to the account or the server of the request, so with later settings it could go to another one than the person has
+/// seen.
+/// </remarks>
 internal sealed class PasswordInput
 {
+    /// <summary>What the page says when the text is for other settings.</summary>
+    internal const string OtherSettings = "The settings can have changed since you began to type. Look at them, and type the password again.";
+
     /// <summary>How often a person types it. Nobody sees a mistake otherwise.</summary>
     internal const int Fields = 2;
 
@@ -22,13 +30,22 @@ internal sealed class PasswordInput
 
     private readonly char[][] _texts = [.. Enumerable.Range(0, Fields).Select(static _ => GC.AllocateArray<char>(MaxLength, pinned: true))];
     private readonly int[] _lengths = new int[Fields];
+    private SettingsState? _settings; // Null without a text.
 
     /// <summary>Gets whether somebody has typed something.</summary>
     internal bool HasText => _lengths.AsSpan().ContainsAnyExcept(0);
 
+    /// <summary>Gets whether the text is for other settings than these. Equal values from a later message are other settings too, because something else can have counted in between.</summary>
+    /// <param name="settings">What <see cref="EditPage.Before"/> has now.</param>
+    internal bool IsForOther(SettingsState? settings) => !ReferenceEquals(_settings, settings);
+
     /// <summary>Adds what a key types.</summary>
-    internal void Add(int field, ReadOnlySpan<char> text)
+    /// <param name="settings">What the page shows, from <see cref="EditPage.Before"/>. It counts for the first character.</param>
+    /// <param name="field">The number of the field.</param>
+    /// <param name="text">The text of the key.</param>
+    internal void Add(SettingsState settings, int field, ReadOnlySpan<char> text)
     {
+        if (!HasText) _settings = settings;
         int count = Math.Min(text.Length, MaxLength - _lengths[field]);
         text[..count].CopyTo(_texts[field].AsSpan(_lengths[field]));
         _lengths[field] += count;
@@ -44,10 +61,13 @@ internal sealed class PasswordInput
         _texts[field].AsSpan(_lengths[field], count).Clear();
     }
 
-    /// <summary>Finds out what is wrong with the password.</summary>
-    /// <returns>It in a sentence that tells nothing of the text, or <see langword="null"/>.</returns>
-    internal string? FindProblem(SettingNode type) =>
+    /// <summary>Finds out why the password cannot be set.</summary>
+    /// <param name="type">What the service says about it.</param>
+    /// <param name="settings">The settings that the request is for.</param>
+    /// <returns>The reason in sentences that tell nothing of the text, or <see langword="null"/>.</returns>
+    internal string? FindProblem(SettingNode type, SettingsState settings) =>
         !HasText ? "There is no password yet. Type it twice."
+        : IsForOther(settings) ? OtherSettings
         : !CryptographicOperations.FixedTimeEquals(MemoryMarshal.AsBytes(GetText(0)), MemoryMarshal.AsBytes(GetText(1))) ? "The two texts are not the same. Type the password again, twice."
         : SettingsChecker.FindSecretProblem(type, GetText(0));
 
@@ -64,6 +84,7 @@ internal sealed class PasswordInput
     {
         foreach (char[] text in _texts) CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(text.AsSpan()));
         Array.Clear(_lengths);
+        _settings = null;
     }
 
     private ReadOnlySpan<char> GetText(int field) => _texts[field].AsSpan(0, _lengths[field]);
