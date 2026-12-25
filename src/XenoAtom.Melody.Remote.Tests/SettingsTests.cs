@@ -115,6 +115,26 @@ public sealed class SettingsTests
     }
 
     [TestMethod]
+    public async Task APassword_GoesOnlyIntoTheMethodForPasswords()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        LoseFirstAnswer(machine);
+        SettingPassword password = new("password", "secret-7c1e");
+        SettingsOutcome outcome = await machine.Device.SetPasswordsAsync(FakeSettings.Network, "1-1", s_edits, [password], new SettingsChangeOptions { Reason = "A test" });
+        Assert.AreEqual((SettingsResult.Saved, "127.0.0.1"), (outcome.Change?.Result, outcome.ConfirmedAt));
+
+        // The answer to the first request was lost.
+        Assert.AreSequenceEqual([password, password], _settings.Passwords);
+        Assert.HasCount(2, _settings.Requests);
+        foreach (SettingsRequest request in _settings.Requests)
+        {
+            Assert.AreEqual((FakeSettings.Network, "1-1", "A test", outcome.Id), (request.Group, request.View, request.Reason, request.Id));
+            Assert.AreEqual(s_edits.Single(), request.Edits.Single());
+        }
+        Assert.DoesNotContain("7c1e", $"{outcome} {password}");
+    }
+
+    [TestMethod]
     public async Task AChangeThatTheMachineHasForgotten_IsNotRepeated()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);

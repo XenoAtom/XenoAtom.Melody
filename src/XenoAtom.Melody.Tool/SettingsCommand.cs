@@ -37,13 +37,38 @@ internal static partial class SettingsCommand
     /// <summary>Gives settings other values.</summary>
     /// <param name="run">The run.</param>
     /// <param name="group">The name of the group.</param>
-    /// <param name="assignments">For each setting its path, an equals sign and the value as a text.</param>
+    /// <param name="assignments">For each setting its path, an equals sign and the value as a text. For a password only its path.</param>
     /// <param name="reason">Why, for the history, or <see langword="null"/>.</param>
     public static Task<int> SetAsync(ToolRun run, string group, IReadOnlyList<string> assignments, string? reason) => RunAsync(run, async device =>
     {
         SettingsView view = await ReadAsync(device, group, run.CancellationToken);
-        return await ChangeAsync(run, device, view.State, CreateEdits(view.Schema, group, assignments), reason);
+        var secrets = new List<(string Path, SettingNode Type)>();
+        SettingEdit[] edits = CreateEdits(view.Schema, group, assignments, secrets);
+        if (secrets.Count == 0) return await ChangeAsync(run, device, view.State, edits, reason);
+        SettingPassword[] passwords = await AskForPasswordsAsync(run, device, secrets);
+
+        // Nobody else can allow it with a question, because a question would show it.
+        return await ChangeAsync(run, device, view.State, options => device.SetPasswordsAsync(group, view.State.View, edits, passwords, options, run.CancellationToken), propose: null, reason, [.. secrets.Select(static secret => secret.Path)]);
     });
+
+    /// <summary>Asks the person at the terminal for passwords. There is no other way in: whoever lists the processes sees an argument, the shell remembers it, and a script or an agent keeps what it sends.</summary>
+    /// <exception cref="MelodyDeviceException">Nobody is there, or a text cannot be a password.</exception>
+    private static async Task<SettingPassword[]> AskForPasswordsAsync(ToolRun run, MelodyDevice device, List<(string Path, SettingNode Type)> secrets)
+    {
+        if (!run.CanAsk) throw new MelodyDeviceException("Only a person at a terminal can type a password.", "Run this command yourself at a terminal, without '--json' and without a pipe.");
+        run.Tell($"{device.Name} saves a password on its disk, which is not encrypted: whoever takes the disk can read it. Melody shows it to nobody, also not to you.");
+        var passwords = new List<SettingPassword>();
+        foreach ((string path, SettingNode type) in secrets)
+        {
+            string text = await run.AskForSecretAsync($"{ToolText.Clean(path)}, which the terminal does not show:") ?? "";
+            if (SettingsChecker.FindSecretProblem(type, text) is { } problem) throw new MelodyDeviceException($"Nothing was changed.\n{path}: {problem}", "Do it again with another password.");
+
+            // Nobody could find out later that a key was wrong.
+            if (await run.AskForSecretAsync("The same again:") != text) throw new MelodyDeviceException("Nothing was changed. These were two different passwords.", "Do it again.");
+            passwords.Add(new SettingPassword(path, text));
+        }
+        return [.. passwords];
+    }
 
     /// <summary>Removes entries, or goes back to what the image or the service says.</summary>
     public static Task<int> EditAsync(ToolRun run, string group, SettingEditKind kind, IEnumerable<string> paths, string? reason) => RunAsync(run, async device =>
@@ -184,8 +209,12 @@ internal static partial class SettingsCommand
     }
 
     /// <summary>Reads the values with the types of the group.</summary>
+    /// <param name="description">The schema of the group.</param>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="assignments">What the person has written.</param>
+    /// <param name="secrets">Gets the passwords for which the person has written only the path.</param>
     /// <exception cref="MelodyDeviceException">Something is wrong with them.</exception>
-    private static SettingEdit[] CreateEdits(JsonElement description, string group, IReadOnlyList<string> assignments)
+    private static SettingEdit[] CreateEdits(JsonElement description, string group, IReadOnlyList<string> assignments, List<(string Path, SettingNode Type)> secrets)
     {
         if (ToolText.FindSchema(description) is not { } schema)
             throw new MelodyDeviceException($"This version of 'melody' does not understand the settings of {group}.", "Install the version of the machine: 'melody status' shows it.");
@@ -195,8 +224,14 @@ internal static partial class SettingsCommand
         {
             // A path has no equals sign.
             int end = assignment.IndexOf('=');
-            if (end < 0) problems.Add(new SettingProblem(assignment, "This has no value. Write an equals sign and the value behind it."));
-            else if (SettingsLayers.CreateEdit(schema, assignment[..end], assignment[(end + 1)..], problems) is { } edit) edits.Add(edit);
+            (string path, string? text) = end < 0 ? (assignment, null) : (assignment[..end], assignment[(end + 1)..]);
+            if (text is not "" && SettingsLayers.FindSecret(schema, path, out _) is { } secret)
+            {
+                if (text is null) secrets.Add(secret);
+                else problems.Add(new SettingProblem(secret.Path, "Other programs can read this argument, so leave the text of a password out. Write only its path, and this command asks for it."));
+            }
+            else if (text is null) problems.Add(new SettingProblem(path, "This has no value. Write an equals sign and the value behind it."));
+            else if (SettingsLayers.CreateEdit(schema, path, text, problems) is { } edit) edits.Add(edit);
         }
         return problems.Count == 0 ? [.. edits] : throw new MelodyDeviceException($"Nothing was changed.\n{string.Join('\n', problems)}", $"'melody settings get {group}' shows the settings.");
     }
@@ -206,16 +241,16 @@ internal static partial class SettingsCommand
         () => device.ProposeSettingsAsync(before.Group, before.View, edits, reason, run.CancellationToken), reason);
 
     /// <summary>Makes a change, and writes what has become of it.</summary>
-    private static async Task<int> ChangeAsync(ToolRun run, MelodyDevice device, SettingsState before, Func<SettingsChangeOptions, Task<SettingsOutcome>> change, Func<Task<SettingsOutcome>>? propose, string? reason)
+    private static async Task<int> ChangeAsync(ToolRun run, MelodyDevice device, SettingsState before, Func<SettingsChangeOptions, Task<SettingsOutcome>> change, Func<Task<SettingsOutcome>>? propose, string? reason, params string[] passwords)
     {
         string? risk = FindRisk(await device.ListSettingsGroupsAsync(run.CancellationToken), before.Group);
-        return WriteOutcome(run, before, await FollowAsync(run, device, before.Group, risk, change, propose, reason));
+        return WriteOutcome(run, before, await FollowAsync(run, device, before.Group, risk, change, propose, reason), passwords);
     }
 
-    private static int WriteOutcome(ToolRun run, SettingsState before, SettingsOutcome? outcome)
+    private static int WriteOutcome(ToolRun run, SettingsState before, SettingsOutcome? outcome, params string[] passwords)
     {
         if (outcome is null) run.Tell(NobodyIsAsked);
-        else run.Write(outcome, ToolJson.Indented.SettingsOutcome, result => ToolText.Format(result, before));
+        else run.Write(outcome, ToolJson.Indented.SettingsOutcome, result => ToolText.Format(result, before, passwords));
         return IsSaved(outcome) ? 0 : 1;
     }
 

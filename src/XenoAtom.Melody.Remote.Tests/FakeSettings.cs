@@ -161,13 +161,21 @@ internal sealed class FakeSettings : ISettings
         return OnConfirm().WaitAsync(cancellationToken);
     }
 
-    /// <summary>Describes each group in the same way: a list, a number, and cards with an address.</summary>
+    /// <summary>Describes each group in the same way: a list, a number, a password, networks with a password, and cards with an address.</summary>
     public Task<string> DescribeAsync(string group, CancellationToken cancellationToken) => Task.FromResult($$"""
         {
           "$schema": "http://json-schema.org/draft-07/schema#", "title": "{{group}}", "x-jsonrpc-schema": true, "description": "The network.", "type": "object",
           "properties": {
             "nameServers": { "description": "The name servers.", "type": "array", "maxItems": 3, "items": { "type": "string", "x-format": "IPAddress" }, "default": [] },
             "retries": { "description": "How often it tries.", "type": "integer", "format": "int32", "minimum": 1, "maximum": 10, "default": 3 },
+            "password": { "description": "A password.", "type": ["string", "null"], "minLength": 8, "default": null, "writeOnly": true, "x-secret": true, "x-belongs-to": ["retries"] },
+            "networks": {
+              "description": "The networks.", "type": "object", "default": {},
+              "additionalProperties": {
+                "description": "A network.", "type": "object", "additionalProperties": false,
+                "properties": { "password": { "description": "Its password.", "type": ["string", "null"], "default": null, "writeOnly": true, "x-secret": true } }
+              }
+            },
             "cards": {
               "description": "The cards.", "type": "object", "maxProperties": 4, "x-key-format": "HardwareAddress", "default": {},
               "additionalProperties": {

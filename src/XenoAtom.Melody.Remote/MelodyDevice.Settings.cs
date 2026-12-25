@@ -98,6 +98,30 @@ public sealed partial class MelodyDevice
         return RunSettingsAsync(group, (settings, id) => settings.ChangeAsync(new SettingsRequest(id, group, view, edits, options?.Reason), cancellationToken), options, cancellationToken);
     }
 
+    /// <summary>
+    /// Sets passwords that a person has just typed, together with other edits. It works as <see cref="ChangeSettingsAsync"/>. No other method takes the text of a password, and none gives it: a
+    /// <see cref="SettingValue"/> only tells whether there is one.
+    /// </summary>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="view"><see cref="SettingsState.View"/> of the values that the edits are for.</param>
+    /// <param name="edits">The other edits, such as the entry of a new password. They can be none, and have no password.</param>
+    /// <param name="passwords">The passwords.</param>
+    /// <param name="options">More about the change, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Stops to wait. A change that has begun goes on, but nobody confirms it.</param>
+    /// <returns>What has become of it.</returns>
+    /// <remarks>System saves the text on the disk of the machine, which is not encrypted, and gives it only to the service. The text must not come from an argument, a file or an agent, where others can read it.</remarks>
+    /// <exception cref="JsonRpcException">The machine refuses the change with a code of <see cref="SettingsErrorCodes"/>, the service cannot have a password now (<see cref="JsonRpcErrorCodes.WrongState"/>), or the
+    /// machine does not answer. Nothing has changed.</exception>
+    /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine, or it has not come back after the change.</exception>
+    public Task<SettingsOutcome> SetPasswordsAsync(string group, string view, SettingEdit[] edits, SettingPassword[] passwords, SettingsChangeOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(group);
+        ArgumentNullException.ThrowIfNull(view);
+        ArgumentNullException.ThrowIfNull(edits);
+        ArgumentNullException.ThrowIfNull(passwords);
+        return RunSettingsAsync(group, (settings, id) => settings.SetPasswordsAsync(new PasswordsRequest(id, group, view, edits, passwords, options?.Reason), cancellationToken), options, cancellationToken);
+    }
+
     /// <summary>Brings all that the machine has set for a group in an earlier version back. It works as <see cref="ChangeSettingsAsync"/>.</summary>
     /// <param name="group">The name of the group.</param>
     /// <param name="view"><see cref="SettingsState.View"/> of the values that count now.</param>

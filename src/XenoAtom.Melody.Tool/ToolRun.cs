@@ -33,6 +33,9 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, TextReader? a
 
     public ToolOptions Options => options;
 
+    /// <summary>Gets what reads a line that the terminal does not show.</summary>
+    public Func<string?> ReadSecret { get; init; } = HiddenLine.Read;
+
     public CancellationToken CancellationToken => cancellationToken;
 
     public async Task<MelodyDevice> ConnectAsync() => Device = await MelodyDevice.ConnectAsync(options.Device, CreateOptions(), cancellationToken);
@@ -84,6 +87,23 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, TextReader? a
     {
         lock (_gate) error.Write($"{question} ");
         return await ReadAnswerAsync(cancellationToken);
+    }
+
+    /// <summary>Asks a person for a password, which the terminal does not show.</summary>
+    /// <param name="question">The question. The person writes behind it.</param>
+    /// <returns>The line exactly as it was written, or <see langword="null"/> at the end of the input.</returns>
+    public async Task<string?> AskForSecretAsync(string question)
+    {
+        lock (_gate) error.Write($"{question} ");
+        try
+        {
+            return await Task.Run(ReadSecret, cancellationToken).WaitAsync(cancellationToken);
+        }
+        finally
+        {
+            // The terminal has not shown the Enter key either.
+            lock (_gate) error.WriteLine();
+        }
     }
 
     /// <summary>Reads a line. A console does not end its wait for one when the command ends.</summary>

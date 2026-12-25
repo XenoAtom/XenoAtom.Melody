@@ -128,7 +128,7 @@ service_why (reads)
   - service: string. The id of the service, such as melody.log.
   - device?: string. The name of the machine. Leave it out when only one runs.
 settings_change (changes)
-  Changes settings of a group on this machine, also for the next boots. All edits count together. The service tries the new values first, and the old ones come back when it does not work with them, or when this PC does not reach the machine any more. In 'change', the 'result' is 'saved' or 'undone', with the reason in 'error'. When it is 'running' with 'needsConfirmation', only a person can tell whether the screen still works: ask, and then call settings_confirm with the 'id' within 'secondsLeft'. Without it, the old values come back.
+  Changes settings of a group on this machine, also for the next boots. All edits count together. The service tries the new values first, and the old ones come back when it does not work with them, or when this PC does not reach the machine any more. In 'change', the 'result' is 'saved' or 'undone', with the reason in 'error'. When it is 'running' with 'needsConfirmation', only a person can tell whether the screen still works: ask, and then call settings_confirm with the 'id' within 'secondsLeft'. Without it, the old values come back. No tool takes a password, which has 'x-secret' in the schema: never ask for its text. Tell the person to run 'melody settings set <group> <path>' at a terminal, which asks for it.
   - group: string. The name of a group of settings: the id of the service, such as melody.network, or this id and one more word.
   - view: string. The 'view' from settings_get. When something has changed since then, the change is refused: read the group again.
   - edits: array. The edits, such as [{"path": "nameServers", "value": ["10.0.2.3"]}]. With 'kind', an edit can also 'remove' an entry, also one of the image, or 'reset' a setting to the image or the default.
@@ -140,7 +140,7 @@ settings_confirm (changes)
   - id: string. The 'id' from settings_change or settings_undo.
   - device?: string. The name of the machine. Leave it out when only one runs.
 settings_get (reads)
-  Shows a group of settings: in 'schema' the type, the limits, the default and the description of each one, and in 'state' the values that count. The later one of these sources wins: default, image, machine, command-line. 'problems' tells what was set and does not count. A setting with 'x-replaced-by' in the schema is an old one: change the one that it names instead. A change needs the 'view' of the state.
+  Shows a group of settings: in 'schema' the type, the limits, the default and the description of each one, and in 'state' the values that count. The later one of these sources wins: default, image, machine, command-line. 'problems' tells what was set and does not count. A setting with 'x-replaced-by' in the schema is an old one: change the one that it names instead. Nobody can read a password: {"$secret":true} says that there is one, and {"$secret":false} that it was set and cannot be used any more. A change needs the 'view' of the state.
   - group: string. The name of a group of settings: the id of the service, such as melody.network, or this id and one more word.
   - device?: string. The name of the machine. Leave it out when only one runs.
 settings_search (reads)

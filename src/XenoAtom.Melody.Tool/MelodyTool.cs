@@ -32,9 +32,9 @@ internal static class MelodyTool
     /// <returns>0 when it has worked, otherwise 1.</returns>
     public static async Task<int> RunAsync(string[] arguments, TextWriter output, TextWriter error, CancellationToken cancellationToken, TextReader? input = null, bool? isTerminal = null) =>
         // A question goes to the errors, so a person has to see them too.
-        await CreateApp(output, error, input ?? Console.In, isTerminal ?? (input is null && !Console.IsInputRedirected && !Console.IsErrorRedirected), cancellationToken).RunAsync(arguments, new CommandRunConfig { Out = output, Error = error, ShowLicenseOnRun = false });
+        await CreateApp(output, error, input ?? Console.In, input is null ? HiddenLine.Read : input.ReadLine, isTerminal ?? (input is null && !Console.IsInputRedirected && !Console.IsErrorRedirected), cancellationToken).RunAsync(arguments, new CommandRunConfig { Out = output, Error = error, ShowLicenseOnRun = false });
 
-    private static CommandApp CreateApp(TextWriter output, TextWriter error, TextReader input, bool isTerminal, CancellationToken cancellationToken)
+    private static CommandApp CreateApp(TextWriter output, TextWriter error, TextReader input, Func<string?> readSecret, bool isTerminal, CancellationToken cancellationToken)
     {
         return new CommandApp("melody", "Work with a machine that runs Melody.")
         {
@@ -179,7 +179,7 @@ internal static class MelodyTool
             {
                 AddReason(command, values);
                 AddSettings(command, values);
-                command.Add("<change>+", "A setting, an equals sign and its value, such as nameServers=10.0.2.3,10.0.2.4 or cards/52:54:00:12:34:56/address=10.0.2.50/24. All changes count together", value => values.Items.Add(value!));
+                command.Add("<change>+", "A setting, an equals sign and its value, such as nameServers=10.0.2.3,10.0.2.4 or cards/52:54:00:12:34:56/address=10.0.2.50/24. A password is only its path, and the terminal asks for it. All changes count together", value => values.Items.Add(value!));
             }));
             command.Add(Create("remove", "Remove entries on this machine, also those of the image", static (run, values) =>
                 SettingsCommand.EditAsync(run, values.Get("group"), SettingEditKind.Remove, values.Items, values["reason"]), Options.All, static (command, values) =>
@@ -255,7 +255,7 @@ internal static class MelodyTool
             command.Add(new HelpOption());
             command.Add(async (_, _) =>
             {
-                await using var toolRun = new ToolRun(output, error, isTerminal ? input : null, toolOptions, cancellationToken);
+                await using var toolRun = new ToolRun(output, error, isTerminal ? input : null, toolOptions, cancellationToken) { ReadSecret = readSecret };
                 return await RunAsync(toolRun, values, run);
             });
             return command;

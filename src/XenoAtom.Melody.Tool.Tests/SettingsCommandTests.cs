@@ -141,6 +141,87 @@ public sealed class SettingsCommandTests
         }
     }
 
+    private const string First = "first-7c1e =,", Second = "second-93ab";
+
+    [TestMethod]
+    public async Task APassword_IsAskedTwice_AndNeverShown()
+    {
+        SettingValue[] values = [new("password", """{"$secret":true}""", "machine"), new("networks/home/password", """{"$secret":true}""", "machine")];
+        await using ToolHome home = await ToolHome.StartAsync();
+        home.Settings.Values = (values[..1], values);
+        (int exitCode, string output, string error) = await ToolHome.RunAsync(["settings", "set", Network, "password", "retries=4", "networks/home/password", "--reason", "A test"], $"{First}\n{First}\n{Second}\n{Second}\n", isTerminal: true);
+        Assert.AreEqual(0, exitCode);
+        Assert.AreSequenceEqual([new("password", First), new("networks/home/password", Second)], home.Settings.Passwords);
+        SettingsRequest request = home.Settings.Requests.Single();
+        Assert.AreEqual((Network, "A test"), (request.Group, request.Reason));
+        Assert.AreSequenceEqual([new SettingEdit("retries", SettingEditKind.Set, "4")], request.Edits);
+
+        // The machine cannot tell that the first one is another password now.
+        Assert.AreEqual($"""
+            The change of melody.network is saved, as version 13. This is different now:
+              password is the new password, from: machine.
+              networks/home/password is the new password, from: machine.
+            This PC reaches the machine at 127.0.0.1 with it.
+            """.ReplaceLineEndings("\n"), output);
+        Assert.StartsWith($"""
+            test-vm saves a password on its disk, which is not encrypted: whoever takes the disk can read it. Melody shows it to nobody, also not to you.
+            password, which the terminal does not show:{" "}
+            The same again:{" "}
+            networks/home/password, which the terminal does not show:{" "}
+            The same again:{" "}
+
+            """.ReplaceLineEndings("\n"), error);
+        Assert.DoesNotContain("7c1e", output + error);
+        Assert.DoesNotContain("93ab", output + error);
+    }
+
+    [TestMethod]
+    [DataRow("password", First + "\n" + Second + "\n", true, "Nothing was changed. These were two different passwords.\nDo it again.")]
+    [DataRow("password", First + "\n", true, "Nothing was changed. These were two different passwords.\nDo it again.", DisplayName = "The end of the input")]
+    [DataRow("password", "7c1e\n7c1e\n", true, "Nothing was changed.\npassword: This password must have at least 8 characters.\nDo it again with another password.")]
+    [DataRow("password", "", true, "Nothing was changed.\npassword: A password cannot be empty. Set it to null when there is none.\nDo it again with another password.")]
+    [DataRow("password", First + "\n" + First + "\n", false, "Only a person at a terminal can type a password.\nRun this command yourself at a terminal, without '--json' and without a pipe.")]
+    [DataRow("password=" + First, "", true, "Nothing was changed.\npassword: Other programs can read this argument, so leave the text of a password out. Write only its path, and this command asks for it.\n'melody settings get melody.network' shows the settings.")]
+    [DataRow("passwords", "", true, "Nothing was changed.\npasswords: This has no value. Write an equals sign and the value behind it.\n'melody settings get melody.network' shows the settings.")]
+    public async Task AWrongPassword_IsNotSent(string change, string input, bool isTerminal, string expected)
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        (int exitCode, string output, string error) = await ToolHome.RunAsync(["settings", "set", Network, change], input, isTerminal);
+        Assert.AreEqual((1, ""), (exitCode, output));
+        Assert.EndsWith(expected, error);
+        Assert.DoesNotContain("7c1e", error);
+        Assert.IsEmpty(home.Settings.Requests);
+    }
+
+    [TestMethod]
+    public async Task APassword_IsNotTypedForAProgram()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        (int exitCode, string output, string error) = await ToolHome.RunAsync(["settings", "set", Network, "password", "--json"], $"{First}\n{First}\n", isTerminal: true);
+        Assert.AreEqual((1, ""), (exitCode, output));
+        Assert.AreEqual("Only a person at a terminal can type a password.", JsonElement.Parse(error).GetProperty("error").GetString());
+        Assert.IsEmpty(home.Settings.Requests);
+    }
+
+    [TestMethod]
+    public async Task APassword_IsAWord()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        home.Settings.Values = ([new("password", """{"$secret":true}""", "machine"), new("networks/home/password", """{"$secret":false}""", "machine"), new("retries", "3", "default")], []);
+        (_, string output, _) = await ToolHome.RunAsync(["settings", "get", Network]);
+        Assert.MatchesRegex("""
+            password +\(password\) +machine +A password\.
+            networks/home/password +\(password that cannot be used any more\) +machine +Its password\.
+            retries +3 +default +How often it tries\.$
+            """.ReplaceLineEndings("\n"), output);
+
+        // No password is a value too.
+        home.Settings.Preview = static (_, _) => new([], [new("password", "A password.", "set", new("password", """{"$secret":true}""", "machine"), new("password", "null", "machine"), """{"$secret":true}""", "null")]);
+        string file = await WriteFileAsync(home, $$$"""{"{{{Network}}}":{"password":null}}""");
+        (_, output, _) = await ToolHome.RunAsync(["settings", "apply", file, "--dry-run"]);
+        Assert.Contains("\n    Now:  password, from: machine. This machine sets password.\n    Then: null, from: machine. This machine sets null.", output);
+    }
+
     [TestMethod]
     public async Task Entries_AreRemoved_AndReset()
     {
