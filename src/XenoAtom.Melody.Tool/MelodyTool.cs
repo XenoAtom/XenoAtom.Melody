@@ -32,9 +32,13 @@ internal static class MelodyTool
     /// <returns>0 when it has worked, otherwise 1.</returns>
     public static async Task<int> RunAsync(string[] arguments, TextWriter output, TextWriter error, CancellationToken cancellationToken, TextReader? input = null, bool? isTerminal = null) =>
         // A question goes to the errors, so a person has to see them too.
-        await CreateApp(output, error, input ?? Console.In, input is null ? HiddenLine.Read : input.ReadLine, isTerminal ?? (input is null && !Console.IsInputRedirected && !Console.IsErrorRedirected), cancellationToken).RunAsync(arguments, new CommandRunConfig { Out = output, Error = error, ShowLicenseOnRun = false });
+        await CreateApp(output, error, input ?? Console.In, input is null ? HiddenLine.Read : ask =>
+        {
+            ask();
+            return input.ReadLine();
+        }, isTerminal ?? (input is null && !Console.IsInputRedirected && !Console.IsErrorRedirected), cancellationToken).RunAsync(arguments, new CommandRunConfig { Out = output, Error = error, ShowLicenseOnRun = false });
 
-    private static CommandApp CreateApp(TextWriter output, TextWriter error, TextReader input, Func<string?> readSecret, bool isTerminal, CancellationToken cancellationToken)
+    private static CommandApp CreateApp(TextWriter output, TextWriter error, TextReader input, Func<Action, string?> readSecret, bool isTerminal, CancellationToken cancellationToken)
     {
         return new CommandApp("melody", "Work with a machine that runs Melody.")
         {

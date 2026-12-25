@@ -9,9 +9,16 @@ namespace XenoAtom.Melody.Tool;
 /// <summary>Reads a line at the terminal that the terminal does not show, for a password.</summary>
 internal static class HiddenLine
 {
-    /// <summary>Reads until the Enter key.</summary>
+    /// <summary>Asks a question, and reads until the Enter key.</summary>
+    /// <param name="ask">Writes the question. The terminal does not show a key any more then, so whoever answers at once shows nothing.</param>
     /// <returns>The line.</returns>
-    public static string Read() => Read(static () => Console.ReadKey(intercept: true));
+    public static string Read(Action ask)
+    {
+        // .NET lets the terminal hide the keys from the first time that it looks for one until the end of the program.
+        _ = Console.KeyAvailable;
+        ask();
+        return Read(static () => Console.ReadKey(intercept: true));
+    }
 
     /// <summary>Reads until the Enter key.</summary>
     /// <param name="readKey">Waits for the next key.</param>

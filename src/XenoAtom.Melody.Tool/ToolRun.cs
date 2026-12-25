@@ -33,8 +33,8 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, TextReader? a
 
     public ToolOptions Options => options;
 
-    /// <summary>Gets what reads a line that the terminal does not show.</summary>
-    public Func<string?> ReadSecret { get; init; } = HiddenLine.Read;
+    /// <summary>Gets what reads a line that the terminal does not show. It writes the question with the action that it gets.</summary>
+    public Func<Action, string?> ReadSecret { get; init; } = HiddenLine.Read;
 
     public CancellationToken CancellationToken => cancellationToken;
 
@@ -94,15 +94,19 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, TextReader? a
     /// <returns>The line exactly as it was written, or <see langword="null"/> at the end of the input.</returns>
     public async Task<string?> AskForSecretAsync(string question)
     {
-        lock (_gate) error.Write($"{question} ");
         try
         {
-            return await Task.Run(ReadSecret, cancellationToken).WaitAsync(cancellationToken);
+            return await Task.Run(() => ReadSecret(Ask), cancellationToken).WaitAsync(cancellationToken);
         }
         finally
         {
             // The terminal has not shown the Enter key either.
             lock (_gate) error.WriteLine();
+        }
+
+        void Ask()
+        {
+            lock (_gate) error.Write($"{question} ");
         }
     }
 
