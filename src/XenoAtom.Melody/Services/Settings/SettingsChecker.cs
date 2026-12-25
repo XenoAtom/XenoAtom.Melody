@@ -177,10 +177,10 @@ internal static class SettingsChecker
     };
 
     /// <summary>Checks the text of a password.</summary>
-    /// <param name="type">The setting.</param>
+    /// <param name="type">The setting, or <see langword="null"/> when reading a file without its schema.</param>
     /// <param name="text">The text.</param>
     /// <returns>What is wrong, in a sentence that does not repeat the text or tell its length, or <see langword="null"/>.</returns>
-    internal static string? FindSecretProblem(SettingNode type, string text)
+    internal static string? FindSecretProblem(SettingNode? type, ReadOnlySpan<char> text)
     {
         for (int i = 0; i < text.Length; i++)
         {
@@ -191,7 +191,7 @@ internal static class SettingsChecker
         }
         if (text.Length == 0) return "A password cannot be empty. Set it to null when there is none.";
         int length = CountCharacters(text);
-        if (length < type.MinLength || length > type.MaxLength) return $"This password must have {DescribeLength(type)}.";
+        if (type is not null && (length < type.MinLength || length > type.MaxLength)) return $"This password must have {DescribeLength(type)}.";
         return length > MaxSecretLength ? string.Format(CultureInfo.InvariantCulture, "A password can have at most {0} characters.", MaxSecretLength) : null;
     }
 
@@ -357,7 +357,7 @@ internal static class SettingsChecker
     }
 
     /// <summary>Counts as JSON Schema does: a character outside of the first 65,536 is one, and not two as in C#.</summary>
-    private static int CountCharacters(string text)
+    private static int CountCharacters(ReadOnlySpan<char> text)
     {
         int count = text.Length;
         for (int i = 1; i < text.Length; i++)

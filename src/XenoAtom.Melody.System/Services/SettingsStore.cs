@@ -500,10 +500,15 @@ internal sealed partial class SettingsStore(string root, TimeProvider time, Acti
     private static byte[] ReadFile(FileStream file, int maxLength)
     {
         var content = new byte[maxLength + 1];
-        int length = file.ReadAtLeast(content, content.Length, throwOnEndOfStream: false);
-        byte[] result = length <= maxLength ? content[..length] : throw new InvalidDataException($"It has more than {maxLength} bytes.");
-        CryptographicOperations.ZeroMemory(content);
-        return result;
+        try
+        {
+            int length = file.ReadAtLeast(content, content.Length, throwOnEndOfStream: false);
+            return length <= maxLength ? content[..length] : throw new InvalidDataException($"It has more than {maxLength} bytes.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(content);
+        }
     }
 
     private static bool HasContent(SecureDirectory folder, string name, byte[] content)

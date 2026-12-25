@@ -234,6 +234,9 @@ public sealed class SettingsStoreSecretsTests
     [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": { "path": "password", "text": "first-7c1e" } } }""")]
     [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": "first-7c1e" } }""")]
     [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": { "path": "password", "belongsTo": {}, "text": "a" }, "1": { "path": "password", "belongsTo": {}, "text": "b" } } }""")]
+    [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": { "path": "password", "belongsTo": {}, "text": "first-7c1e" }, "01": { "path": "password", "belongsTo": {}, "text": "second" } } }""")]
+    [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": { "path": "password", "belongsTo": {}, "text": "\ud800first-7c1e" } } }""")]
+    [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": { "path": "password", "belongsTo": {}, "text": "" } } }""")]
     [DataRow("too long")]
     public void ADamagedFile_LosesItsPasswords_AndNothingElse(string content)
     {

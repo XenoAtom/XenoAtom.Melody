@@ -331,7 +331,16 @@ internal sealed partial class SettingsStore
     private static SecretsFile ReadSecrets(SecureDirectory folder, string name, string service, string group)
     {
         using FileStream file = folder.OpenRead(name + ".json");
-        return SecretsFile.Parse(ReadFile(file, MaxSecretsLength), service, group);
+        byte[] content = ReadFile(file, MaxSecretsLength);
+        try
+        {
+            return SecretsFile.Parse(content, service, group);
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(content);
+            throw;
+        }
     }
 
     private static void WriteSecrets(SecureDirectory folder, string name, string service, string group, string owner, int last, SortedDictionary<int, SavedSecret> secrets)
@@ -416,9 +425,11 @@ internal sealed partial class SettingsStore
                 foreach (JsonProperty item in json.GetProperty("secrets").EnumerateObject())
                 {
                     if (!int.TryParse(item.Name, NumberStyles.None, CultureInfo.InvariantCulture, out int number) || number < 1 || number > last) throw new InvalidDataException("It has a number that no password has.");
+                    if (file.Secrets.ContainsKey(number)) throw new InvalidDataException("It has the same password number twice.");
                     JsonElement text = item.Value.GetProperty("text"), belongsTo = item.Value.GetProperty("belongsTo");
                     if (text.ValueKind != JsonValueKind.String || belongsTo.ValueKind != JsonValueKind.Object) throw new InvalidDataException("It is not the JSON that System writes.");
                     ReadOnlySpan<byte> raw = JsonMarshal.GetRawUtf8Value(text);
+                    CheckText(raw);
                     content.AsSpan().Overlaps(raw, out int start);
                     file.Secrets.Add(number, new SavedSecret(GetText(item.Value, "path"), belongsTo.GetRawText(), content.AsMemory(start, raw.Length)));
                 }
@@ -428,6 +439,28 @@ internal sealed partial class SettingsStore
             {
                 // Its message can have a part of the content.
                 throw new InvalidDataException("It is not the JSON that System writes.");
+            }
+        }
+
+        // A JSON string can have an incomplete character. Check it now, not only when the process starts.
+        private static void CheckText(ReadOnlySpan<byte> raw)
+        {
+            Span<char> text = stackalloc char[2 * SettingsChecker.MaxSecretLength];
+            try
+            {
+                var reader = new Utf8JsonReader(raw);
+                reader.Read();
+                int length = reader.CopyString(text);
+                if (SettingsChecker.FindSecretProblem(null, text[..length]) is not null) throw new InvalidDataException("It has an invalid password.");
+            }
+            catch (ArgumentException)
+            {
+                // The text does not fit.
+                throw new InvalidDataException("It has an invalid password.");
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(text));
             }
         }
 
