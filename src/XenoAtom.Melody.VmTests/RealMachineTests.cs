@@ -208,8 +208,14 @@ public sealed class RealMachineTests : VmTest
         HardwareDevice[] devices = await vm.Device.ListHardwareAsync(TestContext.CancellationToken);
         TestContext.WriteLine(HardwareDevice.Format(devices));
         Assert.AreSequenceEqual(["15ad:0405", "15ad:07b0"], devices.Where(static device => device.Problem == NoDriver).Select(static device => device.Id).Order());
+    }
 
-        // The display works with the screen of the firmware.
+    [TestMethod]
+    public async Task Uses_the_screen_of_the_firmware_without_a_driver_for_the_card()
+    {
+        using VmDisk stick = await VmDisk.CreateStickAsync();
+        await using MelodyVm vm = await StartPcAsync(new() { Disk = stick, VgaCard = "vmware-svga" });
+        await WaitForFrontAsync(vm, Dashboard);
         Assert.MatchesRegex(@"The card /dev/dri/card\d \(simpledrm\) has the screen", await vm.LogsAsync());
         Assert.IsGreaterThan(5, (await vm.ScreenshotAsync()).ColorCount);
     }
@@ -366,11 +372,11 @@ public sealed class RealMachineTests : VmTest
         if (VmRun.Architecture != TargetArchitecture.X64) Assert.Inconclusive("Needs a PC with an x64 processor, which QEMU only emulates here, too slowly for the tests.");
     }
 
-    /// <summary>Starts a machine that has nothing but the parts of a PC. On an Arm computer, its graphics and network cards are those of a virtual machine.</summary>
+    /// <summary>Starts a machine that has nothing but the parts of a PC. On an Arm computer, it has the screen of the firmware and the network card of a virtual machine.</summary>
     private static Task<MelodyVm> StartPcAsync(VmOptions options) => MelodyVm.StartAsync(options with
     {
         Firmware = VmFirmware.Uefi,
-        VgaCard = options.VgaCard ?? (VmRun.Architecture == TargetArchitecture.X64 ? "VGA" : null),
+        VgaCard = options.VgaCard ?? "VGA",
         HasUsbInput = true,
         HasSerialPort = false,
         Cards = options.Cards is ["virtio-net-pci"] && VmRun.Architecture == TargetArchitecture.X64 ? ["igb"] : options.Cards,

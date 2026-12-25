@@ -133,7 +133,7 @@ public sealed record VmOptions
 
     /// <summary>
     /// Gets the name of a VGA card in QEMU instead of <c>virtio-gpu</c>. With UEFI, the firmware sets up its screen, as on a real PC. The images have a driver for <c>VGA</c>, and none for
-    /// <c>vmware-svga</c>.
+    /// <c>vmware-svga</c>. A machine for Arm has <c>ramfb</c> instead of any of them, for which there is no driver either.
     /// </summary>
     public string? VgaCard { get; init; }
 

@@ -28,7 +28,7 @@ flowchart LR
 
 - **A card is found by what it can do**, never by a name such as `card0`: its driver tells its name (`DRM_IOCTL_VERSION`), its connectors, planes and formats. The number of a card can change with each boot.
 - **Atomic KMS is required.** The display skips an output that lacks one of the properties it needs.
-- **The screen of the firmware comes last.** Drivers such as `simpledrm` only keep the picture that the firmware has set up, so any other card with a monitor wins.
+- **The screen of the firmware comes last.** Its driver `simpledrm` only keeps the picture that the firmware has set up, so any other card with a monitor wins. The devices service loads it after the drivers of the cards, when none of them has taken this screen. For x64, it is built into the kernel.
 - **Only the display opens a card** (`/dev/dri/card*`). An app can get a render node (`/dev/dri/renderD*`), which draws but cannot change the screen.
 
 ### Buffers and Fences

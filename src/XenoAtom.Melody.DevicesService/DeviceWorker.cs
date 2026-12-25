@@ -56,7 +56,25 @@ internal sealed class DeviceWorker
     {
         DeviceManagerReport report = _devices.ReloadModulesAndColdplug(_machine.ModulesFolder, waveSettleDelay: TimeSpan.Zero);
         foreach (string warning in report.Warnings) _log.Warn(warning);
-        return Update();
+        DeviceTable table = Update();
+        if (HasFreeScreenOfFirmware(table)) LoadDriverOfFirmwareScreen();
+        return table;
+    }
+
+    /// <summary>
+    /// Finds the screen that the firmware has set up. The kernel removes this device when the driver of a card takes the screen, now or later. On x64, its driver is built in and already has it.
+    /// </summary>
+    private static bool HasFreeScreenOfFirmware(DeviceTable table) =>
+        table.Get("platform").Devices.Any(static device => device.Driver is null && Path.GetFileName(device.Path).StartsWith("simple-framebuffer.", StringComparison.Ordinal));
+
+    // The module does not name the device that it is for, so no coldplug loads it.
+    private void LoadDriverOfFirmwareScreen()
+    {
+        const string Driver = "simpledrm";
+        ModuleLoadReport report = _devices.LoadDrivers([Driver]);
+        foreach (ModuleLoadItemResult item in report.Items.Where(static item => !item.Loaded)) _log.Warn($"Failed to load kernel module '{item.ModulePath}': {item.Error}");
+        if (report.Items.Count == 0) _log.Warn($"No driver has a screen, and the image has no '{Driver}' for the one of the firmware.");
+        else if (report.Items.All(static item => item.Loaded)) _log.Info($"Loaded '{Driver}', because no other driver has taken the screen of the firmware.");
     }
 
     /// <summary>Handles the events that wait.</summary>

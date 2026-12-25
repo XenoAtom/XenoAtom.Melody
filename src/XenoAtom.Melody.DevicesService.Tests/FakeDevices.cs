@@ -21,7 +21,7 @@ internal sealed class FakeDevices : IDisposable
         Directory.CreateDirectory(Path.Combine(Sys, "devices"));
         Directory.CreateDirectory(Dev);
         Directory.CreateDirectory(Modules);
-        File.WriteAllText(Path.Combine(Modules, "modules.dep"), "kernel/disk.ko:\nkernel/mouse.ko:\nkernel/hanging.ko:\nkernel/unsigned.ko:\nkernel/r8169.ko:\n");
+        File.WriteAllText(Path.Combine(Modules, "modules.dep"), "kernel/disk.ko:\nkernel/mouse.ko:\nkernel/hanging.ko:\nkernel/unsigned.ko:\nkernel/r8169.ko:\nkernel/simpledrm.ko:\n");
         File.WriteAllText(Path.Combine(Modules, "modules.alias"), "alias test:disk* disk\nalias test:mouse* mouse\nalias test:hanging* hanging\nalias test:unsigned* unsigned\nalias pci:v000010ECd00008125sv* r8169\n");
         File.WriteAllText(PciNamesFile, """
             # A comment
