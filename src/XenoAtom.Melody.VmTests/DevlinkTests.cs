@@ -147,6 +147,40 @@ public sealed class DevlinkTests : VmTest
         async Task<ServiceStatus> GetDevlinkAsync() => (await vm.Device.Open<IServices>().ListAsync()).Single(static service => service.Id == "melody.devlink");
     }
 
+    /// <summary>On macOS, each connection left a file open, also one whose handshake had failed. After about 400 of them, no other one got through.</summary>
+    [TestMethod]
+    public async Task Closed_connections_leave_nothing_behind()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Inconclusive("Windows has no list of the open files of a process.");
+        const int Rounds = 10, Clients = 32;
+        await using var vm = await MelodyVm.StartAsync(new());
+        await ConnectAsync();
+        int before = CountFiles();
+        for (int round = 0; round < Rounds; round++) await ConnectAsync();
+
+        // Other tests run in this process too, and their files come and go. The framework of macOS closes its files a moment later.
+        int after = CountFiles();
+        for (var clock = Stopwatch.StartNew(); after - before > Clients && clock.Elapsed < TimeSpan.FromSeconds(5); after = CountFiles()) await Task.Delay(100, TestContext.CancellationToken);
+        TestContext.WriteLine($"{before} open files before {Rounds * Clients} connections, and {after} after them.");
+        Assert.IsLessThan(Rounds * Clients / 3, after - before);
+
+        // All at once: the network of QEMU resets some of them, and the PC opens these again.
+        async Task ConnectAsync()
+        {
+            MelodyDevice[] devices = [.. Enumerable.Range(0, Clients).Select(_ => new MelodyDevice(vm.Device.Device, VmTestFolder.Current.Key))];
+            try
+            {
+                await Task.WhenAll(devices.Select(static device => device.Open<IServices>().ListAsync()));
+            }
+            finally
+            {
+                foreach (MelodyDevice device in devices) await device.DisposeAsync();
+            }
+        }
+
+        static int CountFiles() => Directory.GetFileSystemEntries("/dev/fd").Length;
+    }
+
     [TestMethod]
     public async Task A_release_image_has_no_door()
     {
@@ -193,14 +227,21 @@ public sealed class DevlinkTests : VmTest
             }
             else
             {
-                var tls = new SslStream(stream); // The end of the client closes it. On macOS, disposing it can end the process: see MacOSTlsStream.
-                await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                var tls = new SslStream(stream);
+                try
                 {
-                    TargetHost = "somebody",
-                    ClientCertificateContext = SslStreamCertificateContext.Create(stranger.Certificate, null, offline: true),
-                    RemoteCertificateValidationCallback = static (_, _, _, _) => true,
-                }, cancellationToken);
-                await tls.CopyToAsync(Stream.Null, cancellationToken);
+                    await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                    {
+                        TargetHost = "somebody",
+                        ClientCertificateContext = SslStreamCertificateContext.Create(stranger.Certificate, null, offline: true),
+                        RemoteCertificateValidationCallback = static (_, _, _, _) => true,
+                    }, cancellationToken);
+                    await tls.CopyToAsync(Stream.Null, cancellationToken);
+                }
+                finally
+                {
+                    EndTls(tls);
+                }
             }
         }
         catch (Exception exception) when (exception is IOException or SocketException or AuthenticationException or OperationCanceledException || IsClosedAfterHandshake(exception))
@@ -221,12 +262,13 @@ public sealed class DevlinkTests : VmTest
         await client.ConnectAsync(IPAddress.Loopback, vm.GetPort(KnownDevice.DefaultPort), timeout.Token);
         byte[] answer = new byte[4096];
         int length = 0;
+        SslStream? tls = null;
         try
         {
             Stream stream = client.GetStream();
             if (protocol is { } version)
             {
-                var tls = new SslStream(stream);
+                tls = new SslStream(stream);
                 stream = tls;
                 await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
                 {
@@ -243,7 +285,17 @@ public sealed class DevlinkTests : VmTest
         {
             TestContext.WriteLine($"{protocol?.ToString() ?? "HTTP"}, {(key is null ? "no key" : "a key")}: {exception.Message}");
         }
+        finally
+        {
+            if (tls is not null) EndTls(tls);
+        }
         Assert.DoesNotContain("HTTP", Encoding.ASCII.GetString(answer, 0, length));
+    }
+
+    private static void EndTls(SslStream tls)
+    {
+        if (OperatingSystem.IsMacOS()) MacOSTlsStream.End(tls);
+        else tls.Dispose();
     }
 
     /// <summary>Tells whether the machine has closed the connection just at the end of the handshake. On macOS, .NET throws an exception of an internal type then, with the message "OSStatus -1".</summary>
