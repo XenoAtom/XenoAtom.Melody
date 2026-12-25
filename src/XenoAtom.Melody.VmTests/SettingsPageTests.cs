@@ -83,19 +83,21 @@ public sealed class SettingsPageTests : VmTest
         (string, int?)[] processes = await GetProcessesAsync();
 
         // Somebody sees the screen.
-        await AllowAsync(new SettingEdit("useGpu", SettingEditKind.Set, "false"));
+        await using IAsyncEnumerator<SettingsChange> kept = await AllowAsync(new SettingEdit("useGpu", SettingEditKind.Set, "false"));
         await SeeAsync(vm, "Without an answer, the settings from before come back in", picture: "6-keep");
         await SeeAsync(vm, Keep, Palette.Text);
         await ChooseAsync(vm, tabs: 1);
         await SeeAsync(vm, "The new settings are saved.");
+        Assert.AreEqual(SettingsResult.Saved, (await ReadToEndAsync(kept)).Result);
         await ExpectAsync(revision: 1, off);
 
         // Nobody does.
         await vm.PressKeysAsync("esc");
-        await AllowAsync(new SettingEdit("useGpu", SettingEditKind.Set, "true"));
+        await using IAsyncEnumerator<SettingsChange> expired = await AllowAsync(new SettingEdit("useGpu", SettingEditKind.Set, "true"));
         await SeeAsync(vm, "Without an answer, the settings from before come back in");
         await ExpectAsync(revision: 1, off, on);
         await SeeAsync(vm, "The change is undone, and the settings from before count again.", picture: "7-undone", limit: TimeSpan.FromSeconds(120));
+        Assert.AreEqual(SettingsResult.Undone, (await ReadToEndAsync(expired)).Result);
         await ExpectAsync(revision: 1, off, on, off);
 
         // Each window can still be used.
@@ -106,14 +108,15 @@ public sealed class SettingsPageTests : VmTest
         await vm.PressKeysAsync("esc");
         await RetryAsync("the end of the demo", async cancellationToken => (await GetStatusAsync(services, Demo, cancellationToken) is { State: ServiceState.Stopped } status, 0));
 
-        async Task AllowAsync(SettingEdit edit)
+        async Task<IAsyncEnumerator<SettingsChange>> AllowAsync(SettingEdit edit)
         {
-            await AskAsync(vm, Display, edit);
+            IAsyncEnumerator<SettingsChange> asked = await AskAsync(vm, Display, edit);
             await SeeAsync(vm, "test.probe asks to change melody.display.");
             await vm.PressKeysAsync("down");
             await vm.PressKeysAsync("ret");
             await SeeAsync(vm, Allow, Palette.Text);
             await ChooseAsync(vm, tabs: 3);
+            return asked;
         }
 
         async Task ExpectAsync(int revision, params string[] ways)
@@ -160,8 +163,9 @@ public sealed class SettingsPageTests : VmTest
 
     private static async Task<SettingsChange> ReadToEndAsync(IAsyncEnumerator<SettingsChange> asked)
     {
-        while (await asked.MoveNextAsync()) ;
-        return asked.Current;
+        SettingsChange last = asked.Current;
+        while (await asked.MoveNextAsync()) last = asked.Current;
+        return last;
     }
 
     private static async Task<List<SettingsRevision>> ReadHistoryAsync(MelodyVm vm, string group)

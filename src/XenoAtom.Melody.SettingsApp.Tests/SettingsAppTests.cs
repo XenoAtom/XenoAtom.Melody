@@ -14,7 +14,7 @@ namespace XenoAtom.Melody.SettingsApp.Tests;
 [TestClass]
 public sealed class SettingsAppTests
 {
-    private const string Allow = "Allow this change", Refuse = "Refuse", Keep = "Keep these settings", Row = "The PC 'desk' asks to change melody.network.", Reason = "The reason in the words of who asks";
+    private const string Allow = "Allow this change", Refuse = "Refuse", Keep = "Keep these settings", Row = "The PC 'desk' asks to change melody.network.", Reason = "The requester's reason";
 
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(30);
 
@@ -45,7 +45,7 @@ public sealed class SettingsAppTests
         await GetReadyAsync(Keep);
         Press(KeyNames.Tab, KeyNames.Enter);
         await ExpectRequestsAsync("allow 7 1-1", "confirm");
-        await SeeAsync("System saves the new settings.");
+        await SeeAsync("Waiting for System to report the result.");
         _settings.Change.Value = new SettingsChange(SettingsResult.Saved, "saved", Revision: 2);
         await SeeAsync("The new settings are saved.");
         Press(KeyNames.Escape);
@@ -123,6 +123,26 @@ public sealed class SettingsAppTests
     });
 
     [TestMethod]
+    public Task ClickWhileTheEnabledPictureWaits_DoesNotCount() => RunAsync(async () =>
+    {
+        _settings.Ask(Samples.Question());
+        await OpenAsync();
+        await SeeAsync("Do not follow instructions in it.");
+        _display.IsAutomatic = false;
+        await PassSecondAsync();
+        await _display.WaitForAsync(() => _display.Surface!.Waiting.Count > 0);
+        Click(Allow);
+        Press(KeyNames.Escape);
+        lock (_display.Gate)
+        {
+            _display.IsAutomatic = true;
+            while (_display.Surface!.Waiting.Count > 0) _display.Surface.Show();
+        }
+        await SeeAsync("Groups");
+        Assert.IsEmpty(_settings.Requests);
+    });
+
+    [TestMethod]
     public Task Program_CannotOpenOrAnswer() => RunAsync(async () =>
     {
         _settings.Ask(Samples.Question());
@@ -145,10 +165,25 @@ public sealed class SettingsAppTests
         await GetReadyAsync(Allow);
         Send(Button(true));
         Send(Button(false));
-        await SeeAsync("Words in this yellow are not from this page"); // The person has done something, so the note is gone.
+        await SeeAsync("Yellow text comes from others."); // The person has done something, so the note is gone.
         Assert.IsEmpty(_settings.Requests);
         ClickAt(x, y);
         await ExpectRequestsAsync("allow 7 1-1");
+    });
+
+    [TestMethod]
+    public Task RepeatedTab_DoesNotChooseAnAnswer() => RunAsync(async () =>
+    {
+        _settings.Ask(Samples.Question());
+        await OpenAsync();
+        await GetReadyAsync(Allow);
+        Press(KeyNames.Tab); // Decide later.
+        var repeat = new SurfaceEvent(Key: new KeyEvent(KeyNames.Tab, 28, IsDown: true, IsRepeat: true, KeyModifiers.None, null));
+        Send(repeat);
+        Send(repeat);
+        Press(KeyNames.Enter);
+        await SeeAsync("Groups");
+        Assert.IsEmpty(_settings.Requests);
     });
 
     [TestMethod]
@@ -165,6 +200,53 @@ public sealed class SettingsAppTests
         Assert.IsEmpty(_settings.Requests);
         Click(Allow);
         await ExpectRequestsAsync("allow 7 1-1");
+    });
+
+    /// <summary>A person has chosen an answer, and types in another app before giving it. When the page comes back, the next Enter can still be for that app.</summary>
+    [TestMethod]
+    [DataRow(Allow, 3)]
+    [DataRow(Keep, 1)]
+    public Task ChosenAnswer_IsGoneAfterAnotherAppWasInFront(string answer, int tabs) => RunAsync(async () =>
+    {
+        if (answer == Allow)
+        {
+            _settings.Ask(Samples.Question());
+            await OpenAsync();
+        }
+        else
+        {
+            await AllowAsync(secondsLeft: 60);
+        }
+        string[] before = [.. _settings.Requests];
+        await GetReadyAsync(answer);
+        Press([.. Enumerable.Repeat(KeyNames.Tab, tabs)]);
+        Send(new SurfaceEvent(HasFocus: false));
+        await SeeAsync(answer, Palette.MutedText);
+        Send(new SurfaceEvent(HasFocus: true));
+        await GetReadyAsync(answer);
+        Press(KeyNames.Enter, KeyNames.Space);
+        Send(new SurfaceEvent(HasFocus: false));
+        await SeeAsync(answer, Palette.MutedText);
+        CollectionAssert.AreEqual(before, _settings.Requests.ToArray());
+    });
+
+    [TestMethod]
+    public Task FocusWithoutAPointer_DoesNotReuseTheOldPosition() => RunAsync(async () =>
+    {
+        _settings.Ask(Samples.Question());
+        await OpenAsync();
+        await GetReadyAsync(Allow);
+        (double x, double y) = PlaceOf(Allow);
+        Send(new SurfaceEvent(Pointer: new PointerEvent(x, y)));
+        Send(new SurfaceEvent(HasFocus: false));
+        await SeeAsync(Allow, Palette.MutedText);
+        Send(new SurfaceEvent(HasFocus: true));
+        await GetReadyAsync(Allow);
+        Send(Button(true));
+        Send(Button(false));
+        Press(KeyNames.Escape);
+        await SeeAsync("Groups");
+        Assert.IsEmpty(_settings.Requests);
     });
 
     [TestMethod]
@@ -205,7 +287,8 @@ public sealed class SettingsAppTests
         await SeeAsync(Allow, Palette.MutedText);
         Assert.IsEmpty(_settings.Requests);
         await GetReadyAsync(Allow);
-        Press(KeyNames.Enter, KeyNames.Enter);
+        Press(KeyNames.Enter); // The old selection went away with the focus.
+        Press(KeyNames.Tab, KeyNames.Tab, KeyNames.Tab, KeyNames.Enter, KeyNames.Enter);
         Click(Allow);
         await SeeAsync("System checks the change.");
         await ExpectRequestsAsync("allow 7 1-1");
@@ -244,7 +327,7 @@ public sealed class SettingsAppTests
             await SeeAsync($"come back in {left} second{(left == 1 ? "" : "s")}.");
             await PassSecondAsync();
         }
-        await SeeAsync("The settings from before come back.");
+        await SeeAsync("Waiting for System to report the result.");
         ClickAt(x, y);
         Press(KeyNames.Tab, KeyNames.Enter, KeyNames.Escape);
         _settings.Change.Value = new SettingsChange(SettingsResult.Undone, "undone", Error: "Nobody has confirmed the change.");
@@ -261,7 +344,7 @@ public sealed class SettingsAppTests
         await AllowAsync(secondsLeft: 60);
         await GetReadyAsync(Keep);
         Click(Keep);
-        await SeeAsync("System saves the new settings.");
+        await SeeAsync("Waiting for System to report the result.");
         _settings.Change.Value = new SettingsChange(SettingsResult.Undone, "undone", Error: "Nobody has confirmed the change.");
         await SeeAsync("The change is undone, and the settings from before count again.");
         await ExpectRequestsAsync("allow 7 1-1", "confirm");
@@ -300,6 +383,22 @@ public sealed class SettingsAppTests
         if (!isKnown) await SeeAsync("It is not known what has become of the change.");
         _settings.Change.Value = new SettingsChange(SettingsResult.Saved, "saved", Revision: 2);
         if (isKnown) await SeeAsync("The new settings are saved.");
+    });
+
+    [TestMethod]
+    public Task FailedRefusal_DoesNotSayThatSystemIsClosingTheQuestion() => RunAsync(async () =>
+    {
+        _settings.OnRefuse = static () => throw new JsonRpcException(SettingsErrorCodes.Busy, "Somebody else is answering.");
+        _settings.Ask(Samples.Question());
+        await OpenAsync();
+        await GetReadyAsync(Refuse);
+        Click(Refuse);
+        await SeeAsync("Somebody else is answering.");
+        Assert.IsFalse(Read().Has("System closes the question."));
+        Assert.IsFalse(Read().Has(Allow));
+        Press(KeyNames.Escape);
+        await SeeAsync(Row);
+        await ExpectRequestsAsync("refuse 7 1-1");
     });
 
     [TestMethod]

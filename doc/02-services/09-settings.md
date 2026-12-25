@@ -385,7 +385,7 @@ await foreach (SettingsChange change in settings.WatchChangeAsync(id, cancellati
 
 `melody settings proposals` lists the open questions. `melody settings allow <number>` shows one, with each value before and after, and asks at the terminal. No option skips this.
 
-- **Nobody answers their own question.** For a service, this means every process of it, and for a PC every program with the same paired key. So the question of a PC needs another paired PC.
+- **Nobody answers their own question.** For a service, this means every process of it. For a PC it means every program with the same paired key. The question of a PC needs the settings page or another paired PC.
 - **System writes the question** from the change and from the descriptions of the settings. Only the reason is the text of the one who asks, and it is shown as such.
 - **After a yes**, System checks both clients and the exact change again. A busy machine leaves the question open. A different result expires the question. The client that allowed the change confirms it if confirmation is needed.
 - **A PC needs no claim to ask.** It claims the machine to apply or allow a change. If a change needs approval, the command releases its claim and offers to ask another PC. Ctrl+C ends the wait, not an open question or an accepted change.
@@ -401,11 +401,11 @@ The app `melody.settings-page` shows the settings on the screen of the machine: 
 It asks the same question as `melody settings allow`. **Only a person at the machine can answer it:**
 
 - **The keys and clicks of a program do nothing.** `melody.display` marks all events that come from the [calls of `melody.input`](06-display-and-input.md#the-input), which a paired PC uses too. The page ignores them, says that a program types, and takes no answer for the next second. After a program has moved the pointer, a click counts only when a person has moved it again.
-- **An answer needs a question that was on the screen.** The screen has to show it for one second, without another app in front and without a program that types. So a key that was meant for another app is no answer. To allow a change, the person also has to scroll to the end of the question.
-- **Nothing is chosen at first**, and a key that is held down chooses nothing. The page sends one answer at most, for exactly the question that it has shown. System refuses it when something has changed since.
-- **Words of others are yellow**, such as a name, a reason or a value. Characters outside of ASCII are written as `\u00E9`. When such words need another row, it begins with `| `. So they never look like words of the page.
+- **An answer needs a question that was on the screen.** The screen must show it for one second without another app in front or input from a program. A key or click counts only if the picture already showed the answer as available. To allow a change, scroll through the whole question. A resize starts it again at the top. A screen too small to show the buttons cannot take an answer.
+- **Nothing is chosen at first.** A held key can scroll but cannot choose an answer. Changing focus, resizing the screen or input from a program clears the choice. The page sends one decision for the question it showed. If the reply is lost, it can send the same approval again with the same id. System refuses a stale question.
+- **Words of others are yellow on the question**, such as a name, a reason or a value. Characters outside ASCII appear as `\u00E9`. A continuation of such text starts with `| `. The page and the PC quote unusual setting paths as JSON, so a literal backslash cannot be mistaken for an escape.
 
-After a yes, a change with the risk `LosesScreen` or `LosesConnection` runs, and the page asks "Keep these settings?" with the seconds that are left. The page itself always reaches System, so it cannot find out whether the network works for others. The person has to say it. When nobody answers, or the page is closed, System brings the old values back. The page never ends a change by its own clock.
+When System asks for confirmation during a trial with the risk `LosesScreen` or `LosesConnection`, the page asks "Keep these settings?" and counts down the seconds System reported. The page always reaches System, so only a person can say whether the network works for others. If nobody confirms the change in time, System brings the old values back. Closing the page does not cancel a confirmation already sent. The page waits for System to report the result. Neither pressing the button nor reaching zero proves what happened.
 
 **What it cannot protect:**
 

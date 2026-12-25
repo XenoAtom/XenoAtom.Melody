@@ -47,6 +47,19 @@ public sealed class PageStateTests
     }
 
     [TestMethod]
+    public void Interruption_ClearsTheChosenAnswer()
+    {
+        PageState selected = s_ready with { Selected = new PageAction(PageCommand.Allow) };
+        Assert.IsNull(selected.Interrupt().Selected);
+        PageState keep = new PageState { HasFocus = true, Page = new ChangePage("a", "melody.display", "LosesScreen") { Change = new(SettingsResult.Running, "confirming", NeedsConfirmation: true), SecondsLeft = 50 } };
+        Assert.IsNull((keep with { Selected = new PageAction(PageCommand.Keep) }).Interrupt().Selected);
+        PageState list = new() { Selected = new PageAction(PageCommand.OpenQuestion, 7) };
+        Assert.AreEqual(list.Selected, list.Interrupt().Selected, "This is no answer.");
+        Assert.IsNull(selected.Show(new ListPage()).ReadyFor);
+        Assert.IsNull(selected.Show(new ListPage()).ReadToEnd);
+    }
+
+    [TestMethod]
     public void QuestionThatIsGone_NeverComesBack()
     {
         PageState closed = s_ready.WithProposals([Samples.Question(8).Proposal]);
@@ -56,11 +69,28 @@ public sealed class PageStateTests
         Assert.IsNull(again.GetReady(again).Question, "Another question can have its number after a new start of System.");
         Assert.IsNull(s_ready.WithProposals([], "System does not answer.").Question);
 
-        // The one that this person has refused goes without a word.
+        // Disappearance alone cannot tell whether our refusal succeeded.
         PageState refused = s_ready with { Page = new QuestionPage(7) { Question = s_question, IsRefused = true } };
         Assert.IsNull(refused.Question);
-        Assert.IsInstanceOfType<ListPage>(refused.WithProposals([]).Page);
+        Assert.IsInstanceOfType<QuestionPage>(refused.WithProposals([]).Page);
         Assert.IsInstanceOfType<QuestionPage>(refused.WithProposals([], "System does not answer.").Page);
+    }
+
+    [TestMethod]
+    public void LateQuestion_DoesNotFillAClosedOrReopenedPage()
+    {
+        var waiting = new QuestionPage(7);
+        PageState state = s_ready.Show(waiting);
+        PageState closed = state.WithProposals([]);
+        Assert.AreSame(closed, closed.WithQuestion(waiting, s_question, null));
+        PageState reopened = closed.WithProposals([s_question.Proposal]).Show(new QuestionPage(7));
+        Assert.AreSame(reopened, reopened.WithQuestion(waiting, s_question, null));
+        Assert.AreSame(reopened, reopened.WithQuestion(waiting, null, "Old failure."));
+        Assert.AreSame(s_question, state.WithQuestion(waiting, s_question, null).Question);
+
+        // A watch can miss the empty list when a new System uses the same number.
+        Assert.IsNull(s_ready.WithProposals([s_question.Proposal with { By = "other" }]).Question);
+        Assert.IsNull(state.WithQuestion(waiting, Samples.Question(pc: "other"), null).Question);
     }
 
     [TestMethod]
@@ -72,6 +102,10 @@ public sealed class PageStateTests
         Assert.IsTrue(ready.CanAnswer(PageCommand.Keep));
         Assert.IsFalse(ready.CanAnswer(PageCommand.Allow) || ready.CanAnswer(PageCommand.Refuse));
         Assert.IsTrue(ready.WithChange("a", static page => page with { SecondsLeft = 49 }).CanAnswer(PageCommand.Keep), "The countdown is no interruption.");
+        PageState expired = ready.WithChange("a", static page => page with { SecondsLeft = 0 });
+        PageState again = expired.WithChange("a", static page => page with { SecondsLeft = 1 });
+        Assert.IsFalse(again.CanAnswer(PageCommand.Keep), "Another prompt needs its own picture.");
+        Assert.IsFalse(again.GetReady(state).CanAnswer(PageCommand.Keep), "The timer of the first prompt cannot make the next one ready.");
         foreach (ChangePage other in (ChangePage[])[
             page with { SecondsLeft = 0 }, page with { IsConfirmed = true }, page with { Change = new(SettingsResult.Running, "saving") }, page with { Change = new(SettingsResult.Undone, "undone", NeedsConfirmation: true) }, page with { Fault = "Gone" },
             page with { Id = new string('a', 1) }])

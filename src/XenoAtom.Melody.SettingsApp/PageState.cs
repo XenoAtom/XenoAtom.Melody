@@ -88,7 +88,7 @@ internal sealed record ChangePage(string Id, string Group, string Risk) : Page
     /// <summary>Gets whether the change can have begun, although there is a <see cref="Fault"/>.</summary>
     internal bool CanHaveBegun { get; init; }
 
-    /// <summary>Gets whether System does nothing for the change any more. Only System ends it: this page never does it by itself, whatever its own clock says.</summary>
+    /// <summary>Gets whether System gave a result or the page cannot follow the change any more. The local countdown never ends it.</summary>
     internal bool HasEnded => Fault is not null || Change is { Result: not SettingsResult.Running };
 
     /// <summary>Gets whether the person has to say now whether the new settings work.</summary>
@@ -135,6 +135,9 @@ internal sealed record PageState
     /// <summary>Gets for which <see cref="Question"/> an answer counts, or <see langword="null"/>.</summary>
     internal object? ReadyFor { get; init; }
 
+    /// <summary>Gets how many consecutive rows of the question the screen has shown, from its beginning.</summary>
+    internal int RowsSeen { get; init; }
+
     /// <summary>Gets the <see cref="Question"/> whose end was on the screen, or <see langword="null"/>.</summary>
     internal object? ReadToEnd { get; init; }
 
@@ -144,7 +147,7 @@ internal sealed record PageState
     /// </summary>
     internal object? Question => Page switch
     {
-        QuestionPage { IsClosed: false, IsRefused: false, Question: { } question } => question,
+        QuestionPage { IsClosed: false, IsRefused: false, Fault: null, Question: { } question } => question,
         ChangePage { IsAsking: true } change => change.Id,
         _ => null,
     };
@@ -162,23 +165,47 @@ internal sealed record PageState
     };
 
     /// <summary>Goes to another page.</summary>
-    internal PageState Show(Page page) => this with { Page = page, Selected = null, Hovered = null, Scroll = 0 };
+    internal PageState Show(Page page) => Interrupt() with { Page = page, Selected = null, Scroll = 0, RowsSeen = 0, ReadToEnd = null };
 
     /// <summary>From now on, the person has to look at the question again before an answer counts.</summary>
-    internal PageState Interrupt() => this with { Interruptions = Interruptions + 1, ReadyFor = null };
+    internal PageState Interrupt() => this with { Interruptions = Interruptions + 1, ReadyFor = null, Selected = Question is null ? Selected : null, Hovered = null };
+
+    /// <summary>The rows break at different words now. An answer needs the new picture.</summary>
+    internal PageState Resize() => Interrupt() with { Scroll = Question is null ? Scroll : 0, RowsSeen = 0, ReadToEnd = null };
+
+    private bool StillShows(PageState shown) => shown.HasFocus && HasFocus && shown.Question is { } question && ReferenceEquals(question, Question) && shown.Interruptions == Interruptions;
+
+    /// <summary>Counts only the rows of this question that made it to the screen, in this size and without an interruption.</summary>
+    internal PageState Saw(PageState shown, PageView view) =>
+        StillShows(shown) && view.CanRead && view.Scroll <= RowsSeen && view.RowsThrough > RowsSeen
+            ? this with { RowsSeen = view.RowsThrough, ReadToEnd = view.IsAtEnd ? Question : null }
+            : this;
 
     /// <summary>The question has been on the screen for long enough, if nothing has happened since <paramref name="shown"/>.</summary>
     internal PageState GetReady(PageState shown) =>
-        shown.Question is { } question && ReferenceEquals(question, Question) && shown.Interruptions == Interruptions && HasFocus ? this with { ReadyFor = question } : this;
+        StillShows(shown) ? this with { ReadyFor = Question } : this;
+
+    /// <summary>Only the page that asked for a question can take the reply. A later page can have the same number.</summary>
+    internal PageState WithQuestion(QuestionPage waiting, SettingsQuestion? question, string? fault)
+    {
+        if (!ReferenceEquals(waiting, Page)) return this;
+        PageState next = this with { Page = waiting with { Question = question, Fault = fault } };
+        return next.WithProposals(Proposals, ProposalsFault);
+    }
 
     /// <summary>Takes the open questions. The one on the screen can be gone.</summary>
     internal PageState WithProposals(SettingsProposal[] proposals, string? fault = null)
     {
         PageState next = this with { Proposals = proposals, ProposalsFault = fault };
-        if (Page is not QuestionPage { IsClosed: false } page || Array.Exists(proposals, proposal => proposal.Number == page.Number)) return next;
-        return fault is null && page.IsRefused ? next.Show(new ListPage()) : next with { Page = page with { IsClosed = true } };
+        if (Page is not QuestionPage { IsClosed: false, IsRefused: false } page || Array.Exists(proposals, proposal => proposal.Number == page.Number && (page.Question is null || page.Question.Proposal == proposal))) return next;
+        return next.Show(page with { IsClosed = true, Fault = fault });
     }
 
     /// <summary>Takes what becomes of a change, if the page still shows this one and it has not ended. A late message changes nothing.</summary>
-    internal PageState WithChange(string id, Func<ChangePage, ChangePage> change) => Page is ChangePage { HasEnded: false } page && page.Id == id ? this with { Page = change(page) } : this;
+    internal PageState WithChange(string id, Func<ChangePage, ChangePage> change)
+    {
+        if (Page is not ChangePage { HasEnded: false } page || page.Id != id) return this;
+        ChangePage next = change(page);
+        return page.IsAsking != next.IsAsking ? Show(next) : this with { Page = next };
+    }
 }

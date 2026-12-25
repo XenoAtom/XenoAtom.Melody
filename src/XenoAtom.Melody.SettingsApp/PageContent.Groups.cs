@@ -19,8 +19,9 @@ internal sealed partial record PageContent
         else
         {
             if (page.Schema is { } schema) lines.Add(new PageLine(0, TextRun.Foreign(schema.Description, Ink.Muted)));
-            lines.Add(new PageLine(0, state.Revision == 0 ? "This machine has not changed anything." : $"This is version {state.Revision} of what this machine sets."));
-            if (state.Trial is { } trial) lines.Add(new PageLine(0, TextRun.Foreign(trial.For ?? trial.By), " tries other settings now, and these are them. They go back when they are not confirmed."));
+            if (state.IsUncertain) lines.Add(new PageLine(0, new TextRun("System cannot verify the saved settings.", Ink.Bad)));
+            else lines.Add(new PageLine(0, state.Revision == 0 ? "This machine has not changed anything." : $"This is version {state.Revision} of what this machine sets."));
+            if (state.Trial is { } trial) lines.Add(new PageLine(0, TextRun.Foreign(trial.For ?? trial.By), " tries other settings now."));
             if (state.Notice is { } notice) lines.AddRange(PageLine.FromText(notice, Ink.Accent));
             if (state.Problems.Length > 0)
             {
@@ -30,7 +31,7 @@ internal sealed partial record PageContent
             }
 
             // What the schema does not know is there too, without a description.
-            string[] names = [.. page.Schema?.Root.Members.Where(static member => member.ReplacedBy is null).Select(static member => member.Name) ?? []];
+            string[] names = state.IsUncertain ? [] : [.. page.Schema?.Root.Members.Where(static member => member.ReplacedBy is null).Select(static member => member.Name) ?? []];
             foreach (string name in names.Union(state.Values.Select(static value => GetSetting(value.Path)))) lines.AddRange([new PageLine(0), .. CreateSetting(page.Schema?.Root.Find(name), name, [.. state.Values.Where(value => GetSetting(value.Path) == name)])]);
         }
         return new PageContent(page.Group, [.. lines], [new PageButton("Back", new PageAction(PageCommand.Back))], "Press Escape to go back.");
@@ -42,10 +43,10 @@ internal sealed partial record PageContent
     {
         // An entry of a dictionary has a value for each of its members.
         bool isSimple = values.Length == 1 && SettingPath.Parse(values[0].Path) is null or { Length: 1 };
-        yield return new PageLine(0, [TextRun.Foreign(name, Ink.Accent), .. isSimple ? Describe(values[0]) : values.Length == 0 ? [": nothing"] : (TextRun[])[]]);
+        yield return new PageLine(0, [TextRun.Foreign(QuestionText.DescribePath(name), Ink.Accent), .. isSimple ? Describe(values[0]) : values.Length == 0 ? [": nothing"] : (TextRun[])[]]);
         if (!isSimple)
         {
-            foreach (SettingValue value in values) yield return new PageLine(2, [TextRun.Foreign(value.Path, Ink.Normal), .. Describe(value)]);
+            foreach (SettingValue value in values) yield return new PageLine(2, [TextRun.Foreign(QuestionText.DescribePath(value.Path), Ink.Normal), .. Describe(value)]);
         }
         if (setting is not null) yield return new PageLine(2, TextRun.Foreign(setting.Type.Description, Ink.Muted));
 

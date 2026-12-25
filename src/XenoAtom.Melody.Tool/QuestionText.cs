@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Services;
@@ -16,14 +17,24 @@ internal static class QuestionText
 {
     /// <summary>Gets the lines of a question.</summary>
     /// <param name="question">The question.</param>
-    /// <param name="risk">What a wrong value can do, and what happens then.</param>
-    internal static IEnumerable<QuestionLine> Describe(SettingsQuestion question, string risk)
+    /// <param name="onPc">Whether a new connection from this PC can confirm a network trial. On the machine itself only a person can.</param>
+    internal static IEnumerable<QuestionLine> Describe(SettingsQuestion question, bool onPc)
     {
+        // A change of source alone needs no trial, even in a group that can cut the connection or the screen.
+        string risk = question.Proposal.Risk switch
+        {
+            nameof(SettingRisk.None) => "the service declares no risk to the network or screen.",
+            nameof(SettingRisk.LosesConnection) when onPc => "a wrong value can cut the network. When System tries new values, they only stay if this PC can connect with them.",
+            nameof(SettingRisk.LosesConnection) => "a wrong value can cut the network. When System tries new values, they only stay if you confirm them.",
+            nameof(SettingRisk.LosesScreen) => "a wrong value can make the screen dark. When System tries new values, they only stay if you confirm them.",
+            nameof(SettingRisk.WeakensSecurity) => "it can make the machine less safe.",
+            _ => "this version of Melody does not know the risk.",
+        };
         yield return new QuestionLine(0, [.. DescribeWho(question.Proposal), " asks to change ", QuestionPart.Value(question.Proposal.Group), "."]);
         yield return new QuestionLine(0, [$"The risk: {risk}"]);
         yield return question.Reason is { } reason
-            ? new QuestionLine(0, ["The reason in the words of who asks, which nobody has checked: ", QuestionPart.Quote(reason)])
-            : new QuestionLine(0, ["Who asks has given no reason."]);
+            ? new QuestionLine(0, ["The requester's reason (not verified): ", QuestionPart.Quote(reason)])
+            : new QuestionLine(0, ["The requester gave no reason."]);
         foreach (SettingDifference change in question.Changes)
         {
             yield return new QuestionLine(0, []);
@@ -34,11 +45,15 @@ internal static class QuestionText
     /// <summary>Says who asks. The name of a PC and the id of a service are names that others have chosen.</summary>
     internal static QuestionPart[] DescribeWho(SettingsProposal proposal) => proposal.For is { } pc ? ["The PC '", QuestionPart.Value(pc), "'"] : [QuestionPart.Value(proposal.By)];
 
+    /// <summary>Quotes unusual paths as JSON. A key can contain spaces, punctuation or a literal backslash followed by a Unicode escape.</summary>
+    internal static string DescribePath(string path) => path.All(static c => char.IsAsciiLetterOrDigit(c) || c is '/' or ':' or '-' or '_' or '.' or '~')
+        ? path : JsonSerializer.Serialize(path, SettingsJson.Default.String);
+
     /// <summary>Gets the lines about one setting.</summary>
     internal static IEnumerable<QuestionLine> Describe(SettingDifference change)
     {
         bool isEntry = change.Path.Contains('/');
-        yield return new QuestionLine(0, [QuestionPart.Value(change.Path), " (", QuestionPart.Value(change.Action), ")"]);
+        yield return new QuestionLine(0, [QuestionPart.Value(DescribePath(change.Path)), " (", QuestionPart.Value(change.Action), ")"]);
         if (change.Description.Length > 0) yield return new QuestionLine(1, ["The service says about it: ", QuestionPart.Quote(change.Description)]);
         yield return new QuestionLine(1, ["Now:  ", .. Describe(change.Before, change.OverrideBefore, isEntry)]);
         yield return new QuestionLine(1, ["Then: ", .. Describe(change.After, change.OverrideAfter, isEntry)]);

@@ -36,6 +36,7 @@ internal sealed class SettingsApp
     private readonly TaskCompletionSource _failure = new(TaskCreationOptions.RunContinuationsAsynchronously); // Of the work beside the loops.
     private readonly Lock _gate = new();
     private PageState _state = new();
+    private readonly Dictionary<PageCommand, long> _enabledFrom = []; // Under _gate: the first picture with this answer enabled.
 
     // Only the loop of the events uses them.
     private PointerEvent? _pointer; // Null when a program has moved it, until a person does.
@@ -81,20 +82,36 @@ internal sealed class SettingsApp
 
             _changes.Reader.TryRead(out _); // This picture shows also what has changed during the wait.
             PageState state = GetState();
+            // The resize event can already have been read while we were acquiring this frame.
+            SurfaceSize size = _surface.Size;
+            if (frame.Width != size.Width || frame.Height != size.Height)
+            {
+                NotifyChange();
+                continue;
+            }
             var view = new PageView(state, frame.Width, frame.Height);
             view.Draw(new Canvas(frame.Pixels, frame.Width, frame.Height));
-            swapchain.Present();
-            if (state.Question is { } question && !(ReferenceEquals(state.ReadyFor, question) && ReferenceEquals(state.ReadToEnd, question))) Start(GetReadyAsync(state, view.IsAtEnd));
+            lock (_gate)
+            {
+                swapchain.Present();
+                if (!state.HasFocus || !view.CanRead || state.Question is not { } question || !ReferenceEquals(question, _state.Question) || state.Interruptions != _state.Interruptions) continue;
+                foreach (PageButton button in view.Buttons)
+                {
+                    if (button.IsEnabled && state.CanAnswer(button.Action.Command)) _enabledFrom.TryAdd(button.Action.Command, _surface.LastPresented);
+                }
+            }
+            if (state.ReadyFor is null || state.RowsSeen < view.RowsThrough) Start(GetReadyAsync(state, view));
         }
     }
 
     /// <summary>Lets the answer to a question count, some time after the screen has begun to show it.</summary>
     /// <param name="shown">The state of the last picture.</param>
-    /// <param name="isAtEnd">Whether this picture has the end of the question.</param>
-    private async Task GetReadyAsync(PageState shown, bool isAtEnd)
+    /// <param name="view">The rows in this picture.</param>
+    private async Task GetReadyAsync(PageState shown, PageView view)
     {
-        await _surface.WaitUntilShownAsync();
-        if (isAtEnd) Update(state => ReferenceEquals(state.Question, shown.Question) ? state with { ReadToEnd = shown.Question } : state);
+        if (!await _surface.WaitUntilShownAsync()) return;
+        Update(state => state.Saw(shown, view));
+        if (shown.ReadyFor is not null) return;
         await Task.Delay(ReadTime, _clock, _ended);
         Update(state => state.GetReady(shown));
     }
@@ -142,19 +159,24 @@ internal sealed class SettingsApp
         await foreach (SurfaceEvent e in _surface.ReadEventsAsync(_ended))
         {
             if (e.CloseRequested is true) return;
-            if (e.Resized is not null) Update(static state => state.Interrupt()); // Everything is at another place.
+            if (e.Resized is not null)
+            {
+                _pointer = null;
+                Update(static state => state.Resize());
+            }
             if (e.HasFocus is { } hasFocus)
             {
-                Update(state => state.Interrupt() with { HasFocus = hasFocus, Hovered = null });
+                _pointer = null;
+                Update(state => state.Interrupt() with { HasFocus = hasFocus });
                 if (hasFocus) _reloads.Writer.TryWrite(true);
             }
             if (e.IsFromProgram)
             {
                 // Its pointer can be over a button, so the next click does not count before a person has moved it.
                 if (e.Pointer is not null) _pointer = null;
-                Update(static state => state.Interrupt() with { IsProgramTyping = true, Hovered = null });
+                Update(static state => state.Interrupt() with { IsProgramTyping = true });
             }
-            else
+            else if (GetState().HasFocus)
             {
                 if (e.Pointer is not null || e.Key is { IsDown: true } || e.Button is { IsDown: true }) Update(static state => state with { IsProgramTyping = false });
                 if (e.Pointer is { } pointer) _pointer = pointer;
@@ -179,6 +201,8 @@ internal sealed class SettingsApp
     private void OnKey(KeyEvent key)
     {
         bool isList = GetState().Page is ListPage;
+        // A held key can scroll, but cannot select anything on a new page or give an answer.
+        if (key.IsRepeat && key.Key is not (KeyNames.PageDown or KeyNames.PageUp) && (isList || key.Key is not (KeyNames.Down or KeyNames.Up))) return;
         switch (key.Key)
         {
             case KeyNames.Tab:
@@ -205,11 +229,10 @@ internal sealed class SettingsApp
                 ScrollBy(-CreateView(GetState()).PageLength);
                 break;
 
-            // A key that is held down chooses nothing: it can be from the page before.
-            case KeyNames.Enter or KeyNames.KeypadEnter or KeyNames.Space when !key.IsRepeat && GetState() is { Selected: { } selected } state && PageContent.Create(state).Actions.Contains(selected):
+            case KeyNames.Enter or KeyNames.KeypadEnter or KeyNames.Space when GetState() is { Selected: { } selected } state && PageContent.Create(state).Actions.Contains(selected):
                 Run(selected);
                 break;
-            case KeyNames.Escape when !key.IsRepeat:
+            case KeyNames.Escape:
                 Run(new PageAction(PageCommand.Back));
                 break;
         }
@@ -241,9 +264,10 @@ internal sealed class SettingsApp
                 Start(FollowGroupAsync(action.Name!, Open(new GroupPage(action.Name!))));
                 break;
             case PageCommand.OpenQuestion:
-                Open(new QuestionPage(action.Number));
+                var waiting = new QuestionPage(action.Number);
+                CancellationToken pageEnded = Open(waiting);
                 Update(static state => state.WithProposals(state.Proposals, state.ProposalsFault)); // It can be gone since the last picture.
-                Start(ReadQuestionAsync(action.Number));
+                Start(ReadQuestionAsync(waiting, pageEnded));
                 break;
             case PageCommand.Allow or PageCommand.Refuse or PageCommand.Keep:
                 Answer(action.Command);
@@ -266,20 +290,21 @@ internal sealed class SettingsApp
     private void Answer(PageCommand command)
     {
         string id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-        PageState answered = GetState();
+        Page? answered = null;
         Update(state =>
         {
-            answered = state;
-            return !state.CanAnswer(command) ? state : (command, state.Page) switch
+            // The input can have waited in the queue while the button became enabled.
+            if (!state.CanAnswer(command) || !_enabledFrom.TryGetValue(command, out long first) || _surface.ImageAtLastEvent < first) return state;
+            answered = state.Page;
+            return (command, state.Page) switch
             {
                 (PageCommand.Allow, QuestionPage { Question: { } question }) => state.Show(new ChangePage(id, question.Proposal.Group, question.Proposal.Risk)),
-                (PageCommand.Refuse, QuestionPage page) => state with { Page = page with { IsRefused = true } },
-                (PageCommand.Keep, ChangePage page) => state with { Page = page with { IsConfirmed = true } },
+                (PageCommand.Refuse, QuestionPage page) => state.Show(page with { IsRefused = true }),
+                (PageCommand.Keep, ChangePage page) => state.Show(page with { IsConfirmed = true }),
                 _ => state,
             };
         });
-        if (!answered.CanAnswer(command)) return;
-        switch (answered.Page)
+        switch (answered)
         {
             case QuestionPage { Question: { } question } when command == PageCommand.Allow:
                 Start(AllowAsync(question, id));
@@ -327,19 +352,19 @@ internal sealed class SettingsApp
         }
     }
 
-    private async Task ReadQuestionAsync(int number)
+    private async Task ReadQuestionAsync(QuestionPage waiting, CancellationToken pageEnded)
     {
         SettingsQuestion? question = null;
         string? fault = null;
         try
         {
-            question = await _settings.GetProposalAsync(number, _ended);
+            question = await _settings.GetProposalAsync(waiting.Number, pageEnded);
         }
         catch (JsonRpcException exception)
         {
             fault = exception.Message;
         }
-        Update(state => state.Page is QuestionPage { Question: null } page && page.Number == number ? state with { Page = page with { Question = question, Fault = fault } } : state);
+        Update(state => state.WithQuestion(waiting, question, fault));
     }
 
     /// <summary>Allows exactly the change that the screen has shown: System refuses when another one has this number, or when the settings are not those of the question.</summary>
@@ -381,13 +406,14 @@ internal sealed class SettingsApp
         {
             fault = exception.Message;
         }
-        Update(state => state.Page is not QuestionPage page || !ReferenceEquals(page.Question, question) ? state : fault is null ? state.Show(new ListPage()) : state with { Page = page with { Fault = fault } });
+        Update(state => state.Page is not QuestionPage { IsRefused: true } page || !ReferenceEquals(page.Question, question)
+            ? state : state.Show(fault is null ? new ListPage() : page with { Fault = fault, IsRefused = false }));
     }
 
     /// <summary>Tells System that the new settings work. It decides whether this comes in time, and the change tells it then.</summary>
     private async Task ConfirmAsync(string id)
     {
-        while (GetState().Page is ChangePage { HasEnded: false } page && page.Id == id)
+        while (GetState().Page is ChangePage { HasEnded: false, Change.NeedsConfirmation: true, SecondsLeft: > 0 } page && page.Id == id)
         {
             try
             {
@@ -481,6 +507,7 @@ internal sealed class SettingsApp
         {
             PageState next = change(_state);
             if (next == _state) return;
+            if (!ReferenceEquals(next.Question, _state.Question) || next.Interruptions != _state.Interruptions) _enabledFrom.Clear();
             _state = next;
         }
         NotifyChange();

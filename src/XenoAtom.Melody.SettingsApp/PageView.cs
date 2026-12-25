@@ -41,7 +41,9 @@ internal sealed class PageView
         _columnCount = Math.Max(text.Width / GlyphWidth, 1);
         _rows = [.. _content.Lines.SelectMany(line => line.Wrap(_columnCount))];
         _rowCount = Math.Max(text.Height / _lineHeight, 0);
-        Scroll = Math.Clamp(state.Scroll, 0, Math.Max(_rows.Length - _rowCount, 0));
+        // Several scroll events can arrive before even the first picture. Never jump over a part of the question.
+        int requested = state.Page is QuestionPage && state.Question is not null ? Math.Min(state.Scroll, state.RowsSeen) : state.Scroll;
+        Scroll = Math.Clamp(requested, 0, Math.Max(_rows.Length - _rowCount, 0));
 
         _buttons = new Rectangle[_content.Buttons.Length];
         int x = _margin;
@@ -52,14 +54,24 @@ internal sealed class PageView
         }
     }
 
+    /// <summary>Gets the buttons in this picture.</summary>
+    internal ReadOnlySpan<PageButton> Buttons => _content.Buttons;
+
     /// <summary>Gets the first row that the panel shows.</summary>
     internal int Scroll { get; }
 
     /// <summary>Gets how many rows a page up or down is. One row of before stays.</summary>
     internal int PageLength => Math.Max(_rowCount - 1, 1);
 
+    /// <summary>Gets the number of the row after the last visible one.</summary>
+    internal int RowsThrough => Math.Min(Scroll + _rowCount, _rows.Length);
+
+    /// <summary>Gets whether the question and its buttons can be read. The short confirmation must fit in one picture.</summary>
+    internal bool CanRead => _rowCount > 0 && _columnCount >= MinColumns && (_buttons.Length == 0 || _buttons[^1].Right <= _panel.Right)
+        && (_state.Page is not ChangePage || _rows.Length <= _rowCount);
+
     /// <summary>Gets whether the panel shows the last row. An image that is too small for text never does.</summary>
-    internal bool IsAtEnd => _rowCount > 0 && _columnCount >= MinColumns && Scroll + _rowCount >= _rows.Length;
+    internal bool IsAtEnd => CanRead && RowsThrough == _rows.Length;
 
     private int GlyphWidth => BitmapFont8x8.GlyphWidth * _scale;
 
@@ -97,7 +109,8 @@ internal sealed class PageView
         canvas.DrawText(_content.Title, _header, Accent, _scale * 2);
         DrawPanel(canvas);
         Rectangle line = _hint with { Height = _lineHeight };
-        foreach (PageRow row in new PageLine(0, new TextRun(_content.Hint, _state.IsProgramTyping ? Ink.Bad : Ink.Muted)).Wrap(Math.Max(_hint.Width / GlyphWidth, 1)).Take(HintRows))
+        string hint = _state.Question is not null && !CanRead ? "The screen is too small to answer." : _content.Hint;
+        foreach (PageRow row in new PageLine(0, new TextRun(hint, _state.IsProgramTyping ? Ink.Bad : Ink.Muted)).Wrap(Math.Max(_hint.Width / GlyphWidth, 1)).Take(HintRows))
         {
             DrawRow(canvas, row, line);
             line.Y += _lineHeight;

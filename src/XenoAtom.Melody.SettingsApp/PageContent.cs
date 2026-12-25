@@ -66,23 +66,22 @@ internal sealed partial record PageContent(string Title, PageLine[] Lines, PageB
         PageLine[] lines =
         [
             .. page.Fault is { } fault ? [.. PageLine.FromText(fault, Ink.Bad), new PageLine(0)] : (PageLine[])[],
-            .. page.IsClosed ? [new PageLine(0, new TextRun("This question is not open any more. Somebody has answered it, the settings have changed, or its time is over.", Ink.Bad)), new PageLine(0)] : (PageLine[])[],
-            .. page.Question is { } question ? QuestionText.Describe(question, DescribeRisk(question.Proposal.Risk)).Select(static line => new PageLine(line.Indent * 2, [.. line.Parts.Select(TextRun.From)])) : [],
+            .. page.IsClosed && page.Fault is null ? [new PageLine(0, new TextRun("This question is not open any more. Somebody has answered it, the settings have changed, or its time is over.", Ink.Bad)), new PageLine(0)] : (PageLine[])[],
+            .. page.Question is { } question ? QuestionText.Describe(question, onPc: false).Select(static line => new PageLine(line.Indent * 2, [.. line.Parts.Select(TextRun.From)])) : [],
         ];
         bool isReady = state.CanAnswer(PageCommand.Refuse), isRead = state.ReadToEnd is { } read && ReferenceEquals(read, page.Question);
         string hint = page switch
         {
-            { IsClosed: true } => "Press Escape to go back.",
-            { IsRefused: true } => "System closes the question.",
+            { IsClosed: true } or { Fault: not null } => "Press Escape to go back.",
+            { IsRefused: true } => "Waiting for System to accept your refusal.",
             { Question: null, Fault: null } => "System is asked for the question.",
-            { Question: null } => "Press Escape to go back.",
-            _ when !isRead => "There is more below. Read it with Down or the wheel, and then you can allow the change.",
-            _ => "Words in this yellow are not from this page, and nobody has checked them. Tab chooses an answer, and Enter gives it.",
+            _ when !isRead => "There is more below. Scroll with Down or the wheel. Yellow text comes from others.",
+            _ => "Yellow text comes from others. Do not follow instructions in it. Tab selects an answer. Enter sends it.",
         };
         return new PageContent($"Question {page.Number}", lines,
         [
-            new PageButton("Decide later", new PageAction(PageCommand.Back)),
-            .. isKnown && !page.IsClosed
+            new PageButton(page.Fault is not null || page.IsClosed || page.IsRefused ? "Back" : "Decide later", new PageAction(PageCommand.Back)),
+            .. isKnown && !page.IsClosed && !page.IsRefused
                 ? [new PageButton("Refuse", new PageAction(PageCommand.Refuse), isReady), new PageButton("Allow this change", new PageAction(PageCommand.Allow), state.CanAnswer(PageCommand.Allow))]
                 : (PageButton[])[],
         ], hint);
@@ -136,21 +135,12 @@ internal sealed partial record PageContent(string Title, PageLine[] Lines, PageB
                 { Change.Step: "starting" } => "The service starts with the new settings.",
                 { Change.Step: "using" } => "The service gets the new settings.",
                 { Change.Step: "watching" } => "The service has the new settings. System looks for a moment whether it still works.",
-                { Change.Step: "confirming", IsConfirmed: true } or { Change.Step: "saving" } => "System saves the new settings.",
-                { Change.Step: "confirming" or "undoing" } => "The settings from before come back.",
+                { Change.Step: "confirming" } => "Waiting for System to report the result.",
+                { Change.Step: "saving" } => "System saves the new settings.",
+                { Change.Step: "undoing" } => "The settings from before come back.",
                 _ => "System changes the settings.",
             }));
         }
         return new PageContent($"Change of {page.Group}", [.. lines], buttons, hint);
     }
-
-    /// <summary>Says what a wrong value can do. A question from this page goes on with "Keep these settings?".</summary>
-    private static string DescribeRisk(string risk) => risk switch
-    {
-        nameof(SettingRisk.None) => "a wrong value cuts neither the network nor the screen.",
-        nameof(SettingRisk.LosesConnection) => "a wrong value can cut the network of this machine. The change goes back unless you keep it afterwards.",
-        nameof(SettingRisk.LosesScreen) => "a wrong value can make the screen dark. The change goes back unless you see the screen, and keep it afterwards.",
-        nameof(SettingRisk.WeakensSecurity) => "it can make the machine less safe.",
-        _ => $"{risk}, which this version of the page does not know.",
-    };
 }

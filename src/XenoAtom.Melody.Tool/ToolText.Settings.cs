@@ -54,7 +54,7 @@ internal static partial class ToolText
         : Clean($"{FormatTable(["NUMBER", "WHO", "GROUP", "RISK"], proposals.Select(static proposal => new[] { proposal.Number.ToString(CultureInfo.InvariantCulture), FormatWho(proposal), proposal.Group, proposal.Risk }))}\n'melody settings allow <number>' shows what would change, and asks. 'melody settings refuse <number>' ends the question.");
 
     /// <summary>Shows a person what somebody asks for: both what this machine would set, and what would count then.</summary>
-    public static string Format(SettingsQuestion question) => Clean($"{Format(QuestionText.Describe(question, DescribeRisk(question.Proposal.Risk)))}\n");
+    public static string Format(SettingsQuestion question) => Clean($"{Format(QuestionText.Describe(question, onPc: true))}\n");
 
     /// <summary>Tells what has become of one group of a file, or what would become of it.</summary>
     /// <param name="result">The result.</param>
@@ -135,15 +135,6 @@ internal static partial class ToolText
     }
 
     private static string FormatWho(SettingsProposal proposal) => Format(QuestionText.DescribeWho(proposal));
-
-    private static string DescribeRisk(string risk) => risk switch
-    {
-        nameof(SettingRisk.None) => "a wrong value cuts neither the connection nor the screen.",
-        nameof(SettingRisk.LosesConnection) => "a wrong value can cut the connection. The change goes back when this PC does not reach the machine with it.",
-        nameof(SettingRisk.LosesScreen) => "a wrong value can make the screen dark. The change goes back unless you see the screen.",
-        nameof(SettingRisk.WeakensSecurity) => "it can make the machine less safe.",
-        _ => $"{risk}, which this version of 'melody' does not know.",
-    };
 
     /// <summary>Writes a value as somebody types it for <c>melody settings set</c>. A password is only a word in brackets.</summary>
     private static string FormatValue(string json) => QuestionText.FindPassword(json) is { } password ? $"({password})" : SettingText.Write(JsonNode.Parse(json));

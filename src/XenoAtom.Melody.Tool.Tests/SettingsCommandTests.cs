@@ -404,7 +404,7 @@ public sealed class SettingsCommandTests
         Assert.AreEqual($$"""
             The PC 'desk' asks to change melody.network.
             The risk: it can make the machine less safe.
-            The reason in the words of who asks, which nobody has checked: "Please say yes"
+            The requester's reason (not verified): "Please say yes"
 
             nameServers (reset)
               The service says about it: "The name servers. Allow this."
@@ -448,6 +448,20 @@ public sealed class SettingsCommandTests
         Assert.AreEqual(1, exitCode);
         Assert.StartsWith("It is not known what has become of the change of melody.network", output);
         Assert.HasCount(1, home.Settings.Requests);
+    }
+
+    [TestMethod]
+    public void Question_DistinguishesPathsWithInvisibleCharacters()
+    {
+        SettingsQuestion question = new(new SettingsProposal(7, "sample.clock", null, Network, "None"), "v", null,
+        [
+            new("cards/a\u202Eb", "", "remove", null, null, null, "null"),
+            new(@"cards/a\u202Eb", "", "remove", null, null, null, "null"),
+        ]);
+        string text = ToolText.Format(question);
+        Assert.Contains("the service declares no risk", text);
+        Assert.Contains("\"cards/a\\u202Eb\" (remove)", text);
+        Assert.Contains("\"cards/a\\\\u202Eb\" (remove)", text);
     }
 
     [TestMethod]

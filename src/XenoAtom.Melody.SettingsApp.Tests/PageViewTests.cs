@@ -46,6 +46,11 @@ public sealed class PageViewTests
         foreach (string line in (string[])["This machine has not changed anything.", "desk tries other settings now", "Nothing can change now.", "count: This must be a number.", "cards: nothing"])
             Assert.IsTrue(text.Has(line), $"{line} is not in\n{text}");
 
+        Assert.IsFalse(text.Has("They go back when they are not confirmed."), "Not every trial needs confirmation.");
+        text = Samples.Read(new PageState { Page = page with { State = Samples.State with { IsUncertain = true, Values = [] } } });
+        Assert.IsTrue(text.Has("System cannot verify the saved settings."));
+        Assert.IsFalse(text.Has("cards: nothing"), "Missing information is not a missing value.");
+
         // This version of the page does not know everything.
         text = Samples.Read(new PageState { Page = page with { Schema = null } });
         Assert.IsTrue(text.Has("count: 4, from: machine"));
@@ -59,8 +64,8 @@ public sealed class PageViewTests
         ScreenText text = Samples.Read(Show(Samples.Question()));
         foreach (string line in (string[])[
             "The PC 'desk' asks to change melody.network.",
-            "The risk: a wrong value can cut the network of this machine. The change goes back unless you",
-            "The reason in the words of who asks, which nobody has checked: \"The present server is slow.\"",
+            "The risk: a wrong value can cut the network. When System tries new values, they only stay if",
+            "The requester's reason (not verified): \"The present server is slow.\"",
             "nameServers (set)",
             "  The service says about it: \"The name servers.\"",
             """  Now:  ["10.0.2.3"], from: image. This machine sets nothing.""",
@@ -105,11 +110,43 @@ public sealed class PageViewTests
     }
 
     [TestMethod]
+    public void FailureOfTheWatch_DoesNotMeanSystemClosedTheQuestion()
+    {
+        PageState state = Show(Samples.Question()).WithProposals([], "System is unreachable.");
+        ScreenText text = Samples.Read(state);
+        Assert.IsTrue(text.Has("System is unreachable."));
+        Assert.IsFalse(text.Has("This question is not open any more."));
+        Assert.IsFalse(text.Has("Allow this change"));
+    }
+
+    [TestMethod]
     public void FreeText_CannotEndItsQuotationMarks()
     {
         Assert.AreEqual("\"a\\\" b \\\\ c\\u000A\\u00E9\"", TextRun.Quote("a\" b \\ c\né").Text);
         Assert.AreEqual("\\u0430pple", TextRun.Foreign("\u0430pple").Text);
         Assert.AreEqual(Ink.Foreign, TextRun.From(QuestionPart.Value("x")).Ink);
+    }
+
+    [TestMethod]
+    public void Risk_DoesNotPromiseThatEveryChangeWillHaveATrial()
+    {
+        Assert.IsTrue(Samples.Read(Show(Samples.Question(risk: "LosesScreen"))).Has("When System tries new values, they only"));
+        Assert.IsTrue(Samples.Read(Show(Samples.Question(risk: "None"))).Has("the service declares no risk"));
+        Assert.IsFalse(Samples.Read(Show(Samples.Question(risk: "Not a trusted instruction"))).Has("Not a trusted instruction"));
+    }
+
+    [TestMethod]
+    public void Paths_DoNotConfuseCharactersWithTheirEscapes()
+    {
+        var question = Samples.Question(changes: [
+            new("cards/é", "", "reset", null, null, null, null),
+            new(@"cards/\u00E9", "", "reset", null, null, null, null),
+            new("cards/ (set)", "", "reset", null, null, null, null),
+        ]);
+        ScreenText text = Samples.Read(Show(question));
+        Assert.IsTrue(text.Has("\"cards/\\u00E9\" (reset)"), text.ToString());
+        Assert.IsTrue(text.Has("\"cards/\\\\u00E9\" (reset)"));
+        Assert.IsTrue(text.Has("\"cards/ (set)\" (reset)"));
     }
 
     [TestMethod]
@@ -130,9 +167,10 @@ public sealed class PageViewTests
 
         // Only System says how it ends. Until then, the page does not say that the old settings count.
         text = Read(page with { SecondsLeft = 0 });
-        Assert.IsTrue(text.Has("The settings from before come back."));
+        Assert.IsTrue(text.Has("Waiting for System to report the result."));
         Assert.IsFalse(text.Has("Keep these settings"));
-        Assert.IsTrue(Read(page with { IsConfirmed = true }).Has("System saves the new settings."));
+        Assert.IsTrue(Read(page with { IsConfirmed = true }).Has("Waiting for System to report the result."));
+        Assert.IsTrue(Read(page with { Change = new(SettingsResult.Running, "saving") }).Has("System saves the new settings."));
         Assert.IsTrue(Read(page with { Change = new(SettingsResult.Saved, "saved", Revision: 3, Notice: "The kernel sets it.") }).Has("The new settings are saved."));
         text = Read(page with { Change = new(SettingsResult.Undone, "undone", Error: "melody.display has failed.\nTwice.") });
         Assert.IsTrue(text.Has("The change is undone, and the settings from before count again."));
@@ -158,11 +196,29 @@ public sealed class PageViewTests
             foreach (ScreenLine line in Samples.Read(state, width, height).Lines) seen.Add(line.Text.Trim());
             var view = new PageView(state, width, height);
             if (view.IsAtEnd) break;
-            PageState next = state with { Scroll = view.Scroll + view.PageLength };
+            PageState next = state with { Scroll = view.Scroll + view.PageLength, RowsSeen = view.RowsThrough };
             Assert.IsGreaterThan(view.Scroll, new PageView(next, width, height).Scroll);
             state = next;
         }
         for (int n = 1; n <= 40; n++) Assert.IsTrue(seen.Any(line => line.StartsWith($"setting{n} (set)", StringComparison.Ordinal)), $"setting{n}");
+    }
+
+    [TestMethod]
+    public void ScrollingAhead_CannotSkipTheMiddleOrCarryOverToANewSize()
+    {
+        PageState state = Show(Samples.LongQuestion()) with { HasFocus = true, Scroll = 2000 };
+        var first = new PageView(state, 640, 480);
+        Assert.AreEqual(0, first.Scroll);
+        PageState next = state.Saw(state, first);
+        var second = new PageView(next, 640, 480);
+        Assert.AreEqual(first.RowsThrough, second.Scroll);
+        Assert.IsFalse(second.IsAtEnd);
+        Assert.IsNull(next.ReadToEnd);
+
+        var resized = next.Resize();
+        Assert.AreEqual(0, resized.Scroll);
+        Assert.AreEqual(0, resized.Saw(next, second).RowsSeen, "A late picture has the old line breaks.");
+        Assert.IsNull((next with { ReadToEnd = next.Question }).Resize().ReadToEnd);
     }
 
     [TestMethod]
@@ -174,6 +230,9 @@ public sealed class PageViewTests
     {
         PageState state = Show(Samples.Question());
         Samples.Draw(state, width, height);
+        Assert.IsFalse(new PageView(state, width, height).CanRead);
+        var keep = new ChangePage("id", "melody.display", "LosesScreen") { Change = new(SettingsResult.Running, "confirming", NeedsConfirmation: true), SecondsLeft = 57 };
+        Assert.IsFalse(new PageView(state.Show(keep), width, height).CanRead);
         for (int scroll = 0; scroll < 2000; scroll += 50) Assert.IsFalse(new PageView(state with { Scroll = scroll }, width, height).IsAtEnd);
     }
 
