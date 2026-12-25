@@ -6,6 +6,7 @@ using System;
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -183,6 +184,7 @@ public sealed class ArtifactCache
     /// <exception cref="InvalidOperationException">Thrown if no cryptographic hash is pinned.</exception>
     /// <exception cref="OfflineCacheMissException">Thrown in offline mode when the artifact is not cached.</exception>
     /// <exception cref="InvalidDataException">Thrown if the cached or downloaded file fails hash verification.</exception>
+    /// <exception cref="HttpRequestException">Thrown when the server does not have the file, or cannot be reached. The message has the URL.</exception>
     public async Task<string> EnsureArtifactAsync(
         string url,
         string? expectedSha256,
@@ -235,7 +237,7 @@ public sealed class ArtifactCache
         try
         {
             using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
+            if (!response.IsSuccessStatusCode) throw CreateDownloadException(url, response.StatusCode);
             if (response.RequestMessage?.RequestUri is { } finalUri && finalUri.Scheme != Uri.UriSchemeHttps)
                 throw new InvalidDataException("Artifact download redirected to a non-HTTPS origin.");
 
@@ -369,6 +371,14 @@ public sealed class ArtifactCache
         error = null;
         return true;
     }
+
+    private static HttpRequestException CreateDownloadException(string url, HttpStatusCode status) => new(IsGone(status)
+        ? $"The pinned file '{url}' is no longer on its server (HTTP {(int)status}). Alpine keeps only the latest revision of each package. "
+            + "'dotnet run --project src/XenoAtom.Melody.Builder -- lock --update' pins the present ones in substrate.lock.json. Another checkout can still have the old file in .melody-cache/blobs."
+        : $"The download of '{url}' failed with HTTP {(int)status}.", null, status);
+
+    /// <summary>Gets whether a server says that it does not have a file, and not only that it cannot send it now.</summary>
+    internal static bool IsGone(HttpStatusCode status) => status is HttpStatusCode.NotFound or HttpStatusCode.Gone;
 
     private static void EnsureAtLeastOneDigest(string? expectedSha256, string? expectedSha512, string url)
     {

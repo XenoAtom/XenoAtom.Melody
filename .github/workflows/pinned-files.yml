@@ -1,0 +1,20 @@
+name: pinned-files
+
+# Alpine removes a package when it has a newer revision. A checkout with a full .melody-cache does not notice that, and a new one cannot build an image.
+# This check fails then. See "Pinned Files That Are Gone" in doc/01-design/06-build-qemu-and-mcp.md.
+on:
+  schedule:
+  - cron: '17 5 * * 1' # Each Monday
+  workflow_dispatch:
+
+jobs:
+  check:
+    permissions:
+      contents: read
+    runs-on: 'ubuntu-latest'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+      - run: dotnet run -c Release --project src/XenoAtom.Melody.Builder -- verify-lock --check-urls

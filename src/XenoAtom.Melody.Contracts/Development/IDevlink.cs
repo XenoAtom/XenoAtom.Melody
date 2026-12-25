@@ -42,12 +42,14 @@ public interface IDevlink
     /// <param name="minutes">For how long, from 1 to 60.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>Whether the machine is now claimed by <paramref name="owner"/>, or by whom else.</returns>
+    [Idempotent]
     Task<DeviceClaim> ClaimAsync(string owner, int minutes, CancellationToken cancellationToken = default);
 
     /// <summary>Ends a claim. It does nothing when somebody else has it.</summary>
     /// <param name="owner">The name of the claim.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>A task that ends when the claim is gone.</returns>
+    [Idempotent]
     Task ReleaseAsync(string owner, CancellationToken cancellationToken = default);
 
     /// <summary>Gives the PCs that are connected now, then each time one comes or goes. A PC stays some seconds after its last connection, because a command opens one only for a moment.</summary>

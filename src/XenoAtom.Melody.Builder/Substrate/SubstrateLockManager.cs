@@ -4,6 +4,7 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -282,6 +283,55 @@ public static class SubstrateLockManager
         }
 
         return new LockVerificationResult(errors, warnings);
+    }
+
+    /// <summary>
+    /// Asks the servers whether they still have each pinned file, without a download. Alpine removes a package when it has a newer revision, and a checkout with a full cache does not notice that.
+    /// </summary>
+    /// <param name="manifest">The manifest to check, for all architectures.</param>
+    /// <param name="httpClient">The client that asks.</param>
+    /// <param name="cancellationToken">Ends the check.</param>
+    /// <returns>One line for each file that a new checkout cannot get, or an empty list.</returns>
+    /// <remarks>The index of a repository is not checked: it changes with each package, and only <see cref="UpdateAsync"/> reads it, which takes the present one.</remarks>
+    public static async Task<IReadOnlyList<string>> FindUnavailableAsync(SubstrateLockManifest manifest, HttpClient httpClient, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(httpClient);
+
+        IEnumerable<string> urls = manifest.Alpine.Architectures.Values
+            .SelectMany(static arch => arch.KernelFlavors.Values.Select(static flavor => flavor.Url)
+                .Concat(arch.Packages.Concat(arch.OptionalPackages?.Values.SelectMany(static group => group) ?? []).Select(static package => package.Url)))
+            .Concat(manifest.DotNetSdk.Values.Concat(manifest.ZigToolchain.Values).Select(static artifact => artifact.Url));
+
+        var problems = new ConcurrentBag<string>();
+        await Parallel.ForEachAsync(urls.Distinct(StringComparer.Ordinal), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = cancellationToken }, async (url, token) =>
+        {
+            if (await FindProblemAsync(url, token).ConfigureAwait(false) is { } problem) problems.Add(problem);
+        }).ConfigureAwait(false);
+        return [.. problems.Order(StringComparer.Ordinal)];
+
+        async Task<string?> FindProblemAsync(string url, CancellationToken token)
+        {
+            // Only an answer says that a file is gone. A failure of the network gets two more attempts.
+            for (int attempt = 1; ; attempt++)
+            {
+                string problem;
+                try
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Head, url);
+                    using HttpResponseMessage response = await httpClient.SendAsync(request, token).ConfigureAwait(false);
+                    if (response.IsSuccessStatusCode) return null;
+                    if (ArtifactCache.IsGone(response.StatusCode)) return $"{url} is gone (HTTP {(int)response.StatusCode}).";
+                    problem = $"{url} answers with HTTP {(int)response.StatusCode}.";
+                }
+                catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException && !token.IsCancellationRequested)
+                {
+                    problem = $"{url} does not answer: {exception.Message}";
+                }
+                if (attempt == 3) return problem;
+                await Task.Delay(TimeSpan.FromSeconds(attempt), token).ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>

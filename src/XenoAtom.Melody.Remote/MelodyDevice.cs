@@ -154,6 +154,11 @@ public sealed partial class MelodyDevice : IAsyncDisposable
     {
         IDevlink devlink = Open<IDevlink>();
         DeviceClaim claim = await devlink.ClaimAsync(_options.Owner, ClaimMinutes, cancellationToken).ConfigureAwait(false);
+        // A machine that loses its power ends no connection, so the first call on each old one fails. The claim is sent again then, but the change after it never is. The connection of the claim works, so
+        // only an older one can be from before the loss.
+        JsonRpcContractInfo<IDevlink> info = JsonRpcContract<IDevlink>.Info;
+        long begun = GetContract(info.Name, info.Version).Begun;
+        foreach (RemoteContract contract in GetContracts()) contract.Replace(begun);
         if (claim.IsGranted) return;
         if (isForced || _options.IgnoresClaims)
         {
@@ -244,9 +249,12 @@ public sealed partial class MelodyDevice : IAsyncDisposable
     /// <summary>Gives up all connections, because the machine has forgotten them without a word. Otherwise the next call of each contract would fail.</summary>
     private void RenewConnections()
     {
-        RemoteContract[] contracts;
-        lock (_gate) contracts = [.. _contracts.Values];
-        foreach (RemoteContract contract in contracts) contract.Renew();
+        foreach (RemoteContract contract in GetContracts()) contract.Renew();
+    }
+
+    private RemoteContract[] GetContracts()
+    {
+        lock (_gate) return [.. _contracts.Values];
     }
 
     private string? GetEndOfVm() => Device.IsPossible ? null : $"{Name} does not run: the process {Device.Vm!.ProcessId} of QEMU has ended.";

@@ -17,7 +17,7 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 | `dotnet run --project src/XenoAtom.Melody.Builder -- build` | Fetch/verify pinned packages, assemble compressed module tree + Alpine rootfs + shim + supplied `/init`, audit ELF64 closure, emit `vmlinuz` + `initramfs.cpio.gz` (and optional UEFI GPT/FAT32 disk); pass `--with-managed-os` to also pack the prebuilt `.NET 11` runtime, content-addressed `XenoAtom.Melody.App`, and the generation: Stage 2 with the services and apps of the image + `generation-manifest.json` |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- settings-page` | Write [the page with all settings](../02-services/10-all-settings.md) again from the published schemas of the projects. A test fails while the page has other settings than the image |
-| `dotnet run --project src/XenoAtom.Melody.Builder -- lock --update` / `verify-lock` / `fetch` | Refresh or validate `substrate.lock.json` (root-seeded transitive closure) and populate `.melody-cache/` |
+| `dotnet run --project src/XenoAtom.Melody.Builder -- lock --update` / `verify-lock` / `fetch` | Refresh or validate `substrate.lock.json` (root-seeded transitive closure) and populate `.melody-cache/`. `verify-lock --check-urls` also asks the servers whether they still have each file. See [Pinned Files That Are Gone](#pinned-files-that-are-gone) |
 
 Place global `--offline`, `--arch x86_64|aarch64`, `--lock` and `--cache` options before the command. `dev`, `usb` and `generation` also accept `--arch` after the command name. Its default is the architecture of this computer, which a VM needs for KVM, WHPX or HVF. For `usb` it is `x86_64`, because the drive is for another computer. `melody deploy --system` and `melody update` pass that of the machine.
 
@@ -50,6 +50,16 @@ flowchart LR
 - Audit ELF and runtime-loaded plugins, loader/ICD/firmware paths and license/source obligations without executing extracted programs.
 - Lock headers, compiler flags and ABI data; normalize ordering/timestamps/ownership/compression/build paths. Compare output before claiming reproducibility.
 - Match initramfs compression to the kernel; `initramfs.cpio.zst` needs `CONFIG_RD_ZSTD=y`, which the pinned Alpine `linux-lts` kernels set.
+
+### Pinned Files That Are Gone
+
+Alpine keeps only the latest revision of a package in a branch. When it has a newer one, the pinned file is gone, and a checkout without a filled `.melody-cache/` cannot build an image. A checkout that has the file does not notice this.
+
+- **The CI tells it.** Each Monday, `.github/workflows/pinned-files.yml` runs `verify-lock --check-urls`, which downloads nothing and fails when a file is gone.
+- **`lock --update` pins the present packages.** This is a change of the image, and can bring a newer kernel. Run all tests with the VM before you commit it.
+- **Until then, copy the files** of another checkout: its folder `.melody-cache/blobs`. The builder checks the hash of each one.
+
+Melody has no mirror of its own for these files. So an old commit builds only on a computer that still has them.
 
 ### Cross-OS NativeAOT & Native Shim Builds
 
@@ -262,7 +272,7 @@ string status = await again.Console.RunAsync("status");
 | Phase | Status | Exit Evidence |
 | :--- | :--- | :--- |
 | **M1 — Foundations** | **Implemented & verified** | 19-project `-warnaserror` build on Windows & Linux CI (`ubuntu-latest`); `XenoAtom.Melody.Linux.CodeGen` zero-drift syscall/struct checks; `XenoAtom.Melody.Linux.Tests` (52/52 on Linux without `LD_LIBRARY_PATH`); `NativeAotCrossBuilder` + `QemuProvisioner` |
-| **M2 — Boot & PnP** | **Implemented & verified** | Alpine `v3.25` (`Linux 7.3.10-0-lts`, Landlock ABI v11) boots NativeAOT PID 1; ~260 compressed `.ko.gz` modules packed; `DeviceManager` coldplug + live QMP `device_add` hotplug (`virtio-net-pci`, `usb-kbd`); least-privilege `/dev` rules; rescue console, orphan reaping, entropy, and shutdown |
+| **M2 — Boot & PnP** | **Implemented & verified** | Alpine `v3.25` (`Linux 7.3.11-0-lts`, Landlock ABI v11) boots NativeAOT PID 1; ~260 compressed `.ko.gz` modules packed; `DeviceManager` coldplug + live QMP `device_add` hotplug (`virtio-net-pci`, `usb-kbd`); least-privilege `/dev` rules; rescue console, orphan reaping, entropy, and shutdown |
 | **M3 — Runtime & Shared Framework** | **Implemented & verified (x64, arm64)** | Production split rootfs (~8 MiB `initramfs.cpio.zst` + pure-C# read-only `melody-os.erofs` demand-paged `/usr`) boots NativeAOT PID 1 in `< 1 s` and prebuilt Stage 2 with its services; layered `/usr/dotnet/shared/XenoAtom.Melody.App/0.1.0-g<hash8>` over `Microsoft.NETCore.App` verified live with `.NET 11` `hostfxr` + `generation-manifest.json`; opt-in `melody.mode=selfhost` cold/warm offline build also verified on ext4 |
 | **M4 — Graphics/input** | **Implemented & verified (x64, arm64)** | Apps draw with Vulkan (`Mesa 26.3.2`, `llvmpipe LLVM 23.1.6`) or the CPU, and [`melody.display`](../02-services/06-display-and-input.md) shows them with atomic KMS at `1280×720`, also after a crash of its own; keyboards and pointers through `melody.input`, with hotplug; `--gpu sw\|venus\|auto` and `--hardware`. **Remaining:** Venus has not been tried, and the way that a real graphics card uses is not checked yet |
 | **M5 — Isolation/persistence** | **Implemented & verified (x64, arm64)** | Strict Landlock/seccomp confinement, `SOCK_SEQPACKET` + `SCM_RIGHTS`, sealed `memfd` SPSC ring, [preparing a disk](02-boot-and-self-hosting.md#preparing-a-disk) (pure-C# GPT + pinned `mke2fs`/`mkfs.fat`), and standalone blank-NVRAM OVMF UEFI disk boot ([Q12](07-open-questions.md#q12-standalone-uefi-boot), `melody_boot` + GPT disk cold & warm reboot verified live in ~3.6 s), with [two copies of the system](02-boot-and-self-hosting.md#two-copies-of-the-system), a trial for each update and a hardware watchdog |

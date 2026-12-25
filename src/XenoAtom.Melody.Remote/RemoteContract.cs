@@ -10,7 +10,9 @@ namespace XenoAtom.Melody.Remote;
 internal sealed class RemoteContract(DeviceLink link, string contract, int version, JsonRpcOptions options) : IJsonRpcConnectionProvider
 {
     private readonly Lock _gate = new();
+    private readonly List<JsonRpcConnection> _older = [];
     private JsonRpcConnection? _connection;
+    private long _begun;
     private bool _isClosed;
 
     public JsonRpcConnection GetConnection()
@@ -20,29 +22,55 @@ internal sealed class RemoteContract(DeviceLink link, string contract, int versi
             if (_isClosed) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{contract} cannot be called anymore, because this side has closed the connection to the machine.");
             if (_connection is { Closed.IsCancellationRequested: false }) return _connection;
             _connection = new JsonRpcConnection(cancellationToken => link.OpenAsync(contract, version, cancellationToken), options);
+            _begun = TimeProvider.System.GetTimestamp();
             _ = _connection.Completion.ContinueWith(static task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default); // Each call tells it.
             _connection.Start();
             return _connection;
         }
     }
 
-    /// <summary>Gives up a connection whose other side is gone. The next call opens another one.</summary>
-    internal void Renew()
+    /// <summary>Gets when the last connection has begun, as a timestamp of <see cref="TimeProvider.System"/>.</summary>
+    internal long Begun
     {
-        JsonRpcConnection? connection;
-        lock (_gate) (connection, _connection) = (_connection, null);
-        // The open calls can ask for the next connection at once. Nobody answers on this one, so nobody waits for its end.
-        _ = connection?.CloseAsync().AsTask();
+        get
+        {
+            lock (_gate) return _begun;
+        }
     }
 
-    internal async ValueTask CloseAsync()
+    /// <summary>
+    /// Opens another connection for the next call, because a machine that has lost its power has forgotten this one without a word. When it still works, its open calls go on.
+    /// </summary>
+    /// <param name="before">Only when the connection has begun before this timestamp.</param>
+    internal void Replace(long before)
     {
-        JsonRpcConnection? connection;
         lock (_gate)
         {
-            _isClosed = true;
-            connection = _connection;
+            if (_connection is null || _begun >= before) return;
+            _older.RemoveAll(static connection => connection.Closed.IsCancellationRequested);
+            _older.Add(_connection);
+            _connection = null;
         }
-        if (connection is not null) await connection.CloseAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Gives up the connections, whose other side is gone. The next call opens another one.</summary>
+    internal void Renew()
+    {
+        // The open calls can ask for the next connection at once. Nobody answers on these, so nobody waits for their end.
+        foreach (JsonRpcConnection connection in Take(isLast: false)) _ = connection.CloseAsync().AsTask();
+    }
+
+    internal async ValueTask CloseAsync() => await Task.WhenAll(Take(isLast: true).Select(static connection => connection.CloseAsync().AsTask())).ConfigureAwait(false);
+
+    private JsonRpcConnection[] Take(bool isLast)
+    {
+        lock (_gate)
+        {
+            _isClosed |= isLast;
+            JsonRpcConnection[] all = _connection is null ? [.. _older] : [.. _older, _connection];
+            _older.Clear();
+            _connection = null;
+            return all;
+        }
     }
 }

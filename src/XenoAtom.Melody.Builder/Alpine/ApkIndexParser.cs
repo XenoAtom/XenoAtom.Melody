@@ -84,10 +84,11 @@ public static class ApkIndexParser
                 continue;
             }
 
-            if (line.Length >= 2 && line[1] == ':')
+            if (line.Length >= 2 && line[1] == ':' && !fields.TryAdd(line[0], line[2..]))
             {
-                if (!fields.TryAdd(line[0], line.Length > 2 ? line[2..] : string.Empty))
-                    throw new InvalidDataException($"Duplicate APKINDEX field '{line[0]}'.");
+                // Alpine breaks a list of 32 KiB into several lines, between two names.
+                if (line[0] is not ('D' or 'p')) throw new InvalidDataException($"Duplicate APKINDEX field '{line[0]}'.");
+                fields[line[0]] += $" {line[2..]}";
             }
         }
 

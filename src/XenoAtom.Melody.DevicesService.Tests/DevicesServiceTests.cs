@@ -186,6 +186,30 @@ public sealed class DevicesServiceTests
     }
 
     [TestMethod]
+    [DataRow(null, false, "disk simpledrm", DisplayName = "No card has the screen")]
+    [DataRow(null, true, "disk", DisplayName = "The driver of a card takes the screen")]
+    [DataRow("simple-framebuffer", false, "disk", DisplayName = "The kernel has the driver built in")]
+    public async Task ScreenOfTheFirmware_GetsItsDriver_AfterThoseOfTheCards(string? driver, bool hasCard, string expected)
+    {
+        const string Screen = "platform/simple-framebuffer.0";
+        _devices.Add(Screen, "platform", modalias: "platform:simple-framebuffer");
+        if (driver is not null) _devices.SetDriver(Screen, driver);
+        _devices.Add("pci/controller", "pci", modalias: "test:disk");
+        if (hasCard)
+        {
+            _devices.Drivers["disk"] = () =>
+            {
+                _devices.Remove(Screen);
+                return LinuxResult.Success;
+            };
+        }
+
+        await using TestMachine machine = await _devices.StartAsync();
+        await machine.WaitForConditionAsync("devices.ready");
+        Assert.AreEqual(expected, string.Join(' ', _devices.Loaded));
+    }
+
+    [TestMethod]
     public async Task Driver_ThatHangs_DoesNotHoldTheOthersUp()
     {
         using var end = new ManualResetEventSlim();

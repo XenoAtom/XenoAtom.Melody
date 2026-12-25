@@ -465,10 +465,7 @@ public sealed class SettingsTests : VmTest
         await vm.ResetAsync();
         await vm.Console.WaitForAsync("Confirmed active generation");
         await AssertAsync("a loss of power", 1, Old, Converted);
-        // A connection from before the reset looks alive until its first call. A change cannot be sent twice, so each contract gets a call that can.
-        await vm.Open<IDevlink>().GetDeviceAsync(TestContext.CancellationToken);
-        Assert.AreEqual((Group, "1.2.0"), (await vm.Device.ListPackagesAsync(TestContext.CancellationToken)).Single() is { } package ? (package.Id, package.Version) : default);
-
+        // The reset has ended no connection, and the claim before each change finds that out.
         await ChangeAsync(new SettingEdit("sources/b.example/order", SettingEditKind.Set, "7"));
         const string Changed = """{"servers":[],"label":"","sources":{"a.example":{"order":1},"b.example":{"order":7}},"title":"Hall"}""";
         await AssertAsync("a change of one entry", 2, Both, Changed);
