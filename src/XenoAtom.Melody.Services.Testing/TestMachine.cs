@@ -332,17 +332,16 @@ public sealed class TestMachine : IAsyncDisposable
         JsonObject before = JsonNode.Parse(await process.ConvertAsync(group, schema, saved).ConfigureAwait(false))!.AsObject();
         JsonObject values = JsonNode.Parse(await process.ConvertAsync(group, schema, Read(schema, group.WriteWithSecrets(settings), $"A machine does not accept the settings {type}")).ConfigureAwait(false))!.AsObject();
         if (!FindPasswords(before).SetEquals(FindPasswords(values))) throw new ArgumentException($"The settings {type} have another password than before. A machine starts the service '{_service.Id}' again then.", nameof(settings));
-        bool isBack = JsonNode.DeepEquals(SettingsLayers.HideSecrets(schema, before), SettingsLayers.HideSecrets(schema, values));
+        string old = SettingsLayers.HideSecrets(schema, before).ToJsonString(), marked = SettingsLayers.HideSecrets(schema, values).ToJsonString();
+        bool isBack = JsonNode.DeepEquals(JsonNode.Parse(group.AddDefaults(old)), JsonNode.Parse(group.AddDefaults(marked)));
         if (change is not null && !(isBack && change.IsUsed && change.Group == group.Name)) throw new InvalidOperationException($"The change before this one is not saved yet. A test saves it with {nameof(SaveSettingsAsync)}.");
         if (isBack && change is null) return; // A machine has nothing to tell then.
-
-        string marked = SettingsLayers.HideSecrets(schema, values).ToJsonString();
         try
         {
             SettingProblem[] problems = await process.Contract.CheckSettingsAsync(group.Name, marked, CancellationToken.None).ConfigureAwait(false);
             if (problems.Length > 0) throw new ArgumentException($"The service '{_service.Id}' does not accept the settings {type}: {string.Join(" ", problems.AsEnumerable())}", nameof(settings));
             string? problem = await process.Contract.UseSettingsAsync(group.Name, marked, CancellationToken.None).ConfigureAwait(false);
-            if (problem is not null) await process.Contract.UseSettingsAsync(group.Name, SettingsLayers.HideSecrets(schema, before).ToJsonString(), CancellationToken.None).ConfigureAwait(false);
+            if (problem is not null) await process.Contract.UseSettingsAsync(group.Name, old, CancellationToken.None).ConfigureAwait(false);
             lock (_gate) _change = problem is null && !isBack ? new SettingsTrial(group.Name, values.ToJsonString(), IsUsed: true) : null;
             if (problem is null && !isBack) return;
             await KeepSettingsAsync(process).ConfigureAwait(false);
@@ -601,7 +600,7 @@ public sealed class TestMachine : IAsyncDisposable
     /// <summary>Checks that the service gets the defaults that the schema has. A person sees those of the schema.</summary>
     private static void VerifyDefaults(MelodySettingsInfo group, SettingsSchema schema)
     {
-        JsonObject record = JsonNode.Parse(group.WriteDefault())!.AsObject();
+        JsonObject record = JsonNode.Parse(group.AddDefaults("{}"))!.AsObject();
         foreach (SettingMember member in schema.Root.Members)
         {
             if (!JsonNode.DeepEquals(record[member.Name], JsonNode.Parse(member.Default!.Value.GetRawText())))

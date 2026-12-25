@@ -79,6 +79,19 @@ public sealed class LiveSettingsTests
         Assert.HasCount(3, service.Colors);
     }
 
+    /// <summary>What nobody has set has its default, so the same values can be written in two ways.</summary>
+    [TestMethod]
+    public async Task DefaultValues_AreTheOnesFromBefore()
+    {
+        LampService? service = null;
+        await using TestMachine machine = await TestMachine.StartAsync<LampService>(new TestMachineOptions(), context => service = new LampService(context.GetSettings<LampSettings>(), context.GetSettings<LampSwitch>(), context));
+        await machine.UseSettingsAsync(new LampSettings());
+        await machine.UseSettingsAsync(new LampSettings { Color = "blue" });
+        await machine.UseSettingsAsync(new LampSettings());
+        Assert.AreEqual("white blue white", string.Join(' ', service!.Colors));
+        await service.Context.SettingsSaved.WaitAsync(s_timeout);
+    }
+
     [TestMethod]
     public async Task ServiceThatCannotUseTheValues_SaysWhy()
     {
