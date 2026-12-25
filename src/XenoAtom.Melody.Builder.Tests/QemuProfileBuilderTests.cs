@@ -339,6 +339,7 @@ public sealed class QemuProfileBuilderTests
             DiskSpeed = new QemuDiskSpeed(20_000_000, 500),
             SecondDiskImagePath = @"C:\out\disk.img",
             SecondDiskBus = QemuDiskBus.Nvme,
+            SecondDiskSpeed = new QemuDiskSpeed(100_000_000, 2000),
             VgaCard = "VGA",
             HasUsbInput = true,
             HasSerialPort = false,
@@ -349,7 +350,7 @@ public sealed class QemuProfileBuilderTests
         });
 
         Assert.IsTrue(plan.Arguments.Any(static argument => argument.StartsWith("id=disk0,", StringComparison.Ordinal) && argument.EndsWith(",throttling.bps-read=20000000,throttling.iops-read=500", StringComparison.Ordinal)));
-        Assert.IsTrue(plan.Arguments.Any(static argument => argument.StartsWith("id=disk1,", StringComparison.Ordinal) && !argument.Contains("throttling", StringComparison.Ordinal)));
+        Assert.IsTrue(plan.Arguments.Any(static argument => argument.StartsWith("id=disk1,", StringComparison.Ordinal) && argument.EndsWith(",throttling.bps-read=100000000,throttling.iops-read=2000", StringComparison.Ordinal)));
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-storage,bus=xhci.0,removable=on,drive=disk0,bootindex=1"));
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "nvme,serial=melody-1,drive=disk1"));
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-kbd,bus=xhci.0"));
@@ -411,15 +412,31 @@ public sealed class QemuProfileBuilderTests
         Assert.ThrowsExactly<ArgumentException>(() => Build(new QemuWire(20001, 20002), ["igb,romfile=x"]));
         Assert.ThrowsExactly<ArgumentException>(() => Build(new QemuWire(20001, 20002), ["igb"], new ForwardedPort(17700, 7700)));
 
-        static QemuLaunchPlan Build(QemuWire? wire, string[] cards, params ForwardedPort[] ports) => QemuProfileBuilder.Build(new QemuProfileOptions
-        {
-            Network = VmNetwork.Wire,
-            Wire = wire,
-            NetworkCards = cards,
-            ForwardedPorts = ports,
-            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-wire"),
-        });
+        static QemuLaunchPlan Build(QemuWire? wire, string[] cards, params ForwardedPort[] ports) => BuildWithWire(VmNetwork.Wire, wire, cards, ports);
     }
+
+    [TestMethod]
+    public void Build_WithANetworkAndAWire_ConnectsTheSecondCardWithTheProgram()
+    {
+        var wire = new QemuWire(20001, 20002);
+        QemuLaunchPlan plan = BuildWithWire(VmNetwork.PcOnly, wire, ["e1000e", "igb"], new ForwardedPort(17700, 7700));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-netdev", "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:17700-:7700"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "e1000e,romfile=,netdev=net0"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-netdev", "dgram,id=net1,local.type=inet,local.host=127.0.0.1,local.port=20001,remote.type=inet,remote.host=127.0.0.1,remote.port=20002"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "igb,romfile=,netdev=net1"));
+        Assert.ThrowsExactly<ArgumentException>(() => BuildWithWire(VmNetwork.PcOnly, wire, ["igb"]));
+        Assert.ThrowsExactly<ArgumentException>(() => BuildWithWire(VmNetwork.PcOnly, wire, ["igb", "igb", "igb"]));
+        Assert.ThrowsExactly<ArgumentException>(() => BuildWithWire(VmNetwork.None, wire, ["igb", "igb"]));
+    }
+
+    private static QemuLaunchPlan BuildWithWire(VmNetwork network, QemuWire? wire, string[] cards, params ForwardedPort[] ports) => QemuProfileBuilder.Build(new QemuProfileOptions
+    {
+        Network = network,
+        Wire = wire,
+        NetworkCards = cards,
+        ForwardedPorts = ports,
+        VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-wire"),
+    });
 
     [TestMethod]
     public void Build_WithForwardedPortsThatCannotWork_IsRefused()

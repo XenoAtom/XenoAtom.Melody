@@ -18,8 +18,10 @@ internal sealed record SettingsView(JsonElement Schema, SettingsState State);
 /// <summary>
 /// The commands <c>melody settings</c>. A change is tried first, and this PC follows it to its end. What only a person can decide is asked at the terminal, and no option answers it.
 /// </summary>
-internal static class SettingsCommand
+internal static partial class SettingsCommand
 {
+    private const string NobodyIsAsked = "Nothing was changed, and nobody is asked.";
+
     public static Task<int> ListAsync(ToolRun run) => RunAsync(run, async device =>
     {
         run.Write(await device.ListSettingsGroupsAsync(run.CancellationToken), ToolJson.Indented.SettingsGroupArray, ToolText.Format);
@@ -135,7 +137,7 @@ internal static class SettingsCommand
     /// <returns>The error for a person or an agent.</returns>
     internal static async Task<MelodyDeviceException> ExplainAsync(JsonRpcException exception, MelodyDevice device, CancellationToken cancellationToken, bool isQuestion = false)
     {
-        if (exception.Code == JsonRpcErrorCodes.NotFound && !await device.HasContractAsync("melody.settings", cancellationToken))
+        if (exception.Code == JsonRpcErrorCodes.NotFound && !await HasSettingsAsync())
         {
             return new MelodyDeviceException($"The version of Melody on {device.Name} has no melody.settings, so this version of 'melody' can neither show nor change its settings.",
                 $"Install a newer image on it: 'melody update <folder> --device {device.Name}'. 'melody status' shows its version.", exception);
@@ -146,7 +148,7 @@ internal static class SettingsCommand
             SettingsErrorCodes.OldRevision => "Nothing was changed. Look at what counts now, for example with 'melody settings get <group>', before you do it again.",
             SettingsErrorCodes.Hidden => "Nothing was changed. The kernel parameter melody.set counts more than this machine, so change the value there.",
             // Without quotes: an agent gets the names of its tools for quoted commands, and no tool asks a person.
-            SettingsErrorCodes.NeedsPerson => $"Nothing was changed. At a terminal, the commands melody settings set and melody settings undo offer to ask a person on another PC that {device.Name} lets in.",
+            SettingsErrorCodes.NeedsPerson => $"Nothing was changed. At a terminal, the commands melody settings set, melody settings apply and melody settings undo offer to ask a person on another PC that {device.Name} lets in.",
             JsonRpcErrorCodes.Exhausted => "'melody settings proposals' shows the open questions. A person on another paired PC answers them.",
             JsonRpcErrorCodes.Denied when exception.Permission is null => "'melody pair list' shows the PCs that the machine lets in. Each of the others can do it.",
             JsonRpcErrorCodes.NotFound when isQuestion => "'melody settings proposals' shows the open questions.",
@@ -154,6 +156,18 @@ internal static class SettingsCommand
             _ => null,
         };
         return nextStep is null ? device.Explain(exception) : new MelodyDeviceException(exception.Message, nextStep, exception);
+
+        async Task<bool> HasSettingsAsync()
+        {
+            try
+            {
+                return await device.HasContractAsync("melody.settings", cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return true; // The error is known, also when nobody waits for a better reason.
+            }
+        }
     }
 
     private static async Task<int> RunAsync(ToolRun run, Func<MelodyDevice, Task<int>> command)
@@ -192,20 +206,38 @@ internal static class SettingsCommand
         () => device.ProposeSettingsAsync(before.Group, before.View, edits, reason, run.CancellationToken), reason);
 
     /// <summary>Makes a change, and writes what has become of it.</summary>
+    private static async Task<int> ChangeAsync(ToolRun run, MelodyDevice device, SettingsState before, Func<SettingsChangeOptions, Task<SettingsOutcome>> change, Func<Task<SettingsOutcome>>? propose, string? reason)
+    {
+        string? risk = FindRisk(await device.ListSettingsGroupsAsync(run.CancellationToken), before.Group);
+        return WriteOutcome(run, before, await FollowAsync(run, device, before.Group, risk, change, propose, reason));
+    }
+
+    private static int WriteOutcome(ToolRun run, SettingsState before, SettingsOutcome? outcome)
+    {
+        if (outcome is null) run.Tell(NobodyIsAsked);
+        else run.Write(outcome, ToolJson.Indented.SettingsOutcome, result => ToolText.Format(result, before));
+        return IsSaved(outcome) ? 0 : 1;
+    }
+
+    private static bool IsSaved(SettingsOutcome? outcome) => outcome?.Change?.Result == SettingsResult.Saved;
+
+    private static string? FindRisk(SettingsGroup[] groups, string group) => Array.Find(groups, item => item.Name == group)?.Risk;
+
+    /// <summary>Makes a change, and follows it to its end. It asks the person at the terminal what only a person can decide.</summary>
     /// <param name="run">The run.</param>
     /// <param name="device">The machine.</param>
-    /// <param name="before">What counts before it.</param>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="risk">What a wrong value can break, or <see langword="null"/> when the machine does not have the group.</param>
     /// <param name="change">Makes the change.</param>
     /// <param name="propose">Asks a person on another PC for the change, or <see langword="null"/> when a person has allowed it already.</param>
     /// <param name="reason">Why, or <see langword="null"/>.</param>
-    private static async Task<int> ChangeAsync(ToolRun run, MelodyDevice device, SettingsState before, Func<SettingsChangeOptions, Task<SettingsOutcome>> change, Func<Task<SettingsOutcome>>? propose, string? reason)
+    /// <returns>What has become of it, or <see langword="null"/> when only another person could allow it, and the one at the terminal does not want to ask.</returns>
+    private static async Task<SettingsOutcome?> FollowAsync(ToolRun run, MelodyDevice device, string group, string? risk, Func<SettingsChangeOptions, Task<SettingsOutcome>> change, Func<Task<SettingsOutcome>>? propose, string? reason)
     {
-        string group = before.Group;
-        string? risk = Array.Find(await device.ListSettingsGroupsAsync(run.CancellationToken), item => item.Name == group)?.Risk;
         bool losesScreen = risk == nameof(SettingRisk.LosesScreen);
 
         // Without an answer, the change would only go back after a minute.
-        if (losesScreen) ThrowIfNobodyIsThere(run, "After this change, a person has to see that the screen still works.");
+        if (NeedsPersonAtScreen(run, risk)) ThrowIfNobodyIsThere(run, "After this change, a person has to see that the screen still works.");
         SettingsOutcome outcome;
         try
         {
@@ -216,11 +248,7 @@ internal static class SettingsCommand
             // Asking does not need a claim. Even the first prompt can be left open indefinitely.
             await device.ReleaseAsync(run.CancellationToken);
             run.Tell(ToolText.Clean(exception.Message));
-            if (!await run.AskAsync($"Ask a person on another PC that {device.Name} lets in?"))
-            {
-                run.Tell("Nothing was changed, and nobody is asked.");
-                return 1;
-            }
+            if (!await run.AskAsync($"Ask a person on another PC that {device.Name} lets in?")) return null;
             outcome = await propose();
             if (outcome.Change is { Result: SettingsResult.Running, Proposal: { } number })
             {
@@ -228,8 +256,7 @@ internal static class SettingsCommand
                 outcome = await device.FollowSettingsAsync(group, outcome.Id, TellStep, run.CancellationToken);
             }
         }
-        run.Write(outcome, ToolJson.Indented.SettingsOutcome, result => ToolText.Format(result, before));
-        return outcome.Change?.Result == SettingsResult.Saved ? 0 : 1;
+        return outcome;
 
         void TellStep(SettingsChange state)
         {
@@ -243,6 +270,8 @@ internal static class SettingsCommand
             return isKept;
         }
     }
+
+    private static bool NeedsPersonAtScreen(ToolRun run, string? risk) => risk == nameof(SettingRisk.LosesScreen) && !run.CanAsk;
 
     private static void ThrowIfNobodyIsThere(ToolRun run, string why)
     {

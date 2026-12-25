@@ -23,7 +23,7 @@ public sealed class LinuxPackagesMachineTests
 
             var failure = Assert.ThrowsExactly<JsonRpcException>(() => machine.GetCopies());
             Assert.AreEqual(JsonRpcErrorCodes.WrongState, failure.Code);
-            failure = Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.InstallToDiskAsync("/dev/nvme0n1", static _ => Task.CompletedTask, CancellationToken.None)).GetAwaiter().GetResult();
+            failure = Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.InstallToDiskAsync("/dev/nvme0n1", settings: null, static _ => Task.CompletedTask, CancellationToken.None)).GetAwaiter().GetResult();
             Assert.AreEqual(JsonRpcErrorCodes.WrongState, failure.Code);
             Assert.Contains("no two copies", failure.Message);
             Assert.IsNull(machine.WaitingTrial);

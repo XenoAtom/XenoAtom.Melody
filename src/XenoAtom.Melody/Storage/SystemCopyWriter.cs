@@ -24,6 +24,9 @@ internal sealed class SystemCopyWriter(EspVolume esp, char copy, Action? afterCh
 {
     private const int BufferSize = 1 << 20;
 
+    /// <summary>Gets whether the boot loader can already find this copy, even if the last flush failed.</summary>
+    internal bool IsEnabled { get; private set; }
+
     // The answer of a file to the request for a block device.
     private static readonly LinuxError NotADevice = LinuxError.InappropriateIoctl;
 
@@ -94,6 +97,7 @@ internal sealed class SystemCopyWriter(EspVolume esp, char copy, Action? afterCh
         // where a file cannot have two names, as in FAT.
         await WriteFileAsync(GetName(SystemDiskLayout.NewBootConfigFileName), SystemDiskLayout.CreateBootConfig(copy, commandLine)).ConfigureAwait(false);
         File.Move(esp.GetPath(copy, SystemDiskLayout.NewBootConfigFileName), esp.GetPath(copy, SystemDiskLayout.BootConfigFileName), overwrite: true);
+        IsEnabled = true;
         esp.Flush();
         afterChange?.Invoke();
     }

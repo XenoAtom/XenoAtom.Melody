@@ -4,6 +4,7 @@
 
 using System.Collections.Concurrent;
 using XenoAtom.Melody.Builder.Dev;
+using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Image;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Storage;
@@ -35,7 +36,7 @@ public sealed class VmImage
     private static readonly Lazy<Task<VmImage>> ReleaseImage = new(static () =>
         Task.Run(() => BuildCoreAsync("release", static options => options.ImageProjectPath = ImageProject.GetDefaultPath(VmRun.Current.RepositoryRoot, isDevelopment: false))));
 
-    private static readonly Lazy<Task<VmImage>> HardwareImage = new(static () => Task.Run(() => BuildCoreAsync("hardware", static options => (options.IncludeHardware, options.IsStick) = (true, true))));
+    private static readonly Lazy<Task<VmImage>> HardwareImage = new(static () => Task.Run(() => BuildCoreAsync("hardware", static options => (options.IncludeHardware, options.IsStick) = (VmRun.Architecture == TargetArchitecture.X64, true))));
 
     private static string TestImageProject => Path.Combine(VmRun.Current.RepositoryRoot, "src", "XenoAtom.Melody.TestImage", "XenoAtom.Melody.TestImage.csproj");
 
@@ -66,6 +67,7 @@ public sealed class VmImage
 
     /// <summary>
     /// Gets the image with the drivers and the firmware of real machines, as <c>melody usb</c> builds it. It has no services of the tests. <see cref="VmDisk.CreateStickAsync"/> makes a stick with it.
+    /// On an Arm computer, it has only what a virtual machine needs, because QEMU has no parts of an Arm PC.
     /// </summary>
     public static Task<VmImage> Hardware => HardwareImage.Value;
 

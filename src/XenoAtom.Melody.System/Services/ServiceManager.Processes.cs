@@ -88,6 +88,9 @@ internal sealed partial class ServiceManager
         internal bool IsCurrent => Service.Instance == this;
     }
 
+    /// <summary>Gets or sets the end of a change of the machine itself, or <see langword="null"/>. A process inherits the name and the time zone at its launch, so none is launched before. It never fails. On the loop.</summary>
+    internal Task? BeforeLaunch { get; set; }
+
     /// <summary>Starts a service whose conditions are true, once the launcher has prepared what its process needs. The service waits meanwhile.</summary>
     private void Prepare(Service service)
     {
@@ -96,7 +99,8 @@ internal sealed partial class ServiceManager
         Task prepared;
         try
         {
-            prepared = _launcher.PrepareAsync(service.Entry);
+            // After the change, the service comes here again.
+            prepared = BeforeLaunch ?? _launcher.PrepareAsync(service.Entry);
         }
         catch (Exception exception)
         {
@@ -249,23 +253,23 @@ internal sealed partial class ServiceManager
         && ReferenceEquals(found.Entry, service) && instance.Process.Control == process;
 
     /// <summary>Registers a conversion until its call ends. The process can end first, before System hears about the lost connection.</summary>
-    internal void WatchConversion(ServiceEntry service, IMelodyProcess process, Action? lost)
+    internal void WatchConversion(string service, IMelodyProcess process, Action? lost)
     {
-        if (_byId.GetValueOrDefault(service.Id)?.Instance is not { } instance || instance.Process.Control != process) return;
+        if (_byId.GetValueOrDefault(service)?.Instance is not { } instance || instance.Process.Control != process) return;
         instance.ConversionLost = lost;
         instance.IsConversionInDoubt = false;
     }
 
     /// <summary>The call of the registered conversion has lost its connection. The end of the process follows, or its next answer shows that it still works.</summary>
-    internal void DoubtConversion(ServiceEntry service, IMelodyProcess process)
+    internal void DoubtConversion(string service, IMelodyProcess process)
     {
-        if (_byId.GetValueOrDefault(service.Id)?.Instance is { } instance && instance.Process.Control == process) instance.IsConversionInDoubt = true;
+        if (_byId.GetValueOrDefault(service)?.Instance is { } instance && instance.Process.Control == process) instance.IsConversionInDoubt = true;
     }
 
     /// <summary>The process has answered another question after that, so a conversion in doubt does not end it.</summary>
-    internal void TrustConversion(ServiceEntry service, IMelodyProcess process)
+    internal void TrustConversion(string service, IMelodyProcess process)
     {
-        if (_byId.GetValueOrDefault(service.Id)?.Instance is { IsConversionInDoubt: true } instance && instance.Process.Control == process) instance.ConversionLost = null;
+        if (_byId.GetValueOrDefault(service)?.Instance is { IsConversionInDoubt: true } instance && instance.Process.Control == process) instance.ConversionLost = null;
     }
 
     /// <summary>Gets whether a process is the current one of its service, and nobody has asked it to stop. On the loop.</summary>
@@ -314,7 +318,7 @@ internal sealed partial class ServiceManager
         }
         else if (failure is null)
         {
-            TrustConversion(service.Entry, instance.Process.Control);
+            TrustConversion(service.Id, instance.Process.Control);
             service.FailuresInARow = 0;
             TimeSpan rest = s_pingInterval - _time.GetElapsedTime(instance.PingSent);
             service.Timer?.Cancel();

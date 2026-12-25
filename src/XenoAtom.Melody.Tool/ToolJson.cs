@@ -40,6 +40,7 @@ internal sealed record Screenshot(
 /// <summary>The results of the commands and of the MCP tools. Both write the same data.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(AddedPc))]
+[JsonSerializable(typeof(AppliedSettings[]))]
 [JsonSerializable(typeof(BootTrace))]
 [JsonSerializable(typeof(ConsoleText))]
 [JsonSerializable(typeof(ContractAnswer))]

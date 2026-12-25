@@ -127,6 +127,11 @@ public sealed class SettingsManagerTests
         Assert.AreEqual("{}", await machine.StartAsync());
         CollectionAssert.AreEqual(new[] { "kernel here image", "image here image", "image image image" }, machine.Checks.Select(static values => Describe(values)).ToArray());
 
+        // What the machine has saved is still known, so a person can export and correct it.
+        SettingsState refused = await machine.ReadAsync();
+        Assert.Contains("What this machine sets does not count: Not like this.", refused.Problems.Single(static problem => problem.Path.Length == 0).Text);
+        Assert.AreEqual(("""{"place":"here"}""", false), (refused.Overrides, refused.IsUncertain));
+
         // When each answer names another setting, the attempts have an end.
         await machine.StopAsync();
         machine.Checks.Clear();
@@ -532,9 +537,11 @@ public sealed class SettingsManagerTests
         await using SettingsMachine machine = new(_folder);
         machine.Store("""{"zone":"new"}""");
         File.WriteAllText(Path.Combine(machine.Root, Clock, "main.json"), "{");
-        SettingProblem problem = (await machine.ReadAsync()).Problems.Single();
+        SettingsState state = await machine.ReadAsync();
+        SettingProblem problem = state.Problems.Single();
         Assert.AreEqual(string.Empty, problem.Path);
         Assert.IsFalse(string.IsNullOrEmpty(problem.Text));
+        Assert.IsTrue(state.IsUncertain);
     }
 
     /// <summary>A version that the PC has deployed is gone after the next start, and nobody has checked whose it is.</summary>

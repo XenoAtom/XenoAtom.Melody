@@ -14,6 +14,9 @@ internal static class Samples
 
     internal static readonly DateTimeOffset Time = new(2026, 12, 23, 5, 17, 32, TimeSpan.Zero);
 
+    /// <summary>A time zone that each computer has. It never changes its clocks.</summary>
+    internal static readonly TimeZoneInfo Zone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata");
+
     internal static ServiceStatus Service(string id, ServiceState state = ServiceState.Ready, int restarts = 0) =>
         new(id, "1.0.0", state, Time, state is ServiceState.Stopped or ServiceState.Failed ? null : 42, restarts);
 

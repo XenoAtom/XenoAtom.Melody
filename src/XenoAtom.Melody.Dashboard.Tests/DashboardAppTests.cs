@@ -22,10 +22,11 @@ public sealed class DashboardAppTests
     private readonly FakeLog _log = new();
     private readonly FakeNetwork _network = new(FakeNetwork.Card("10.0.2.2", "10.0.2.15/24"));
     private readonly FakeTime _time = new();
+    private readonly FakeSystem _system = new();
     private readonly FakeDevlink _devlink = new();
     private readonly FakeTimeProvider _now = new(Samples.Time);
     private readonly ServiceClock _clock;
-    private DashboardState _expected = new() { Address = "10.0.2.15", Time = "05:17 UTC" };
+    private DashboardState _expected = new() { Address = "10.0.2.15", Time = Samples.Time };
 
     public DashboardAppTests() => _clock = new ServiceClock(_now);
 
@@ -83,14 +84,23 @@ public sealed class DashboardAppTests
         // It was 05:17:32.
         await WaitForWaitAsync(TimeSpan.FromSeconds(28));
         _now.Advance(TimeSpan.FromSeconds(28));
-        await ExpectAsync(state => state with { Time = "05:18 UTC" });
+        await ExpectAsync(state => state with { Time = Samples.Time.AddMinutes(1) });
         await WaitForWaitAsync(TimeSpan.FromMinutes(1));
         _now.AdjustTime(new DateTimeOffset(2026, 12, 23, 9, 30, 45, TimeSpan.Zero));
         _time.SendSet(_now.GetUtcNow());
-        await ExpectAsync(state => state with { Time = "09:30 UTC" });
+        await ExpectAsync(state => state with { Time = new DateTimeOffset(2026, 12, 23, 9, 30, 0, TimeSpan.Zero) });
         await WaitForWaitAsync(TimeSpan.FromSeconds(15));
         _now.Advance(TimeSpan.FromSeconds(15));
-        await ExpectAsync(state => state with { Time = "09:31 UTC" });
+        await ExpectAsync(state => state with { Time = new DateTimeOffset(2026, 12, 23, 9, 31, 0, TimeSpan.Zero) });
+    });
+
+    [TestMethod]
+    public Task TimeZone_IsUsedAtOnce() => RunAsync(async () =>
+    {
+        _system.Send(Samples.Zone.Id);
+        await ExpectAsync(static state => state with { Zone = Samples.Zone });
+        _system.Send("Nowhere/Town");
+        await ExpectAsync(static state => state with { Zone = TimeZoneInfo.Utc });
     });
 
     [TestMethod]
@@ -143,7 +153,7 @@ public sealed class DashboardAppTests
     public async Task Close_EndsTheApp()
     {
         // This machine has no door for a PC, as a release.
-        await using TestMachine machine = await TestMachine.StartAsync(_display, _services, _log, _network, _time);
+        await using TestMachine machine = await TestMachine.StartAsync(_display, _services, _log, _network, _time, _system);
         await using MelodyClient melody = await machine.ConnectAppAsync();
         _display.IsAutomatic = false;
         Task app = DashboardApp.RunAsync(melody, _clock);
@@ -167,7 +177,7 @@ public sealed class DashboardAppTests
     /// <summary>Runs the app until the end of the test. System then stops it.</summary>
     private async Task RunAsync(Func<Task> test)
     {
-        await using TestMachine machine = await TestMachine.StartAsync(_display, _services, _log, _network, _time, _devlink);
+        await using TestMachine machine = await TestMachine.StartAsync(_display, _services, _log, _network, _time, _system, _devlink);
         await using MelodyClient melody = await machine.ConnectAppAsync();
         Task app = DashboardApp.RunAsync(melody, _clock);
         await ExpectAsync(static state => state);

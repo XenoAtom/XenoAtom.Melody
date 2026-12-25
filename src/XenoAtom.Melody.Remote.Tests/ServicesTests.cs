@@ -306,6 +306,8 @@ public sealed class ServicesTests
     /// <summary>What reads settings is known, so a method that a later machine adds is refused too.</summary>
     [TestMethod]
     [DataRow("melody.settings/change", true)]
+    [DataRow("melody.settings/apply", true)]
+    [DataRow("melody.settings/proposeApply", true)]
     [DataRow("melody.settings/undo", true)]
     [DataRow("melody.settings/propose", true)]
     [DataRow("melody.settings/proposeUndo", true)]
@@ -325,6 +327,7 @@ public sealed class ServicesTests
     [DataRow("melody.settings/search", false)]
     [DataRow("melody.settings/watch", false)]
     [DataRow("melody.settings/getHistory", false)]
+    [DataRow("melody.settings/preview", false)]
     [DataRow("melody.settings/check", false)]
     [DataRow("melody.settings/watchProposals", false)]
     [DataRow("melody.settings/getProposal", false)]
@@ -339,7 +342,7 @@ public sealed class ServicesTests
     public void EachMethodOfTheSettings_IsKnown()
     {
         string[] refused = [.. JsonRpcContract<ISettings>.Info.Methods.Select(static method => method.Name).Where(MelodyDevice.ChangesSettings).Select(static name => name[(name.IndexOf('/') + 1)..]).Order(StringComparer.Ordinal)];
-        Assert.AreSequenceEqual(["allow", "change", "confirm", "propose", "proposeUndo", "refuse", "undo"], refused);
+        Assert.AreSequenceEqual(["allow", "apply", "change", "confirm", "propose", "proposeApply", "proposeUndo", "refuse", "undo"], refused);
     }
 
     [TestMethod]

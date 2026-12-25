@@ -12,6 +12,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The settings that System has itself. PublishedSettingsTests compares this file with the record. -->
+    <EmbeddedResource Include="..\XenoAtom.Melody.Contracts\contracts\melody.machine.schema.json" LogicalName="melody.machine.schema.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.System.Tests" />
     <ProjectReference Include="..\XenoAtom.Melody.Linux\XenoAtom.Melody.Linux.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />

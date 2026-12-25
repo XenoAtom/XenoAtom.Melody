@@ -3,7 +3,6 @@
 // See license.txt file in the project root for full license information.
 
 using System.Drawing;
-using System.Globalization;
 using System.Threading.Channels;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
@@ -27,6 +26,7 @@ internal sealed class DashboardApp
     private readonly ILog _log;
     private readonly INetwork _network;
     private readonly ITime _time;
+    private readonly IMachine _machine;
     private readonly IDevlink? _devlink;
     private readonly TimeProvider _clock;
     private readonly CancellationToken _ended;
@@ -43,6 +43,7 @@ internal sealed class DashboardApp
         _log = melody.Open<ILog>();
         _network = melody.Open<INetwork>();
         _time = melody.Open<ITime>();
+        _machine = melody.Open<IMachine>();
         _devlink = melody.OpenIfAvailable<IDevlink>(); // Only a development image has it.
         _clock = clock;
         _ended = ended;
@@ -58,7 +59,7 @@ internal sealed class DashboardApp
         using var swapchain = new PixelSwapchain(surface);
         using var ended = CancellationTokenSource.CreateLinkedTokenSource(melody.Stopping);
         var app = new DashboardApp(melody, surface, clock ?? TimeProvider.System, ended.Token);
-        Task[] parts = [app.ReadEventsAsync(), app.FollowServicesAsync(), app.FollowMessagesAsync(), app.FollowNetworkAsync(), app.FollowTimeAsync(), app.DrawAsync(swapchain), .. app._devlink is { } devlink ? [app.FollowPcsAsync(devlink)] : (Task[])[]];
+        Task[] parts = [app.ReadEventsAsync(), app.FollowServicesAsync(), app.FollowMessagesAsync(), app.FollowNetworkAsync(), app.FollowTimeAsync(), app.FollowTimeZoneAsync(), app.DrawAsync(swapchain), .. app._devlink is { } devlink ? [app.FollowPcsAsync(devlink)] : (Task[])[]];
 
         // The events end when the user closes the dashboard. Everything else ends only with a failure.
         Task first = await Task.WhenAny(parts);
@@ -173,7 +174,7 @@ internal sealed class DashboardApp
                 while (true)
                 {
                     DateTimeOffset now = _clock.GetUtcNow();
-                    Update(state => state with { Time = now.ToString("HH:mm 'UTC'", CultureInfo.InvariantCulture) });
+                    Update(state => state with { Time = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMinute)) });
                     Task nextMinute = Task.Delay(TimeSpan.FromTicks(TimeSpan.TicksPerMinute - now.Ticks % TimeSpan.TicksPerMinute), _clock, _ended);
                     if (await Task.WhenAny(isSet, nextMinute) == nextMinute && !_ended.IsCancellationRequested) continue;
                     if (!await isSet) break;
@@ -183,6 +184,22 @@ internal sealed class DashboardApp
             catch (JsonRpcException)
             {
                 // The time is still right, and is read again below.
+            }
+            await Task.Delay(s_retryDelay, _ended);
+        }
+    }
+
+    private async Task FollowTimeZoneAsync()
+    {
+        while (true)
+        {
+            try
+            {
+                await foreach (MachineState machine in _machine.WatchStateAsync(_ended)) Update(state => state with { Zone = TimeZoneInfo.TryFindSystemTimeZoneById(machine.TimeZone, out TimeZoneInfo? zone) ? zone : TimeZoneInfo.Utc });
+            }
+            catch (JsonRpcException)
+            {
+                // The last known one still counts, and is read again below.
             }
             await Task.Delay(s_retryDelay, _ended);
         }

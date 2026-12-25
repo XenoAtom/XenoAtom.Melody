@@ -79,10 +79,10 @@ public interface IPackages
     IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, string? signature, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Writes the copy of the system that runs on another disk, reads it back, and adds the disk to the boot menu of the firmware. System erases nothing for it: it refuses a disk that
-    /// <see cref="IStorage.PrepareDiskAsync"/> has not prepared with <see cref="PrepareOptions.WithSystem"/>, one with a system, and the one that Melody runs from. The stream fails with
-    /// <see cref="JsonRpcErrorCodes.WrongState"/> when nothing has changed, and with <see cref="PackagesErrorCodes.CopyFailed"/> when the disk was not written completely: it does not start then, and the
-    /// next call begins again.
+    /// Copies the running system, its pairing and the saved settings of System and the image services to another disk. System verifies the copy and adds the disk to the firmware boot menu.
+    /// The disk must have been prepared by <see cref="IStorage.PrepareDiskAsync"/> with <see cref="PrepareOptions.WithSystem"/>. System refuses the running disk and any disk with a system on it.
+    /// A retry removes files left by an interrupted installation. The stream fails with <see cref="JsonRpcErrorCodes.WrongState"/> if the disk is unsuitable or with
+    /// <see cref="PackagesErrorCodes.CopyFailed"/> if the copy fails.
     /// </summary>
     /// <param name="disk">The path of the disk, such as <c>/dev/nvme0n1</c>.</param>
     /// <param name="cancellationToken">Ends the stream, and stops to write.</param>

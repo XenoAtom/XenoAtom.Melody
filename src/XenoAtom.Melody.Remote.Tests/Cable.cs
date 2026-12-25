@@ -15,6 +15,7 @@ internal sealed class Cable : IAsyncDisposable
     private readonly int _machinePort;
     private readonly Task _accepting;
     private volatile CancellationTokenSource _untilReset = new();
+    private int _begun, _ended;
 
     /// <summary>Connects a port of this computer with the machine.</summary>
     /// <param name="machinePort">The port of the machine.</param>
@@ -34,6 +35,19 @@ internal sealed class Cable : IAsyncDisposable
     /// <summary>Ends all connections on the side of the machine, and none on the side of the PC.</summary>
     internal void ResetMachine() => Interlocked.Exchange(ref _untilReset, new CancellationTokenSource()).Cancel();
 
+    /// <summary>Waits until the PC does not try to connect any more. A PC that has only got no answer in time tries again after a second at most.</summary>
+    /// <param name="cancellationToken">Ends the waiting.</param>
+    internal async Task WaitUntilGivenUpAsync(CancellationToken cancellationToken)
+    {
+        int begun;
+        do
+        {
+            begun = Volatile.Read(ref _begun);
+            await Task.Delay(1500, cancellationToken);
+        }
+        while (begun == 0 || begun != Volatile.Read(ref _begun) || begun != Volatile.Read(ref _ended));
+    }
+
     private async Task AcceptAsync()
     {
         var connections = new List<Task>();
@@ -42,6 +56,7 @@ internal sealed class Cable : IAsyncDisposable
             while (true)
             {
                 Socket pc = await _listener.AcceptSocketAsync(_end.Token);
+                Interlocked.Increment(ref _begun);
                 connections.Add(ConnectAsync(pc, _untilReset.Token));
             }
         }
@@ -74,6 +89,7 @@ internal sealed class Cable : IAsyncDisposable
             }
             pc.LingerState = new LingerOption(true, 0);
         }
+        Interlocked.Increment(ref _ended);
     }
 
     private async Task CopyAsync(Socket from, Socket to, CancellationToken cancellationToken)

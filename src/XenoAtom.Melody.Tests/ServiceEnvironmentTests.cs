@@ -68,6 +68,16 @@ public sealed class ServiceEnvironmentTests
     }
 
     [TestMethod]
+    public void The_time_zone_reaches_each_service_sandbox()
+    {
+        foreach (DevelopmentLaunch? development in new[] { null, new DevelopmentLaunch(), new DevelopmentLaunch(HotReload: new("hot-reload/Agent.dll", "MIIB+/==")) })
+        {
+            ServiceLaunchSpec spec = CreateSpec(development, ("TZ", "Europe/Paris"));
+            Assert.Contains("TZ=Europe/Paris", ComponentSupervisor.BuildServiceEnvironment(spec, hotReloadPort: 40123));
+        }
+    }
+
+    [TestMethod]
     public void Nobody_else_can_set_a_variable_of_development()
     {
         foreach (string variable in HotReload.ReplaceLineEndings("\n").Split('\n').Except(Image.ReplaceLineEndings("\n").Split('\n')).Select(static line => line.Split('=')[0]).Where(static name => name != "TMPDIR"))

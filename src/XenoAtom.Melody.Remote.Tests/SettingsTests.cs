@@ -243,7 +243,9 @@ public sealed class SettingsTests
 
         async Task ExpireAsync()
         {
-            await Task.Delay(1500, TestContext.CancellationToken); // An attempt to connect takes a second.
+            // Only a whole connection shows that another computer has the new address, however long it takes. That nobody answers there is known from the first attempt on.
+            if (isOther) await @new.WaitUntilGivenUpAsync(TestContext.CancellationToken);
+            else await Task.Delay(1500, TestContext.CancellationToken);
             _settings.Expire();
         }
     }
@@ -255,15 +257,22 @@ public sealed class SettingsTests
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
         await using var cable = new Cable(machine.Known.Port);
         await using var device = new MelodyDevice(machine.Known with { Port = cable.Port }, machine.Key);
+        long start = 0;
+        TimeSpan? silence = null;
         _settings.OnTry = () =>
         {
             cable.ResetMachine(); // Both sides keep their old connections, and hear nothing.
+            start = TimeProvider.System.GetTimestamp();
             return Task.CompletedTask;
         };
-        long start = TimeProvider.System.GetTimestamp();
-        SettingsOutcome outcome = await device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits);
+        SettingsOutcome outcome = await device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits, new SettingsChangeOptions
+        {
+            // Only a new connection can tell this.
+            OnStep = state => { if (state.NeedsConfirmation) silence ??= TimeProvider.System.GetElapsedTime(start); },
+        });
         Assert.AreEqual(SettingsResult.Saved, outcome.Change?.Result);
-        Assert.IsLessThan(TimeSpan.FromSeconds(15), TimeProvider.System.GetElapsedTime(start)); // Without this, a WebSocket needs 20 seconds.
+        Assert.IsNotNull(silence);
+        Assert.IsLessThan(TimeSpan.FromSeconds(15), silence.Value); // Without this, a WebSocket needs 20 seconds.
     }
 
     [TestMethod]
@@ -364,6 +373,7 @@ public sealed class SettingsTests
 
     /// <summary>The port of a virtual machine leads to the address that QEMU gives, and to no other one.</summary>
     [TestMethod]
+    [Timeout(60_000)]
     [DataRow(OldAddress, SettingsResult.Saved)]
     [DataRow(NewAddress, SettingsResult.Undone)]
     public async Task AVirtualMachine_CanOnlyHaveTheFixedAddressOfItsPort(string address, string result)
@@ -381,8 +391,7 @@ public sealed class SettingsTests
                 return Task.CompletedTask;
             };
         }
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        SettingsOutcome outcome = await device.ChangeSettingsAsync(FakeSettings.Network, "1-1", [edit], cancellationToken: limit.Token);
+        SettingsOutcome outcome = await device.ChangeSettingsAsync(FakeSettings.Network, "1-1", [edit], cancellationToken: TestContext.CancellationToken);
         Assert.AreEqual(result, outcome.Change?.Result);
         Assert.HasCount(result == SettingsResult.Saved ? 1 : 0, _settings.Confirmed);
     }
@@ -401,14 +410,14 @@ public sealed class SettingsTests
     }
 
     [TestMethod]
+    [Timeout(60_000)]
     public async Task TheNewAddressStaysWhenTheOldOneReportsSavedFirst()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
         await using Cable old = new(machine.Known.Port), @new = new(machine.Known.Port);
         await using MelodyDevice device = CreateDevice(machine, old, @new);
         _settings.OnConfirm = static () => Task.Delay(Timeout.Infinite);
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        SettingsOutcome outcome = await device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_newAddress, cancellationToken: limit.Token);
+        SettingsOutcome outcome = await device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_newAddress, cancellationToken: TestContext.CancellationToken);
         Assert.AreEqual(SettingsResult.Saved, outcome.Change?.Result);
         Assert.AreEqual(@new.Port, device.Device.Port);
         Assert.HasCount(1, _settings.Confirmed);
@@ -430,27 +439,53 @@ public sealed class SettingsTests
     }
 
     [TestMethod]
+    [Timeout(60_000)]
     public async Task ASilentStateRead_HasADeadline()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
         await using var device = new MelodyDevice(machine.Known, machine.Key, new MelodyDeviceOptions { Deadline = TimeSpan.FromSeconds(2) });
-        _settings.OnRead = static () => Task.Delay(Timeout.Infinite);
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        JsonRpcException timeout = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.GetSettingsAsync(FakeSettings.Network, limit.Token));
-        Assert.AreEqual(JsonRpcErrorCodes.DeadlineExceeded, timeout.Code);
+        int reads = 0;
+        _settings.OnRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.Delay(Timeout.Infinite);
+        };
+
+        // The deadline includes the connection. On a slow computer, it can end the call before the machine gets it, which proves nothing about the read.
+        while (Volatile.Read(ref reads) == 0)
+        {
+            JsonRpcException timeout = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.GetSettingsAsync(FakeSettings.Network, TestContext.CancellationToken));
+            Assert.AreEqual(JsonRpcErrorCodes.DeadlineExceeded, timeout.Code);
+        }
     }
 
+    /// <summary>The first watch never answers, so the client needs another one, and keeps the first one that answers until the end of the change.</summary>
+    /// <remarks>The number of watches proves nothing: a new one needs a connection, and when this takes too long, the client is right to try once more. So each state tells which watch it is from.</remarks>
     [TestMethod]
+    [Timeout(60_000)]
     public async Task ASilentFirstWatch_IsReplaced()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
-        await using var device = new MelodyDevice(machine.Known, machine.Key, new MelodyDeviceOptions { Deadline = TimeSpan.FromSeconds(2) });
         _settings.OnWatch = static count => count == 1 ? Task.Delay(Timeout.Infinite) : Task.CompletedTask;
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        SettingsOutcome outcome = await device.ChangeSettingsAsync(FakeSettings.Network, "1-1", s_edits, cancellationToken: limit.Token);
+        _settings.OnState = static (state, watch) => state with { Notice = $"watch {watch}" };
+
+        // The change goes on when a watch has answered, so this watch still has to tell the end.
+        var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _settings.OnTry = () => answered.Task;
+        var steps = new List<(string Step, string? Watch)>();
+        SettingsOutcome outcome = await machine.Device.ChangeSettingsAsync(FakeSettings.Time, "1-1", s_edits, new SettingsChangeOptions
+        {
+            OnStep = state =>
+            {
+                steps.Add((state.Step, state.Notice));
+                answered.TrySetResult();
+            },
+        }, TestContext.CancellationToken);
         Assert.AreEqual(SettingsResult.Saved, outcome.Change?.Result);
         Assert.HasCount(1, _settings.Requests);
-        Assert.HasCount(2, _settings.Watching);
+        Assert.AreSequenceEqual(["starting", "saved"], steps.Select(static step => step.Step));
+        Assert.AreEqual(steps[0].Watch, steps[1].Watch, "The client has replaced a watch that had answered.");
+        Assert.AreNotEqual("watch 1", steps[0].Watch);
     }
 
     /// <summary>The first answer also needs a connection, and a slow one has as much time as for each other call. Otherwise nobody could confirm a change over it.</summary>
@@ -466,6 +501,7 @@ public sealed class SettingsTests
     }
 
     [TestMethod]
+    [Timeout(60_000)]
     [DataRow(true)]
     [DataRow(false)]
     public async Task ALatePersonCannotKeepTheCallOrConfirmAfterItsEnd(bool cancel)
@@ -473,17 +509,21 @@ public sealed class SettingsTests
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
         using var stop = new CancellationTokenSource();
         var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<SettingsOutcome> change = machine.Device.ChangeSettingsAsync(FakeSettings.Display, "1-1", s_edits, new SettingsChangeOptions
         {
             AskPerson = (_, _) =>
             {
                 if (cancel) stop.Cancel();
                 else _settings.Expire();
+                asked.SetResult();
                 return answer.Task;
             },
         }, stop.Token);
         try
         {
+            // The call has all its connections now, so the rest is quick.
+            await Task.WhenAny(asked.Task, change);
             if (cancel) await Assert.ThrowsAsync<OperationCanceledException>(() => change.WaitAsync(TimeSpan.FromSeconds(4)));
             else Assert.AreEqual(SettingsResult.Undone, (await change.WaitAsync(TimeSpan.FromSeconds(4))).Change?.Result);
         }

@@ -2,7 +2,6 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Text;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Devices;
@@ -45,22 +44,24 @@ internal sealed class SystemServices
     private readonly SystemLink? _link;
     private readonly MachineReport? _report;
     private readonly SettingsManager _settings;
+    private readonly MachineService _machine;
     private readonly Action<SystemEnd, string?> _end;
     private readonly GenerationStore _generations;
     private readonly BootTarget _target;
     private LandlockDenialWatch? _denials;
 
     /// <summary>The plan belongs to the manager from then on.</summary>
-    private SystemServices(BootPlan plan, ServicePolicy policy, LaunchSettings settings, GenerationStore generations, BootConfig config, BootTarget target, SystemCompiler? compiler, SystemLink? link, Action<SystemEnd, string?> end)
+    private SystemServices(BootPlan plan, ServicePolicy policy, MachineService machineService, LaunchSettings settings, GenerationStore generations, BootConfig config, BootTarget target, SystemCompiler? compiler, SystemLink? link, Action<SystemEnd, string?> end)
     {
         _link = link;
+        _machine = machineService;
         _generations = generations;
         _target = target;
         // Whoever ends System may wait for a lock, and the loop goes on meanwhile.
         _end = (reason, nextGeneration) => Task.Run(() => end(reason, nextGeneration));
         ServiceSockets sockets = new LinuxSockets();
         TimeProvider time = TimeProvider.System;
-        var launcher = new LinuxServiceLauncher(settings, sockets);
+        var launcher = new LinuxServiceLauncher(settings, sockets, machineService);
         var image = new DeploymentPlan(plan, policy, null);
         bool isStored = !IsInMemory();
         PackagePlan packages = ReadPackages(image, target, isStored, config.IsStrict);
@@ -76,10 +77,10 @@ internal sealed class SystemServices
         var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
         var machine = new LinuxDeploymentMachine(_system, message => End(message, SystemContracts.Provider));
         _deployments = new DeploymentManager(_manager, storage, machine, _gate, settings.GenerationId, DeploymentRecord.Folder, time, packages) { Refusal = DescribeRefusal(target) };
-        _settings = new SettingsManager(_manager, _gate, _deployments.FindSettingsOwner, config.Settings, new SettingsStore(SettingsStore.Folder, time), EarlierSettings.FilePath, _manager.Loop.Time)
+        _settings = new SettingsManager(_manager, _gate, _deployments.FindSettingsOwner, GetSettings(config), new SettingsStore(SettingsStore.Folder, time), EarlierSettings.FilePath, _manager.Loop.Time, machineService)
         {
             FindTrial = () => _packages!.FindTrialAsync(),
-            Mode = target.Disk is not null || !isStored ? SettingsMode.InMemory : target.IsNormal ? SettingsMode.Normal : SettingsMode.Rescue,
+            Mode = GetSettingsMode(target, isStored),
         };
         _manager.GetSettings = _settings.GetForStartAsync;
         _broker.PcRemoved += _settings.ExpireQuestionsOf;
@@ -88,11 +89,12 @@ internal sealed class SystemServices
             DescribePackagesRefusal(target, plan), config.IsStrict, SystemTestCrash.FindPackageStep(config, settings.GenerationId), _settings.DeleteAsync)
         {
             IsConfirmed = () => IsConfirmed,
+            ExportSettings = () => _settings.ExportAsync(plan),
         };
 
         // The setup mode has no network, and what it does is on the screen.
         if (plan.Find(MachineReport.DevlinkService) is not null && config.Copy is { } copy && target.Disk is null)
-            _report = new MachineReport(_manager, _system, new MachineReportHeader(config.MachineName, settings.GenerationId, LinuxProcess.Uname().ThrowIfError("uname").Release, target.Reason, config.ReportDelay), report => MachineReport.Write(copy.EspPartition, report), time);
+            _report = new MachineReport(_manager, _system, machineService, new MachineReportHeader(settings.GenerationId, LinuxProcess.Uname().ThrowIfError("uname").Release, target.Reason, config.ReportDelay), report => MachineReport.Write(copy.EspPartition, report), time);
 
         TimeSpan confirmAfter = SystemTestCrash.NeverGetsReady(config, settings.GenerationId) ? Timeout.InfiniteTimeSpan : config.ConfirmPeriod;
         _reporter = new SystemReporter(_manager, Send, settings.GenerationId, confirmAfter, Task.WhenAll(_deployments.CanBeReady, _packages.CanBeReady), reason => _end(reason, null), time);
@@ -161,9 +163,10 @@ internal sealed class SystemServices
         var plan = new BootPlan { DefaultTarget = "none", Targets = new(StringComparer.Ordinal) { ["none"] = new() }, Services = [] };
         var policy = new ServicePolicy { Rules = [] };
         GenerationStore generations = SystemGenerations.Open();
-        if (FindServices(folder, generations) is { } found)
+        string? servicesFolder = FindServices(folder, generations);
+        if (servicesFolder is not null)
         {
-            folder = found;
+            folder = servicesFolder;
             plan = BootPlan.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, BootPlan.FileName)).ConfigureAwait(false));
             policy = ServicePolicy.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, ServicePolicy.FileName)).ConfigureAwait(false));
         }
@@ -173,16 +176,19 @@ internal sealed class SystemServices
         }
 
         string bootId = (await File.ReadAllTextAsync("/proc/sys/kernel/random/boot_id").ConfigureAwait(false)).Trim();
-        PrepareKernel(config);
+        PrepareKernel();
         if (plan.IsDevelopment) LinuxDeploymentMachine.MountServicesFolder();
         if (plan.IsDevelopment && config.Copy is { } copy) PairingImport.Run(copy.EspPartition, isStored: !IsInMemory()); // Before melody.devlink reads the pairing.
+        if (config.Copy is { } own && CanImportSettings(target, isStored: !IsInMemory(), hasPlan: servicesFolder is not null))
+            SettingsTransfer.Import(own.EspPartition, new SettingsStore(SettingsStore.Folder, TimeProvider.System), plan);
         foreach (string parameter in config.IgnoredParameters) Log.Warn($"The kernel parameter '{parameter}' has no effect, because it is not valid.");
 
-        var services = new SystemServices(plan, policy, new LaunchSettings(folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, config, target, compiler, link, end);
-        await services._manager.Loop.InvokeAsync(() =>
+        var machine = new MachineService(ReadPairedName(), MachineService.ZonesFolder, MachineService.SetHostName);
+        var services = new SystemServices(plan, policy, machine, new LaunchSettings(folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, config, target, compiler, link, end);
+        await services._manager.Loop.InvokeAsync(async () =>
         {
+            await services._settings.StartSystemAsync();
             services.Start(GetTarget(config, plan, target));
-            return Task.CompletedTask;
         }).ConfigureAwait(false);
 
         return services;
@@ -201,6 +207,31 @@ internal sealed class SystemServices
         return generations.ImageGenerationId is { } image && generations.GetGenerationDirectory(image) is var imageFolder && HasServices(imageFolder) ? imageFolder : null;
 
         static bool HasServices(string folder) => File.Exists(Path.Combine(folder, BootPlan.FileName));
+    }
+
+    private static SettingsMode GetSettingsMode(BootTarget target, bool isStored) =>
+        target.Disk is not null || !isStored ? SettingsMode.InMemory : target.IsNormal ? SettingsMode.Normal : SettingsMode.Rescue;
+
+    /// <summary>Without the boot plan, the empty fallback plan would discard the settings of every service as unknown.</summary>
+    internal static bool CanImportSettings(BootTarget target, bool isStored, bool hasPlan) => hasPlan && GetSettingsMode(target, isStored) == SettingsMode.Normal;
+
+    /// <summary>Gets the settings on the kernel command line. An explicit <c>melody.name</c> takes precedence over <c>melody.set</c>.</summary>
+    /// <param name="config">The parameters of the kernel.</param>
+    internal static IEnumerable<BootSetting> GetSettings(BootConfig config) =>
+        config.MachineName is { } name ? config.Settings.Append(new BootSetting(MachineService.Group, MachineService.NameSetting, name)) : config.Settings;
+
+    /// <summary>Gets the name that the machine has got from its PC, or <see langword="null"/>. The machine has to start without it too.</summary>
+    private static string? ReadPairedName()
+    {
+        try
+        {
+            return KernelRights.ReadPairing() is { } pairing ? Services.Devlink.PairingFile.Parse(pairing).Name : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or LinuxException)
+        {
+            Log.Warn($"The pairing of the machine cannot be read, so the machine does not get its name from there: {exception.Message}");
+            return null;
+        }
     }
 
     /// <summary>Creates what prepares the disk of the machine.</summary>
@@ -303,6 +334,7 @@ internal sealed class SystemServices
         });
         _broker.Provide<IPackages>(_packages);
         _broker.Provide<ISettings>(_settings);
+        _broker.Provide<IMachine>(_machine);
         if (_manager.Plan.IsDevelopment)
         {
             _broker.Provide<IDeploy>(_deployments);
@@ -374,13 +406,11 @@ internal sealed class SystemServices
     }
 
     /// <summary>Changes the settings of the kernel that the services need. One that the kernel refuses is only logged, because most services do not notice it.</summary>
-    /// <param name="config">The parameters of the kernel.</param>
-    internal static void PrepareKernel(BootConfig config)
+    internal static void PrepareKernel()
     {
         Set("number of open files", static () => ProcessLimits.RaiseOpenFiles(MaxOpenFiles));
         Set("first port for everybody", ServiceNetwork.AllowLowPorts);
         Set("largest send buffer", ServiceNetwork.LimitSendBuffers);
-        Set("name of the machine", () => LinuxProcess.SetHostName(Encoding.UTF8.GetBytes(config.MachineName)).ThrowIfError("sethostname")); // Each service starts with a copy of it.
 
         static void Set(string name, Action set)
         {

@@ -33,6 +33,8 @@ namespace XenoAtom.Melody.SystemHost;
 //               Kept descriptors stay open.               Undoing      The process does not die.
 //   Starting    The gate. One process has the values      Watching     The process is ready.
 //               from memory, with the mark of a trial.    Undoing      The process fails, or is not ready 10 seconds after its start was asked for.
+//               System begins here with its own           Saving       System uses the values at once. It has no process that could fail with them later.
+//               settings, see SystemHolder.               Undoing      The kernel refuses them.
 //   Watching    As before.                                Confirming   The process has not failed for 3 seconds, and the risk needs a confirmation.
 //                                                         Saving       The same, and the risk needs none.
 //                                                         Undoing      The process fails.
@@ -97,7 +99,7 @@ internal sealed partial class SettingsManager
 
     /// <summary>Gets whether a change stops a service now, or has to start it again. It can be stopped for a moment then. On the loop.</summary>
     /// <param name="service">The id of the service.</param>
-    internal bool IsReplacing(string service) => _trial?.Service.Id == service;
+    internal bool IsReplacing(string service) => _trial?.Loaded.Holder.Id == service;
 
     /// <summary>Refuses to start or to stop a service by hand while it tries other settings.</summary>
     /// <param name="service">The id of the service.</param>
@@ -148,7 +150,7 @@ internal sealed partial class SettingsManager
         switch (operation.Step)
         {
             // The timer can be late, and the manager can know more than the one who waits.
-            case Step.Confirming when !operation.IsConfirmed && (GetSecondsLeft(operation.State.Value.End) == 0 || !_manager.IsReady(_trial!.Service.Id, _trial.Launch)):
+            case Step.Confirming when !operation.IsConfirmed && (GetSecondsLeft(operation.State.Value.End) == 0 || !_trial!.Loaded.Holder.Works(_trial)):
             case Step.Undoing:
             case Step.Ended when operation.State.Value.Change.Result != SettingsResult.Saved:
                 throw new JsonRpcException(SettingsErrorCodes.Undone, $"The change is undone already. {operation.State.Value.Change.Error}".TrimEnd());
@@ -236,7 +238,7 @@ internal sealed partial class SettingsManager
     private async Task<SettingProblem[]> AcceptAsync(Operation operation, string name, string view, SettingsAuthor author, Func<Loaded, Group, ServiceCheck, Task<Candidate>> create, Question? question = null)
     {
         if (Mode == SettingsMode.InMemory) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
-        ServiceEntry service = FindService(name) ?? throw NotFound(name);
+        if (FindHolder(name) is null) throw NotFound(name);
         ChangeGate.Pass pass = _gate.Enter($"A change of the settings of {name} by {author.For ?? author.By} runs. Wait until it has ended, and try again.", SettingsErrorCodes.Busy);
         bool isAccepted = false;
         try
@@ -253,7 +255,7 @@ internal sealed partial class SettingsManager
 
             // From here on, its answer is this change, and the new view does not end it.
             if (question is not null) Remove(question);
-            var trial = new Trial(operation, loaded, group, candidate, author) { NeedsConfirmation = NeedsConfirmation(loaded.Service, group.Schema), Question = question };
+            var trial = new Trial(operation, loaded, group, candidate, author) { NeedsConfirmation = NeedsConfirmation(loaded.Holder, group.Schema), Question = question };
             isAccepted = true;
             _ = RunAsync(trial, pass, IsEffective(group, candidate));
             return [];
@@ -267,7 +269,7 @@ internal sealed partial class SettingsManager
                     _ = FindQuestion(question.Number, question.View);
                     if (!HasPermissions(operation.Caller, ReadPermission, ChangePermission)) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"{operation.Caller.Component} may not allow a change any more.");
                 }
-                if (group.View != view || FindService(name) is not { } now || !ReferenceEquals(FindLoaded(now), loaded)) throw CreateOldRevision(name);
+                if (group.View != view || !IsCurrent(loaded)) throw CreateOldRevision(name);
             }
         }
         finally
@@ -286,19 +288,19 @@ internal sealed partial class SettingsManager
     /// <returns>The new values, or what is wrong with them.</returns>
     private async Task<Candidate> CheckChangeAsync(Loaded loaded, Group group, SettingsAuthor author, Func<Loaded, Group, ServiceCheck, Task<Candidate>> create, bool waits, Action throwIfOld)
     {
-        (string service, string name) = (loaded.Service.Id, group.Schema.Name);
+        (string service, string name) = (loaded.Holder.Id, group.Schema.Name);
         if (loaded.Owner.IsTemporary || loaded.Owner.Signer is not { } signer) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeTemporary(service));
         using var check = new ServiceCheck(this, loaded, waits, throwIfOld);
         Candidate candidate = await create(loaded, group, check);
         throwIfOld();
         if (candidate.Problems.Length > 0) return candidate;
-        if (candidate.Hidden is { } hidden && FindRisk(loaded.Service, group.Schema) != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
+        if (candidate.Hidden is { } hidden && FindRisk(loaded.Holder, group.Schema) != SettingRisk.None) throw new JsonRpcException(SettingsErrorCodes.Hidden, hidden);
         if (SettingsStore.FindSizeProblem(service, name, signer, candidate.Overrides, author) is { } tooLarge) return candidate with { Problems = [new SettingProblem(string.Empty, tooLarge)] };
         bool isEffective = IsEffective(group, candidate);
         if (!isEffective && candidate.Later is null) return candidate;
 
         // One that has failed can have failed because of its settings. Its next process checks the new ones.
-        bool hasFailed = isEffective && candidate.Later is null && _manager.Explain(service, 0).Status.State is ServiceState.Failed or ServiceState.Backoff;
+        bool hasFailed = isEffective && candidate.Later is null && loaded.Holder.HasFailed;
         if (check.Process is null) return hasFailed ? candidate : throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} is not ready, so it cannot try other settings. Start it first.");
         SettingProblem[] problems = await CheckInServiceAsync(candidate, check);
         throwIfOld();
@@ -309,19 +311,21 @@ internal sealed partial class SettingsManager
     private static bool IsEffective(Group group, Candidate candidate) => !candidate.Merged.HasSameValues(group.Merged);
 
     /// <summary>Gets whether a client has to confirm a change, whatever the service says about its risk: without some services, no PC reaches the machine.</summary>
-    private static bool NeedsConfirmation(ServiceEntry service, SettingsSchema schema) => FindRisk(service, schema) is SettingRisk.LosesConnection or SettingRisk.LosesScreen || DeploymentManager.IsDoor(service.Id);
+    private static bool NeedsConfirmation(Holder holder, SettingsSchema schema) => FindRisk(holder, schema) is SettingRisk.LosesConnection or SettingRisk.LosesScreen || DeploymentManager.IsDoor(holder.Id);
 
-    private static SettingRisk FindRisk(ServiceEntry service, SettingsSchema schema) => schema.Risk == SettingRisk.None && DeploymentManager.IsDoor(service.Id) ? SettingRisk.LosesConnection : schema.Risk;
+    private static SettingRisk FindRisk(Holder holder, SettingsSchema schema) => schema.Risk == SettingRisk.None && DeploymentManager.IsDoor(holder.Id) ? SettingRisk.LosesConnection : schema.Risk;
 
     /// <summary>Does the work of a change that was accepted. Its end is always seen, whatever happens.</summary>
     private async Task RunAsync(Trial trial, ChangeGate.Pass pass, bool isEffective)
     {
         string group = trial.Group.Schema.Name, by = trial.Author.By;
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         SettingsChange result;
         try
         {
             string names = string.Join(" and ", SettingsLayers.FindChanged(trial.Group.Schema, trial.Group.Overrides, trial.Candidate.Overrides).Select(static path => $"'{path[0]}'").Distinct());
             if (names.Length > 0) Log.Info($"{by} changes {names} of {group}{(trial.Question is { } allowed ? $", which {trial.Operation.Caller.Component} has allowed for a person with the question {allowed.Number}" : string.Empty)}.");
+            if (isEffective && trial.Loaded.Holder.DelaysLaunches) _manager.BeforeLaunch = ended.Task;
             result = isEffective ? await TryAsync(trial) : await SaveOnlyAsync(trial);
         }
         catch (Exception exception)
@@ -331,6 +335,8 @@ internal sealed partial class SettingsManager
         }
         finally
         {
+            _manager.BeforeLaunch = null;
+            ended.SetResult();
             _trial = null;
             pass.Dispose();
 
@@ -363,22 +369,21 @@ internal sealed partial class SettingsManager
         return await SaveAsync(trial, static () => true) is { } error ? CreateUndone(error) : CreateSaved(trial);
     }
 
-    /// <summary>Lets the service try the new values, and saves them when they work. Otherwise the service gets the old ones again.</summary>
+    /// <summary>Lets the holder of the group try the new values, and saves them when they work. Otherwise it gets the old ones again.</summary>
     private async Task<SettingsChange> TryAsync(Trial trial)
     {
-        string service = trial.Service.Id;
-        trial.Launch = new ServiceTrial((_, process) => GetForTrialAsync(trial, process));
+        Holder holder = trial.Loaded.Holder;
         _trial = trial;
         Renew(trial.Group);
 
         string? error;
         try
         {
-            error = await WaitUntilItWorksAsync(trial);
+            error = await holder.TryAsync(trial);
             if (error is null)
             {
                 SetStep(trial, Step.Saving);
-                error = await SaveAsync(trial, () => _manager.IsReady(service, trial.Launch));
+                error = await SaveAsync(trial, () => holder.Works(trial));
             }
         }
         catch (Exception exception)
@@ -387,35 +392,18 @@ internal sealed partial class SettingsManager
             error = $"System has failed: {exception.Message}";
         }
 
-        if (error is null && _manager.EndTrial(service, trial.Launch) is { } process)
-        {
-            _ = TellAsync(process);
-            return CreateSaved(trial);
-        }
+        if (error is null && holder.Keep(trial)) return CreateSaved(trial);
         if (error is not null) SetStep(trial, Step.Undoing, s_endTimeout + ReadyTimeout);
-        string? problem = await StartAgainAsync(service, trial.Author.By);
-        if (error is null) return CreateSaved(trial, $"{service} has ended while its settings were saved. {(problem is null ? "It has started again with them." : $"It does not start again with them: {problem}")}");
-        return CreateUndone(problem is null ? error : $"{error}\nThe settings from before count again, but {service} does not work with them either: {problem}");
-    }
-
-    /// <summary>Tells the process that it can keep what comes from its settings. One that ends now starts again with them.</summary>
-    private static async Task TellAsync(IServiceProcess process)
-    {
-        try
-        {
-            await process.Control.KeepSettingsAsync(CancellationToken.None);
-        }
-        catch (JsonRpcException)
-        {
-            // The connection has ended, and the manager learns that itself.
-        }
+        string? problem = await holder.StartAgainAsync(trial);
+        if (error is null) return CreateSaved(trial, $"{holder.Id} has ended while its settings were saved. {(problem is null ? "It has started again with them." : $"It does not start again with them: {problem}")}");
+        return CreateUndone(problem is null ? error : $"{error}\nThe settings from before count again, but {holder.Id} does not work with them either: {problem}");
     }
 
     /// <summary>Starts the service with the new values, and waits until it is sure that they work.</summary>
     /// <returns>Why they do not, or <see langword="null"/>.</returns>
-    private async Task<string?> WaitUntilItWorksAsync(Trial trial)
+    private async Task<string?> WaitUntilItWorksAsync(Trial trial, ServiceTrial launch)
     {
-        string service = trial.Service.Id;
+        string service = trial.Loaded.Holder.Id;
         SetStep(trial, Step.Stopping, s_endTimeout);
 
         // The answer to the request passes this service.
@@ -431,25 +419,25 @@ internal sealed partial class SettingsManager
 
         long start = _time.GetTimestamp();
         SetStep(trial, Step.Starting, ReadyTimeout);
-        if (await WaitUntilReadyAsync(_manager.StartChangedAsync(service, trial.Author.By, trial.Launch), service) is { } reason) return trial.Refusal ?? reason;
+        if (await WaitUntilReadyAsync(_manager.StartChangedAsync(service, trial.Author.By, launch), service) is { } reason) return trial.Refusal ?? reason;
 
         // A ready message can reach the loop before a timer that is already due.
-        long readyAt = trial.Launch.ReadyAt!.Value;
+        long readyAt = launch.ReadyAt!.Value;
         if (_time.GetElapsedTime(start, readyAt) >= ReadyTimeout) return NotReady(service);
         TimeSpan ready = _time.GetElapsedTime(0, readyAt);
         SetStep(trial, Step.Watching, WatchTime, ready);
-        await WaitAsync(trial.Launch.Failed, GetTimeLeft(WatchTime));
-        if (trial.NeedsConfirmation && _manager.IsReady(service, trial.Launch))
+        await WaitAsync(launch.Failed, GetTimeLeft(WatchTime));
+        if (trial.NeedsConfirmation && _manager.IsReady(service, launch))
         {
             SetStep(trial, Step.Confirming, ConfirmTimeout, ready);
-            await WaitAsync(Task.WhenAny(trial.Operation.Confirmed, trial.Launch.Failed), GetTimeLeft(ConfirmTimeout));
-            if (!trial.Operation.IsConfirmed && _manager.IsReady(service, trial.Launch)) return $"Nobody has confirmed the new settings within {ConfirmTimeout.TotalSeconds:0} seconds.";
+            await WaitAsync(Task.WhenAny(trial.Operation.Confirmed, launch.Failed), GetTimeLeft(ConfirmTimeout));
+            if (!trial.Operation.IsConfirmed && _manager.IsReady(service, launch)) return $"Nobody has confirmed the new settings within {ConfirmTimeout.TotalSeconds:0} seconds.";
         }
-        if (_manager.IsReady(service, trial.Launch)) return null;
+        if (_manager.IsReady(service, launch)) return null;
 
         // Its connection can have ended before the reason is known. When the machine stops, there is none.
-        await WaitAsync(trial.Launch.Failed, s_endTimeout);
-        return $"{service} was ready with the new settings, and then failed: {(trial.Launch.Failed.IsCompleted ? await trial.Launch.Failed : "It does not end.")}";
+        await WaitAsync(launch.Failed, s_endTimeout);
+        return $"{service} was ready with the new settings, and then failed: {(launch.Failed.IsCompleted ? await launch.Failed : "It does not end.")}";
 
         TimeSpan GetTimeLeft(TimeSpan time) => ready + time - _time.GetElapsedTime(0);
     }
@@ -524,7 +512,7 @@ internal sealed partial class SettingsManager
             if (problems.Length == 0) continue;
 
             // A problem can name a private entry. The error of a trial is also sent with a late confirmation.
-            trial.Refusal = $"{trial.Service.Id} refuses the new settings: {string.Join(' ', problems.Select(static problem =>
+            trial.Refusal = $"{trial.Loaded.Holder.Id} refuses the new settings: {string.Join(' ', problems.Select(static problem =>
                 problem.Path.Contains('/') ? $"{GetFirstName(problem.Path)}: The service refuses an entry." : problem.ToString()))}";
             throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"It refuses the settings of {settings.Schema.Name}.");
         }
@@ -559,9 +547,9 @@ internal sealed partial class SettingsManager
             all[i] = group.Merged;
         }
         if (trial.Candidate.Merged.LeftOut.Skip(before).FirstOrDefault() is { } problem)
-            trial.Refusal = $"{trial.Service.Id} cannot use the new settings: {GetFirstName(problem.Path)}: {problem.Text}";
+            trial.Refusal = $"{trial.Loaded.Holder.Id} cannot use the new settings: {GetFirstName(problem.Path)}: {problem.Text}";
         else if (MessageSize(all) > SettingsChecker.MaxBytes)
-            trial.Refusal = $"{trial.Service.Id} cannot use the new settings: after the conversion of old ones, they have more than the {SettingsChecker.MaxBytes} bytes that a service can get at its start.";
+            trial.Refusal = $"{trial.Loaded.Holder.Id} cannot use the new settings: after the conversion of old ones, they have more than the {SettingsChecker.MaxBytes} bytes that a service can get at its start.";
         else return;
         throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"It cannot use the settings of {trial.Group.Schema.Name}.");
     }
@@ -572,19 +560,21 @@ internal sealed partial class SettingsManager
     /// <returns>Why the old ones count, or <see langword="null"/>.</returns>
     private async Task<string?> SaveAsync(Trial trial, Func<bool> works)
     {
-        (Loaded loaded, Group group, string service) = (trial.Loaded, trial.Group, trial.Service.Id);
+        (Loaded loaded, Group group, string service) = (trial.Loaded, trial.Group, trial.Loaded.Holder.Id);
         await _files.WaitAsync();
         try
         {
             if (_manager.IsStopping) return "The machine stops.";
             if (!works()) return $"{service} has ended before its new settings were saved.";
-            if (FindService(group.Schema.Name) is not { } now || !ReferenceEquals(FindLoaded(now), loaded)) return $"The version of {service} has changed before the new settings were saved.";
+            if (!IsCurrent(loaded)) return $"The version of {service} has changed before the new settings were saved.";
             string name = group.Schema.Name, signer = loaded.Owner.Signer!;
             StoredSettings before = group.Stored;
             JsonObject overrides = trial.Candidate.Overrides;
             try
             {
-                if (StoredSettings.SameValues(group.Overrides, overrides))
+                // Even a reset to an empty group needs its first file. Otherwise a retry of the installation can bring the old values back.
+                bool firstReset = before is { Current: null, Problem: null } && overrides.Count == 0;
+                if (!firstReset && StoredSettings.SameValues(group.Overrides, overrides))
                 {
                     // A repeated request must not report success for a value that the file no longer has.
                     StoredSettings same = await Task.Run(() => _store.Load(service, name, signer));
@@ -618,7 +608,8 @@ internal sealed partial class SettingsManager
                 {
                     // The file has changed in another way, such as from a damaged one to its backup. The next start of the machine finds this too.
                     group.Stored = stored;
-                    group.Merged = Merge(loaded.Service, group);
+                    group.Merged = Merge(loaded.Holder, group);
+                    await loaded.Holder.ReloadAsync();
                     return $"{error} The disk has the revision {stored.Current.Revision} now. {stored.Problem}".TrimEnd();
                 }
 
@@ -635,7 +626,7 @@ internal sealed partial class SettingsManager
         void Keep(StoredRevision revision, string? notice)
         {
             group.Stored = new StoredSettings(revision, notice);
-            group.Merged = Mode == SettingsMode.Normal ? trial.Candidate.Merged : Merge(loaded.Service, group);
+            group.Merged = Mode == SettingsMode.Normal ? trial.Candidate.Merged : Merge(loaded.Holder, group);
         }
     }
 
@@ -643,7 +634,7 @@ internal sealed partial class SettingsManager
     /// <exception cref="JsonRpcException">The file still cannot be read (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
     private async Task ReadAgainAsync(Loaded loaded, Group group)
     {
-        (string service, string name) = (loaded.Service.Id, group.Schema.Name);
+        (string service, string name) = (loaded.Holder.Id, group.Schema.Name);
         await _files.WaitAsync();
         try
         {
@@ -652,7 +643,11 @@ internal sealed partial class SettingsManager
             bool isOld = StoredSettings.SameValues(stored.Current?.Values ?? group.Earlier, group.Overrides);
             group.Stored = stored;
             group.Uncertainty = null;
-            if (!isOld) group.Merged = Merge(loaded.Service, group);
+            if (!isOld)
+            {
+                group.Merged = Merge(loaded.Holder, group);
+                await loaded.Holder.ReloadAsync();
+            }
             Renew(group);
         }
         finally
@@ -737,8 +732,6 @@ internal sealed partial class SettingsManager
 
         internal Loaded Loaded => loaded;
 
-        internal ServiceEntry Service => loaded.Service;
-
         internal Group Group => group;
 
         /// <summary>Gets or sets what the group has after the change. The process on trial can convert old settings of it.</summary>
@@ -751,8 +744,8 @@ internal sealed partial class SettingsManager
         /// <summary>Gets the question that led to the change, or <see langword="null"/>. Its client follows the change too.</summary>
         internal Question? Question { get; init; }
 
-        /// <summary>The start with the new values.</summary>
-        internal ServiceTrial Launch { get; set; } = null!;
+        /// <summary>Gets or sets the start of the service with the new values. System itself has none.</summary>
+        internal ServiceTrial? Launch { get; set; }
 
         /// <summary>Why the process on trial refused the values. This goes to the client, not the log.</summary>
         internal string? Refusal { get; set; }

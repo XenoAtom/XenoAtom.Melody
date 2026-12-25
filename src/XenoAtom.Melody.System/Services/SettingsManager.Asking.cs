@@ -37,6 +37,11 @@ internal sealed partial class SettingsManager
         BeginAsync(request.Id, caller, $"propose {GetHash(request, SettingsJson.Default.UndoRequest)}", request.Reason,
             operation => AskAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason), CreateFrom(request)), cancellationToken);
 
+    /// <summary>Asks a person for the replacement of all that this machine sets for a group, see <see cref="ISettings.ProposeApplyAsync"/>.</summary>
+    internal Task<SettingProblem[]> ProposeApplyAsync(ApplyRequest request, SettingsCaller caller, CancellationToken cancellationToken) =>
+        BeginAsync(request.Id, caller, $"propose {GetHash(request, SettingsJson.Default.ApplyRequest)}", request.Reason,
+            operation => AskAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason), CreateFrom(request.Overrides)), cancellationToken);
+
     /// <summary>Gets a question that is open, see <see cref="ISettings.GetProposalAsync"/>.</summary>
     internal SettingsQuestion GetQuestion(int number) => FindQuestion(number, view: null).Shown;
 
@@ -88,7 +93,7 @@ internal sealed partial class SettingsManager
     private async Task<SettingProblem[]> AskAsync(Operation operation, string name, string view, SettingsAuthor author, Func<Loaded, Group, ServiceCheck, Task<Candidate>> create)
     {
         if (Mode == SettingsMode.InMemory) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
-        if (FindService(name) is null) throw NotFound(name);
+        if (FindHolder(name) is null) throw NotFound(name);
         CloseOldQuestions();
         if (_questions.Exists(other => other.Operation.Caller.IsSame(operation.Caller))) throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, "You have asked for another change already, and nobody has answered yet. It ends after ten minutes.");
         if (_questions.Count >= MaxQuestions) throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"{MaxQuestions} questions wait for a person already. Ask again later.");
@@ -109,7 +114,7 @@ internal sealed partial class SettingsManager
 
             SettingDifference[] differences = DescribeDifferences(group, candidate);
             if (differences.Length == 0) return [new SettingProblem(string.Empty, "This changes nothing.")];
-            var proposal = new SettingsProposal(_lastProposal + 1, author.By, author.For, name, FindRisk(loaded.Service, group.Schema).ToString());
+            var proposal = new SettingsProposal(_lastProposal + 1, author.By, author.For, name, FindRisk(loaded.Holder, group.Schema).ToString());
             var shown = new SettingsQuestion(proposal, view, author.Reason, differences);
             if (GetMessageSize(shown, SettingsJson.Default.SettingsQuestion) is var size and > MaxStateBytes)
                 return [new SettingProblem(string.Empty, $"The question would have {size} bytes, and a person can only get {MaxStateBytes}. Ask for less at once.")];
@@ -127,7 +132,7 @@ internal sealed partial class SettingsManager
             {
                 if (_manager.IsStopping) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The machine stops.");
                 if (operation.IsWithdrawn || !CanAsk(operation.Caller)) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"{author.For ?? author.By} may not ask for a change any more.");
-                if (group.View != view || FindService(name) is not { } now || !ReferenceEquals(FindLoaded(now), loaded)) throw CreateOldRevision(name);
+                if (group.View != view || !IsCurrent(loaded)) throw CreateOldRevision(name);
             }
         }
         finally
@@ -170,7 +175,7 @@ internal sealed partial class SettingsManager
         {
             string name = question.Group.Schema.Name;
             if (GetSecondsLeft(question.Operation.State.Value.End) == 0) Close(question, SettingsResult.Expired, $"Nobody has answered within {QuestionTime.TotalMinutes:0} minutes.");
-            else if (question.Group.View != question.View || FindService(name) is not { } service || !ReferenceEquals(FindLoaded(service), question.Loaded))
+            else if (question.Group.View != question.View || !IsCurrent(question.Loaded))
                 Close(question, SettingsResult.Expired, $"The settings of {name} have changed since the question.");
             else if (!CanAsk(question.Operation.Caller)) Close(question, SettingsResult.Expired, $"{question.Author.By} may not ask for a change any more.");
         }

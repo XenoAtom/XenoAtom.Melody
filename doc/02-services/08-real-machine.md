@@ -76,7 +76,7 @@ Until here, nothing was written to a disk of the machine. When Melody works well
 3. Type the number of the disk, and then its name, exactly as the list shows it. **Anything else changes nothing.** Two disks of the same model have their serial number in the name, which is also printed on the disk. When you are not sure which disk it is, press Enter, switch the machine off, and unplug the disks that you want to keep.
 4. When it is done, let it start the machine again. Pull the stick out as soon as the screen gets dark, and not before.
 
-The machine now starts from its disk, with the same name, and your PC reaches it as before. [The First Installation](05-packages-and-updates.md#the-first-installation) shows the whole dialog, and what is left on the stick.
+The machine now starts from its disk. It has the same name and the same [settings](09-settings.md), and your PC reaches it as before. [The First Installation](05-packages-and-updates.md#the-first-installation) shows the whole dialog, and what is left on the stick.
 
 > [!WARNING]
 > An agent that works on your PC has no command for this, but [it could get around that](../01-design/04-capabilities-and-security.md#only-a-person-erases-a-disk). Unplug disks with data that you need before you let an agent work with the machine.
@@ -89,7 +89,7 @@ Melody never erases a disk with its own system. To use such a disk for something
 
 ![The messages of the first start, with the preparation of the stick](../../img/real-machine-start.png)
 
-**The dashboard** means that Melody works. The upper right corner has the time, the address of the machine, and the name of each PC that is connected. Services that are `Stopped` start when somebody needs them:
+**The dashboard** means that Melody works. The upper right corner has the time in the [time zone of the machine](09-settings.md#the-machine-itself), the address of the machine, and the name of each PC that is connected. Services that are `Stopped` start when somebody needs them:
 
 ![The dashboard, with the address of the machine and the PC that controls it](../../img/real-machine-dashboard.png)
 
@@ -132,7 +132,7 @@ This file is what to send when you ask for help. It has the names of your hardwa
 
 ### Leave a Driver Out
 
-The file `melody\machine.cfg` on the same drive has one line, `cmdline=console=tty0 melody.name=lab-pc`. Every word that you add at its end is a parameter of the kernel. Windows can change the file, with Notepad for example:
+The file `melody\machine.cfg` on the same drive has one line, `cmdline=console=tty0`. Every word that you add at its end is a parameter of the kernel. Windows can change the file, with Notepad for example:
 
 | Word | Effect |
 | :--- | :--- |

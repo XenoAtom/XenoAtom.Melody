@@ -54,7 +54,7 @@ public sealed class VmDisk : IDisposable
     public QemuDiskBus Bus { get; set; }
 
     /// <summary>
-    /// Gets or sets how fast the disk is, or <see langword="null"/> for the speed of this PC. Only the first disk of a machine can be slow.
+    /// Gets or sets how fast the disk is, or <see langword="null"/> for the speed of this PC.
     /// </summary>
     public QemuDiskSpeed? Speed { get; set; }
 
@@ -136,14 +136,13 @@ public sealed class VmDisk : IDisposable
     /// Creates a stick for a real machine, as <c>melody usb</c> does. It has <see cref="VmImage.Hardware"/>, and its first partition the pairing of the machine.
     /// </summary>
     /// <returns>The stick, for <see cref="VmFirmware.Uefi"/>.</returns>
-    /// <remarks>On an Arm computer, the test is inconclusive: <c>melody usb</c> makes sticks only for x64.</remarks>
+    /// <remarks><c>melody usb</c> makes sticks only for x64. On an Arm computer, this is one for a virtual machine, which starts from it and installs its system in the same way.</remarks>
     public static async Task<VmDisk> CreateStickAsync()
     {
-        if (VmRun.Architecture != TargetArchitecture.X64) Assert.Inconclusive("Needs a PC with an x64 processor, which QEMU only emulates here, too slowly for the tests.");
         VmTestFolder folder = VmTestFolder.Current;
         VmImageDisk origin = await (await VmImage.Hardware).Disk;
         PairingFile pairing = folder.Pair();
-        var stick = new VmDisk(folder, QemuDiskFormat.Qcow2, origin) { Bus = QemuDiskBus.Usb, HasPairing = true, _ownArguments = [UsbStick.GetMachineArguments(pairing.Name)] };
+        var stick = new VmDisk(folder, QemuDiskFormat.Qcow2, origin) { Bus = QemuDiskBus.Usb, HasPairing = true, _ownArguments = [UsbStick.MachineArguments] };
         await stick.CreateOverlayAsync(origin.Path, sizeMiB: 8 << 10);
         await stick.EditEspAsync(fat => Write(fat, SystemDiskLayout.PairingFile, pairing.ToJson()));
         return stick;

@@ -255,7 +255,7 @@ public static class MelodyDevOrchestrator
     private static readonly TimeSpan MaxShutdown = TimeSpan.FromSeconds(20);
 
     // Only an image for a real machine is without them.
-    private const string DevArguments = $"melody.mode=dev melody.name={DevMachine.DefaultName}";
+    private const string DevArguments = "melody.mode=dev";
 
     /// <summary>
     /// The Alpine packages of the small <c>initramfs.cpio.zst</c>: only what the NativeAOT <c>/init</c> needs until it has mounted the
@@ -343,7 +343,7 @@ public static class MelodyDevOrchestrator
         using DevMachine? machine = options.StandardMode || options.Network == VmNetwork.None
             ? null
             : DevMachine.Pair(options.MachineName, ResolveVmStateDirectory(options, QemuProfileOptions.DetectCurrentHostPlatform()), new DeviceStore(), PcKey.LoadOrCreate());
-        if (machine is not null) options.MachineName = machine.Name;
+        if (machine is not null) options.MachineName = null; // The pairing has the name. On the command line, it would win over the settings of the machine.
         var launch = await PrepareLaunchAsync(options, image, output, error, logger, cancellationToken, profile => machine?.Configure(profile)).ConfigureAwait(false);
         if (launch is null)
         {
@@ -612,7 +612,7 @@ public static class MelodyDevOrchestrator
             qemuOptions.OsImagePath = effectiveOsImage;
             qemuOptions.DiskImagePath = diskPath;
             qemuOptions.QuietKernel = !options.VerboseKernel;
-            if (options.MachineName is { } name && name != DevMachine.DefaultName) extraCmdline += $" melody.name={name}"; // The last one counts.
+            if (options.MachineName is { } name) extraCmdline += $" melody.name={name}";
             qemuOptions.ExtraKernelCommandLine = AppendExtraKernelArguments(extraCmdline, options);
 
             // An Arm machine describes its clock and its power button with ACPI, which only the firmware gives to the kernel.

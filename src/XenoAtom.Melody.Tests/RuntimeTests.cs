@@ -1100,12 +1100,12 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
-    [DataRow("quiet", "melody")]
+    [DataRow("quiet", null)]
     [DataRow("melody.name=kitchen", "kitchen")]
     [DataRow("melody.name=melody-vm quiet melody.name=PC-2", "PC-2")]
     [DataRow("melody.name=\"kitchen\"", "kitchen")]
     [DataRow("melody.name=a23456789012345678901234567890123456789012345678901234567890123", "a23456789012345678901234567890123456789012345678901234567890123")]
-    public void BootConfig_ReadsTheNameOfTheMachine(string commandLine, string name)
+    public void BootConfig_ReadsTheNameOfTheMachine(string commandLine, string? name)
     {
         BootConfig config = BootConfig.Parse(commandLine);
         Assert.AreEqual(name, config.MachineName);

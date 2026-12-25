@@ -246,6 +246,12 @@ public static class SystemContracts
                 ["propose"] = PermissionLevel.Sensitive,
             },
         },
+        new()
+        {
+            Contract = "melody.machine",
+            Version = new(1, 0),
+            Hash = string.Empty,
+        },
     ];
 
     /// <summary>Gets the contracts that only a development image has besides.</summary>

@@ -30,7 +30,7 @@ public static class EnvironmentAllowlist
     /// <returns><see langword="true"/> if forbidden; otherwise <see langword="false"/>.</returns>
     public static bool IsForbidden(string name)
     {
-        return name is not ("DOTNET_ROOT" or "PATH" or "HOME" or "TMPDIR" or "LANG" or "LC_ALL" or "TERM" or
+        return name is not ("DOTNET_ROOT" or "PATH" or "HOME" or "TMPDIR" or "LANG" or "LC_ALL" or "TERM" or "TZ" or
             "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or "NUGET_SCRATCH" or "NUGET_CERT_REVOCATION_MODE" or "DOTNET_CLI_TELEMETRY_OPTOUT" or
             "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_NOLOGO" or "DOTNET_EnableWriteXorExecute" or
             "DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER" or "MSBUILDDISABLENODEREUSE" or
@@ -685,6 +685,7 @@ public sealed class ComponentLaunchSpec
         "/lib",
         "/etc",
         "/usr/share/icu",
+        "/usr/share/zoneinfo",
         "/proc",
         "/sys/devices/system/cpu",
         "/sys/fs/cgroup",

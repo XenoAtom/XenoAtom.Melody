@@ -8,7 +8,7 @@ using XenoAtom.Melody.Services;
 namespace XenoAtom.Melody.Contracts;
 
 /// <summary>
-/// The settings of the services: which ones there are, what counts now and why, and how to change them. System offers it. A change of settings that can cut the connection or the screen goes back by
+/// The settings of the services and of the machine itself: which ones there are, what counts now and why, and how to change them. System offers it. A change of settings that can cut the connection or the screen goes back by
 /// itself when nobody confirms it.
 /// </summary>
 /// <remarks>
@@ -18,7 +18,7 @@ namespace XenoAtom.Melody.Contracts;
 [MelodyContract("melody.settings", 1, Json = typeof(SettingsJson))]
 public interface ISettings
 {
-    /// <summary>Lists the groups of settings of all services, also of those that do not run. It has no values.</summary>
+    /// <summary>Lists the groups of settings of the machine and of all services, also of those that do not run. It has no values.</summary>
     /// <param name="after">The name of the last group of the page before, or <see langword="null"/> for the first page.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>The next groups, sorted by their name. An empty page ends the list.</returns>
@@ -93,6 +93,25 @@ public interface ISettings
     Task<SettingProblem[]> UndoAsync(UndoRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Replaces all that this machine sets for a group, for example with what another machine has set. It works and fails as <see cref="ChangeAsync"/>. Unlike an edit, it can also bring the old name of a setting back.
+    /// </summary>
+    /// <param name="request">All that this machine sets then.</param>
+    /// <param name="cancellationToken">Stops to wait for the answer. The change goes on.</param>
+    /// <returns>What is wrong with the values. Then nothing has happened.</returns>
+    [RequiresPermission("change", PermissionLevel.Restricted)]
+    Task<SettingProblem[]> ApplyAsync(ApplyRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>Shows what <see cref="ApplyAsync"/> would change without starting a trial. A running service checks the values. A preview needs only read permission and does not reserve the change.</summary>
+    /// <exception cref="XenoAtom.JsonRpc.JsonRpcException">The group is missing, on trial, unavailable for changes or changed during the preview. The caller may also lack read permission.</exception>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="overrides">All that this machine would set, as in <see cref="ApplyRequest.Overrides"/>.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>What would change, or what is wrong with the values.</returns>
+    [Idempotent]
+    [RequiresPermission("read", PermissionLevel.Sensitive)]
+    Task<SettingsPreview> PreviewAsync(string group, string overrides, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Asks a person to allow a change. Nothing changes before that. The call also needs the permission <c>melody.settings/read</c>. It fails as <see cref="ChangeAsync"/>, and with
     /// <see cref="JsonRpcErrorCodes.Exhausted"/> when the caller has an open question already, or when too many wait.
     /// </summary>
@@ -108,6 +127,13 @@ public interface ISettings
     /// <returns>What is wrong with the earlier values now. Then nobody is asked.</returns>
     [RequiresPermission("propose", PermissionLevel.Sensitive)]
     Task<SettingProblem[]> ProposeUndoAsync(UndoRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>Asks a person to allow the replacement of all that this machine sets for a group. It works and fails as <see cref="ProposeAsync"/>.</summary>
+    /// <param name="request">All that this machine sets then.</param>
+    /// <param name="cancellationToken">Stops to wait for the answer. The question stays.</param>
+    /// <returns>What is wrong with the values. Then nobody is asked.</returns>
+    [RequiresPermission("propose", PermissionLevel.Sensitive)]
+    Task<SettingProblem[]> ProposeApplyAsync(ApplyRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>Gives the open questions now, then again each time one comes or goes. The call also needs the permission <c>melody.settings/read</c>.</summary>
     /// <param name="cancellationToken">Ends the stream.</param>
@@ -219,9 +245,22 @@ public sealed record SettingsRequest(string Id, string Group, string View, Setti
 /// <param name="Reason">Why, for the history: one line of at most 200 characters, or <see langword="null"/>.</param>
 public sealed record UndoRequest(string Id, string Group, string View, int Earlier, string? Reason = null);
 
+/// <summary>The replacement of all that this machine sets for a group.</summary>
+/// <param name="Id">The id that the client has chosen, see <see cref="ISettings"/>.</param>
+/// <param name="Group">The name of the group.</param>
+/// <param name="View"><see cref="SettingsState.View"/> of the values that the client has read.</param>
+/// <param name="Overrides">All that this machine sets then, as a JSON object like <see cref="SettingsState.Overrides"/>. What it does not have is reset.</param>
+/// <param name="Reason">Why, for the history: one line of at most 200 characters, or <see langword="null"/>.</param>
+public sealed record ApplyRequest(string Id, string Group, string View, string Overrides, string? Reason = null);
+
+/// <summary>What <see cref="ISettings.ApplyAsync"/> would do.</summary>
+/// <param name="Problems">What is wrong with the values. Then nothing would change.</param>
+/// <param name="Changes">What would change. It is empty when this machine sets the same already.</param>
+public sealed record SettingsPreview(SettingProblem[] Problems, SettingDifference[] Changes);
+
 /// <summary>A group of settings: what is checked, tried and undone together.</summary>
 /// <param name="Name">Its name: the id of the service, or this id and one more word.</param>
-/// <param name="Service">The id of the service that has it.</param>
+/// <param name="Service">The id of the service that has it. The group <c>melody.machine</c> belongs to System, and has its own name here.</param>
 /// <param name="Description">What it is for.</param>
 /// <param name="Risk">What a wrong value can break, as the name of a <see cref="SettingRisk"/>, such as <c>LosesConnection</c>. Later versions can have others.</param>
 /// <param name="IsLive">Whether a change needs no restart of the service.</param>
@@ -242,7 +281,8 @@ public sealed record SettingMatch(string Group, string Path, string Description)
 /// <param name="Problems">What somebody has set and what does not count, with the reason. An empty path is about the whole group.</param>
 /// <param name="Trial">The change that is tried now, or <see langword="null"/>. <paramref name="Overrides"/> still has what is saved. <paramref name="Values"/> has the values on trial, and the saved ones again as soon as the change is undone.</param>
 /// <param name="Notice">Something else that a person has to know, such as why nothing can be changed now, or that a value comes from an old setting. <see langword="null"/> when there is nothing.</param>
-public sealed record SettingsState(string Group, int Revision, string View, string Overrides, SettingValue[] Values, SettingProblem[] Problems, SettingsTrial? Trial = null, string? Notice = null);
+/// <param name="IsUncertain">Whether this machine can have saved something else than <paramref name="Overrides"/>, for example because its file is damaged and an earlier version counts. <paramref name="Problems"/> tells why. It is <see langword="false"/> when the values are known and only do not count.</param>
+public sealed record SettingsState(string Group, int Revision, string View, string Overrides, SettingValue[] Values, SettingProblem[] Problems, SettingsTrial? Trial = null, string? Notice = null, bool IsUncertain = false);
 
 /// <summary>A value of a setting.</summary>
 /// <param name="Path">The path, such as <c>nameServers</c>, or <c>cards/52:54:00:12:34:56/address</c> for a member of an entry.</param>
@@ -316,6 +356,8 @@ public sealed record SettingsRevision(int Revision, DateTimeOffset Time, string 
 [JsonSerializable(typeof(SettingProblem[]))]
 [JsonSerializable(typeof(SettingsRequest))]
 [JsonSerializable(typeof(UndoRequest))]
+[JsonSerializable(typeof(ApplyRequest))]
+[JsonSerializable(typeof(SettingsPreview))]
 [JsonSerializable(typeof(SettingsProposal[]))]
 [JsonSerializable(typeof(SettingsQuestion))]
 [JsonSerializable(typeof(SettingsChange))]

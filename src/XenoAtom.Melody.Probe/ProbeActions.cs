@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -73,6 +74,9 @@ public static partial class ProbeActions
 
                 // Kernel
                 case "set-clock": SetClock(); break;
+
+                // What the process has got of the machine at its start: the name, and the time of a noon in July in its time zone
+                case "machine": return string.Create(CultureInfo.InvariantCulture, $"allowed: {Environment.MachineName}, {TimeZoneInfo.Local.Id}, {TimeZoneInfo.ConvertTime(new DateTimeOffset(2026, 7, 1, 12, 0, 0, TimeSpan.Zero), TimeZoneInfo.Local):HH:mm zzz}");
 
                 // What System holds for the next process: a socket that listens, or a file in memory
                 case "keep": using (OwnedFd kept = argument == "memory" ? MemFd.Create("probe"u8).ThrowIfError("memfd_create") : UnixSocket.Socket().ThrowIfError("socket"))

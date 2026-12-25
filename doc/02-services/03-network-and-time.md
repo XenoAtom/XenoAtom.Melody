@@ -177,6 +177,8 @@ A service that cannot work with a wrong clock has `[WaitFor("time.synchronized")
 
 Without a value, the servers that DHCP names are used, and without those `time.cloudflare.com`.
 
+The clock always runs in UTC. The time zone is a [setting of the machine itself](09-settings.md#the-machine-itself).
+
 ### Files
 
 | File | Content |

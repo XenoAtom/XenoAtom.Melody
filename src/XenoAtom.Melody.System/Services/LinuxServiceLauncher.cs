@@ -23,7 +23,7 @@ namespace XenoAtom.Melody.SystemHost;
 internal sealed record LaunchSettings(string Folder, string GenerationId, string BootId, bool IsDevelopment);
 
 /// <summary>Starts each process of a service in a sandbox of its own, with exactly the rights that the image grants.</summary>
-internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSockets sockets) : IServiceLauncher
+internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSockets sockets, MachineService machine) : IServiceLauncher
 {
     private static readonly Logger Log = LogManager.GetLogger("services");
 
@@ -112,7 +112,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                 WritesErrorsToKernelLog = isLast,
                 Group = isLast ? $"{service.Id}-0" : $"system/{service.Id}",
                 OutlivesParent = isLast,
-                Environment = new Dictionary<string, string> { ["MELODY_GENERATION"] = settings.GenerationId, ["MELODY_BOOT_ID"] = settings.BootId },
+                Environment = new Dictionary<string, string> { ["MELODY_GENERATION"] = settings.GenerationId, ["MELODY_BOOT_ID"] = settings.BootId, ["TZ"] = machine.State.TimeZone },
                 Development = development,
             });
             log?.Start(process.Pid);

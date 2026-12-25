@@ -33,15 +33,12 @@ internal sealed partial class SettingsManager
     // Counts whatever a client that watches has to look at.
     private readonly Watched<long> _changes = new(0);
 
-    // The services of a plan do not change, and a client without any permission can ask for them as often as it likes.
-    private readonly ConditionalWeakTable<ServiceEntry, SettingsSchema[]> _schemas = [];
-
     /// <inheritdoc />
     public Task<SettingsGroup[]> ListAsync(string? after = null, CancellationToken cancellationToken = default)
     {
         var page = new List<SettingsGroup>();
         int bytes = 0;
-        foreach (SettingsGroup group in GetGroups().Select(static item => new SettingsGroup(item.Schema.Name, item.Service.Id, item.Schema.Description, FindRisk(item.Service, item.Schema).ToString(), IsLive: false)))
+        foreach (SettingsGroup group in GetGroups().Select(static item => new SettingsGroup(item.Schema.Name, item.Holder.Id, item.Schema.Description, FindRisk(item.Holder, item.Schema).ToString(), IsLive: false)))
         {
             if (after is not null && string.CompareOrdinal(group.Name, after) <= 0) continue;
             bytes += GetMessageSize(group, SettingsJson.Default.SettingsGroup);
@@ -54,8 +51,8 @@ internal sealed partial class SettingsManager
     /// <inheritdoc />
     public Task<string> DescribeAsync(string group, CancellationToken cancellationToken = default)
     {
-        ServiceEntry service = FindService(group) ?? throw NotFound(group);
-        return Task.FromResult(SettingsSchema.Write(service.Manifest.Settings[group]));
+        Holder holder = FindHolder(group) ?? throw NotFound(group);
+        return Task.FromResult(SettingsSchema.Write(holder.Declared[group]));
     }
 
     /// <inheritdoc />
@@ -110,7 +107,7 @@ internal sealed partial class SettingsManager
     /// <inheritdoc />
     public async IAsyncEnumerable<SettingsState> WatchAsync(string group, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        string? signer = _findOwner((FindService(group) ?? throw NotFound(group)).Id).Signer;
+        string? signer = (FindHolder(group) ?? throw NotFound(group)).Owner.Signer;
         (string, Step?)? seen = null;
         await foreach (long _ in _changes.WatchAsync(cancellationToken))
         {
@@ -130,8 +127,8 @@ internal sealed partial class SettingsManager
     {
         while (true)
         {
-            Loaded loaded = await LoadAsync(FindService(group) ?? throw NotFound(group));
-            if (FindService(group) is { } service && ReferenceEquals(FindLoaded(service), loaded)) return loaded;
+            Loaded loaded = await LoadAsync(FindHolder(group) ?? throw NotFound(group));
+            if (IsCurrent(loaded)) return loaded;
         }
     }
 
@@ -144,19 +141,20 @@ internal sealed partial class SettingsManager
         if (GetSize(state) <= MaxStateBytes) return state;
 
         // No change of System leads here, but a file can come from elsewhere. A client can still reset what it does not see.
-        return state with { Overrides = "{}", Values = [], Problems = [new SettingProblem(string.Empty, $"The settings have more than the {MaxStateBytes} bytes that an answer can have, so they are not shown. Reset some of them.")] };
+        return state with { Overrides = "{}", Values = [], IsUncertain = true, Problems = [new SettingProblem(string.Empty, $"The settings have more than the {MaxStateBytes} bytes that an answer can have, so they are not shown. Reset some of them.")] };
     }
 
     /// <summary>Describes what would count for a group with other values.</summary>
     private SettingsState CreateState(Loaded loaded, Group group, JsonObject overrides, MergedSettings merged) => new(group.Schema.Name, group.Stored.Current?.Revision ?? 0, group.View, overrides.ToJsonString(),
         [.. merged.List().Select(static value => new SettingValue(value.Path, value.Value?.ToJsonString() ?? "null", value.Source))],
         [.. DescribeProblems(group.Uncertainty ?? group.Stored.Problem, merged).OrderBy(static problem => problem.Key, StringComparer.Ordinal).Select(static problem => new SettingProblem(problem.Key, problem.Value))],
-        Notice: string.Join(' ', DescribeState(loaded).Concat(DescribeOld(merged))) is { Length: > 0 } notice ? notice : null);
+        Notice: string.Join(' ', DescribeState(loaded).Concat(DescribeOld(merged))) is { Length: > 0 } notice ? notice : null,
+        IsUncertain: (group.Uncertainty ?? group.Stored.Problem) is not null);
 
     private IEnumerable<string> DescribeState(Loaded loaded)
     {
         if (Mode != SettingsMode.Normal) yield return DescribeMode();
-        else if (loaded.Owner.IsTemporary) yield return DescribeTemporary(loaded.Service.Id);
+        else if (loaded.Owner.IsTemporary) yield return DescribeTemporary(loaded.Holder.Id);
     }
 
     /// <summary>Tells what the old settings do. They are not among the values.</summary>
@@ -223,12 +221,24 @@ internal sealed partial class SettingsManager
         UndoAsync(request, GetEditor(), cancellationToken);
 
     /// <inheritdoc />
+    public Task<SettingProblem[]> ApplyAsync(ApplyRequest request, CancellationToken cancellationToken = default) =>
+        ApplyAsync(request, GetEditor(), cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SettingsPreview> PreviewAsync(string group, string overrides, CancellationToken cancellationToken = default) =>
+        PreviewAsync(group, overrides, GetCaller(ReadPermission), cancellationToken);
+
+    /// <inheritdoc />
     public Task<SettingProblem[]> ProposeAsync(SettingsRequest request, CancellationToken cancellationToken = default) =>
         ProposeAsync(request, GetCaller(ReadPermission, ProposePermission), cancellationToken);
 
     /// <inheritdoc />
     public Task<SettingProblem[]> ProposeUndoAsync(UndoRequest request, CancellationToken cancellationToken = default) =>
         ProposeUndoAsync(request, GetCaller(ReadPermission, ProposePermission), cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SettingProblem[]> ProposeApplyAsync(ApplyRequest request, CancellationToken cancellationToken = default) =>
+        ProposeApplyAsync(request, GetCaller(ReadPermission, ProposePermission), cancellationToken);
 
     /// <inheritdoc />
     public IAsyncEnumerable<SettingsProposal[]> WatchProposalsAsync(CancellationToken cancellationToken = default)
@@ -272,10 +282,8 @@ internal sealed partial class SettingsManager
         return Task.CompletedTask;
     }
 
-    private IEnumerable<(ServiceEntry Service, SettingsSchema Schema)> GetGroups() =>
-        _manager.Plan.Services.SelectMany(GetSchemas, static (service, schema) => (service, schema)).OrderBy(static item => item.schema.Name, StringComparer.Ordinal);
-
-    private SettingsSchema[] GetSchemas(ServiceEntry service) => _schemas.GetValue(service, static service => service.Manifest.ReadSettings());
+    private IEnumerable<(Holder Holder, SettingsSchema Schema)> GetGroups() =>
+        GetHolders().SelectMany(static holder => holder.Schemas, static (holder, schema) => (holder, schema)).OrderBy(static item => item.schema.Name, StringComparer.Ordinal);
 
     private void OnChanged()
     {

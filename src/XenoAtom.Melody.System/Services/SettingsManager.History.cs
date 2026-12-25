@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
@@ -11,7 +12,7 @@ using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.SystemHost;
 
-// The earlier versions of what this machine sets. The return to one of them is a new change, which the service tries as each other one.
+// The replacement of all that this machine sets: by an earlier version, or by a file that somebody has. It is a new change, which the service tries as each other one.
 internal sealed partial class SettingsManager
 {
     /// <inheritdoc />
@@ -49,15 +50,77 @@ internal sealed partial class SettingsManager
         Array.Find(await LoadHistoryAsync(loaded, group), version => version.Revision == revision)
         ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"There is no version {revision} of the settings of {group.Schema.Name} that can be used. The history lists those that are there.");
 
-    /// <summary>Replaces all that this machine sets by an earlier version. The other sources are those of today, and so is the schema.</summary>
+    /// <summary>Replaces all that this machine sets by an earlier version. The other sources are those of today, and so is the schema. Edits keep what this version of Melody does not know, and this would replace it.</summary>
     private async Task<Candidate> CreateUndoAsync(Loaded loaded, Group group, StoredRevision version, ServiceCheck check)
     {
-        // Edits keep what this version of Melody does not know. Here, everything would be replaced.
         if (SettingsLayers.FindUnknownDifference(group.Schema.Root, group.Overrides, version.Values) is { } unknown)
-            return new Candidate(group.Overrides, group.Merged, [new SettingProblem(string.Empty, $"The version {version.Revision} has something else for '{unknown}', which this version of Melody does not know. The other copy of the system can bring it back.")]);
+            return CreateRefusal(group, [new SettingProblem(string.Empty, $"The version {version.Revision} has something else for '{unknown}', which this version of Melody does not know. The other copy of the system can bring it back.")]);
+        return await CreateReplacementAsync(loaded, group, version.Values, check);
+    }
+
+    /// <summary>Replaces all that this machine sets by values that it has already saved, or that somebody brings.</summary>
+    private async Task<Candidate> CreateReplacementAsync(Loaded loaded, Group group, JsonObject overrides, ServiceCheck check)
+    {
         var problems = new List<SettingProblem>();
-        SettingsLayers.CheckChanges(group.Schema, group.Overrides, version.Values, problems);
-        return problems.Count == 0 ? await CreateCandidateAsync(loaded, group, version.Values, check) : new Candidate(group.Overrides, group.Merged, Bound(problems));
+        SettingsLayers.CheckChanges(group.Schema, group.Overrides, overrides, problems);
+        return problems.Count == 0 ? await CreateCandidateAsync(loaded, group, overrides, check) : CreateRefusal(group, problems);
+    }
+
+    private static Candidate CreateRefusal(Group group, List<SettingProblem> problems) => new(group.Overrides, group.Merged, Bound(problems));
+
+    /// <summary>Replaces all that this machine sets for a group, see <see cref="ISettings.ApplyAsync"/>.</summary>
+    internal Task<SettingProblem[]> ApplyAsync(ApplyRequest request, SettingsCaller caller, CancellationToken cancellationToken) =>
+        BeginAsync(request.Id, caller, GetHash(request, SettingsJson.Default.ApplyRequest), request.Reason,
+            operation => AcceptAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason), CreateFrom(request.Overrides)), cancellationToken);
+
+    /// <summary>Tells what a replacement would do now, see <see cref="ISettings.PreviewAsync"/>.</summary>
+    internal async Task<SettingsPreview> PreviewAsync(string group, string overrides, SettingsCaller caller, CancellationToken cancellationToken)
+    {
+        if (Mode == SettingsMode.InMemory) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
+        Loaded loaded = await LoadAsync(group);
+        Group found = loaded.Find(group);
+        if (_trial?.Group == found) throw new JsonRpcException(SettingsErrorCodes.Busy, $"A change of {group} is on trial. Wait for it to end before previewing another change.");
+        if (found.Uncertainty is { } uncertainty) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, uncertainty);
+        string view = found.View;
+        Candidate candidate = await CheckChangeAsync(loaded, found, CreateAuthor(caller, null), CreateFrom(overrides), waits: false, ThrowIfOld).WaitAsync(cancellationToken);
+        ThrowIfOld();
+        var preview = new SettingsPreview(candidate.Problems, candidate.Problems.Length > 0 ? [] : DescribeDifferences(found, candidate));
+        if (GetMessageSize(preview, SettingsJson.Default.SettingsPreview) is var size and > MaxStateBytes)
+            throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The description of what would change has {size} bytes, and an answer can only have {MaxStateBytes}.");
+        return preview;
+
+        void ThrowIfOld()
+        {
+            if (found.View != view || !IsCurrent(loaded)) throw CreateOldRevision(group);
+        }
+    }
+
+    /// <summary>Reads the values that somebody brings, when they are checked.</summary>
+    private Func<Loaded, Group, ServiceCheck, Task<Candidate>> CreateFrom(string overrides) => async (loaded, group, check) =>
+    {
+        if (Mode == SettingsMode.Rescue) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
+        if (ReadObject(overrides) is not { } values) return CreateRefusal(group, [new SettingProblem(string.Empty, "This is not a JSON object with each name only once.")]);
+        if (SettingsLayers.FindUnknownDifference(group.Schema.Root, group.Overrides, values) is { } unknown)
+            return CreateRefusal(group, [new SettingProblem(string.Empty, $"This version of Melody does not know '{unknown}'. It can neither set it nor replace what this machine has for it.")]);
+
+        // The same in another order is no change, so it needs no new version.
+        return await CreateReplacementAsync(loaded, group, SettingsLayers.FindChanged(group.Schema, group.Overrides, values).Count == 0 ? group.Overrides : values, check);
+    };
+
+    private static JsonObject? ReadObject(string? json)
+    {
+        try
+        {
+            var values = JsonNode.Parse(json ?? string.Empty, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false }) as JsonObject;
+
+            // JsonObject leaves escaped characters unread until the values are written.
+            _ = values?.ToJsonString();
+            return values;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
+        {
+            return null;
+        }
     }
 
     private async Task<StoredRevision[]> LoadHistoryAsync(Loaded loaded, Group group)
@@ -67,7 +130,7 @@ internal sealed partial class SettingsManager
         await _files.WaitAsync();
         try
         {
-            return await Task.Run(() => _store.LoadHistory(loaded.Service.Id, group.Schema.Name, signer));
+            return await Task.Run(() => _store.LoadHistory(loaded.Holder.Id, group.Schema.Name, signer));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or LinuxException)
         {

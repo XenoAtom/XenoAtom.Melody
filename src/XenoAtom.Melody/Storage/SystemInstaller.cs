@@ -27,6 +27,9 @@ public sealed class SystemInstaller : IDisposable
     public const string BootEntryName = "Melody";
 
     private const char FirstCopy = 'A';
+    // Everybody who has the disk can read them, until its first start.
+    private static readonly string[] s_privateFiles = [SystemDiskLayout.PairingFile, SystemDiskLayout.SettingsFile];
+
     private const string PrepareAdvice = "'melody setup' prepares a disk";
     private static readonly TimeSpan s_maxWait = TimeSpan.FromSeconds(10);
 
@@ -146,7 +149,7 @@ public sealed class SystemInstaller : IDisposable
         }
 
         // Only what an interrupted installation leaves, so not the boot loader of another system either.
-        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SystemDiskLayout.DefaultFile, SystemDiskLayout.PairingFile, SystemDiskLayout.MachineConfigFile, SystemDiskLayout.GetCopyFolder('B') };
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SystemDiskLayout.DefaultFile, SystemDiskLayout.PairingFile, SystemDiskLayout.SettingsFile, SystemDiskLayout.MachineConfigFile, SystemDiskLayout.GetCopyFolder('B') };
         foreach (string name in (string[])[SystemDiskLayout.NewBootConfigFileName, SystemDiskLayout.ImageInfoFileName, SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName]) known.Add($"{SystemDiskLayout.GetCopyFolder(FirstCopy)}/{name}");
         for (string? path = GetLoaderFile(); path is { Length: > 0 }; path = Path.GetDirectoryName(path)?.Replace('\\', '/')) known.Add(path);
         known.UnionWith([.. known.Select(static name => Path.GetDirectoryName(name)!.Replace('\\', '/'))]);
@@ -158,10 +161,11 @@ public sealed class SystemInstaller : IDisposable
     private static string GetLoaderFile() => EfiBootEntry.GetDefaultFile(RuntimeInformation.ProcessArchitecture).Trim('\\').Replace('\\', '/');
 
     /// <summary>
-    /// Writes the running copy of the system as copy A of the new disk, with the boot loader, the settings of the machine and its pairing, and reads all of it back. It also adds the disk to the boot
+    /// Writes the running copy of the system as copy A of the new disk, with the boot loader, the kernel parameters of the machine, its pairing and its settings, and reads all of it back. It also adds the disk to the boot
     /// menu of the firmware, before all others: many machines start the boot loader without it, but some do so only from a stick.
     /// </summary>
     /// <param name="pairing">The content of <c>pairing.json</c> of the machine. The new disk has the same pairing after its first start.</param>
+    /// <param name="settings">The content of <see cref="SystemDiskLayout.SettingsFile"/>, or <see langword="null"/> when this machine sets nothing. The new disk has the same settings after its first start.</param>
     /// <param name="onStep">What to do after each step, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">Stops between two parts of the content. The disk does not start then.</param>
     /// <returns><see langword="null"/>, or a warning for a person when the firmware does not take the entry. The disk is complete nevertheless.</returns>
@@ -170,7 +174,7 @@ public sealed class SystemInstaller : IDisposable
     /// <exception cref="InvalidDataException">The system does not fit on the disk, and nothing has changed. Or a content is damaged.</exception>
     /// <exception cref="IOException">The running system cannot be read, or the disk cannot be written.</exception>
     /// <exception cref="LinuxException">The disk cannot be written.</exception>
-    public async Task<string?> WriteAsync(byte[] pairing, Func<SystemCopyStep, Task>? onStep, CancellationToken cancellationToken = default)
+    public async Task<string?> WriteAsync(byte[] pairing, byte[]? settings, Func<SystemCopyStep, Task>? onStep, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(pairing);
         string loader = GetLoaderFile();
@@ -180,20 +184,17 @@ public sealed class SystemInstaller : IDisposable
             (SystemDiskLayout.DefaultFile, SystemDiskLayout.CreateDefaultFile(FirstCopy)),
             (SystemDiskLayout.PairingFile, pairing),
         };
-        if (_source.ReadFile(SystemDiskLayout.MachineConfigFile) is { } settings) files.Add((SystemDiskLayout.MachineConfigFile, settings));
+        if (settings is not null) files.Add((SystemDiskLayout.SettingsFile, settings));
+        if (_source.ReadFile(SystemDiskLayout.MachineConfigFile) is { } parameters) files.Add((SystemDiskLayout.MachineConfigFile, parameters));
 
         var writer = new SystemCopyWriter(_esp, FirstCopy, AfterChange, cancellationToken);
         await using FileStream partition = writer.Open(Image, _osDevicePath);
         await StepAsync(SystemCopyStep.Checked).ConfigureAwait(false);
 
         // What an interrupted installation has left. The copy has no settings yet, see FindProblem.
-        if (File.Exists(_esp.GetPath(SystemDiskLayout.PairingFile)))
-        {
-            _esp.EraseFile(SystemDiskLayout.PairingFile);
-            AfterChange?.Invoke();
-        }
+        ErasePrivateFiles();
         foreach (string name in (string[])[SystemDiskLayout.NewBootConfigFileName, SystemDiskLayout.ImageInfoFileName, SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName]) Delete(_esp.GetPath(FirstCopy, name));
-        foreach (string name in files.Select(static file => file.Name).Append(SystemDiskLayout.MachineConfigFile)) Delete(_esp.GetPath(name));
+        foreach (string name in (string[])[loader, SystemDiskLayout.DefaultFile, SystemDiskLayout.MachineConfigFile]) Delete(_esp.GetPath(name));
         foreach (string folder in (string[])[Path.GetDirectoryName(loader)!, SystemDiskLayout.GetCopyFolder('A'), SystemDiskLayout.GetCopyFolder('B')])
         {
             if (Directory.Exists(_esp.GetPath(folder))) continue;
@@ -204,20 +205,34 @@ public sealed class SystemInstaller : IDisposable
         await StepAsync(SystemCopyStep.Removed).ConfigureAwait(false);
 
         await writer.WriteAsync(_source, partition).ConfigureAwait(false);
-        foreach ((string name, byte[] content) in files) await writer.WriteFileAsync(name, content).ConfigureAwait(false);
-        await StepAsync(SystemCopyStep.Written).ConfigureAwait(false);
+        string? warning;
+        try
+        {
+            foreach ((string name, byte[] content) in files) await writer.WriteFileAsync(name, content).ConfigureAwait(false);
+            await StepAsync(SystemCopyStep.Written).ConfigureAwait(false);
 
-        await writer.VerifyAsync(Image, partition).ConfigureAwait(false);
-        foreach ((string name, byte[] content) in files) await writer.VerifyFileAsync(name, SystemImageFile.FromBytes(content)).ConfigureAwait(false);
-        await StepAsync(SystemCopyStep.Verified).ConfigureAwait(false);
+            await writer.VerifyAsync(Image, partition).ConfigureAwait(false);
+            foreach ((string name, byte[] content) in files) await writer.VerifyFileAsync(name, SystemImageFile.FromBytes(content)).ConfigureAwait(false);
+            await StepAsync(SystemCopyStep.Verified).ConfigureAwait(false);
 
-        // Before the disk starts: without a copy, the boot loader gives back to the firmware, which goes on with the stick. In the other order, a power cut between both would leave a system that some
-        // machines never start, and that no installation touches any more.
-        string? warning = AddBootEntry();
-        AfterChange?.Invoke();
-
-        // From here on, the disk starts.
-        await writer.EnableAsync(Image.CommandLine).ConfigureAwait(false);
+            // Write the firmware entry first. Otherwise a power cut could leave a complete disk that the firmware never starts and the installer refuses to touch.
+            warning = AddBootEntry();
+            AfterChange?.Invoke();
+            await writer.EnableAsync(Image.CommandLine).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (!writer.IsEnabled && failure is IOException or InvalidDataException or UnauthorizedAccessException or LinuxException or OperationCanceledException)
+        {
+            // No first start will move these files off the readable partition.
+            try
+            {
+                ErasePrivateFiles();
+            }
+            catch (IOException problem)
+            {
+                throw new IOException($"{failure.Message} {problem.Message}", failure);
+            }
+            throw;
+        }
         await StepAsync(SystemCopyStep.Complete).ConfigureAwait(false);
         return warning;
 
@@ -230,6 +245,24 @@ public sealed class SystemInstaller : IDisposable
             _esp.Flush();
             AfterChange?.Invoke();
         }
+    }
+
+    private void ErasePrivateFiles()
+    {
+        // Try both files even if one cannot be erased.
+        Exception? problem = null;
+        foreach (string name in s_privateFiles)
+        {
+            try
+            {
+                if (_esp.EraseFile(name)) AfterChange?.Invoke();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or LinuxException)
+            {
+                problem ??= exception;
+            }
+        }
+        if (problem is not null) throw new IOException($"Private files may still be on the first partition. Retry the installation. {problem.Message}", problem);
     }
 
     private string? AddBootEntry()

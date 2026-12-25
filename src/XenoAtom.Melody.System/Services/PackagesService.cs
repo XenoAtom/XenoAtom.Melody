@@ -69,6 +69,9 @@ internal sealed class PackagesService : IPackages
     /// <summary>Gets or sets what tells whether PID 1 knows that this generation and copy of the system work.</summary>
     internal Func<bool> IsConfirmed { get; init; } = static () => true;
 
+    /// <summary>Gets or sets what gives the settings of this machine for another disk. See <see cref="SettingsManager.ExportAsync"/>. No setting changes meanwhile, because the caller has the gate.</summary>
+    internal Func<Task<byte[]?>> ExportSettings { get; init; } = static () => Task.FromResult<byte[]?>(null);
+
     /// <summary>
     /// Tells why nobody may change now what other versions of the system or of a service read too, such as the settings: the version that runs is only tried, and the one from before can come back. Whoever asks has the
     /// gate, so nothing else begins a trial.
@@ -139,6 +142,7 @@ internal sealed class PackagesService : IPackages
         using ChangeGate.Pass pass = Enter($"The data of the removed package {package} is deleted.");
 
         // The data of a service that is there belongs to it, also when the user is another one: also of one that the PC has deployed.
+        if (BootPlanBuilder.IsReserved(package)) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} belongs to System, so its data stays.");
         if (_image.Plan.Find(package) is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} is a service of the image, so its data stays.");
         if (_deployments.Current.Plan.Find(package) is not null || Array.Exists(_deployments.Packages.Set.Packages, other => other.Id == package))
             throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} is there, so its data stays. Remove the package first.");
@@ -210,7 +214,7 @@ internal sealed class PackagesService : IPackages
             Begin: $"The system that runs is installed on {disk}.",
             DoesNotFit: $"The system cannot be installed on {disk}",
             Failed: $"The system was not installed completely on {disk}, so the disk does not start");
-        await foreach (CopyProgress value in CopyAsync(pass, texts, JsonRpcErrorCodes.WrongState, (onStep, stop) => _machine.InstallToDiskAsync(disk, onStep, stop), cancellationToken)) yield return value;
+        await foreach (CopyProgress value in CopyAsync(pass, texts, JsonRpcErrorCodes.WrongState, async (onStep, stop) => await _machine.InstallToDiskAsync(disk, await ExportSettings(), onStep, stop), cancellationToken)) yield return value;
     }
 
     /// <summary>Writes a copy of the system, as the only one that does, and gives its progress. An exception of the machine becomes an error that says whether something has changed.</summary>

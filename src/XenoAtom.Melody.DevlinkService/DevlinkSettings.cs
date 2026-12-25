@@ -24,6 +24,9 @@ internal sealed record DevlinkSettings(PairingFile? Pairing, IPEndPoint? EndPoin
     /// <summary>Reads the settings of the machine. A test has a pairing and an address of its own, because a PC has no such descriptor. The check of the keys is the same.</summary>
     internal static Func<ServiceContext, DevlinkSettings> Read { get; set; } = ReadMachine;
 
+    /// <summary>Gets the name of the machine at the start of this process. A test has the one of its pairing, because a PC has a name of its own.</summary>
+    internal string MachineName { get; init; } = Environment.MachineName;
+
     /// <summary>Gets the only version of TLS. A test on macOS changes it, because .NET has no server for TLS 1.3 there.</summary>
     internal SslProtocols Protocol { get; init; } = SslProtocols.Tls13;
 

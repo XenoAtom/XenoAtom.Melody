@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Text.Json;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
@@ -442,6 +443,455 @@ public sealed class SettingsCommandTests
             waiting.Set();
             await asking;
         }
+    }
+
+    [TestMethod]
+    public async Task Export_WritesWhatTheMachineSets()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        home.Settings.Overrides[Network] = """{"nameServers":["10.0.2.4"],"adapters":{"52:54:00:00:00:01":null}}""";
+        (int exitCode, string output, string error) = await ToolHome.RunAsync(["settings", "export"]);
+        Assert.AreEqual((0, ""), (exitCode, error));
+        Assert.AreEqual("""
+            {
+              "format": 1,
+              "groups": {
+                "melody.network": {
+                  "nameServers": [
+                    "10.0.2.4"
+                  ],
+                  "adapters": {
+                    "52:54:00:00:00:01": null
+                  }
+                }
+              }
+            }
+            """.ReplaceLineEndings("\n"), output);
+
+        // A group with a name is always there. Without anything, it resets the other machine.
+        string file = Path.Combine(home.Machine.Folder, "all.json");
+        (exitCode, output, error) = await ToolHome.RunAsync(["settings", "export", FakeSettings.Time, Network, Network, "--output", file]);
+        Assert.AreEqual((0, "", $"{file} has what this machine sets for melody.time, melody.network."), (exitCode, output, error));
+        Assert.AreSequenceEqual([FakeSettings.Time, Network], JsonElement.Parse(await File.ReadAllBytesAsync(file)).GetProperty("groups").EnumerateObject().Select(static group => group.Name));
+
+        home.Settings.More = home.Settings.More with { Notice = "The state of this system is only in the memory." };
+        home.Settings.Overrides.Clear();
+        (exitCode, output, error) = await ToolHome.RunAsync(["settings", "export"]);
+        Assert.AreEqual((0, "The state of this system is only in the memory."), (exitCode, error));
+        Assert.IsEmpty(JsonElement.Parse(output).GetProperty("groups").EnumerateObject());
+        Assert.AreEqual(1, (await ToolHome.RunAsync(["settings", "export", "sample.none"])).ExitCode);
+    }
+
+    [TestMethod]
+    public async Task AnExport_ReplacesOnlyTheNamedFile_AndIsPrivate()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        string file = Path.Combine(home.Machine.Folder, "export.json"), previous = file + ".old";
+        await File.WriteAllTextAsync(file, "previous");
+        File.CreateHardLink(previous, file);
+        Assert.AreEqual(0, (await ToolHome.RunAsync(["settings", "export", Network, "--output", file])).ExitCode);
+        Assert.AreEqual("previous", await File.ReadAllTextAsync(previous));
+        if (!OperatingSystem.IsWindows()) Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(file));
+    }
+
+    /// <summary>A file without a group that cannot be read would look like a machine that sets nothing for it.</summary>
+    [TestMethod]
+    public async Task Export_RefusesWhatNobodyCanRead()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        home.Settings.More = home.Settings.More with { Problems = [new("", "The file is damaged.")], IsUncertain = true };
+        string file = Path.Combine(home.Machine.Folder, "all.json");
+        (int exitCode, string output, string error) = await ToolHome.RunAsync(["settings", "export", "--output", file]);
+        Assert.AreEqual((1, "", false), (exitCode, output, File.Exists(file)));
+        Assert.StartsWith("It is not certain what this machine sets for melody.display. The file is damaged.\n'melody settings get melody.display' shows this group.", error);
+
+        // A backup can supply nonempty values, but those are not the current file either.
+        home.Settings.Overrides[Display] = """{"useGpu":true}""";
+        Assert.AreEqual(1, (await ToolHome.RunAsync(["settings", "export", Display, "--output", file])).ExitCode);
+        Assert.IsFalse(File.Exists(file));
+
+        // The service refuses everything, but the machine still knows what it has saved. A person needs it to correct it.
+        home.Settings.More = home.Settings.More with { Problems = [new("", "What this machine sets does not count: Not like this.")], IsUncertain = false };
+        (exitCode, output, _) = await ToolHome.RunAsync(["settings", "export", Display]);
+        Assert.AreEqual((0, "true"), (exitCode, JsonElement.Parse(output).GetProperty("groups").GetProperty(Display).GetProperty("useGpu").GetRawText()));
+    }
+
+    [TestMethod]
+    public async Task Apply_ReplacesEachGroup_AndTheConnectionComesLast()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        home.Settings.Values = (s_before, s_tried);
+        string file = await WriteFileAsync(home, $$$"""{"{{{Network}}}":{"adapters":{"x":null}},"sample.none":{},"{{{Display}}}":{"retries":4},"{{{FakeSettings.Time}}}":{}}""");
+        home.Settings.Answer = static request => Task.FromResult<SettingProblem[]>(request.Group == FakeSettings.Time ? [new("retries", "The service does not like this.")] : []);
+        (int exitCode, string output, string error) = await ToolHome.RunAsync(["settings", "apply", file, "--reason=From the old machine"]);
+        Assert.AreEqual(1, exitCode);
+        Assert.AreEqual("""
+            sample.none:
+              There is no group 'sample.none'.
+              'melody settings' lists the groups.
+
+            melody.display:
+              After this change, a person has to see that the screen still works.
+              Run this command yourself at a terminal, without '--json'. No option answers the question.
+
+            melody.time:
+              Nothing was changed.
+                retries: The service does not like this.
+              'melody settings get melody.time' shows the settings.
+
+            melody.network:
+              The change of melody.network is saved, as version 13. This is different now:
+                nameServers is '10.0.2.4,10.0.2.5', from: machine.
+                cards/52:54:00:12:34:56/address is gone.
+              This PC reaches the machine at 127.0.0.1 with it.
+            """.ReplaceLineEndings("\n"), output);
+        Assert.StartsWith("Changing sample.none:\nChanging melody.display:\nChanging melody.time:\nChanging melody.network:\n  checking\n", error);
+        Assert.AreSequenceEqual([(FakeSettings.Time, "{}"), (Network, """{"adapters":{"x":null}}""")], home.Settings.Requests.Select(static request => (request.Group, request.Edits.Single().Value!)));
+        Assert.IsTrue(home.Settings.Requests.TrueForAll(static request => request is { View: "1-1", Reason: "From the old machine" }));
+
+        // Everything is in one array, and its order is the one of the changes.
+        (exitCode, output, error) = await ToolHome.RunAsync(["settings", "apply", file, "--json"]);
+        Assert.AreEqual((1, ""), (exitCode, error));
+        JsonElement[] results = [.. JsonElement.Parse(output).EnumerateArray()];
+        Assert.AreSequenceEqual(["sample.none error", "melody.display error", "melody.time outcome", "melody.network outcome"], results.Select(static result => string.Join(' ', result.EnumerateObject().Select(static item => item.Name == "group" ? item.Value.GetString() : item.Name))));
+        Assert.AreEqual("saved", results[3].GetProperty("outcome").GetProperty("change").GetProperty("step").GetString());
+
+        // The person at the terminal sees the screen.
+        home.Settings.Answer = static _ => Task.FromResult<SettingProblem[]>([]);
+        file = await WriteFileAsync(home, $$$"""{"{{{Network}}}":{},"{{{Display}}}":{}}""");
+        (exitCode, output, _) = await ToolHome.RunAsync(["settings", "apply", file], "y\n", isTerminal: true);
+        Assert.AreEqual(0, exitCode);
+        Assert.Contains("\n\nmelody.network:\n  The change of melody.network is saved", output);
+    }
+
+    [TestMethod]
+    public async Task WithoutTheMachine_TheOtherGroupsAreNotTried()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        string file = await WriteFileAsync(home, $$$"""{"{{{FakeSettings.Time}}}":{},"{{{Network}}}":{}}""");
+        Assert.IsTrue((await home.Machine.Device.Open<IDevlink>().ClaimAsync("another PC", 60)).IsGranted);
+        (int exitCode, string output, _) = await ToolHome.RunAsync(["settings", "apply", file]);
+        Assert.AreEqual(1, exitCode);
+        Assert.StartsWith("melody.time:\n  ", output);
+        Assert.Contains("another PC", output);
+        Assert.EndsWith("\n\nmelody.network:\n  This group was not tried because the command stopped at melody.time.\n  Try again when the machine is available.", output);
+        Assert.IsEmpty(home.Settings.Requests);
+    }
+
+    [TestMethod]
+    [DataRow("LosesConnection")]
+    [DataRow("FutureRisk")]
+    public async Task ADryRun_OnlyShowsWhatWouldChange(string risk)
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        home.Settings.NetworkRisk = risk;
+        string file = await WriteFileAsync(home, $$$"""{"{{{Network}}}":{"nameServers":["10.0.2.4"]},"{{{Display}}}":{"a":1},"{{{FakeSettings.Time}}}":{}}""");
+        home.Settings.Preview = static (group, overrides) => group switch
+        {
+            Network => new([], [new("nameServers", "The name servers.", "set", new("nameServers", """["10.0.2.3"]""", "image"), new("nameServers", """["10.0.2.4"]""", "machine"), null, JsonElement.Parse(overrides).GetProperty("nameServers").GetRawText())]),
+            Display => new([new("a", "There is no such setting.")], []),
+            _ => new([], []),
+        };
+        (int exitCode, string output, string error) = await ToolHome.RunAsync(["settings", "apply", file, "--dry-run"]);
+        Assert.AreEqual((1, ""), (exitCode, error));
+        Assert.AreEqual("""
+            melody.display:
+              This would not work:
+                a: There is no such setting.
+
+            melody.time:
+              Nothing would change.
+
+            melody.network:
+              This would change:
+              nameServers (set)
+                The service says about it: "The name servers."
+                Now:  ["10.0.2.3"], from: image. This machine sets nothing.
+                Then: ["10.0.2.4"], from: machine. This machine sets ["10.0.2.4"].
+            """.ReplaceLineEndings("\n"), output);
+        file = await WriteFileAsync(home, $$$"""{"{{{Network}}}":{"nameServers":["10.0.2.4"]}}""");
+        (exitCode, output, _) = await ToolHome.RunAsync(["settings", "apply", file, "--dry-run", "--json"]);
+        Assert.AreEqual((0, "set"), (exitCode, JsonElement.Parse(output)[0].GetProperty("preview").GetProperty("changes")[0].GetProperty("action").GetString()));
+        Assert.IsEmpty(home.Settings.Requests);
+    }
+
+    [TestMethod]
+    public async Task AWrongFile_ChangesNothing()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        string file = Path.Combine(home.Machine.Folder, "wrong.json");
+        (int exitCode, _, string error) = await ToolHome.RunAsync(["settings", "apply", file]);
+        Assert.AreEqual(1, exitCode);
+        Assert.EndsWith("Check the file and its access.", error);
+
+        await File.WriteAllTextAsync(file, """{"format":1,"groups":{"melody.time":{},"melody.time":{}}}""");
+        (exitCode, _, error) = await ToolHome.RunAsync(["settings", "apply", file]);
+        Assert.AreEqual((1, $"{file} cannot be applied, so nothing was changed. The file has a name twice in the same object.\n'melody settings export' writes such a file."), (exitCode, error));
+
+        file = await WriteFileAsync(home, "{}");
+        (exitCode, string output, error) = await ToolHome.RunAsync(["settings", "apply", file]);
+        Assert.AreEqual((0, "", $"{file} has no groups, so nothing was changed."), (exitCode, output, error));
+        Assert.IsEmpty(home.Settings.Requests);
+    }
+
+    [TestMethod]
+    public async Task AnInvalidGroupName_RefusesTheFileBeforeTheFirstChange()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        string file = await WriteFileAsync(home, """{"melody.time":{},"":{},"melody.network":{}}""");
+        (int exitCode, string output, _) = await ToolHome.RunAsync(["settings", "apply", file, "--json"]);
+        Assert.AreEqual((1, ""), (exitCode, output));
+        Assert.IsEmpty(home.Settings.Requests);
+    }
+
+    [TestMethod]
+    public async Task AnOversizedFile_IsRefused()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        string file = await WriteFileAsync(home, "{}");
+        using (var stream = File.OpenWrite(file)) stream.SetLength(32 * 1024 * 1024);
+        (int exitCode, _, string error) = await ToolHome.RunAsync(["settings", "apply", file]);
+        Assert.AreEqual(1, exitCode);
+        Assert.Contains("too large", error);
+        Assert.IsEmpty(home.Settings.Requests);
+    }
+
+    /// <summary>Another program can make the settings, as in <c>jq … | melody settings apply /dev/stdin</c>.</summary>
+    [TestMethod]
+    public async Task APipe_IsReadLikeAFile()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Inconclusive("Only Unix has pipes with the path of a file.");
+        await using ToolHome home = await ToolHome.StartAsync();
+        string file = await WriteFileAsync(home, """{"melody.time":{}}"""), pipe = Path.Combine(home.Machine.Folder, "pipe");
+        using (Process create = Process.Start("mkfifo", [pipe])) await create.WaitForExitAsync();
+        using Process write = Process.Start("/bin/sh", ["-c", "cat \"$0\" > \"$1\"", file, pipe]);
+        try
+        {
+            Assert.AreEqual(0, (await ToolHome.RunAsync(["settings", "apply", pipe])).ExitCode);
+        }
+        finally
+        {
+            write.Kill(); // Without a reader, it waits for one.
+        }
+        Assert.AreEqual(FakeSettings.Time, home.Settings.Requests.Single().Group);
+    }
+
+    [TestMethod]
+    [DataRow("old")]
+    [DataRow("large")]
+    public async Task ARejectedGroup_DoesNotPreventTheNextOne(string why)
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        string text = why == "old" ? "a" : new string('a', 70_000);
+        string file = await WriteFileAsync(home, $$$"""{"melody.time":{"zone":"{{{text}}}"},"melody.network":{}}""");
+        home.Settings.Answer = static request => request.Group == FakeSettings.Time
+            ? throw new JsonRpcException(SettingsErrorCodes.OldRevision, "The view is old.") : Task.FromResult<SettingProblem[]>([]);
+        (int exitCode, string output, _) = await ToolHome.RunAsync(["settings", "apply", file, "--json"]);
+        Assert.AreEqual(1, exitCode);
+        JsonElement results = JsonElement.Parse(output);
+        Assert.AreEqual(2, results.GetArrayLength());
+        Assert.Contains(why == "old" ? "view is old" : "too large", results[0].GetProperty("error").GetProperty("error").GetString()!);
+        Assert.AreEqual("saved", results[1].GetProperty("outcome").GetProperty("change").GetProperty("step").GetString());
+        if (why == "large") Assert.AreEqual(Network, home.Settings.Requests.Single().Group);
+    }
+
+    [TestMethod]
+    public async Task AnUnreachableDevice_ReportsEveryGroupAsNotTried()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        string file = await WriteFileAsync(home, """{"melody.time":{},"melody.network":{}}""");
+        (int exitCode, string output, _) = await ToolHome.RunAsync(["settings", "apply", file, "--device", "missing", "--json"]);
+        Assert.AreEqual(1, exitCode);
+        JsonElement results = JsonElement.Parse(output);
+        Assert.AreEqual(2, results.GetArrayLength());
+        foreach (JsonElement result in results.EnumerateArray()) Assert.Contains("not tried", result.GetProperty("error").GetProperty("error").GetString()!);
+        Assert.IsEmpty(home.Settings.Requests);
+    }
+
+    [TestMethod]
+    [DataRow("cancel")]
+    [DataRow("unknown")]
+    public async Task AnUnfinishedChange_ReportsTheRestAsNotTried(string why)
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        using var stop = new CancellationTokenSource();
+        home.Settings.OnWatch = _ =>
+        {
+            if (why == "unknown") throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "System has forgotten the request.");
+            stop.Cancel();
+            return Task.CompletedTask;
+        };
+        string file = await WriteFileAsync(home, """{"melody.time":{},"melody.display":{},"melody.network":{}}""");
+        (int exitCode, string output, _) = await ToolHome.RunAsync(["settings", "apply", file, "--json"], cancellationToken: stop.Token);
+        Assert.AreEqual(1, exitCode);
+        JsonElement results = JsonElement.Parse(output);
+        Assert.AreSequenceEqual([FakeSettings.Time, Display, Network], results.EnumerateArray().Select(static item => item.GetProperty("group").GetString()!));
+        if (why == "cancel") Assert.Contains("not known", results[0].GetProperty("error").GetProperty("error").GetString()!);
+        else Assert.IsTrue(results[0].GetProperty("outcome").GetProperty("isUnknown").GetBoolean());
+        foreach (JsonElement result in results.EnumerateArray().Skip(1)) Assert.Contains("not tried", result.GetProperty("error").GetProperty("error").GetString()!);
+        Assert.AreEqual(FakeSettings.Time, home.Settings.Requests.Single().Group);
+    }
+
+    /// <summary>The machine does not know the second group, and Ctrl+C comes while the command looks for the reason.</summary>
+    [TestMethod]
+    public async Task CtrlCDuringAnExplanation_StillReportsEachGroup()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        using var stop = new CancellationTokenSource();
+        home.Services.OnListContracts = cancellationToken =>
+        {
+            stop.Cancel();
+            return Task.Delay(Timeout.Infinite, cancellationToken);
+        };
+        string file = await WriteFileAsync(home, """{"melody.time":{},"sample.none":{},"melody.network":{}}""");
+        (int exitCode, string output, _) = await ToolHome.RunAsync(["settings", "apply", file, "--json"], cancellationToken: stop.Token);
+        Assert.AreEqual(1, exitCode);
+        JsonElement results = JsonElement.Parse(output);
+        Assert.AreSequenceEqual([FakeSettings.Time, "sample.none", Network], results.EnumerateArray().Select(static item => item.GetProperty("group").GetString()!));
+        Assert.AreEqual("saved", results[0].GetProperty("outcome").GetProperty("change").GetProperty("step").GetString());
+        Assert.AreEqual("There is no group 'sample.none'.", results[1].GetProperty("error").GetProperty("error").GetString());
+        Assert.Contains("not tried", results[2].GetProperty("error").GetProperty("error").GetString()!);
+    }
+
+    [TestMethod]
+    public async Task AGroupOfAFileThatNeedsAPerson_IsAsked()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        NeedPerson(home);
+        string file = await WriteFileAsync(home, $$$"""{"{{{Network}}}":{"retries":4}}""");
+        (int exitCode, string output, _) = await ToolHome.RunAsync(["settings", "apply", file]);
+        Assert.AreEqual(1, exitCode);
+        Assert.StartsWith("melody.network:\n  Only a person can allow this.\n  Nothing was changed. At a terminal, the commands melody settings set, melody settings apply", output);
+        (exitCode, output, _) = await ToolHome.RunAsync(["settings", "apply", file], "n\n", isTerminal: true);
+        Assert.AreEqual((1, "melody.network:\n  Nothing was changed, and nobody is asked."), (exitCode, output));
+
+        Task<(int ExitCode, string Output, string)> asking = ToolHome.RunAsync(["settings", "apply", file], "y\n", isTerminal: true);
+        await WaitForQuestionAsync(home);
+        Assert.AreEqual("""{"retries":4}""", home.Settings.Question!.Changes.Single().OverrideAfter);
+        await home.Settings.RefuseAsync(7, home.Settings.View, default);
+        Assert.AreEqual((1, "melody.network:\n  A person has refused the change of melody.network. Nothing was changed."), ((await asking).ExitCode, (await asking).Output));
+    }
+
+    [TestMethod]
+    public async Task Edit_AppliesWhatThePersonSaves()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Inconclusive("The editor of this test is a script for sh.");
+        await using ToolHome home = await ToolHome.StartAsync();
+        home.Settings.Overrides[Network] = """{"retries":4}""";
+        using var editor = new Editor(home);
+        string[] command = ["settings", "edit", Network, "--reason=By hand"];
+        (int exitCode, _, string error) = await ToolHome.RunAsync(command);
+        Assert.AreEqual(1, exitCode);
+        Assert.StartsWith("Only a person at a terminal can use an editor.", error);
+        Assert.IsEmpty(editor.Files);
+
+        // Without a change, nothing happens. The folder of the file is only for this user.
+        editor.Write("""
+            mode() { if [ "$(uname)" = Darwin ]; then stat -f %Lp "$1"; else stat -c %a "$1"; fi; }
+            [ "$(mode "$(dirname "$2")")" = 700 ] && [ "$(mode "$2")" = 600 ] || exit 4
+            """);
+        (exitCode, _, error) = await ToolHome.RunAsync(command, "", isTerminal: true);
+        Assert.AreEqual((0, "Nothing was changed."), (exitCode, error));
+        Assert.EndsWith("melody.network.json", editor.Files.Single());
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(editor.Files[0])));
+
+        // A mistake can be corrected. The view is still the one of the text that the person has seen first.
+        editor.Write("""if grep -q '"retries": 4' "$2"; then echo '{' > "$2"; else echo '{"format":1,"groups":{"melody.network":{"retries":5}}}' > "$2"; fi""");
+        (exitCode, string output, error) = await ToolHome.RunAsync(command, "y\n", isTerminal: true);
+        Assert.AreEqual(0, exitCode);
+        Assert.StartsWith("Nothing was changed. The file is not valid JSON. The first mistake is in line 2.\nOpen the editor again? [y/N]\n", error);
+        Assert.StartsWith("The change of melody.network is saved, as version 13.", output);
+        SettingsRequest request = home.Settings.Requests.Single();
+        Assert.AreEqual((Network, "1-1", "By hand", """{"retries":5}"""), (request.Group, request.View, request.Reason, request.Edits.Single().Value));
+        Assert.HasCount(3, editor.Files);
+        Assert.IsFalse(File.Exists(editor.Files[^1]));
+    }
+
+    [TestMethod]
+    public async Task AnEditorThatFailsWithoutAChange_LeavesNothingBehind()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Inconclusive("The editor of this test is a script for sh.");
+        await using ToolHome home = await ToolHome.StartAsync();
+        using var editor = new Editor(home);
+        editor.Write("exit 3");
+        (int exitCode, _, string error) = await ToolHome.RunAsync(["settings", "edit", Network], "", isTerminal: true);
+        Assert.AreEqual(1, exitCode);
+        Assert.DoesNotContain("Your text", error);
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(editor.Files.Single())));
+    }
+
+    /// <summary>What a person has written is not lost, whatever happens to the change.</summary>
+    [TestMethod]
+    [DataRow("problem")]
+    [DataRow("old view")]
+    [DataRow("other group")]
+    [DataRow("editor")]
+    [DataRow("cancel")]
+    [DataRow("backup")]
+    public async Task Edit_KeepsTheTextOfAChangeThatFails(string reason)
+    {
+        if (OperatingSystem.IsWindows()) Assert.Inconclusive("The editor of this test is a script for sh.");
+        await using ToolHome home = await ToolHome.StartAsync();
+        using var editor = new Editor(home);
+        string group = reason == "other group" ? Display : Network, text = $$$$"""{"format":1,"groups":{"{{{{group}}}}":{"retries":5}}}""";
+        string end = reason switch { "editor" => "; exit 3", "backup" => "; mv \"$2\" \"$2.bak\"; exit 3", _ => "" };
+        editor.Write($"echo '{text}' > \"$2\"{end}");
+        home.Settings.Answer = _ => reason == "old view" ? throw new JsonRpcException(SettingsErrorCodes.OldRevision, "Something has changed.") : Task.FromResult<SettingProblem[]>([new("retries", "The service does not like this.")]);
+        using var stop = new CancellationTokenSource();
+        if (reason == "cancel") home.Settings.OnChange = stop.Cancel;
+        (int exitCode, string output, string error) = await ToolHome.RunAsync(["settings", "edit", Network], "n\n", isTerminal: true, stop.Token);
+        string file = editor.Files.Single();
+        try
+        {
+            Assert.AreEqual((1, ""), (exitCode, output));
+            Assert.Contains(reason switch
+            {
+                "problem" => "Nothing was changed.\n  retries: The service does not like this.\n'melody settings get melody.network' shows the settings.\nOpen the editor again? [y/N]",
+                "old view" => "Something has changed.\nNothing was changed. Look at what counts now",
+                "other group" => "Nothing was changed. The file needs exactly the group melody.network.",
+                "cancel" => "Your text is still in",
+                _ => "has ended with the code 3, so nothing was changed.",
+            }, error);
+            if (reason == "backup")
+            {
+                Assert.Contains($"Check {Path.GetDirectoryName(file)} for a backup.", error);
+                file += ".bak";
+            }
+            else Assert.Contains($"Your text is still in {file}. Delete it when you do not need it any more.", error);
+            Assert.AreEqual(text, (await File.ReadAllTextAsync(file)).Trim());
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
+        }
+    }
+
+    /// <summary>Writes a file with these groups, as <c>melody settings export</c> does.</summary>
+    private static async Task<string> WriteFileAsync(ToolHome home, string groups)
+    {
+        string file = Path.Combine(home.Machine.Folder, "groups.json");
+        await File.WriteAllTextAsync(file, $$"""{ "format": 1, "groups": {{groups}} }""");
+        return file;
+    }
+
+    /// <summary>The editor of a person: a script that gets an option of the variable and the file, and writes down the name of the file.</summary>
+    private sealed class Editor : IDisposable
+    {
+        private readonly string? _visual = Environment.GetEnvironmentVariable("VISUAL");
+        private readonly string _script, _log;
+
+        internal Editor(ToolHome home)
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(home.Machine.Folder, "an editor")).FullName;
+            (_script, _log) = (Path.Combine(folder, "edit.sh"), Path.Combine(folder, "files"));
+            Environment.SetEnvironmentVariable("VISUAL", $"/bin/sh '{_script}' --wait");
+        }
+
+        internal string[] Files => File.Exists(_log) ? File.ReadAllLines(_log) : [];
+
+        internal void Write(string command) => File.WriteAllText(_script, $"[ \"$1\" = --wait ] || exit 9\necho \"$2\" >> '{_log}'\n{command}\n");
+
+        public void Dispose() => Environment.SetEnvironmentVariable("VISUAL", _visual);
     }
 
     /// <summary>Lets the machine refuse each direct change, as one that makes it less safe.</summary>

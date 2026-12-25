@@ -42,10 +42,16 @@ internal static class DashboardView
     private static void DrawHeader(Canvas canvas, Layout layout, DashboardState state)
     {
         canvas.DrawText("XenoAtom.Melody", layout.Header, Accent, layout.Scale * 2);
-        DrawAtRight(canvas, layout, state.Time, layout.Header, Text);
+        DrawAtRight(canvas, layout, DescribeTime(state), layout.Header, Text);
         DrawAtRight(canvas, layout, state.Address, layout.Header with { Y = layout.Header.Y + layout.LineHeight }, MutedText);
         if (state.Controllers.Length > 0) DrawControllers(canvas, layout, state.Controllers);
     }
+
+    /// <summary>Gets the time in the zone of the machine. It says when this is UTC, because a machine has no other time until somebody sets one.</summary>
+    internal static string DescribeTime(DashboardState state) =>
+        state.Time is { } time ? $"{Format(time, "HH:mm", state.Zone)}{(state.Zone.HasSameRules(TimeZoneInfo.Utc) ? " UTC" : "")}" : "";
+
+    private static string Format(DateTimeOffset time, string format, TimeZoneInfo zone) => TimeZoneInfo.ConvertTime(time, zone).ToString(format, CultureInfo.InvariantCulture);
 
     /// <summary>Tells who can change the machine from outside now, between the title and the time.</summary>
     private static void DrawControllers(Canvas canvas, Layout layout, string controllers)
@@ -77,7 +83,7 @@ internal static class DashboardView
         int shown = state.Services.Length <= count ? state.Services.Length : Math.Max(count - 1, 0);
         foreach (ServiceStatus service in state.Services.AsSpan(0, shown))
         {
-            canvas.DrawText(Describe(service), line, Text, layout.Scale);
+            canvas.DrawText(Describe(service, state.Zone), line, Text, layout.Scale);
             canvas.DrawText(service.State.ToString(), layout.SkipCharacters(line, 28), GetColor(service.State), layout.Scale);
             line.Y += layout.LineHeight;
         }
@@ -85,11 +91,11 @@ internal static class DashboardView
     }
 
     /// <summary>Gets the line of a service, with a gap for its state.</summary>
-    private static string Describe(ServiceStatus service)
+    private static string Describe(ServiceStatus service, TimeZoneInfo zone)
     {
         string process = service.ProcessId is { } id ? $"process {id}" : "";
         string restarts = service.Restarts > 0 ? $"{service.Restarts} restarts" : "";
-        return string.Create(CultureInfo.InvariantCulture, $"{Cut(service.Id, 27),-39}{service.Since.UtcDateTime:HH:mm:ss}  {process,-16}{restarts}");
+        return string.Create(CultureInfo.InvariantCulture, $"{Cut(service.Id, 27),-39}{Format(service.Since, "HH:mm:ss", zone)}  {process,-16}{restarts}");
     }
 
     private static void DrawButton(Canvas canvas, Layout layout, DashboardState state)
@@ -109,7 +115,7 @@ internal static class DashboardView
         Rectangle line = DrawPanel(canvas, layout, layout.Messages, "Messages", state.MessagesFault, out int count);
         foreach (LogEntry message in state.Messages.AsSpan(Math.Max(state.Messages.Length - count, 0)))
         {
-            canvas.DrawText(string.Create(CultureInfo.InvariantCulture, $"{message.Time.UtcDateTime:HH:mm:ss} {Cut(message.Component, 18)}"), line, MutedText, layout.Scale);
+            canvas.DrawText(string.Create(CultureInfo.InvariantCulture, $"{Format(message.Time, "HH:mm:ss", state.Zone)} {Cut(message.Component, 18)}"), line, MutedText, layout.Scale);
             canvas.DrawText(ToLine(message.Text), layout.SkipCharacters(line, 28), GetColor(message.Level), layout.Scale);
             line.Y += layout.LineHeight;
         }

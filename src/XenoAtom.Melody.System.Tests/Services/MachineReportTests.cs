@@ -112,7 +112,7 @@ public sealed class MachineReportTests
         internal IOException? WriteError { get; init; }
 
         internal Task<Task> StartReportAsync() => RunAsync(() => new MachineReport(Harness.Manager, new SystemClient(Harness.Manager, Broker, Sockets, Harness.Time),
-            new MachineReportHeader("lab-pc", "gen-1", "7.3.10-0-lts", "it has \u00e4 \e[2J problem", Delay), Write, Harness.Time).RunAsync());
+            new MachineService("lab-pc", zonesFolder: "", static _ => { }), new MachineReportHeader("gen-1", "7.3.10-0-lts", "it has \u00e4 \e[2J problem", Delay), Write, Harness.Time).RunAsync());
 
         internal async Task AdvanceUntilAsync(Func<bool> condition)
         {

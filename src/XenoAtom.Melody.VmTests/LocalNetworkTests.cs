@@ -6,6 +6,8 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Text;
 using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Services.Devlink;
 
 namespace XenoAtom.Melody.VmTests;
@@ -31,7 +33,7 @@ public sealed class LocalNetworkTests : VmTest
 
         // There is no router, so nobody gives the machine an address. It has the one that it chose itself. It asks first whether another machine has its names, and then tells them everybody.
         int probes = 0;
-        WirePacket packet = await WaitAsync("the machine to tell its name", null, packet =>
+        WirePacket packet = await WaitForPacketAsync(vm, pc, "the machine to tell its name", null, packet =>
         {
             if (!packet.IsUdp(MulticastDns, MulticastDns)) return false;
             DnsText message = DnsText.Read(packet.Payload);
@@ -66,7 +68,7 @@ public sealed class LocalNetworkTests : VmTest
         await AssertAnswersAsync();
 
         // The server is at that address, also without a router.
-        packet = await WaitAsync("an answer of the server", () => pc.SendTcpAsync(packet.SourceCard, address, 50000, Port, isEnd: false, TestContext.CancellationToken), packet => packet is { Protocol: WirePacket.Tcp } && packet.Source.Equals(address));
+        packet = await WaitForPacketAsync(vm, pc, "an answer of the server", () => pc.SendTcpAsync(packet.SourceCard, address, 50000, Port, isEnd: false, TestContext.CancellationToken), packet => packet is { Protocol: WirePacket.Tcp } && packet.Source.Equals(address));
         Assert.AreEqual(0x12, packet.Content[13], "It is not the beginning of a connection.");
         await pc.SendTcpAsync(packet.SourceCard, address, 50000, Port, isEnd: true, TestContext.CancellationToken);
 
@@ -74,7 +76,7 @@ public sealed class LocalNetworkTests : VmTest
         await vm.SetCableAsync(false);
         pc.IsRouter = true;
         await vm.SetCableAsync(true);
-        packet = await WaitAsync("the address of the router", () => pc.SendToGroupAsync(s_group4, MulticastDns, Ask(1, false, host.Split('.')), TestContext.CancellationToken),
+        packet = await WaitForPacketAsync(vm, pc, "the address of the router", () => pc.SendToGroupAsync(s_group4, MulticastDns, Ask(1, false, host.Split('.')), TestContext.CancellationToken),
             packet => packet.IsUdp(MulticastDns, MulticastDns) && packet.Destination.Equals(s_group4) && DnsText.Read(packet.Payload).Answers is [var answer] && answer.StartsWith("A ", StringComparison.Ordinal));
         AssertIsMulticast(packet, s_group4, [1, 0, 0x5E, 0, 0, 0xFB]);
         Assert.AreEqual(WirePc.MachineIPv4, packet.Source);
@@ -82,13 +84,13 @@ public sealed class LocalNetworkTests : VmTest
         Assert.Contains($"AAAA {host} 120 only {address}", DnsText.Read(packet.Payload).More);
 
         // The end of the machine is known at once. Nobody notices the button before melody.input runs.
-        packet = await WaitAsync("a goodbye", vm.PressPowerButtonAsync, packet => packet.IsUdp(MulticastDns, MulticastDns) && DnsText.Read(packet.Payload).Answers.Contains($"PTR {Type} 0 shared {name}"));
+        packet = await WaitForPacketAsync(vm, pc, "a goodbye", vm.PressPowerButtonAsync, packet => packet.IsUdp(MulticastDns, MulticastDns) && DnsText.Read(packet.Payload).Answers.Contains($"PTR {Type} 0 shared {name}"));
         TestContext.WriteLine(DnsText.Read(packet.Payload).ToString());
         await vm.WaitForPowerOffAsync(TimeSpan.FromSeconds(10));
 
         async Task AssertAnswersAsync()
         {
-            WirePacket answer = await WaitAsync("an answer", () => pc.SendToGroupAsync(s_group6, MulticastDns, question, TestContext.CancellationToken), packet => packet.IsUdp(MulticastDns, MulticastDns) && packet.Destination.Equals(WirePc.IPv6));
+            WirePacket answer = await WaitForPacketAsync(vm, pc, "an answer", () => pc.SendToGroupAsync(s_group6, MulticastDns, question, TestContext.CancellationToken), packet => packet.IsUdp(MulticastDns, MulticastDns) && packet.Destination.Equals(WirePc.IPv6));
             Assert.AreEqual((address, 255, true), (answer.Source, answer.HopLimit, answer.HasRightChecksum));
             Assert.AreSequenceEqual([$"PTR {Type} 4500 shared {name}"], DnsText.Read(answer.Payload).Answers);
             AssertHasRecords(answer.Payload, address);
@@ -110,29 +112,75 @@ public sealed class LocalNetworkTests : VmTest
             Assert.AreEqual((group, 255, true), (packet.Destination, packet.HopLimit, packet.HasRightChecksum));
             Assert.AreSequenceEqual(card, packet.DestinationCard);
         }
+    }
 
-        // Asks again when no answer comes, as every program does.
-        async Task<WirePacket> WaitAsync(string what, Func<Task>? ask, Func<WirePacket, bool> isRight)
+    /// <summary>A PC looks for the key of the machine, so it finds the machine under both names. It has the old one until the network knows the new one.</summary>
+    [TestMethod]
+    public async Task A_new_name_is_told_to_the_network()
+    {
+        PairingFile pairing = VmTestFolder.Current.Pair();
+        string key = pairing.GetMachineKeyHash(), host = $"melody-{key[..8]}.local";
+        using var wire = new VmWire();
+        var pc = new WirePc(wire);
+        using VmDisk disk = await VmDisk.CreatePreparedAsync();
+        await using MelodyVm vm = await MelodyVm.StartAsync(new() { Disk = disk, Cards = ["virtio-net-pci", "virtio-net-pci"], Wire = wire });
+        WirePacket first = await WaitForPacketAsync(vm, pc, "the first name", null, packet => packet.IsUdp(MulticastDns, MulticastDns) && DnsText.Read(packet.Payload).Answers.Contains($"PTR {Type} 4500 shared {pairing.Name}.{Type}"));
+        AssertIdentity(DnsText.Read(first.Payload), pairing.Name);
+
+        await ChangeSettingsAsync(vm, "melody.machine", new SettingEdit("name", SettingEditKind.Set, "\"lab-7\""));
+        bool isNewKnown = false;
+        await WaitForPacketAsync(vm, pc, "the end of the old name", null, packet =>
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(60) * VmRun.Current.TimeoutFactor);
-            while (true)
+            if (!packet.IsUdp(MulticastDns, MulticastDns)) return false;
+            DnsText message = DnsText.Read(packet.Payload);
+            TestContext.WriteLine(message.ToString());
+            if (message.Answers.Contains($"PTR {Type} 4500 shared lab-7.{Type}"))
             {
-                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
-                if (ask is not null)
-                {
-                    attempt.CancelAfter(TimeSpan.FromSeconds(2));
-                    await ask();
-                }
+                AssertIdentity(message, "lab-7");
+                isNewKnown = true;
+            }
+            return message.Answers.Contains($"PTR {Type} 0 shared {pairing.Name}.{Type}");
+        });
+        Assert.IsTrue(isNewKnown, "For a moment, the machine had no name.");
 
-                try
-                {
-                    return await pc.ReceiveAsync(isRight, attempt.Token);
-                }
-                catch (OperationCanceledException) when (attempt.IsCancellationRequested && !TestContext.CancellationToken.IsCancellationRequested)
-                {
-                    if (timeout.IsCancellationRequested) throw new AssertFailedException($"The test waited too long for {what}.{Environment.NewLine}{vm.Console.LastLines()}");
-                }
+        // The machine is still the same: its host and its key do not change.
+        WirePacket answer = await WaitForPacketAsync(vm, pc, "an answer", () => pc.SendToGroupAsync(s_group6, MulticastDns, Ask(12, true, "_melody", "_tcp", "local"), TestContext.CancellationToken), static packet => packet.IsUdp(MulticastDns, MulticastDns) && packet.Destination.Equals(WirePc.IPv6));
+        DnsText records = DnsText.Read(answer.Payload);
+        TestContext.WriteLine(records.ToString());
+        Assert.AreSequenceEqual([$"PTR {Type} 4500 shared lab-7.{Type}"], records.Answers);
+        Assert.Contains($"SRV lab-7.{Type} 120 only 0 0 {Port} {host}", records.More);
+        Assert.ContainsSingle(records.More.Where(record => record.StartsWith($"TXT lab-7.{Type} 4500 only key={key} ", StringComparison.Ordinal)));
+
+        // A name alone would not let a paired PC find this machine during the handover.
+        void AssertIdentity(DnsText message, string name)
+        {
+            string[] all = [.. message.Answers, .. message.More];
+            Assert.Contains($"SRV {name}.{Type} 120 only 0 0 {Port} {host}", all);
+            Assert.ContainsSingle(all.Where(record => record.StartsWith($"TXT {name}.{Type} 4500 only key={key} ", StringComparison.Ordinal)));
+        }
+    }
+
+    /// <summary>Waits for a packet, and asks again when no answer comes, as every program does.</summary>
+    private async Task<WirePacket> WaitForPacketAsync(MelodyVm vm, WirePc pc, string what, Func<Task>? ask, Func<WirePacket, bool> isRight)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60) * VmRun.Current.TimeoutFactor);
+        while (true)
+        {
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            if (ask is not null)
+            {
+                attempt.CancelAfter(TimeSpan.FromSeconds(2));
+                await ask();
+            }
+
+            try
+            {
+                return await pc.ReceiveAsync(isRight, attempt.Token);
+            }
+            catch (OperationCanceledException) when (attempt.IsCancellationRequested && !TestContext.CancellationToken.IsCancellationRequested)
+            {
+                if (timeout.IsCancellationRequested) throw new AssertFailedException($"The test waited too long for {what}.{Environment.NewLine}{vm.Console.LastLines()}");
             }
         }
     }

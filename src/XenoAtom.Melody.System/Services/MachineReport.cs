@@ -16,22 +16,22 @@ using XenoAtom.Melody.Storage;
 namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>What the report says about the machine itself.</summary>
-/// <param name="MachineName">The name of the machine.</param>
 /// <param name="GenerationId">The generation of System.</param>
 /// <param name="KernelRelease">The release of the kernel.</param>
 /// <param name="RescueReason">Why the normal system does not run, or <see langword="null"/> when it does.</param>
 /// <param name="Delay">How long a PC has had time to connect.</param>
-internal sealed record MachineReportHeader(string MachineName, string GenerationId, string KernelRelease, string? RescueReason, TimeSpan Delay);
+internal sealed record MachineReportHeader(string GenerationId, string KernelRelease, string? RescueReason, TimeSpan Delay);
 
 /// <summary>
 /// Writes what a person needs to understand why no PC reaches this machine to the first partition of its stick, which every PC can read: the network, the hardware, the services and the warnings.
 /// </summary>
 /// <param name="manager">Has the services and the loop.</param>
 /// <param name="system">Connects System with the services.</param>
+/// <param name="machine">Has the name of the machine.</param>
 /// <param name="header">What the report says about the machine itself.</param>
 /// <param name="write">Writes the report, on the thread pool. It returns <see langword="false"/> when the machine has no place for it.</param>
 /// <param name="time">The clock.</param>
-internal sealed class MachineReport(ServiceManager manager, SystemClient system, MachineReportHeader header, Func<string, bool> write, TimeProvider time)
+internal sealed class MachineReport(ServiceManager manager, SystemClient system, MachineService machine, MachineReportHeader header, Func<string, bool> write, TimeProvider time)
 {
     /// <summary>The service that knows whether a PC is connected.</summary>
     internal const string DevlinkService = "melody.devlink";
@@ -102,7 +102,7 @@ internal sealed class MachineReport(ServiceManager manager, SystemClient system,
     private async Task<string> CreateAsync()
     {
         var text = new StringBuilder();
-        string title = $"Report of the machine '{header.MachineName}'";
+        string title = $"Report of the machine '{machine.State.Name}'";
         text.Append(title).Append('\n').Append('=', title.Length).Append("\n\n");
         text.Append(CultureInfo.InvariantCulture, $"Written {time.GetUtcNow():yyyy-MM-dd HH:mm:ss} UTC by the clock of the machine, {Environment.TickCount64 / 1000} seconds after its start.\n");
         text.Append($"Melody {typeof(MelodySharedFrameworkInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0]}, generation {header.GenerationId}, Linux {header.KernelRelease}\n\n");

@@ -18,6 +18,8 @@ melody settings set melody.network \
   --reason "Static address for the test rack"
 ```
 
+[All Settings](10-all-settings.md) lists the settings of the services in the image, with their limits and defaults.
+
 These three edits form one change. The command follows it until it is saved or undone. If the machine can no longer tell what happened, the command says so instead of guessing.
 
 | Command | Does |
@@ -29,6 +31,9 @@ These three edits form one change. The command follows it until it is saved or u
 | `melody settings reset <group> <path> …` | Goes back to the value of the image, or to the default |
 | `melody settings history <group>` | Shows the versions of what this machine has set: when, who and why, but no values |
 | `melody settings undo <group> [<version>]` | Brings everything back that this machine had set in an earlier version. Without a number, it is the one before |
+| `melody settings export [<group> …]` | Writes what this machine sets [as a file](#settings-as-a-file) |
+| `melody settings apply <file>` | Gives each group in the file exactly these settings. `--dry-run` only shows what would change |
+| `melody settings edit <group>` | Opens the same text for one group in your editor, and applies what you save |
 | `melody settings proposals` | Lists the [questions waiting for a person](#ask-a-person) |
 | `melody settings allow <number>` | Shows the question and asks for approval at a terminal |
 | `melody settings refuse <number>` | Closes the question without changing the settings |
@@ -43,7 +48,7 @@ A C# program on the PC uses `MelodyDevice`, with `ChangeSettingsAsync` and the m
 
 ## Where a Value Comes From
 
-A service [declares its settings](01-writing-a-service.md#settings) in groups. The name of a group is the id of its service, such as `melody.network`, or this id and one more word. In the group, each setting has a path, such as `nameServers`, or `cards/52:54:00:12:34:56/address` for a member of an entry. In a key, `~1` stands for a `/`, and `~0` for a `~`.
+A service [declares its settings](01-writing-a-service.md#settings) in groups. The name of a group is the id of its service, such as `melody.network`, or this id and one more word. Only `melody.machine` [belongs to System itself](#the-machine-itself). In the group, each setting has a path, such as `nameServers`, or `cards/52:54:00:12:34:56/address` for a member of an entry. In a key, `~1` stands for a `/`, and `~0` for a `~`.
 
 The last one of these sources that has a value wins:
 
@@ -172,6 +177,90 @@ public async Task StartAsync(CancellationToken cancellationToken)
 }
 ```
 
+## The Machine Itself
+
+The name and the time zone of the machine are settings too:
+
+```sh
+melody settings set melody.machine name=kitchen timeZone=Europe/Paris
+```
+
+| Setting of `melody.machine` | Value |
+| :--- | :--- |
+| `name` | Use 1 to 63 ASCII letters, digits or hyphens. A hyphen cannot come first or last. The name `localhost` is reserved. System converts letters to lower case. |
+| `timeZone` | A name of the tz database that the image has, such as `Europe/Paris`, with the same upper and lower case. It is `UTC` by default. The clock itself always runs in UTC. |
+
+System owns this group. An image cannot set either value. No service needs to restart, so there is no waiting period or confirmation. System tries the name in the kernel and saves the settings before it publishes them. If the kernel refuses the name or the save fails, System restores the previous values. New processes wait for the outcome so they never inherit a trial name.
+
+**The machine takes the first of these names:**
+
+1. The kernel parameter `melody.name`. It takes precedence over `melody.set=melody.machine:name=…`, regardless of their order. Both override the saved name for this boot.
+2. The setting `name`.
+3. The name from its [pairing](../01-design/04-capabilities-and-security.md#access-from-the-pc), such as the one from `melody usb --name`. It must also be a valid machine name.
+4. `melody`.
+
+> [!NOTE]
+> A stick or a disk that an earlier version of Melody has made has `melody.name` in the file [`melody/machine.cfg`](08-real-machine.md#leave-a-driver-out). An update does not change this file. Take the parameter out of it, so that the setting can count.
+
+**Who notices a change while the machine runs:**
+
+| Who | What happens |
+| :--- | :--- |
+| `melody.devlink` | It announces the new name. It keeps the old announcement until the new one is visible or five seconds have passed. Your PC recognizes the machine by its key. The pairing, open connections and name you use with `--device` stay the same. |
+| `melody.dashboard` | It shows all times in the new time zone at once. |
+| `melody.network` | The DHCP server hears of the new name after the next start of the service. |
+| Each other service | A process gets both values at its start and keeps them: `Environment.MachineName` and `TimeZoneInfo.Local` change with its next start. |
+
+A service that needs a change at once watches the contract `IMachine`. It needs no permission, only the [grant](02-service-manager.md#grants) of `melody.machine`:
+
+```csharp
+await foreach (MachineState state in machine.WatchStateAsync(stopping)) Show(state.Name, state.TimeZone);
+```
+
+## Settings as a File
+
+`melody settings export` writes what a machine sets, to keep it or to bring it to another machine:
+
+```sh
+melody settings export --output rack.json
+melody settings apply rack.json --device other --dry-run
+melody settings apply rack.json --device other
+```
+
+```json
+{
+  "format": 1,
+  "groups": {
+    "melody.network": {
+      "nameServers": ["192.168.1.1"],
+      "cards": {
+        "52:54:00:12:34:56": null
+      }
+    }
+  }
+}
+```
+
+- **The file has only what the machine sets**, exactly as it is saved. Values of the image, of the services and of the kernel command line are not in it. A `null` for an entry means that the machine removes it. For a [replaced setting](#replaced-settings), the file has the old name, the new name or both, as the machine has.
+- **Without the name of a group**, the file has each group for which the machine sets something. A group that you name is always in the file. It is `{}` when the machine sets nothing for it.
+- **An export fails when it is not certain what the machine has saved**, for example when the file of a group is damaged and an [earlier version](#files) counts instead. With `--output`, the command replaces the destination with a private file only after it has collected all the groups.
+- **The file must be UTF-8 JSON.** A UTF-8 byte order mark is optional. Each name can occur only once in an object. The command checks the file format and group names before trying any changes.
+
+`melody settings apply` replaces all that the machine sets for each group in the file. What the file does not have for such a group is reset, so `{}` resets the whole group. Groups that are not in the file stay as they are.
+
+- **Each group is one change**, which System checks and tries [like any other](#what-a-change-does). It goes back when it does not work. The history has the reason that you give with `--reason`.
+- **The command reports each group.** A rejected change does not stop the others. If the connection is lost, another PC holds the claim, the last result is unknown or you press Ctrl+C, the report marks the remaining groups as not tried. The command returns 0 only if every change succeeded.
+- **Groups that can cut the connection come last.** This includes groups whose risk the command does not recognize.
+- **You can apply the same file again.** Reordering object members does not create a revision. The order of a list matters. A first reset writes an empty group so that a later installation retry cannot restore the old settings.
+- A machine refuses to add, change or remove an unknown setting. The same value can stay in the file for [another version of Melody](#files).
+- `--dry-run` asks the machine what would change, and the running service checks the values too. It does not tell whether the change needs [another person](#ask-a-person).
+
+`melody settings edit <group>` opens a private temporary file for one group. It uses `VISUAL`, then `EDITOR`, then `vi` or Notepad on Windows. The editor must wait until you close the file, as `code --wait` does.
+
+After a mistake, the command offers to reopen the file. It always uses the view from before the first edit. If another change intervenes, the machine refuses your edit. If the change fails or you press Ctrl+C, the command keeps your saved edits and reports the path. Delete the file when you no longer need it.
+
+A program uses `ApplyAsync`, `PreviewAsync` and `ProposeApplyAsync` of `ISettings`.
+
 ## Who May Do What
 
 Everybody who may open the contract `melody.settings` can list the groups, read their descriptions and search in them. This gives no values. The rest needs a permission, which an image grants to a service as [each other one](02-service-manager.md#grants):
@@ -235,6 +324,7 @@ Each group has a file of its own:
 - A damaged file costs only its own group. The last earlier version that System can read counts instead, or only the other sources when there is none. The log and `melody settings get` tell why. The next change keeps the damaged file in `earlier/`, with a name such as `main.12.bad`.
 - System keeps members that only the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) understands. It refuses an edit that would discard them and an undo that would change them.
 - The files of a package stay when somebody removes the package, and go away when its data is removed too.
+- [`melody setup`](05-packages-and-updates.md#the-first-installation) takes the settings along to the new disk, without those of packages and without `earlier/`. [Installing on Another Disk](../01-design/02-boot-and-self-hosting.md#installing-on-another-disk) says how. What somebody changes later on the stick stays on the stick.
 
 ### Settings of an earlier version
 
@@ -257,7 +347,8 @@ The log has a warning for each value of a setting that has no new name, such as 
 
 | What | Limit |
 | :--- | :--- |
-| The file and the state of a group, and all groups together in a start message | 48 KiB each, including JSON escapes |
+| A file for `export`, `apply` or `edit` | 16 MiB, at most 64 levels of JSON nesting |
+| The file and the state of a group, the overrides in a request and all groups together in a start message | 48 KiB each, including JSON escapes |
 | Edits in one request | 64 |
 | Results of a search | 20 |
 | The reason of a change | One line of 200 characters |

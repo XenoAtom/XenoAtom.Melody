@@ -31,6 +31,9 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     internal Action? OnStart { get; init; }
 
+    /// <summary>Gets or sets what happens before a client hears of the contracts.</summary>
+    internal Func<CancellationToken, Task> OnListContracts { get; set; } = static _ => Task.CompletedTask;
+
     public Task<ServiceStatus[]> ListAsync(CancellationToken cancellationToken) => Task.FromResult<ServiceStatus[]>(
         [new("test.bad", "1.0.0", ServiceState.Failed, Since, null, 5), new("test.good", "1.2.3", ServiceState.Ready, Since, 42, 0)]);
 
@@ -53,7 +56,11 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     public Task<BootTrace> GetBootTraceAsync(CancellationToken cancellationToken) => Task.FromResult(new BootTrace("normal", [new("test.good", "boot", "normal", 100_000, 150_000, 400_000)]));
 
-    public Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken) => Task.FromResult<ContractInfo[]>([new("melody.services", "1.0", "melody.system", ["control", "power"]), .. Contracts]);
+    public async Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken)
+    {
+        await OnListContracts(cancellationToken);
+        return [new("melody.services", "1.0", "melody.system", ["control", "power"]), .. Contracts];
+    }
 
     public async Task StartAsync(string service, CancellationToken cancellationToken)
     {

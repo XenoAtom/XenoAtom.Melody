@@ -91,8 +91,8 @@ PID 1 only loads drivers of the initramfs, and mounts the system image as its ro
 `melody usb --name lab-pc` builds the development image for a real machine, as the file of a whole USB stick with both [copies of the system](#two-copies-of-the-system) and a data partition of 2 GiB. `melody-builder usb` does the same for the image of a release, which no PC can reach. The machine uses only the stick, and leaves its own disk as it is. Three things differ from the disk of a VM:
 
 - **The first partition has the type Basic Data** (`EBD0A0A2-B9E5-4433-87C0-68B6B72699C7`), because Windows does not show an EFI system partition. Firmware starts the loader from both. `HasMelodyEsp` accepts both types.
-- **`melody/machine.cfg` has `cmdline=console=tty0 melody.name=lab-pc`.** The image itself has `console=ttyS0,115200` (ARM64: `ttyAMA0`). The last console is the one of PID 1, so its progress and its console are on the screen, and the messages of the kernel are also on a serial port, if there is one.
-- **`melody/pairing.json` is the [pairing](04-capabilities-and-security.md#access-from-the-pc)** of the machine with the PC. System moves it to `/melody/pairing.json` before the services start (`PairingImport`), where only root can read it. It writes zeros over the file on the stick before it deletes it. A new file on the partition replaces the pairing, so whoever has the stick can also pair the machine again. When `/melody` is only in memory, the file stays on the stick for the next start.
+- **`melody/machine.cfg` has `cmdline=console=tty0`.** The image itself has `console=ttyS0,115200` (ARM64: `ttyAMA0`). The last console is the one of PID 1, so its progress and its console are on the screen, and the messages of the kernel are also on a serial port, if there is one.
+- **`melody/pairing.json` is the [pairing](04-capabilities-and-security.md#access-from-the-pc)** of the machine with the PC. It also has the name of the machine, which counts until somebody [sets another one](../02-services/09-settings.md#the-machine-itself). System moves it to `/melody/pairing.json` before the services start (`PairingImport`), where only root can read it. It writes zeros over the file on the stick before it deletes it. A new file on the partition replaces the pairing, so whoever has the stick can also pair the machine again. When `/melody` is only in memory, the file stays on the stick for the next start.
 
 **The report:** The machine writes `melody/report.txt` to the first partition when no PC has connected for `melody.report_sec`, 60 seconds by default, after the start of the services (`MachineReport`). It has the network cards with their addresses, all hardware with [what is wrong with it](#devices-service), the services, and the last 200 warnings. So a machine without a network can be understood by putting its stick into a PC. The rescue mode writes it too, and it says there why the normal system does not run. A disk that is no stick gets none, because Windows would not show it, and neither does an image without `melody.devlink`.
 
@@ -297,7 +297,7 @@ They count until a system works. An orderly end of the rescue mode also erases t
 | `melody.confirm_sec=N` | How long everything has to work before Stage 2 is ready (30 seconds by default). It is at most half of `melody.grace_sec` |
 | `melody.report_sec=N` | How long a PC has time to connect before a machine that runs from a stick writes its [report](#a-stick-for-a-real-machine) (60 seconds by default) |
 | `melody.target=<name>` | The [target](../02-services/02-service-manager.md#targets) whose services start, instead of the default one of the image |
-| `melody.name=<name>` | The name of the machine, which its DHCP server shows: up to 63 letters, digits and hyphens (`melody` by default). System gives it to the kernel before the first service starts |
+| `melody.name=<name>` | This [machine name](../02-services/09-settings.md#the-machine-itself) overrides the setting and the pairing for this boot. A change to the saved name takes effect at the next start without the parameter. |
 | `melody.set=<group>:<path>=<value>` | The value of a [setting](../02-services/09-settings.md) of a service, once for each setting, such as `melody.set=melody.time:servers=10.0.2.2:1123` |
 | `melody.strict=1` | A development image treats [packages](../02-services/05-packages-and-updates.md#who-may-install-what) as a release image does: it runs none from the paired PC |
 | `melody.max_attempts=N` | How often this boot starts a generation that fails, 1 to 10 (3 by default). The [failures in a row](#generations-and-recovery) are counted across boots, the limit is not stored |
@@ -409,6 +409,7 @@ EFI/BOOT/BOOTX64.EFI          the boot loader. An update never touches it.
 melody/default                512 bytes. The first letter is A or B.
 melody/machine.cfg            optional, one line: cmdline=…   What belongs to this machine, not to an image.
 melody/pairing.json           only until the first start of a real machine
+melody/settings.json          only until the first start of a disk that melody setup has written
 melody/report.txt             only on a stick, when no PC has connected
 melody/a/boot.cfg             kernel=, initrd=, cmdline=      Without this file the copy does not exist.
 melody/a/image.json           version, generation, architecture, kernel command line, length and SHA-256 of the image, the kernel and the initramfs
@@ -499,7 +500,7 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 | :---: | :--- | :--- |
 | 1 | Check the disk, the files of the running copy and the sizes | Does not start |
 | 2 | Delete what an interrupted installation has left | Does not start |
-| 3 | Write the image, the kernel, the initramfs, `image.json`, the boot loader, `melody/default`, `melody/pairing.json` and `melody/machine.cfg` | Does not start |
+| 3 | Write the image, the kernel, the initramfs, `image.json`, the boot loader, `melody/default`, `melody/pairing.json`, `melody/settings.json` and `melody/machine.cfg` | Does not start |
 | 4 | Read all of it from the disk, and compare the SHA-256 | Does not start |
 | 5 | Add the entry `Melody` to the boot menu of the firmware, as its first one | Does not start: the boot loader finds no copy, and the firmware goes on with the stick |
 | 6 | Write `boot.cfg` of copy A | Starts |
@@ -510,7 +511,23 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 - **The running copy has to be the default one.** A copy on trial has not proved yet that it works.
 - **The entry of the firmware** (`EfiBootEntry`) names the partition by its GUID. It replaces the entry of an earlier installation on the same partition, and leaves all others as they are. A firmware that refuses it causes only a warning, because the boot loader is also where every firmware looks for one.
 - **The pairing** is on the first partition, because the new `/melody` is empty. The first start moves it there, as [that of a stick](#a-stick-for-a-real-machine).
+- **The settings** travel in `melody/settings.json` on the same partition. The installer copies [the saved overrides](../02-services/09-settings.md#files) for System and the services in the image. It preserves old setting names and removed entries. Package settings and history stay on the stick. If there are no overrides, the installer writes no file.
+- **Before it writes to the disk**, the installer checks that it can read each group and that its first revision will fit. Otherwise it refuses the installation and names the group. If installation fails or is cancelled before the disk can start, the installer tries to overwrite and delete both private files. If the disk refuses, retry the installation before giving anyone the disk.
 - **Two disks with Melody:** the boot loader passes the GUID of the partition that it was loaded from, and PID 1 uses this disk only. So it does not matter whether the stick is still there.
+
+**The first normal start with `/melody` on disk imports the settings** (`SettingsTransfer`). System does this before starting services, including on release images. If it cannot find the boot plan, it leaves the file for the next normal start. It saves the first revision of each group that has no file yet. An existing file always wins, even an empty group saved by a reset. Once the disk confirms all the files and their directories, System overwrites the transfer file with zeros and deletes it. The power can fail at any point:
+
+| The power fails | What is on the new disk | What happens next |
+| :--- | :--- | :--- |
+| Before the installer writes `boot.cfg` | No system that can start, and perhaps `melody/settings.json` | `melody setup` runs again. It erases this file first, and writes what the stick has then |
+| After `boot.cfg`, before the first start | The whole system and the file | The first start takes the settings |
+| Between two groups, or while one is saved | Some groups have their file | The next start takes only the others |
+| After the last group, before the file is erased | All groups have their file, and somebody may have changed them | The next start takes nothing, and erases the file |
+| While System erases the file | The file, with zeros in a part of it or everywhere | The next start takes nothing, and finishes erasing the file |
+
+- **When a group cannot be saved,** or the disk does not confirm it, the file stays and the log says why. The other groups count, and the next start tries it again.
+- **If a disk read fails**, the file stays for the next start. If System can read the file but it is malformed or too large, System logs the problem and erases the file. Anyone with the disk can read this partition.
+- **System does not judge the values here.** A service that does not accept one leaves it out at its start, as with [each other file](../02-services/09-settings.md#files).
 
 ### A Copy on Trial
 

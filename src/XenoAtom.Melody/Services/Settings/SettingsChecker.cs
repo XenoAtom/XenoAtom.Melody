@@ -150,8 +150,17 @@ internal static class SettingsChecker
     /// <summary>Says which keys a dictionary can have, for error messages.</summary>
     internal static string DescribeKey(SettingNode dictionary) => dictionary.KeyFormat is { } format ? $"The key must be {TextFormats.Describe(format)}." : $"A key has {SettingPath.NameRule}.";
 
-    /// <summary>Says which numbers are possible, for error messages.</summary>
-    private static string DescribeLimits(SettingNode type) => (type.Minimum, type.Maximum) switch
+    /// <summary>Says how long a text can be, or nothing when it has no limit.</summary>
+    internal static string DescribeLength(SettingNode type) => string.Format(CultureInfo.InvariantCulture, (type.MinLength, type.MaxLength) switch
+    {
+        (null, null) => string.Empty,
+        (null, _) => "at most {1} characters",
+        (_, null) => "at least {0} characters",
+        _ => "{0} to {1} characters",
+    }, type.MinLength, type.MaxLength);
+
+    /// <summary>Says which numbers are possible, as the end of a sentence, or nothing when there is no limit.</summary>
+    internal static string DescribeLimits(SettingNode type) => (type.Minimum, type.Maximum) switch
     {
         ({ } minimum, { } maximum) => $" from {minimum.GetRawText()} to {maximum.GetRawText()}",
         ({ } minimum, null) => $", at least {minimum.GetRawText()}",
@@ -178,12 +187,7 @@ internal static class SettingsChecker
         int length = CountCharacters(value);
         if (length < type.MinLength || length > type.MaxLength)
         {
-            add(string.Format(CultureInfo.InvariantCulture, (type.MinLength, type.MaxLength) switch
-            {
-                (null, _) => "This must have at most {1} characters.",
-                (_, null) => "This must have at least {0} characters.",
-                _ => "This must have {0} to {1} characters.",
-            }, type.MinLength, type.MaxLength));
+            add($"This must have {DescribeLength(type)}.");
             return null;
         }
         return JsonValue.Create(value);
