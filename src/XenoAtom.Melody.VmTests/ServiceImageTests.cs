@@ -40,9 +40,9 @@ public sealed class ServiceImageTests : VmTest
             Assert.IsEmpty(names.Intersect(shared), $"{service.Id} contains assemblies of the shared framework.");
         }
 
-        // The dashboard may start the demo. Only the PC may change the settings, and the probe of the tests may ask for a change.
+        // The dashboard may only start the demo and the settings page. A PC and this page may change the settings, and the page never asks another person. The probe of the tests may ask.
         Assert.AreSequenceEqual(["control"], GetPermissions("melody.dashboard", "melody.services"));
-        foreach ((string permission, string[] expected) in ((string, string[])[])[("read", ["melody.devlink", "test.probe"]), ("propose", ["melody.devlink", "test.probe"]), ("change", ["melody.devlink"])])
+        foreach ((string permission, string[] expected) in ((string, string[])[])[("read", ["melody.devlink", "melody.settings-page", "test.probe"]), ("propose", ["melody.devlink", "test.probe"]), ("change", ["melody.devlink", "melody.settings-page"])])
             Assert.AreSequenceEqual(expected, plan.Services.Select(static service => service.Id).Where(service => GetPermissions(service, "melody.settings").Contains(permission)), permission);
 
         // The machine compares every file of a generation with its hash before it starts System.
