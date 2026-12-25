@@ -256,6 +256,7 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
         }
 
         yield return new SurfaceEvent(Resized: display.Size);
+        yield return new SurfaceEvent(HasFocus: false); // The app can still have it from the display before.
         await foreach (SurfaceEvent surfaceEvent in _events.Reader.ReadAllAsync(cancellationToken)) yield return surfaceEvent;
     }
 

@@ -191,7 +191,7 @@ public sealed class AppSurfaceTests
     }
 
     [TestMethod]
-    public async Task Restart_ShowsTheLastImageAgain_AndTheAppSeesNothing()
+    public async Task Restart_ShowsTheLastImageAgain_AndTheAppOnlySeesTheFocus()
     {
         await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
         screen.Display.Surface!.Send(new SurfaceEvent(HasFocus: true));
@@ -224,7 +224,7 @@ public sealed class AppSurfaceTests
         screen.Display.Surface.Show();
         await PresentAsync(screen, images);
         screen.Display.Surface.Send(new SurfaceEvent(CloseRequested: true));
-        Assert.AreEqual("A up, close", await ReadUntilAsync(screen, "close"));
+        Assert.AreEqual("A up, focus True, close", await ReadUntilAsync(screen, "close"));
     }
 
     [TestMethod]
