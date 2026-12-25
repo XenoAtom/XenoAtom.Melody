@@ -6,24 +6,13 @@ using System.Drawing;
 using System.Globalization;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
+using static XenoAtom.Melody.Dashboard.Palette;
 
 namespace XenoAtom.Melody.Dashboard;
 
 /// <summary>The picture of a <see cref="DashboardState"/>: the services at the top, the button below them, and the messages in the rest.</summary>
 internal static class DashboardView
 {
-    private const uint Background = 0x0A101C;
-    private const uint PanelBackground = 0x121C2E;
-    private const uint Border = 0x28405F;
-    private const uint Accent = 0x38DCFF;
-    private const uint Text = 0xE6F0FA;
-    private const uint MutedText = 0x8CA0B9;
-    private const uint Good = 0x5AE69B;
-    private const uint Busy = 0xFFC85A;
-    private const uint Bad = 0xFF6B6B;
-    private const uint ButtonBackground = 0x1C3452;
-    private const uint HoveredButtonBackground = 0x2A5684;
-
     private const string ButtonText = "Start the demo";
 
     /// <summary>Gets the place of the button in an image of this size.</summary>
