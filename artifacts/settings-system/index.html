@@ -12,7 +12,7 @@
 <a class="skip" href="#answers">Go to the text</a>
 
 <header class="hero">
-  <p class="status">Design of 24 December 2026. Six of its seven steps are built.</p>
+  <p class="status">Design of 24 December 2026. All seven steps are built.</p>
   <div class="hero-text">
     <h1>A settings system for Melody</h1>
     <p class="lead">A service says once, in C#, which settings it has. The build documents them. System checks and keeps them. A page, a command and an agent use the same few calls, and a change that cuts the connection takes itself back.</p>
@@ -388,7 +388,7 @@ public static TimeSettings Replace(TimeSettings old) =&gt; new() { Sources = …
     </tbody>
   </table></div>
   <p class="block">The client chooses a random id for each change. When the answer gets lost with the connection, it can still ask for this change, or confirm it. Nobody else sees the id, and System takes it only from the program or the PC that has made the change.</p>
-  <div class="note"><h4>A restart is the honest default</h4><p>A service starts again with its new values, so it has no code for a change. The display is different, because a restart closes all windows. Such a service asks for live changes, and has the same trial.</p></div>
+  <div class="note"><h4>A restart is the honest default</h4><p>A service starts again with its new values, so it has no code for a change. The display is different, because a restart closes all windows. Such a service takes new values while it runs, with the same trial. When that fails, it gets the old values back while it runs, and starts again only if this fails too.</p></div>
 </section>
 
 <section id="rights">
@@ -447,7 +447,7 @@ public static TimeSettings Replace(TimeSettings old) =&gt; new() { Sources = …
     <div class="mock-row mock-head"><div>What a person sees</div><div>What the schema says</div></div>
     <div class="mock-row"><div><h4>Name servers</h4><p>The name servers to use instead of those of DHCP, the best one first.</p><p class="controls"><span class="field">10.0.0.9</span><span class="field empty">Add</span><span class="origin">Set on this machine. <u>Back to the image</u></span></p></div><div><code>"nameServers"</code><code>"maxItems": 3</code><code>"x-format": "IPAddress"</code></div></div>
     <div class="mock-row"><div><h4>Use GPU</h4><p>The display draws with the graphics card where it can.</p><p class="controls"><span class="switch"></span><span class="origin">Default</span></p></div><div><code>"useGpu"</code><code>"type": "boolean"</code><code>"default": true</code></div></div>
-    <div class="mock-row"><div><h4>Keep these settings?</h4><p>The old ones come back in 42 seconds.</p><p class="controls"><span class="field press">Keep</span><span class="field">Go back</span></p></div><div><code>"x-risk": "LosesScreen"</code></div></div>
+    <div class="mock-row"><div><h4>Keep these settings?</h4><p>Without an answer, the settings from before come back in 42 seconds.</p><p class="controls"><span class="field press">Keep these settings</span></p></div><div><code>"x-risk": "LosesScreen"</code></div></div>
     <div class="mock-row"><div><h4>An agent wants to change the display</h4><p>Use GPU: on now, off after the change. The agent says: “The picture flickers with this card.”</p><p class="controls"><span class="field press">Allow this change</span><span class="field">Refuse</span></p></div><div><code>"description"</code><code>"x-risk": "LosesScreen"</code></div></div>
   </figure>
 
@@ -561,7 +561,7 @@ This PC reaches the machine at 192.168.1.50 with it.</code></pre>
       <tr><td class="letter">7</td><td><strong>Replaced settings</strong>: the old value counts for a new setting. This comes right after step 3.</td><td>A service gets a setting with another type, and nobody has to type a value again, neither after the update nor after going back</td></tr>
     </tbody>
   </table></div>
-  <p class="block">All steps except step 6 are built. Wi-Fi comes after step 6, with a plan of its own.</p>
+  <p class="block">All seven steps are built. Wi-Fi comes next, with a plan of its own.</p>
 </section>
 
 <section id="decisions">
