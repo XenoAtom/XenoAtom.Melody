@@ -22,6 +22,7 @@ public sealed class SystemInstallerTests
     private static readonly string s_loader = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "EFI/BOOT/BOOTAA64.EFI" : "EFI/BOOT/BOOTX64.EFI";
     private static readonly byte[] s_pairing = Encoding.ASCII.GetBytes("""{ "name": "lab-pc" }""");
     private static readonly byte[] s_settings = Encoding.ASCII.GetBytes("""{ "format": 1, "groups": { "melody.machine": { "name": "kitchen" } } }""");
+    private static readonly byte[] s_secrets = Encoding.ASCII.GetBytes("the passwords, which the installer does not read");
 
     private readonly List<EfiBootEntry> _entries = [];
     private string _root = "";
@@ -58,7 +59,7 @@ public sealed class SystemInstallerTests
         var steps = new List<SystemCopyStep>();
         using (SystemInstaller installer = Open())
         {
-            Assert.IsNull(await installer.WriteAsync(s_pairing, s_settings, step =>
+            Assert.IsNull(await installer.WriteAsync(s_pairing, s_settings, s_secrets, step =>
             {
                 Assert.AreEqual(step == SystemCopyStep.Complete, CanStart(), "The settings of the copy are last.");
                 steps.Add(step);
@@ -68,7 +69,7 @@ public sealed class SystemInstallerTests
 
         CollectionAssert.AreEqual(Enum.GetValues<SystemCopyStep>(), steps);
         AssertComplete();
-        CollectionAssert.AreEquivalent(new[] { s_loader, "melody/default", "melody/machine.cfg", "melody/pairing.json", "melody/settings.json", "melody/a/boot.cfg", "melody/a/image.json", "melody/a/vmlinuz", "melody/a/initramfs.cpio.zst" }, ReadFiles("disk").Keys.ToArray());
+        CollectionAssert.AreEquivalent(new[] { s_loader, "melody/default", "melody/machine.cfg", "melody/pairing.json", "melody/settings.json", "melody/secrets.json", "melody/a/boot.cfg", "melody/a/image.json", "melody/a/vmlinuz", "melody/a/initramfs.cpio.zst" }, ReadFiles("disk").Keys.ToArray());
         Assert.IsTrue(Directory.Exists(Path.Combine(_root, "disk/melody/b")), "The first update needs the folder.");
         Assert.AreEqual(new EfiBootEntry("Melody", new EfiPartition(1, 2048, 256 * 2048, s_newEsp.UniqueGuid), @"\" + s_loader.Replace('/', '\\')), _entries.Single());
 
@@ -91,7 +92,7 @@ public sealed class SystemInstallerTests
             {
                 try
                 {
-                    await installer.WriteAsync(s_pairing, s_settings, onStep: null);
+                    await installer.WriteAsync(s_pairing, s_settings, s_secrets, onStep: null);
                     isComplete = true;
                 }
                 catch (PowerCutException)
@@ -114,22 +115,23 @@ public sealed class SystemInstallerTests
         Assert.IsGreaterThan(15, stop);
     }
 
-    /// <summary>The pairing has a key of the machine, the settings can be private too, and FAT only frees the space of a file that is deleted.</summary>
+    /// <summary>The pairing has a key of the machine, the settings can be private too, the passwords are, and FAT only frees the space of a file that is deleted.</summary>
     [TestMethod]
     [DataRow("pairing.json")]
     [DataRow("settings.json")]
+    [DataRow("secrets.json")]
     public async Task A_private_file_that_an_interrupted_installation_has_left_is_overwritten(string name)
     {
         string file = Path.Combine(_root, "disk", "melody", name), space = Path.Combine(_root, "space");
-        byte[] content = name == "pairing.json" ? s_pairing : s_settings;
+        byte[] content = name switch { "pairing.json" => s_pairing, "settings.json" => s_settings, _ => s_secrets };
         using (SystemInstaller installer = Open(() =>
         {
             if (File.Exists(file)) throw new PowerCutException();
-        })) await Assert.ThrowsExactlyAsync<PowerCutException>(() => installer.WriteAsync(s_pairing, s_settings, onStep: null));
+        })) await Assert.ThrowsExactlyAsync<PowerCutException>(() => installer.WriteAsync(s_pairing, s_settings, s_secrets, onStep: null));
         CollectionAssert.AreEqual(content, File.ReadAllBytes(file));
 
         File.CreateHardLink(space, file);
-        using (SystemInstaller installer = Open()) await installer.WriteAsync(s_pairing, s_settings, onStep: null);
+        using (SystemInstaller installer = Open()) await installer.WriteAsync(s_pairing, s_settings, s_secrets, onStep: null);
         CollectionAssert.AreEqual(new byte[content.Length], File.ReadAllBytes(space));
         AssertComplete();
     }
@@ -138,14 +140,15 @@ public sealed class SystemInstallerTests
     [TestMethod]
     public async Task Without_settings_those_of_an_earlier_attempt_are_gone()
     {
-        string file = Path.Combine(_root, "disk", "melody", "settings.json");
+        string settings = Path.Combine(_root, "disk", "melody", "settings.json"), secrets = Path.Combine(_root, "disk", "melody", "secrets.json");
         using (SystemInstaller installer = Open(() =>
         {
-            if (File.Exists(file)) throw new PowerCutException();
-        })) await Assert.ThrowsExactlyAsync<PowerCutException>(() => installer.WriteAsync(s_pairing, s_settings, onStep: null));
-        using (SystemInstaller installer = Open()) await installer.WriteAsync(s_pairing, settings: null, onStep: null);
+            if (File.Exists(settings) && File.Exists(secrets)) throw new PowerCutException();
+        })) await Assert.ThrowsExactlyAsync<PowerCutException>(() => installer.WriteAsync(s_pairing, s_settings, s_secrets, onStep: null));
+        using (SystemInstaller installer = Open()) await installer.WriteAsync(s_pairing, settings: null, secrets: null, onStep: null);
         Assert.IsTrue(CanStart());
-        Assert.IsFalse(File.Exists(file));
+        Assert.IsFalse(File.Exists(settings));
+        Assert.IsFalse(File.Exists(secrets));
     }
 
     [TestMethod]
@@ -158,17 +161,18 @@ public sealed class SystemInstallerTests
         content[1000] ^= 1;
         Write(file, content);
         using SystemInstaller installer = Open();
-        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => installer.WriteAsync(s_pairing, s_settings, onStep: null));
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => installer.WriteAsync(s_pairing, s_settings, s_secrets, onStep: null));
         Assert.IsFalse(CanStart());
     }
 
     [TestMethod]
     [DataRow("pairing.json")]
     [DataRow("settings.json")]
+    [DataRow("secrets.json")]
     public async Task A_file_that_the_disk_did_not_keep_is_found(string name)
     {
         using SystemInstaller installer = Open();
-        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => installer.WriteAsync(s_pairing, s_settings, step =>
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => installer.WriteAsync(s_pairing, s_settings, s_secrets, step =>
         {
             if (step == SystemCopyStep.Written) Write($"disk/melody/{name}", new byte[new FileInfo(Path.Combine(_root, "disk/melody", name)).Length]);
             return Task.CompletedTask;
@@ -179,15 +183,15 @@ public sealed class SystemInstallerTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task A_failed_or_cancelled_installation_erases_both_private_files(bool cancel)
+    public async Task A_failed_or_cancelled_installation_erases_all_private_files(bool cancel)
     {
         using SystemInstaller installer = Open();
         using var stop = new CancellationTokenSource();
-        Task<string?> installation = installer.WriteAsync(s_pairing, s_settings, step =>
+        Task<string?> installation = installer.WriteAsync(s_pairing, s_settings, s_secrets, step =>
         {
             if (step == SystemCopyStep.Written)
             {
-                foreach (string name in new[] { "pairing.json", "settings.json" })
+                foreach (string name in new[] { "pairing.json", "settings.json", "secrets.json" })
                     File.CreateHardLink(Path.Combine(_root, name), Path.Combine(_root, "disk", "melody", name));
                 if (cancel) stop.Cancel();
                 else Write("disk/melody/a/vmlinuz", [0]);
@@ -197,7 +201,7 @@ public sealed class SystemInstallerTests
         if (cancel) await Assert.ThrowsAsync<OperationCanceledException>(() => installation);
         else await Assert.ThrowsExactlyAsync<InvalidDataException>(() => installation);
         Assert.IsFalse(CanStart());
-        foreach (string name in new[] { "pairing.json", "settings.json" })
+        foreach (string name in new[] { "pairing.json", "settings.json", "secrets.json" })
         {
             Assert.IsFalse(File.Exists(Path.Combine(_root, "disk", "melody", name)));
             byte[] erased = File.ReadAllBytes(Path.Combine(_root, name));
@@ -212,7 +216,7 @@ public sealed class SystemInstallerTests
         {
             if (CanStart()) throw new IOException("The last write was not confirmed.");
         });
-        await Assert.ThrowsExactlyAsync<IOException>(() => installer.WriteAsync(s_pairing, s_settings, onStep: null));
+        await Assert.ThrowsExactlyAsync<IOException>(() => installer.WriteAsync(s_pairing, s_settings, s_secrets, onStep: null));
         AssertComplete();
     }
 
@@ -220,21 +224,21 @@ public sealed class SystemInstallerTests
     public async Task Without_a_boot_loader_or_settings_of_the_machine()
     {
         File.Delete(Path.Combine(_root, "stick/melody/machine.cfg"));
-        using (SystemInstaller installer = Open()) await installer.WriteAsync(s_pairing, s_settings, onStep: null);
+        using (SystemInstaller installer = Open()) await installer.WriteAsync(s_pairing, s_settings, s_secrets, onStep: null);
         Assert.IsFalse(File.Exists(Path.Combine(_root, "disk/melody/machine.cfg")));
 
         Directory.Delete(Path.Combine(_root, "disk"), recursive: true);
         Directory.CreateDirectory(Path.Combine(_root, "disk"));
         File.Delete(Path.Combine(_root, "stick", s_loader));
         using (SystemInstaller installer = Open(static () => Assert.Fail("Something was written.")))
-            Assert.Contains(s_loader, (await Assert.ThrowsExactlyAsync<InvalidDataException>(() => installer.WriteAsync(s_pairing, s_settings, onStep: null))).Message);
+            Assert.Contains(s_loader, (await Assert.ThrowsExactlyAsync<InvalidDataException>(() => installer.WriteAsync(s_pairing, s_settings, s_secrets, onStep: null))).Message);
     }
 
     [TestMethod]
     public async Task A_firmware_that_refuses_the_entry_is_a_warning()
     {
         using SystemInstaller installer = Open(refuses: true);
-        Assert.Contains("The firmware has not taken the entry 'Melody'", (await installer.WriteAsync(s_pairing, s_settings, onStep: null))!);
+        Assert.Contains("The firmware has not taken the entry 'Melody'", (await installer.WriteAsync(s_pairing, s_settings, s_secrets, onStep: null))!);
         AssertComplete();
     }
 
@@ -347,6 +351,7 @@ public sealed class SystemInstallerTests
         CollectionAssert.AreEqual(SystemDiskLayout.CreateDefaultFile('A'), files["melody/default"]);
         CollectionAssert.AreEqual(s_pairing, files["melody/pairing.json"]);
         CollectionAssert.AreEqual(s_settings, files["melody/settings.json"]);
+        CollectionAssert.AreEqual(s_secrets, files["melody/secrets.json"]);
     }
 
     private Dictionary<string, byte[]> ReadFiles(string folder) =>

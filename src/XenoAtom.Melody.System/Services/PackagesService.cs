@@ -70,7 +70,7 @@ internal sealed class PackagesService : IPackages
     internal Func<bool> IsConfirmed { get; init; } = static () => true;
 
     /// <summary>Gets or sets what gives the settings of this machine for another disk. See <see cref="SettingsManager.ExportAsync"/>. No setting changes meanwhile, because the caller has the gate.</summary>
-    internal Func<Task<byte[]?>> ExportSettings { get; init; } = static () => Task.FromResult<byte[]?>(null);
+    internal Func<Task<TransferredSettings?>> ExportSettings { get; init; } = static () => Task.FromResult<TransferredSettings?>(null);
 
     /// <summary>
     /// Tells why nobody may change now what other versions of the system or of a service read too, such as the settings: the version that runs is only tried, and the one from before can come back. Whoever asks has the
@@ -214,7 +214,18 @@ internal sealed class PackagesService : IPackages
             Begin: $"The system that runs is installed on {disk}.",
             DoesNotFit: $"The system cannot be installed on {disk}",
             Failed: $"The system was not installed completely on {disk}, so the disk does not start");
-        await foreach (CopyProgress value in CopyAsync(pass, texts, JsonRpcErrorCodes.WrongState, async (onStep, stop) => await _machine.InstallToDiskAsync(disk, await ExportSettings(), onStep, stop), cancellationToken)) yield return value;
+        await foreach (CopyProgress value in CopyAsync(pass, texts, JsonRpcErrorCodes.WrongState, async (onStep, stop) =>
+        {
+            TransferredSettings? settings = await ExportSettings();
+            try
+            {
+                return await _machine.InstallToDiskAsync(disk, settings, onStep, stop);
+            }
+            finally
+            {
+                settings?.Clear();
+            }
+        }, cancellationToken)) yield return value;
     }
 
     /// <summary>Writes a copy of the system, as the only one that does, and gives its progress. An exception of the machine becomes an error that says whether something has changed.</summary>

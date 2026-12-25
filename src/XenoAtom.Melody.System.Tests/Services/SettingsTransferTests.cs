@@ -19,18 +19,26 @@ namespace XenoAtom.Melody.System.Tests;
 public sealed class SettingsTransferTests
 {
     private const string Machine = MachineService.Group;
-    private const string ClockValues = """{"zone":"CET","cards":{"a":null}}""", DisplayValues = """{"place":"Lab"}""", MachineValues = """{"name":"lab-1"}""";
+    private const string ClockValues = """{"zone":"CET","cards":{"a":null},"password":{"$secret":14},"networks":{"home":{"ssid":"Home","password":{"$secret":9}}}}""", DisplayValues = """{"place":"Lab"}""", MachineValues = """{"name":"lab-1"}""";
+
+    // The disk gives the passwords its own numbers.
+    private const string SavedClock = """{"zone":"CET","cards":{"a":null},"password":{"$secret":true},"networks":{"home":{"ssid":"Home","password":{"$secret":true}}}}""";
+
+    // Nothing else has these texts, so a search finds each copy.
+    private const string Password = "first-7c1e \"é\\", InEntry = "second-93ab";
 
     private readonly string _root = Directory.CreateTempSubdirectory("melody-transfer-").FullName;
 
     // The groups of the image: two of a service, and the one of System.
-    private readonly BootPlan _image = CreateImage(TestSettings.Zone, TestSettings.Cards);
+    private readonly BootPlan _image = CreateImage(TestSettings.Zone, TestSettings.Cards, TestSettings.Password, TestSettings.Networks);
 
     private string Stick => Path.Combine(_root, "stick");
 
     private string Disk => Path.Combine(_root, "disk");
 
     private string OnPartition => Path.Combine(_root, "esp", SystemDiskLayout.SettingsFile);
+
+    private string PasswordsOnPartition => Path.Combine(_root, "esp", SystemDiskLayout.SecretsFile);
 
     [TestInitialize]
     public void Create()
@@ -67,29 +75,54 @@ public sealed class SettingsTransferTests
         SettingsTransfer.Import(esp, OpenDisk(onStep), _image);
     }
 
-    private void Transfer(params (string Group, string Values)[] groups) =>
+    /// <summary>Writes the files as an installer. The numbers of the passwords are those of the other machine, which has used more of them.</summary>
+    private void Transfer(params (string Group, string Values)[] groups)
+    {
         File.WriteAllBytes(OnPartition, SettingsFile.Write(groups.ToDictionary(static group => group.Group, static group => JsonNode.Parse(group.Values)!.AsObject())));
+        File.WriteAllBytes(PasswordsOnPartition, TransferredSecrets.Write(new()
+        {
+            [Clock] = new() { [14] = new NewSecret("password", """{"zone":"CET"}""", Password), [9] = new NewSecret("networks/home/password", """{"isOpen":false,"ssid":"Home"}""", InEntry) },
+        }));
+    }
 
     private void TransferAll() => Transfer((Clock, ClockValues), (Display, DisplayValues), (Machine, MachineValues));
+
+    /// <summary>Checks that the disk has both passwords of the clock, under the numbers that the group names, and no other one.</summary>
+    private void AssertPasswords(string password = Password, string inEntry = InEntry)
+    {
+        SettingsStore store = OpenDisk();
+        store.CollectSecrets(Clock, Clock);
+        var texts = new Dictionary<int, string>();
+        StoredSecrets secrets = store.LoadSecrets(Clock, Clock, ServiceRule.ImageSigner, texts);
+        Assert.IsNull(secrets.Problem);
+        JsonObject values = store.Load(Clock, Clock, ServiceRule.ImageSigner).Current!.Values;
+        int first = SecretReference.GetNumber(values["password"]), second = SecretReference.GetNumber(values["networks"]!["home"]!["password"]);
+        CollectionAssert.AreEquivalent(new[] { first, second }, texts.Keys);
+        Assert.AreEqual(("password", password), (secrets.Find(first)!.Path, texts[first]));
+        Assert.AreEqual(("networks/home/password", inEntry), (secrets.Find(second)!.Path, texts[second]));
+    }
 
     private (int Revision, string Values)? Read(string group)
     {
         StoredSettings stored = OpenDisk().Load(group == Display ? Clock : group, group, ServiceRule.ImageSigner);
         Assert.IsNull(stored.Problem);
-        return stored.Current is { } current ? (current.Revision, current.Values.ToJsonString()) : null;
+        return stored.Current is { } current ? (current.Revision, SettingsLayers.HideSecrets(current.Values)!.ToJsonString()) : null;
     }
 
     private void AssertAllAreThere()
     {
-        Assert.AreEqual((1, ClockValues), Read(Clock));
+        Assert.AreEqual((1, SavedClock), Read(Clock));
         Assert.AreEqual((1, DisplayValues), Read(Display));
         Assert.AreEqual((1, MachineValues), Read(Machine));
+        AssertPasswords();
         AssertPartitionIsClean();
     }
 
     private void AssertPartitionIsClean() => Assert.IsEmpty(Directory.GetFiles(Path.GetDirectoryName(OnPartition)!), "The settings are still on the partition that everybody can read.");
 
-    private async Task<byte[]?> ExportAsync(SettingsMachine machine) => await machine.RunAsync(settings => settings.ExportAsync(machine.Harness.Manager.Plan));
+    private async Task<byte[]?> ExportAsync(SettingsMachine machine) => (await ExportAllAsync(machine))?.Settings;
+
+    private static async Task<TransferredSettings?> ExportAllAsync(SettingsMachine machine) => await machine.RunAsync(settings => settings.ExportAsync(machine.Harness.Manager.Plan));
 
     /// <summary>The goal of all this: the machine on the disk has the settings that it had on the stick.</summary>
     [TestMethod]
@@ -142,6 +175,71 @@ public sealed class SettingsTransferTests
             await settings.StartSystemAsync();
             return true;
         });
+    }
+
+    private const string Members = $"{TestSettings.Zone}, {TestSettings.Password}, {TestSettings.Networks}";
+
+    private static async Task SetPasswordAsync(SettingsMachine machine, ISettings client, string path, string text, params SettingEdit[] edits)
+    {
+        string id = CreateId();
+        Assert.IsEmpty(await client.SetPasswordsAsync(new PasswordsRequest(id, Clock, (await ReadAsync(client)).View, edits, [new SettingPassword(path, text)])).WaitAsync(ManagerHarness.Timeout));
+        await AdvanceUntilEndAsync(machine, client, id);
+        SettingsChange end = await UntilAsync(client, id);
+        Assert.AreEqual(SettingsResult.Saved, end.Result, end.Error);
+    }
+
+    [TestMethod]
+    public async Task TheNewDisk_HasThePasswordsOfTheStick()
+    {
+        TransferredSettings transferred;
+        string? before;
+        await using (SettingsMachine stick = new(Stick, members: Members))
+        {
+            await stick.StartAsync();
+            ISettings client = stick.OpenEditor();
+            await SetPasswordAsync(stick, client, "password", "earlier-55c0");
+            await SetPasswordAsync(stick, client, "password", Password, new SettingEdit("zone", SettingEditKind.Set, "\"CET\""));
+            await SetPasswordAsync(stick, client, "networks/home/password", InEntry, new SettingEdit("networks/home", SettingEditKind.Set, """{"ssid":"Home"}"""));
+            transferred = (await ExportAllAsync(stick))!;
+            before = await stick.StartAsync();
+        }
+
+        // The settings have only numbers. Nobody can apply the other file, and the message does not have a part of it.
+        string settings = Encoding.UTF8.GetString(transferred.Settings), secrets = Encoding.UTF8.GetString(transferred.Secrets!);
+        Assert.DoesNotContain("first-7c1e", settings);
+        Assert.DoesNotContain(InEntry, settings);
+        Assert.Contains(InEntry, secrets);
+        Assert.DoesNotContain("earlier-55c0", secrets);
+        Assert.DoesNotContain("7c1e", Assert.ThrowsExactly<InvalidDataException>(() => SettingsFile.Read(transferred.Secrets!)).ToString());
+        Assert.DoesNotContain("CET", Assert.ThrowsExactly<InvalidDataException>(() => TransferredSecrets.Read(transferred.Settings)).ToString());
+
+        await using (SettingsMachine disk = new(Disk, members: Members))
+        {
+            File.WriteAllBytes(OnPartition, transferred.Settings);
+            File.WriteAllBytes(PasswordsOnPartition, transferred.Secrets!);
+            using (var esp = new EspVolume(Path.Combine(_root, "esp"))) SettingsTransfer.Import(esp, new SettingsStore(disk.Root, TimeProvider.System), disk.Harness.Manager.Plan);
+            string? after = await disk.StartAsync();
+            Assert.AreEqual(before, after);
+            Assert.Contains(InEntry, after!);
+            Assert.IsEmpty((await disk.ReadAsync()).Problems);
+        }
+        AssertPartitionIsClean();
+
+        // The memory of System does not need them any more.
+        transferred.Clear();
+        Assert.IsTrue(Array.TrueForAll(transferred.Secrets!, static value => value == 0));
+    }
+
+    /// <summary>The installation would succeed, and then the service on the disk could not work.</summary>
+    [TestMethod]
+    public async Task Export_RefusesALostPassword()
+    {
+        await using SettingsMachine machine = new(Stick, members: Members);
+        await machine.StartAsync();
+        await SetPasswordAsync(machine, machine.OpenEditor(), "password", Password);
+        File.Delete(Path.Combine(Stick, "state", "secrets", Clock, "main.json"));
+        Assert.AreEqual($"A password of {Clock} cannot be taken along. System does not have it any more. 'melody settings get {Clock}' shows which one is lost. Set it again, or set it to null.",
+            (await Assert.ThrowsExactlyAsync<InvalidDataException>(() => ExportAllAsync(machine))).Message);
     }
 
     /// <summary>Old names and removed entries go along as they are: only the service on the new disk can convert them, and nothing is lost when that machine starts an older system.</summary>
@@ -255,14 +353,14 @@ public sealed class SettingsTransferTests
             }
             catch (PowerCutException)
             {
-                Assert.IsTrue(File.Exists(OnPartition), "Not everything is saved yet.");
+                Assert.IsTrue(File.Exists(OnPartition) && File.Exists(PasswordsOnPartition), "Not everything is saved yet.");
             }
             Start();
             AssertAllAreThere();
             Directory.Delete(Path.Combine(Disk, "state"), recursive: true);
         }
         AssertAllAreThere();
-        Assert.IsGreaterThanOrEqualTo(3 * 5, cuts, "Each of the three groups has at least five steps.");
+        Assert.IsGreaterThanOrEqualTo(3 * 5 + 1, cuts, "Each of the three groups has at least five steps, and the passwords have one more.");
     }
 
     /// <summary>Some groups were saved before the power has failed. A person can change them before the others arrive.</summary>
@@ -283,13 +381,15 @@ public sealed class SettingsTransferTests
     public void PowerCut_BeforeTheErase_NewerSettingsStay()
     {
         TransferAll();
-        byte[] content = File.ReadAllBytes(OnPartition);
+        byte[] content = File.ReadAllBytes(OnPartition), passwords = File.ReadAllBytes(PasswordsOnPartition);
         Start();
         OpenDisk().Save(Clock, Clock, ServiceRule.ImageSigner, new JsonObject { ["zone"] = "EST" }, new SettingsAuthor("test"), []);
         OpenDisk().Save(Clock, Display, ServiceRule.ImageSigner, [], new SettingsAuthor("test"), []);
 
         File.WriteAllBytes(OnPartition, content);
+        File.WriteAllBytes(PasswordsOnPartition, passwords);
         Start();
+        Assert.DoesNotContain(InEntry, File.ReadAllText(Path.Combine(Disk, "state", "secrets", Clock, "main.json")), "The password that a person has removed does not come back.");
         Assert.AreEqual((2, """{"zone":"EST"}"""), Read(Clock));
         Assert.AreEqual((2, "{}"), Read(Display));
         Assert.AreEqual((1, MachineValues), Read(Machine));
@@ -336,23 +436,45 @@ public sealed class SettingsTransferTests
 
     /// <summary>The zeros are written, all of them or only some sectors, and the file still has its name.</summary>
     [TestMethod]
-    [DataRow(0, 1000)]
-    [DataRow(0, 20)]
-    [DataRow(20, 1000)]
-    public void PowerCut_InsideTheErase_ErasesTheRest(int from, int to)
+    [DataRow(false, 0, 1000)]
+    [DataRow(false, 0, 20)]
+    [DataRow(false, 20, 1000)]
+    [DataRow(true, 0, 1000)]
+    [DataRow(true, 0, 20)]
+    [DataRow(true, 20, 1000)]
+    public void PowerCut_InsideTheErase_ErasesTheRest(bool ofPasswords, int from, int to)
     {
         TransferAll();
-        byte[] content = File.ReadAllBytes(OnPartition);
+        byte[] content = File.ReadAllBytes(OnPartition), passwords = File.ReadAllBytes(PasswordsOnPartition);
         Start();
-        content.AsSpan(from..Math.Min(to, content.Length)).Clear();
+
+        // The passwords go first. When only the settings have zeros, the passwords are gone already.
+        byte[] erased = ofPasswords ? passwords : content;
+        erased.AsSpan(from..Math.Min(to, erased.Length)).Clear();
         File.WriteAllBytes(OnPartition, content);
+        if (ofPasswords) File.WriteAllBytes(PasswordsOnPartition, passwords);
         using (var log = new TestLog())
         {
-            Start(static step => Assert.Fail($"{step}"));
+            Start(WritesNothing);
             Assert.DoesNotContain(static entry => entry.Level >= LogLevel.Warn, log.Entries);
         }
         AssertAllAreThere();
     }
+
+    /// <summary>The passwords are gone, and the settings still have their file with the numbers of the other machine.</summary>
+    [TestMethod]
+    public void PowerCut_BetweenTheTwoErases_ChangesNothing()
+    {
+        TransferAll();
+        byte[] content = File.ReadAllBytes(OnPartition);
+        Start();
+        File.WriteAllBytes(OnPartition, content);
+        Start(WritesNothing);
+        AssertAllAreThere();
+    }
+
+    /// <summary>The disk can be asked once more to confirm what it has.</summary>
+    private static void WritesNothing(SettingsSaveStep step) => Assert.AreEqual(SettingsSaveStep.Flush, step);
 
     /// <summary>The disk refuses to write one group. The file stays until a later start has saved this group too.</summary>
     [TestMethod]
@@ -367,7 +489,7 @@ public sealed class SettingsTransferTests
         {
             if (step.ToString() == failing && ++count == 2) throw new IOException("The disk is full.");
         });
-        Assert.AreEqual((1, ClockValues), Read(Clock));
+        Assert.AreEqual((1, SavedClock), Read(Clock));
         Assert.IsNull(Read(Display));
         Assert.AreEqual((1, MachineValues), Read(Machine), "One group does not cost the others.");
         Assert.IsTrue(File.Exists(OnPartition));
@@ -396,7 +518,7 @@ public sealed class SettingsTransferTests
 
         void AssertStays()
         {
-            Assert.AreEqual((1, ClockValues), Read(Clock));
+            Assert.AreEqual((1, SavedClock), Read(Clock));
             Assert.IsTrue(File.Exists(OnPartition));
         }
     }
@@ -418,12 +540,31 @@ public sealed class SettingsTransferTests
         }
     }
 
+    /// <summary>The disk is full when the passwords come, so the group that names them does not come either.</summary>
     [TestMethod]
-    public void TheFirstStart_OverwritesTheWholeFileBeforeDeletingIt()
+    public void PasswordsThatCannotBeSaved_KeepTheFiles()
+    {
+        TransferAll();
+        Start(static step =>
+        {
+            if (step == SettingsSaveStep.Secrets) throw new IOException("The disk is full.");
+        });
+        Assert.IsNull(Read(Clock));
+        Assert.AreEqual((1, DisplayValues), Read(Display));
+        Assert.IsTrue(File.Exists(OnPartition) && File.Exists(PasswordsOnPartition));
+
+        Start();
+        AssertAllAreThere();
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void TheFirstStart_OverwritesTheWholeFileBeforeDeletingIt(bool ofPasswords)
     {
         TransferAll();
         string space = Path.Combine(_root, "space");
-        File.CreateHardLink(space, OnPartition);
+        File.CreateHardLink(space, ofPasswords ? PasswordsOnPartition : OnPartition);
         long length = new FileInfo(space).Length;
         Start();
         CollectionAssert.AreEqual(new byte[length], File.ReadAllBytes(space));
@@ -441,7 +582,7 @@ public sealed class SettingsTransferTests
             Assert.Contains("sample.gone", entry.Message);
             Assert.DoesNotContain("private", entry.Message);
         }
-        Assert.AreEqual((1, ClockValues), Read(Clock));
+        Assert.AreEqual((1, SavedClock), Read(Clock));
         Assert.IsFalse(Directory.Exists(Path.Combine(Disk, "state", "settings", "sample.gone")));
         AssertPartitionIsClean();
     }
@@ -469,6 +610,46 @@ public sealed class SettingsTransferTests
         }
         Assert.IsNull(Read(Clock));
         AssertPartitionIsClean();
+    }
+
+    /// <summary>The settings count without the passwords, and the service and a person see that these are lost. Nobody mistakes them for passwords that nobody has set.</summary>
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow("")]
+    [DataRow("private")]
+    [DataRow("""{ "format": 2, "secrets": {} }""")]
+    [DataRow("""{ "format": 1, "groups": { "sample.clock": { "zone": "private" } } }""")]
+    [DataRow("""{ "format": 1, "secrets": { "sample.clock": null } }""")]
+    [DataRow("""{ "format": 1, "secrets": { "sample.clock": { "private": {} } } }""")]
+    [DataRow("""{ "format": 1, "secrets": { "sample.clock": { "14": null } } }""")]
+    [DataRow("""{ "format": 1, "secrets": { "sample.clock": { "0": { "path": "password", "belongsTo": "{}", "text": "private" } } } }""")]
+    [DataRow("""{ "format": 1, "secrets": { "sample.clock": { "14": { "path": "password", "belongsTo": "private", "text": "private" } } } }""")]
+    [DataRow("""{ "format": 1, "secrets": { "sample.clock": { "14": { "path": "password", "belongsTo": "{}", "text": "" } } } }""")]
+    [DataRow("""{ "format": 1, "secrets": { "sample.clock": { "14": { "path": "password", "belongsTo": "{}", "text": "\ud800private" } } } }""")]
+    public async Task UnusablePasswords_AreErased_AndAreLost(string? content)
+    {
+        TransferAll();
+        if (content is null) File.Delete(PasswordsOnPartition);
+        else File.WriteAllText(PasswordsOnPartition, content);
+        using (var log = new TestLog())
+        {
+            Start();
+            TestLogEntry[] entries = [.. log.Entries.Where(static entry => entry.Level >= LogLevel.Warn)];
+            Assert.HasCount(content is null ? 0 : 1, entries);
+            foreach (TestLogEntry entry in entries) Assert.DoesNotContain("private", entry.Message);
+        }
+        Assert.AreEqual((1, SavedClock), Read(Clock));
+        AssertPartitionIsClean();
+
+        await using SettingsMachine machine = new(Disk, members: Members);
+        Assert.AreEqual("""{"zone":"CET","password":{"$secret":false}}""", await machine.StartAsync());
+        SettingProblem[] problems = (await machine.ReadAsync()).Problems;
+        Assert.AreSequenceEqual(new[] { "networks/home/password", "password" }, problems.Select(static problem => problem.Path).Where(static path => path.EndsWith("password")).Order(StringComparer.Ordinal));
+
+        // A new password gets a number that neither of the lost ones has.
+        ISettings client = machine.OpenEditor();
+        await SetPasswordAsync(machine, client, "password", "third-08fa");
+        Assert.IsTrue(await machine.StartAsync() is { } given && given.Contains("third-08fa") && !given.Contains("home"));
     }
 
     [TestMethod]

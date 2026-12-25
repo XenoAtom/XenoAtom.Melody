@@ -168,9 +168,9 @@ internal sealed partial class SettingsManager : ISettings
 
     /// <summary>Gets what this machine has saved for itself and for the services of its image. <c>melody setup</c> takes it along to another disk, see <see cref="SettingsTransfer"/>.</summary>
     /// <param name="image">The plan of the image, without packages. A package can have other groups than the service that it replaces, so this reads the files of the image.</param>
-    /// <returns>The content of the file for the new disk, or <see langword="null"/> when this machine has set nothing.</returns>
-    /// <exception cref="InvalidDataException">A group cannot be read or would not fit on the new disk.</exception>
-    internal async Task<byte[]?> ExportAsync(BootPlan image)
+    /// <returns>The files for the new disk, or <see langword="null"/> when this machine has set nothing.</returns>
+    /// <exception cref="InvalidDataException">A group cannot be read or would not fit on the new disk, or a password is lost.</exception>
+    internal async Task<TransferredSettings?> ExportAsync(BootPlan image)
     {
         if (Mode == SettingsMode.InMemory) return null;
         await _files.WaitAsync();
@@ -180,6 +180,7 @@ internal sealed partial class SettingsManager : ISettings
             {
                 EarlierSettings earlier = _earlier ?? EarlierSettings.Load(_earlierPath);
                 var groups = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+                var secrets = new Dictionary<string, Dictionary<int, NewSecret>>(StringComparer.Ordinal);
                 foreach ((string service, SettingsSchema schema) in SettingsTransfer.GetGroups(image))
                 {
                     var group = new Group(schema, _store.Load(service, schema.Name, ServiceRule.ImageSigner), earlier.Read(schema));
@@ -189,14 +190,33 @@ internal sealed partial class SettingsManager : ISettings
                     if (SettingsTransfer.FindSizeProblem(service, schema.Name, group.Overrides) is { } tooLarge)
                         throw new InvalidDataException($"{tooLarge} Reset some of them first.");
                     groups.Add(schema.Name, group.Overrides);
+                    if (ReadNewSecrets(service, group) is { Count: > 0 } own) secrets.Add(schema.Name, own);
                 }
-                return groups.Count == 0 ? null : SettingsFile.Write(groups);
+                return groups.Count == 0 ? null : TransferredSettings.Create(groups, secrets);
             });
         }
         finally
         {
             _files.Release();
         }
+    }
+
+    /// <summary>Reads the passwords of a group of the image that another disk has to get. It does not matter whether the service can have them now: the file of the group names them.</summary>
+    /// <exception cref="InvalidDataException">One is lost. Without it, the service on the other disk could not work, and nobody would know why.</exception>
+    private Dictionary<int, NewSecret> ReadNewSecrets(string service, Group group)
+    {
+        var secrets = new Dictionary<int, NewSecret>();
+        HashSet<int> numbers = SettingsStore.GetNumbers(group.Overrides);
+        if (numbers.Count == 0) return secrets;
+        var texts = new Dictionary<int, string>();
+        StoredSecrets stored = _store.LoadSecrets(service, group.Schema.Name, ServiceRule.ImageSigner, texts);
+        foreach (int number in numbers)
+        {
+            if (stored.Find(number) is not { } secret)
+                throw new InvalidDataException($"A password of {group.Schema.Name} cannot be taken along. {stored.Problem ?? "System does not have it any more."} 'melody settings get {group.Schema.Name}' shows which one is lost. Set it again, or set it to null.");
+            secrets.Add(number, new NewSecret(secret.Path, secret.BelongsTo, texts[number]));
+        }
+        return secrets;
     }
 
     /// <summary>Reads the files of a service, unless this has happened before.</summary>

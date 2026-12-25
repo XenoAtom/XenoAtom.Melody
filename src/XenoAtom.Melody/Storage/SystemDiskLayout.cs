@@ -36,6 +36,9 @@ public static class SystemDiskLayout
     /// </summary>
     public const string SettingsFile = "melody/settings.json";
 
+    /// <summary>The passwords that <see cref="SettingsFile"/> names, with their texts, for the same first start. Only System reads and writes this file.</summary>
+    public const string SecretsFile = "melody/secrets.json";
+
     /// <summary>What System writes for a person when no PC reaches the machine. Windows can read it.</summary>
     public const string ReportFile = "melody/report.txt";
 

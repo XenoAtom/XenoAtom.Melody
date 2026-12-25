@@ -69,6 +69,9 @@ internal sealed class StoredSecrets(int last, IReadOnlyDictionary<int, StoredSec
     /// <param name="reason">Why, in a sentence for a person.</param>
     internal StoredSecrets Withhold(string reason) => new(last, new Dictionary<int, StoredSecret>(), reason);
 
+    /// <summary>Finds a password.</summary>
+    internal StoredSecret? Find(int number) => secrets.GetValueOrDefault(number);
+
     /// <summary>Finds the size of a password in the message for the service, or 0 without it.</summary>
     internal int GetSize(int number) => secrets.GetValueOrDefault(number)?.Size ?? 0;
 
@@ -265,6 +268,29 @@ internal sealed partial class SettingsStore
             else if (value is JsonArray items)
             {
                 foreach (JsonNode? item in items) Add(item);
+            }
+        }
+    }
+
+    /// <summary>Gives each password among the values of a group another number.</summary>
+    /// <param name="values">The values. They are changed.</param>
+    /// <param name="numbers">The new number for each of <see cref="GetNumbers"/>.</param>
+    internal static void ReplaceNumbers(JsonNode? values, IReadOnlyDictionary<int, int> numbers)
+    {
+        if (values is JsonObject members)
+        {
+            foreach ((string name, JsonNode? member) in members.ToArray())
+            {
+                if (SecretReference.GetNumber(member) is > 0 and var number) members[name] = SecretReference.Create(numbers[number]);
+                else ReplaceNumbers(member, numbers);
+            }
+        }
+        else if (values is JsonArray items)
+        {
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (SecretReference.GetNumber(items[i]) is > 0 and var number) items[i] = SecretReference.Create(numbers[number]);
+                else ReplaceNumbers(items[i], numbers);
             }
         }
     }
