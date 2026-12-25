@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -66,12 +67,15 @@ internal sealed class SecretSettingAttribute([JsonRpcSchemaKeyword("x-secret")] 
     public bool IsSecret { get; } = isSecret;
 }
 
-/// <summary>Reads what System sends, and never writes a password.</summary>
-internal sealed class SecretConverter : JsonConverter<Secret>
+/// <summary>Reads the <see cref="Secret"/> that System sends, and never writes a password. It is public only because the JSON code that the compiler generates in the project of a service creates it.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed class SecretConverter : JsonConverter<Secret>
 {
     /// <summary>What everybody can see.</summary>
     internal const string Shown = "(secret)";
 
+    /// <inheritdoc/>
+    /// <exception cref="JsonException">The value is neither a text nor the mark that stands for a password.</exception>
     public override Secret Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
         // The start of the service has the text. A check has only a mark.
@@ -80,7 +84,12 @@ internal sealed class SecretConverter : JsonConverter<Secret>
         return SecretReference.TryRead(document.RootElement, out _, out bool isUsable) ? isUsable ? Secret.Hidden : Secret.Lost : throw new JsonException("This is not a password.");
     }
 
-    public override void Write(Utf8JsonWriter writer, Secret value, JsonSerializerOptions options) => writer.WriteStringValue(Shown);
+    /// <inheritdoc/>
+    public override void Write(Utf8JsonWriter writer, Secret value, JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        writer.WriteStringValue(Shown);
+    }
 }
 
 /// <summary>Writes the text of a password, only for the test machine: it is System there, and gives the service what the test has.</summary>

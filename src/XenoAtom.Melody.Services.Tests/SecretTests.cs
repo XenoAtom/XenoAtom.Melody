@@ -66,6 +66,15 @@ public sealed class SecretTests
         Assert.IsFalse(typeof(Secret).GetMethods(BindingFlags.Public | BindingFlags.Static).Any(static method => method.Name is "op_Implicit" or "op_Explicit"));
     }
 
+    /// <summary>This project sees the internal types of the library, and the project of a service does not. There, the compiler silently leaves a converter out that it cannot create, and no password can be read.</summary>
+    [TestMethod]
+    public void TheProjectOfAService_CanReadAPassword()
+    {
+        Type converter = typeof(Secret).GetCustomAttribute<JsonConverterAttribute>()!.ConverterType!;
+        Assert.IsTrue(converter.IsVisible, $"{converter} is not public.");
+        Assert.IsNotNull(converter.GetConstructor(Type.EmptyTypes), $"{converter} has no public constructor without parameters.");
+    }
+
     [TestMethod]
     [DataRow("""{"$secret":true}""", false)]
     [DataRow("""{"$secret":false}""", true)]
