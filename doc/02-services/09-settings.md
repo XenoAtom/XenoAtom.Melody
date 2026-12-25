@@ -278,7 +278,7 @@ System owns this group. An image cannot set either value. No service needs to re
 
 | Who | What happens |
 | :--- | :--- |
-| `melody.devlink` | It announces the new name. It keeps the old announcement until the new one is visible or five seconds have passed. Your PC recognizes the machine by its key. The pairing, open connections and name you use with `--device` stay the same. |
+| `melody.devlink` | It announces the new name. It keeps the old announcement for two more seconds after a first network card has announced the new name, so that the other cards can follow. After five seconds, the old one ends in any case. Your PC recognizes the machine by its key. The pairing, open connections and name you use with `--device` stay the same. |
 | `melody.dashboard` | It shows all times in the new time zone at once. |
 | `melody.network` | The DHCP server hears of the new name after the next start of the service. |
 | Each other service | A process gets both values at its start and keeps them: `Environment.MachineName` and `TimeZoneInfo.Local` change with its next start. |
