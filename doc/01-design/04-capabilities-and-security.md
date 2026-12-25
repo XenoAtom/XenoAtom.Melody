@@ -165,7 +165,7 @@ Every client of `melody.services` can see [which services run and why](../02-ser
 
 | Permission | What it allows | Who has it in `XenoAtom.Melody.Image` |
 | :--- | :--- | :--- |
-| `melody.services/control` | Start, stop or restart any service | `melody.dashboard`, which starts the demo |
+| `melody.services/control` | Start, stop or restart any service | `melody.dashboard`, which starts the demo and the settings page |
 | `melody.services/power` | Switch off the machine, reboot it or start another generation | `melody.input`, for the power button |
 | `melody.settings/read` | Read all settings with their values, and their history | `melody.settings-page` |
 | `melody.settings/propose` | Ask a person for a change of a setting | Nobody |

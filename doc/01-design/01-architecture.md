@@ -76,7 +76,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.Services.Testing` | `TestMachine`: runs a service in a normal test, on Windows too, with the real host and event loop and the connections in memory |
 | `XenoAtom.Melody.Surfaces` / `.Tests` | What an [app on the screen](../02-services/01-writing-a-service.md#apps-on-the-screen) uses: its surface and events, and the swapchains for the CPU and for `XenoAtom.Graphics` |
 | `XenoAtom.Melody.DemoApp` / `.Tests` | The app `melody.demo`: a cube, as the example of an app that draws with the GPU |
-| `XenoAtom.Melody.Dashboard` / `.Tests` | The app `melody.dashboard`: the services, the last messages, the PCs that are connected, and a button that starts the demo |
+| `XenoAtom.Melody.Dashboard` / `.Tests` | The app `melody.dashboard`: the services, the last messages, the PCs that are connected, and buttons that start the demo and the settings page |
 | `XenoAtom.Melody.SettingsApp` / `.Tests` | The app `melody.settings-page`: [the settings on the machine itself](../02-services/09-settings.md#the-settings-page), and the questions that only a person can answer. The `SettingsPage` of `XenoAtom.Melody.Builder` is something else: it writes the page of the docs with all settings. |
 | `XenoAtom.Melody.Services.Generators` / `.Tests` | Roslyn generator that writes the code that creates a service and connects it with its clients, without reflection, and the analyzers `MEL001` to `MEL012` |
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |

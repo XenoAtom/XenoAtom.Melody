@@ -10,13 +10,11 @@ using static XenoAtom.Melody.Dashboard.Palette;
 
 namespace XenoAtom.Melody.Dashboard;
 
-/// <summary>The picture of a <see cref="DashboardState"/>: the services at the top, the button below them, and the messages in the rest.</summary>
+/// <summary>The picture of a <see cref="DashboardState"/>: the services at the top, the buttons below them, and the messages in the rest.</summary>
 internal static class DashboardView
 {
-    private const string ButtonText = "Start the demo";
-
-    /// <summary>Gets the place of the button in an image of this size.</summary>
-    internal static Rectangle GetButton(int width, int height) => new Layout(width, height).Button;
+    /// <summary>Gets the place of a button in an image of this size.</summary>
+    internal static Rectangle GetPlace(DashboardButton button, int width, int height) => new Layout(width, height).GetPlace(button);
 
     internal static void Draw(Canvas canvas, DashboardState state)
     {
@@ -24,7 +22,7 @@ internal static class DashboardView
         canvas.Fill(new Rectangle(0, 0, canvas.Width, canvas.Height), Background);
         DrawHeader(canvas, layout, state);
         DrawServices(canvas, layout, state);
-        DrawButton(canvas, layout, state);
+        DrawButtons(canvas, layout, state);
         DrawMessages(canvas, layout, state);
     }
 
@@ -87,16 +85,21 @@ internal static class DashboardView
         return string.Create(CultureInfo.InvariantCulture, $"{Cut(service.Id, 27),-39}{Format(service.Since, "HH:mm:ss", zone)}  {process,-16}{restarts}");
     }
 
-    private static void DrawButton(Canvas canvas, Layout layout, DashboardState state)
+    private static void DrawButtons(Canvas canvas, Layout layout, DashboardState state)
     {
-        canvas.Fill(layout.Button, state.IsButtonHovered && !state.IsDemoStarting ? HoveredButtonBackground : ButtonBackground);
-        canvas.DrawBorder(layout.Button, state.IsDemoStarting ? Border : Accent, layout.Scale);
-        Rectangle text = layout.GetContent(layout.Button);
-        canvas.DrawText(state.IsDemoStarting ? "Starting" : ButtonText, text, state.IsDemoStarting ? MutedText : Text, layout.Scale);
+        bool isStarting = state.Starting is not null;
+        foreach (DashboardButton button in DashboardButton.All)
+        {
+            Rectangle place = layout.GetPlace(button);
+            canvas.Fill(place, state.Hovered == button && !isStarting ? HoveredButtonBackground : ButtonBackground);
+            canvas.DrawBorder(place, isStarting ? Border : Accent, layout.Scale);
+            canvas.DrawText(state.Starting == button ? "Starting" : button.Text, layout.GetContent(place), isStarting ? MutedText : Text, layout.Scale);
+        }
 
-        Rectangle hint = Rectangle.FromLTRB(layout.Button.Right + layout.Margin, text.Top, layout.Header.Right, text.Bottom);
-        if (state.DemoFault is null) canvas.DrawText("or press Enter", hint, MutedText, layout.Scale);
-        else canvas.DrawText(ToLine(state.DemoFault), hint, Bad, layout.Scale);
+        Rectangle last = layout.GetPlace(DashboardButton.All[^1]), text = layout.GetContent(last);
+        Rectangle hint = Rectangle.FromLTRB(last.Right + layout.Margin, text.Top, layout.Header.Right, text.Bottom);
+        if (state.StartFault is null) canvas.DrawText("Enter starts the demo, and S opens the settings", hint, MutedText, layout.Scale);
+        else canvas.DrawText(ToLine(state.StartFault), hint, Bad, layout.Scale);
     }
 
     private static void DrawMessages(Canvas canvas, Layout layout, DashboardState state)
@@ -169,8 +172,8 @@ internal static class DashboardView
             int buttonHeight = LineHeight + 2 * Margin;
             int left = Math.Max(height - top - buttonHeight - 3 * Margin, 0);
             Services = new Rectangle(Margin, top, lineWidth, left / 2);
-            Button = new Rectangle(Margin, Services.Bottom + Margin, BitmapFont8x8.MeasureWidth(ButtonText, Scale) + 2 * Margin, buttonHeight);
-            Messages = new Rectangle(Margin, Button.Bottom + Margin, lineWidth, left - left / 2);
+            Buttons = new Rectangle(Margin, Services.Bottom + Margin, lineWidth, buttonHeight);
+            Messages = new Rectangle(Margin, Buttons.Bottom + Margin, lineWidth, left - left / 2);
         }
 
         internal int Scale { get; }
@@ -183,9 +186,22 @@ internal static class DashboardView
 
         internal Rectangle Services { get; }
 
-        internal Rectangle Button { get; }
+        /// <summary>Gets the row with all buttons.</summary>
+        internal Rectangle Buttons { get; }
 
         internal Rectangle Messages { get; }
+
+        internal Rectangle GetPlace(DashboardButton button)
+        {
+            int x = Buttons.X;
+            foreach (DashboardButton other in DashboardButton.All)
+            {
+                int width = BitmapFont8x8.MeasureWidth(other.Text, Scale) + 2 * Margin;
+                if (other == button) return Buttons with { X = x, Width = width };
+                x += width + Margin;
+            }
+            throw new ArgumentException($"'{button.Text}' is not a button of the dashboard.", nameof(button));
+        }
 
         internal Rectangle GetContent(Rectangle area) => Rectangle.Inflate(area, -Margin, -Margin);
 

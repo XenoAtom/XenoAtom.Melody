@@ -16,7 +16,6 @@ namespace XenoAtom.Melody.Dashboard;
 /// </summary>
 internal sealed class DashboardApp
 {
-    private const string Demo = "melody.demo";
     private const int MaxMessages = 200;
 
     private static readonly TimeSpan s_retryDelay = TimeSpan.FromSeconds(1);
@@ -212,35 +211,50 @@ internal sealed class DashboardApp
         {
             if (e.CloseRequested is true) return;
             if (e.Resized is not null) NotifyChange();
-            if (e.HasFocus is false) Update(static state => state with { IsButtonHovered = false }); // The pointer is in another app.
-            if (e.Pointer is { } pointer) Update(state => state with { IsButtonHovered = IsOnButton(pointer) });
-            _surface.SetCursor(GetState().IsButtonHovered ? CursorShape.Hand : CursorShape.Arrow);
-            if (e.Key is { IsDown: true, Key: KeyNames.Enter or KeyNames.Space } || (e.Button is { IsDown: true, Button: PointerButton.Left } && GetState().IsButtonHovered)) _ = StartDemoAsync();
+            if (e.HasFocus is false) Update(static state => state with { Hovered = null, StartFault = null }); // The pointer is in another app.
+            if (e.Pointer is { } pointer)
+            {
+                DashboardButton? hovered = FindButton(pointer);
+                Update(state => state with { Hovered = hovered });
+            }
+            DashboardButton? button = GetState().Hovered;
+            _surface.SetCursor(button is null ? CursorShape.Arrow : CursorShape.Hand);
+            DashboardButton? chosen = e switch
+            {
+                { Key: { IsDown: true, IsRepeat: false, Key: KeyNames.Enter or KeyNames.Space } } => DashboardButton.Demo,
+                { Key: { IsDown: true, IsRepeat: false, Text: "s" or "S" } } => DashboardButton.Settings,
+                { Button: { IsDown: true, Button: PointerButton.Left } } => button,
+                _ => null,
+            };
+            if (chosen is not null) _ = StartAsync(chosen);
         }
     }
 
-    private bool IsOnButton(PointerEvent pointer)
+    private DashboardButton? FindButton(PointerEvent pointer)
     {
         SurfaceSize size = _surface.Size;
-        return DashboardView.GetButton(size.Width, size.Height).Contains(new Point((int)pointer.X, (int)pointer.Y));
+        return Array.Find(DashboardButton.All, button => DashboardView.GetPlace(button, size.Width, size.Height).Contains(new Point((int)pointer.X, (int)pointer.Y)));
     }
 
-    /// <summary>Starts the demo. It then has its own surface, which comes to the front.</summary>
-    private async Task StartDemoAsync()
+    /// <summary>Starts the app of a button. It then has its own surface, which comes to the front.</summary>
+    private async Task StartAsync(DashboardButton button)
     {
         // Only the loop of the events calls this.
-        if (GetState().IsDemoStarting) return;
-        Update(static state => state with { IsDemoStarting = true, DemoFault = null });
-        string? fault = null;
+        DashboardState before = GetState();
+        if (before.Starting is not null) return;
+        Update(state => state with { Starting = button, StartFault = null });
+
+        // Only a new surface comes to the front by itself.
+        string? fault = Array.Exists(before.Services, service => service.Id == button.App && service.State == ServiceState.Ready) ? "This app runs already. Alt+Tab brings it to the front." : null;
         try
         {
-            await _services.StartAsync(Demo, _ended);
+            await _services.StartAsync(button.App, _ended);
         }
         catch (JsonRpcException exception)
         {
             fault = exception.Message;
         }
-        Update(state => state with { IsDemoStarting = false, DemoFault = fault });
+        Update(state => state with { Starting = null, StartFault = fault });
     }
 
     private DashboardState GetState()
