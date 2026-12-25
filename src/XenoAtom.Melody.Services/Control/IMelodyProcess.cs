@@ -34,7 +34,15 @@ public interface IMelodyProcess
     [Deadline(5)]
     Task<string> ReplaceSettingsAsync(string group, string values, CancellationToken cancellationToken);
 
-    /// <summary>Tells a process that tries settings (<see cref="StartInfo.IsTrial"/>) that they are saved now. It goes on with them.</summary>
+    /// <summary>Gives a service that is ready other values of a live group, see <see cref="IUseSettings{T}"/>. The answer means that it uses them, so it belongs to this change and to this process. The process tries the values until <see cref="KeepSettingsAsync"/>.</summary>
+    /// <param name="group">The name of the group.</param>
+    /// <param name="values">All values of the group that somebody has set, as a JSON object. For a password, there is only the mark that the group has one. It is the one that the process already has.</param>
+    /// <param name="cancellationToken">Is cancelled when System does not wait any longer.</param>
+    /// <returns>Why the service cannot use them, or <see langword="null"/>.</returns>
+    [Deadline(15)]
+    Task<string?> UseSettingsAsync(string group, string values, CancellationToken cancellationToken);
+
+    /// <summary>Tells a process that tries settings (<see cref="StartInfo.IsTrial"/>, <see cref="UseSettingsAsync"/>) that they are saved now. It goes on with them.</summary>
     /// <param name="cancellationToken">Not used, because there is no answer.</param>
     /// <returns>A task that ends when the message is sent.</returns>
     [OneWay]

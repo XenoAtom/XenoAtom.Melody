@@ -316,6 +316,8 @@ public sealed class SettingsTests
         Assert.AreEqual((JsonRpcErrorCodes.NotFound, "The app 'test.app' has no settings."), (exception.Code, exception.Message));
         exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Apps.Single().Contract.ReplaceSettingsAsync("test.app", "{}", default));
         Assert.AreEqual((JsonRpcErrorCodes.NotFound, "The app 'test.app' has no settings."), (exception.Code, exception.Message));
+        exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Apps.Single().Contract.UseSettingsAsync("test.app", "{}", default));
+        Assert.AreEqual((JsonRpcErrorCodes.NotFound, "The app 'test.app' has no settings."), (exception.Code, exception.Message));
     }
 
     private static async Task AssertRefusedAsync(string message, params object[] groups)

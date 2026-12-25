@@ -38,10 +38,11 @@ internal sealed class SettingsSchema
     // The marks of a password: the type Secret has the first two, and the attribute [BelongsTo] the third one.
     private const string WriteOnly = "writeOnly", IsSecret = "x-secret", BelongsTo = "x-belongs-to";
 
-    private SettingsSchema(string name, SettingRisk risk, SettingNode root)
+    private SettingsSchema(string name, SettingRisk risk, bool isLive, SettingNode root)
     {
         Name = name;
         Risk = risk;
+        IsLive = isLive;
         Root = root;
     }
 
@@ -53,6 +54,9 @@ internal sealed class SettingsSchema
 
     /// <summary>Gets what a change can break.</summary>
     internal SettingRisk Risk { get; }
+
+    /// <summary>Gets whether the service can use other values while it runs. Without this, it starts again.</summary>
+    internal bool IsLive { get; }
 
     /// <summary>Gets the settings.</summary>
     internal SettingNode Root { get; }
@@ -73,13 +77,13 @@ internal sealed class SettingsSchema
             var risk = SettingRisk.None;
             if (keywords.Find("x-risk") is not null) risk = keywords.GetEnum<SettingRisk>("x-risk");
 
-            // Without this feature, the setting would only look as if it were live.
-            if (keywords.Find("x-live") is not null) throw keywords.Fail("is live, which this version of Melody does not support yet");
+            // The build writes the keyword only when a group is live.
+            bool isLive = keywords.Find("x-live") is { } live && (live.ValueKind == JsonValueKind.True ? true : throw keywords.Fail("has an 'x-live' that is not true"));
             SettingNode root = ReadRecord(keywords, string.Empty, level: 1);
             VerifyReplacements(root);
             if (risk == SettingRisk.WeakensSecurity && HasSecret(root))
                 throw keywords.Fail($"has a password and the risk {nameof(SettingRisk.WeakensSecurity)}. A person has to allow each change of such a group after a question, and a question never has a password, so nobody could set it");
-            return new SettingsSchema(name, risk, root);
+            return new SettingsSchema(name, risk, isLive, root);
         }
         catch (InvalidOperationException exception)
         {

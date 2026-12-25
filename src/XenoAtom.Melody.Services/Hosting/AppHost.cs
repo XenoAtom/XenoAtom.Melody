@@ -54,6 +54,8 @@ internal sealed class AppHost(ServiceLoop loop, IJsonRpcTransport control, Servi
 
     public override Task<string> ReplaceSettingsAsync(string group, string values, CancellationToken cancellationToken) => throw HasNoSettings();
 
+    public override Task<string?> UseSettingsAsync(string group, string values, CancellationToken cancellationToken) => throw HasNoSettings();
+
     public override async Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken)
     {
         var client = new JsonRpcConnection(Platform.CreateTransport(Loop, connection, maxAttachments: 0), new JsonRpcOptions { Context = Loop, IsTracingEnabled = false });

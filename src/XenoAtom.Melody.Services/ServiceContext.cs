@@ -20,6 +20,9 @@ public sealed class ServiceContext
     // Any thread can read it. A change replaces it as a whole.
     private volatile Dictionary<string, string> _settings;
 
+    // System makes one change at a time. But the old values can come back while the service still tries the new ones, because it has needed too long.
+    private readonly SemaphoreSlim _use = new(1);
+
     internal ServiceContext(ServiceHost host, StartInfo info)
     {
         _host = host;
@@ -45,8 +48,8 @@ public sealed class ServiceContext
         ?? throw new InvalidOperationException($"The service '{Id}' has no state directory. Add [UseStateDirectory] to its class.");
 
     /// <summary>
-    /// Gets a group of settings, as a parameter of the constructor does. It does not change while the service runs, because the service starts again after a change. Only <see cref="ChangeSettingsAsync"/> gives this
-    /// process other values.
+    /// Gets a group of settings, as a parameter of the constructor does. The service starts again after a change, so the values stay the same while it runs. Only a change of the service itself with
+    /// <see cref="ChangeSettingsAsync"/> and a change of a live group with <see cref="IUseSettings{T}"/> give this process other values.
     /// </summary>
     /// <typeparam name="T">A record with a <see cref="MelodySettingsAttribute"/> that is a parameter of the constructor of the service.</typeparam>
     /// <returns>The record. What nobody has set has its default.</returns>
@@ -97,14 +100,9 @@ public sealed class ServiceContext
         // It cannot be cancelled: after a change that System has accepted, the service has to use the values.
         ServiceSettingsAnswer answer = await _host.System.ChangeSettingsAsync(new ServiceSettingsRequest(group.Name, [.. change.Edits], change.Id, change.Reason), CancellationToken.None);
         if (answer.Values is not { } marked) return answer.Problems;
-        _host.TrySettings();
         try
         {
-            // System sends no password again. Those that count now are the ones from before, at the same places.
-            string values = SecretReference.RestoreTexts(JsonNode.Parse(marked), JsonNode.Parse(_settings.GetValueOrDefault(group.Name, "{}")))!.ToJsonString();
-            T settings = group.Read(values);
-            _settings = new Dictionary<string, string>(_settings) { [group.Name] = values };
-            await use(settings, Stopping);
+            await UseSettingsAsync(group, marked, values => use(group.Read(values), Stopping), Stopping);
         }
         catch (Exception exception) when (!Stopping.IsCancellationRequested)
         {
@@ -122,9 +120,33 @@ public sealed class ServiceContext
         return [];
     }
 
+    /// <summary>Lets the service use values that System has sent while it runs. They are not saved yet. On the loop.</summary>
+    /// <param name="group">The group.</param>
+    /// <param name="marked">The values. For a password, there is only a mark.</param>
+    /// <param name="use">Uses them.</param>
+    /// <param name="cancellationToken">Stops to wait for the end of an earlier use.</param>
+    internal async Task UseSettingsAsync(MelodySettingsInfo group, string marked, Func<string, Task> use, CancellationToken cancellationToken)
+    {
+        await _use.WaitAsync(cancellationToken);
+        try
+        {
+            _host.TrySettings();
+
+            // System sends no password again. Those that count now are the ones from before, at the same places.
+            string values = SecretReference.RestoreTexts(JsonNode.Parse(marked), JsonNode.Parse(_settings.GetValueOrDefault(group.Name, "{}")))!.ToJsonString();
+            _settings = new Dictionary<string, string>(_settings) { [group.Name] = values };
+            await use(values);
+        }
+        finally
+        {
+            _use.Release();
+        }
+    }
+
     /// <summary>
     /// Gets a task that ends when the settings of this process are saved. At an ordinary start it has already ended. After a change, the service first tries the new values: until the task ends, they can go back.
-    /// The process stops then, and the next one gets the old values. After <see cref="ChangeSettingsAsync"/>, this is another task than before.
+    /// Then the process stops and the next one gets the old values, or this one gets them with <see cref="IUseSettings{T}"/>. Each time when the process gets other values, this is another task. The one of values
+    /// that have gone back never ends.
     /// </summary>
     /// <remarks>
     /// Most services do not need it. It is for one whose settings leave something behind that outlives the process, such as the address of a network card. Such a service should not be ready before the new values

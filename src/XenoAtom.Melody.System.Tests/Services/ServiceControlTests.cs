@@ -433,6 +433,8 @@ public sealed class ServiceControlTests
 
         public Task<string> ReplaceSettingsAsync(string group, string values, CancellationToken cancellationToken) => throw new NotSupportedException();
 
+        public Task<string?> UseSettingsAsync(string group, string values, CancellationToken cancellationToken) => throw new NotSupportedException();
+
         public Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;

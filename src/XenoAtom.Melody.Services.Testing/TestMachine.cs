@@ -287,7 +287,8 @@ public sealed class TestMachine : IAsyncDisposable
 
     /// <summary>
     /// Ends the service as a crash does, in the middle of what it does and without <see cref="IServiceStop"/>, and starts it again. Its state directory and the descriptors of
-    /// <see cref="ServiceContext.KeepAsync"/> stay. Its conditions become <see langword="false"/>. A change of <see cref="ServiceContext.ChangeSettingsAsync"/> that is not saved goes back.
+    /// <see cref="ServiceContext.KeepAsync"/> stay. Its conditions become <see langword="false"/>. A change of <see cref="UseSettingsAsync"/> or <see cref="ServiceContext.ChangeSettingsAsync"/> that is not saved goes
+    /// back.
     /// </summary>
     /// <returns>A task that ends when the new process is ready.</returns>
     /// <exception cref="InvalidOperationException">The service cannot start again.</exception>
@@ -309,8 +310,55 @@ public sealed class TestMachine : IAsyncDisposable
     }
 
     /// <summary>
-    /// Saves the settings which the service tries, and tells it that: those of <see cref="TestMachineOptions.IsTrial"/>, or those of <see cref="ServiceContext.ChangeSettingsAsync"/>. A machine saves a change of the
-    /// service by itself after 3 seconds or after the confirmation. Here, the test decides: until it calls this method, <see cref="RestartAsync"/> brings the old values back.
+    /// Gives the service other values of a live group while it runs, as a machine does after a change, and waits until it uses them. They are on trial then, until <see cref="SaveSettingsAsync"/>. A second call before
+    /// that ends the trial, as when nobody confirms the change on a machine: it can only bring the values from before back.
+    /// </summary>
+    /// <param name="settings">The record with all its values. Its passwords are those that the service has.</param>
+    /// <returns>A task that ends when the service uses the values.</returns>
+    /// <exception cref="ArgumentException">The service does not get this record while it runs, or a machine does not accept the values.</exception>
+    /// <exception cref="InvalidOperationException">The service cannot use the values, and has got the ones from before again. Or it has ended, or its own change is not saved yet.</exception>
+    public async Task UseSettingsAsync(object settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        string type = settings.GetType().Name;
+        MelodySettingsInfo group = _service.Settings.FirstOrDefault(group => group.Type == settings.GetType()) ?? throw new ArgumentException($"The service '{_service.Id}' does not get the settings {type}.", nameof(settings));
+        SettingsSchema schema = _schemas[group.Name];
+        if (!schema.IsLive) throw new ArgumentException($"The settings {type} are not live. A machine starts the service '{_service.Id}' again with other values.", nameof(settings));
+
+        TestProcess process;
+        SettingsTrial? change;
+        string saved;
+        lock (_gate) (process, change, saved) = (_process, _change, _settings[group.Name]);
+        JsonObject before = JsonNode.Parse(await process.ConvertAsync(group, schema, saved).ConfigureAwait(false))!.AsObject();
+        JsonObject values = JsonNode.Parse(await process.ConvertAsync(group, schema, Read(schema, group.WriteWithSecrets(settings), $"A machine does not accept the settings {type}")).ConfigureAwait(false))!.AsObject();
+        if (!FindPasswords(before).SetEquals(FindPasswords(values))) throw new ArgumentException($"The settings {type} have another password than before. A machine starts the service '{_service.Id}' again then.", nameof(settings));
+        bool isBack = JsonNode.DeepEquals(SettingsLayers.HideSecrets(schema, before), SettingsLayers.HideSecrets(schema, values));
+        if (change is not null && !(isBack && change.IsUsed && change.Group == group.Name)) throw new InvalidOperationException($"The change before this one is not saved yet. A test saves it with {nameof(SaveSettingsAsync)}.");
+        if (isBack && change is null) return; // A machine has nothing to tell then.
+
+        string marked = SettingsLayers.HideSecrets(schema, values).ToJsonString();
+        try
+        {
+            SettingProblem[] problems = await process.Contract.CheckSettingsAsync(group.Name, marked, CancellationToken.None).ConfigureAwait(false);
+            if (problems.Length > 0) throw new ArgumentException($"The service '{_service.Id}' does not accept the settings {type}: {string.Join(" ", problems.AsEnumerable())}", nameof(settings));
+            string? problem = await process.Contract.UseSettingsAsync(group.Name, marked, CancellationToken.None).ConfigureAwait(false);
+            if (problem is not null) await process.Contract.UseSettingsAsync(group.Name, SettingsLayers.HideSecrets(schema, before).ToJsonString(), CancellationToken.None).ConfigureAwait(false);
+            lock (_gate) _change = problem is null && !isBack ? new SettingsTrial(group.Name, values.ToJsonString(), IsUsed: true) : null;
+            if (problem is null && !isBack) return;
+            await KeepSettingsAsync(process).ConfigureAwait(false);
+            if (problem is not null) throw new InvalidOperationException($"The service '{_service.Id}' cannot use the settings {type}: {problem}");
+        }
+        catch (JsonRpcException) when (process.Ended.IsCompleted)
+        {
+            throw CreateEnded(process, "so it cannot use other settings");
+        }
+
+        HashSet<(string, string)> FindPasswords(JsonObject values) => [.. SettingsLayers.FindSecrets(schema, values).Where(static place => place.Number > 0).Select(place => (place.Path, _secrets[place.Number - 1]))];
+    }
+
+    /// <summary>
+    /// Saves the settings which the service tries, and tells it that: those of <see cref="TestMachineOptions.IsTrial"/>, <see cref="UseSettingsAsync"/> or <see cref="ServiceContext.ChangeSettingsAsync"/>. A machine
+    /// saves a change by itself after 3 seconds or after the confirmation. Here, the test decides: until it calls this method, <see cref="RestartAsync"/> brings the old values back.
     /// </summary>
     /// <returns>A task that ends when the service knows it.</returns>
     /// <exception cref="InvalidOperationException">The service has ended, or it does not use the settings of its own change.</exception>
@@ -329,15 +377,20 @@ public sealed class TestMachine : IAsyncDisposable
         }
         try
         {
-            await process.Contract.KeepSettingsAsync(CancellationToken.None).ConfigureAwait(false);
-
-            // The first message has no answer. The process reads them in order.
-            await process.Contract.PingAsync(CancellationToken.None).ConfigureAwait(false);
+            await KeepSettingsAsync(process).ConfigureAwait(false);
         }
         catch (JsonRpcException) when (process.Ended.IsCompleted)
         {
             throw CreateEnded(process, "so its settings cannot be saved");
         }
+    }
+
+    private static async Task KeepSettingsAsync(TestProcess process)
+    {
+        await process.Contract.KeepSettingsAsync(CancellationToken.None).ConfigureAwait(false);
+
+        // The first message has no answer. The process reads them in order.
+        await process.Contract.PingAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Tells the apps to stop, and stops the service as a machine does.</summary>
@@ -654,7 +707,7 @@ public sealed class TestMachine : IAsyncDisposable
         }
     }
 
-    /// <summary>A change of the service itself that is not saved.</summary>
+    /// <summary>A change while the service runs that is not saved.</summary>
     private sealed record SettingsTrial(string Group, string Values, bool IsUsed = false);
 
     /// <summary>What System does for the service. It runs on the loop of the machine.</summary>
