@@ -35,6 +35,7 @@ internal sealed partial class SettingsManager
     /// (<see cref="JsonRpcErrorCodes.Exhausted"/>).</exception>
     internal async Task<ServiceSettingsAnswer> ChangeOwnAsync(ServiceSettingsRequest request, string service, IMelodyProcess process)
     {
+        CountOwnChange(service);
         if (request.Edits is null || request.Group is null) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "A change needs a group and its edits.");
         if (FindHolder(request.Group) is not ServiceHolder holder || holder.Id != service) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"{service} has no settings '{request.Group}'. A service can change only its own ones.");
         if (Mode != SettingsMode.Normal) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
@@ -63,7 +64,8 @@ internal sealed partial class SettingsManager
     internal void UseOwn(string service, IMelodyProcess process, string? problem)
     {
         // The timer can be late.
-        if (_trial is not { Own: { } own, Operation.Step: Step.Using } trial || own.Process != process || GetSecondsLeft(trial.Operation.State.Value.End) == 0)
+        if (_trial is not { Own: { } own, Operation.Step: Step.Using } trial || own.Process != process || own.Used.IsCompleted
+            || !trial.Loaded.Holder.Works(trial) || GetSecondsLeft(trial.Operation.State.Value.End) == 0)
             throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"System does not wait for {service} to use other settings. It has {UseTimeout.TotalSeconds:0} seconds for that, and then the old ones come back.");
         trial.Launch!.ReadyAt = _time.GetTimestamp();
         own.SetUsed(problem);
@@ -72,15 +74,15 @@ internal sealed partial class SettingsManager
     /// <summary>Gets whether an id belongs to a change that a service has made in its own settings. Its client needs no permission to follow and to confirm it: only the service has got the id, and each one is a random number.</summary>
     private bool IsOwnChange(string id) => _operations.GetValueOrDefault(id) is { IsOwn: true };
 
-    /// <summary>Counts a request of a service. One with a mistake counts too: it takes the gate, and asks the process.</summary>
+    /// <summary>Counts every request of a service, even one that System refuses before taking the gate.</summary>
     /// <exception cref="JsonRpcException">There are too many (<see cref="JsonRpcErrorCodes.Exhausted"/>).</exception>
-    private void CountOwnChange(Holder holder)
+    private void CountOwnChange(string service)
     {
-        (string, string?) owner = (holder.Id, holder.Owner.Signer);
+        (string, string?) owner = (service, _findOwner(service).Signer);
         TimeSpan now = _time.GetElapsedTime(0), free = _ownChanges.GetValueOrDefault(owner);
         if (free < now) free = now;
         TimeSpan wait = free + OwnChangeInterval - now - (MaxOwnChanges * OwnChangeInterval);
-        if (wait > TimeSpan.Zero) throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"{holder.Id} has asked for too many changes of its settings. It can ask again in {Math.Ceiling(wait.TotalSeconds):0} seconds.");
+        if (wait > TimeSpan.Zero) throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"{service} has asked for too many changes of its settings. It can ask again in {Math.Ceiling(wait.TotalSeconds):0} seconds.");
         _ownChanges[owner] = free + OwnChangeInterval;
     }
 

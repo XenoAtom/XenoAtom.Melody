@@ -97,7 +97,7 @@ internal sealed partial class SettingsStore(string root, TimeProvider time, Acti
     /// <summary>How many earlier versions of a group stay.</summary>
     internal const int MaxEarlier = 10;
 
-    /// <summary>How many of them can be from the service itself when others need the place. Otherwise a service that often changes its own settings would push out what a person has set.</summary>
+    /// <summary>How many of them can be from the service itself. Otherwise a service that often changes its own settings would push out what a person has set.</summary>
     internal const int MaxOwnEarlier = MaxEarlier / 2;
 
     /// <summary>The most bytes of a file.</summary>
@@ -376,10 +376,12 @@ internal sealed partial class SettingsStore(string root, TimeProvider time, Acti
             onStep?.Invoke(SettingsSaveStep.Prune);
             (int Number, string File)[] versions = [.. FindEarlier(earlier, name)];
             int[] numbers = [.. versions.Select(static version => version.Number).Distinct().OrderDescending()];
-            if (numbers.Length > MaxEarlier)
+            if (numbers.Length > MaxOwnEarlier)
             {
                 IEnumerable<int> own = versions.Select(version => TryReadEarlier(earlier, version, service, group, owner)).OfType<StoredRevision>().Where(version => version.By == service && version.For is null).Select(static version => version.Revision);
-                int[] deleted = [.. own.OrderDescending().Skip(MaxOwnEarlier).Reverse().Concat(numbers.Reverse()).Distinct().Take(numbers.Length - MaxEarlier)];
+                // Apply the two limits separately. Even an otherwise empty history keeps only five from the service.
+                HashSet<int> deleted = own.OrderDescending().Skip(MaxOwnEarlier).ToHashSet();
+                deleted.UnionWith(numbers.Where(number => !deleted.Contains(number)).Skip(MaxEarlier));
                 foreach ((int number, string file) in versions)
                 {
                     if (deleted.Contains(number)) File.Delete(Path.Combine(earlier.AccessPath, file));

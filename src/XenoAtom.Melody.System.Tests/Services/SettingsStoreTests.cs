@@ -98,6 +98,16 @@ public sealed class SettingsStoreTests
     }
 
     [TestMethod]
+    public void AtMostFiveEarlierVersionsAreFromTheService_EvenWhenThereIsRoom()
+    {
+        SettingsStore store = CreateStore();
+        for (int i = 1; i <= 8; i++) store.Save(Clock, Clock, Image, new JsonObject { ["greeting"] = $"service {i}" }, new SettingsAuthor(Clock), []);
+        Assert.AreSequenceEqual(new[] { 8, 7, 6, 5, 4, 3, 0 }, store.LoadHistory(Clock, Clock, Image).Select(static version => version.Revision));
+        Save(store, "person");
+        Assert.AreSequenceEqual(new[] { 9, 8, 7, 6, 5, 4, 0 }, store.LoadHistory(Clock, Clock, Image).Select(static version => version.Revision));
+    }
+
+    [TestMethod]
     public void ChangesOfTheServiceItself_LeavePlaceForTheOthers()
     {
         SettingsStore store = CreateStore();

@@ -119,6 +119,25 @@ public sealed class SettingsPasswordTests
     }
 
     [TestMethod]
+    public async Task AServiceCannotBringBackAPasswordItDidNotGetAtStart()
+    {
+        await using (SettingsMachine before = Create(image: """{"zone":"Rome"}"""))
+        {
+            await before.StartAsync();
+            await SetAsync(before, before.OpenEditor(), "password", First);
+        }
+
+        // The image has a different default now. Only a new start can give the process the text again.
+        await using SettingsMachine machine = Create(image: """{"zone":"Paris"}""");
+        Assert.AreEqual($$"""{"zone":"Paris","password":{{Lost}}}""", await machine.StartAsync());
+        ServiceSettingsAnswer answer = await machine.ChangeOwnAsync([Edit("zone", "\"Rome\"")]);
+        Assert.AreEqual("password", Assert.ContainsSingle(answer.Problems).Path);
+        Assert.IsNull(answer.Values);
+        await ChangeAsync(machine, machine.OpenEditor(), Edit("zone", "\"Rome\""));
+        Assert.AreEqual(First, Started(machine)["password"]!.GetValue<string>());
+    }
+
+    [TestMethod]
     public async Task OnlyTheServiceGetsTheText_AndOnlyAtItsStart()
     {
         await using SettingsMachine machine = Create();

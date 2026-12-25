@@ -267,7 +267,6 @@ internal sealed partial class SettingsManager
         bool isAccepted = false;
         try
         {
-            if (own is not null) CountOwnChange(FindHolder(name)!);
             if (await FindTrial() is { } other) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, other);
             Loaded loaded = await LoadAsync(name);
             Group group = loaded.Find(name);
@@ -280,6 +279,14 @@ internal sealed partial class SettingsManager
 
             Candidate candidate = await CheckChangeAsync(loaded, group, author, create, waits: true, ThrowIfOld);
             if (candidate.Problems.Length > 0) return candidate.Problems;
+
+            // System sends the text only at startup. The running process cannot use a password it did not receive.
+            if (own is not null && SettingsSchema.HasSecret(group.Schema.Root))
+            {
+                HashSet<int> known = [.. group.Merged.Secrets];
+                if (SettingsLayers.FindSecrets(group.Schema, candidate.Merged.Values).Find(place => place.Number > 0 && !known.Contains(place.Number)) is { } restored)
+                    return [new SettingProblem(restored.Path, "The service needs a new start to get this password. Make this change with 'melody settings set'.")];
+            }
 
             // From here on, its answer is this change, and the new view does not end it.
             if (question is not null) Remove(question);

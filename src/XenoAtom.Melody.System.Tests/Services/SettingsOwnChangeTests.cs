@@ -164,6 +164,23 @@ public sealed class SettingsOwnChangeTests
         Task UseLateAsync() => SettingsMachine.RefusedAsync(JsonRpcErrorCodes.WrongState, () => machine.Harness.RunAsync(_ => machine.Settings.UseOwn(Clock, process, null)));
     }
 
+    [TestMethod]
+    public async Task OnlyTheFirstAnswerCounts_EvenBeforeTheLoopContinues()
+    {
+        await using SettingsMachine machine = new(_folder);
+        await StartAsync(machine);
+        await BeginAsync(machine);
+        FakeProcess process = machine.Harness.Launcher.Last(Clock);
+        await machine.Harness.RunAsync(_ =>
+        {
+            machine.Settings.UseOwn(Clock, process, null);
+            Assert.AreEqual(JsonRpcErrorCodes.WrongState, Assert.ThrowsExactly<JsonRpcException>(() => machine.Settings.UseOwn(Clock, process, "Too late.")).Code);
+        });
+        await machine.Harness.AdvanceAsync(3);
+        await UntilIdleAsync(machine);
+        Assert.AreEqual((2, Paris), machine.ReadFile());
+    }
+
     /// <summary>The answer can be on the loop before a timer that is already due.</summary>
     [TestMethod]
     public async Task AnAnswerAtTheLastMoment_IsTooLate()
@@ -472,6 +489,24 @@ public sealed class SettingsOwnChangeTests
         await UntilAsync(editor, id, "watching");
         await machine.Harness.AdvanceAsync(3);
         Assert.AreEqual(3, (await machine.EndAsync(editor, id)).Revision);
+    }
+
+    [TestMethod]
+    public async Task RefusalsBeforeTheGate_CountToo()
+    {
+        await using SettingsMachine machine = new(_folder);
+        await StartAsync(machine);
+        string id = CreateId();
+        await BeginAsync(machine, id);
+        await RefusedAsync(JsonRpcErrorCodes.InvalidParams, machine, id);
+        await RefusedAsync(JsonRpcErrorCodes.InvalidParams, machine, "wrong");
+        for (int i = 3; i < SettingsManager.MaxOwnChanges; i++) await RefusedAsync(SettingsErrorCodes.Busy, machine);
+        await machine.UseOwnAsync();
+        await machine.Harness.AdvanceAsync(3);
+        await UntilIdleAsync(machine);
+        await RefusedAsync(JsonRpcErrorCodes.Exhausted, machine);
+        await machine.Harness.AdvanceAsync(SettingsManager.OwnChangeInterval);
+        await SaveAsync(machine, Zone("Oslo"));
     }
 
     /// <summary>Each change writes on the disk, and stands in the way of all others.</summary>

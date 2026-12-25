@@ -468,7 +468,8 @@ public Task<SettingProblem[]> SetServersAsync(string[] servers, string changeId,
 - **The function gets the new values** and has 10 seconds to use them. When it throws an exception or needs longer, System starts the service again with the old values. The one who has asked for the change can see the message of the exception.
 - **The values are saved 3 seconds later**, when the service still works. `context.SettingsSaved` tells when. With the risk `LosesConnection` or `LosesScreen`, the change also needs a confirmation. For this, the app chooses 128 random bits as the `Id`, follows the change with `WatchChangeAsync` of `melody.settings`, and calls `ConfirmAsync` there. It needs no permission for it, only the contract. The service cannot confirm the change itself.
 - **Check what a person types before you ask.** A service can ask for 10 changes, and then for one more every 5 minutes. A change that System refuses counts too, so typing errors can use them up.
-- The service cannot set a password, and cannot change the settings of another service. A version deployed from the PC cannot change any.
+- The service cannot set a password or change another service's settings. A version deployed from the PC cannot change any settings.
+- A running service can keep a password it already has. If the change would make a lost password usable again, System refuses it. Use `melody settings set` to make the change with a restart.
 - In a test, the [test machine](#testing) checks the change and gives the values. `SaveSettingsAsync` saves them, and `RestartAsync` without it brings the old ones back.
 
 ### Changes of a setting
