@@ -12,7 +12,7 @@
 <a class="skip" href="#answers">Go to the text</a>
 
 <header class="hero">
-  <p class="status">Design of 24 December 2026. Four of its seven steps are built.</p>
+  <p class="status">Design of 24 December 2026. Five of its seven steps are built.</p>
   <div class="hero-text">
     <h1>A settings system for Melody</h1>
     <p class="lead">A service says once, in C#, which settings it has. The build documents them. System checks and keeps them. A page, a command and an agent use the same few calls, and a change that cuts the connection takes itself back.</p>
@@ -465,16 +465,22 @@ public interface ISettings
     IAsyncEnumerable&lt;SettingsRevision&gt; GetHistoryAsync(string group, …);  // Who, when, why
     [RequiresPermission("read", PermissionLevel.Sensitive)]
     Task&lt;SettingProblem[]&gt; CheckAsync(string group, SettingEdit[] edits, …);
+    [RequiresPermission("read", PermissionLevel.Sensitive)]
+    Task&lt;SettingsPreview&gt; PreviewAsync(string group, string overrides, …); // What a file would change
 
     [RequiresPermission("change", PermissionLevel.Restricted)]
     Task&lt;SettingProblem[]&gt; ChangeAsync(SettingsRequest request, …);       // Several values at once
     [RequiresPermission("change", PermissionLevel.Restricted)]
     Task&lt;SettingProblem[]&gt; UndoAsync(UndoRequest request, …);
+    [RequiresPermission("change", PermissionLevel.Restricted)]
+    Task&lt;SettingProblem[]&gt; ApplyAsync(ApplyRequest request, …);          // A whole group, from a file
 
     [RequiresPermission("propose", PermissionLevel.Sensitive)]
     Task&lt;SettingProblem[]&gt; ProposeAsync(SettingsRequest request, …);      // A person decides later
     [RequiresPermission("propose", PermissionLevel.Sensitive)]
     Task&lt;SettingProblem[]&gt; ProposeUndoAsync(UndoRequest request, …);
+    [RequiresPermission("propose", PermissionLevel.Sensitive)]
+    Task&lt;SettingProblem[]&gt; ProposeApplyAsync(ApplyRequest request, …);
 
     [RequiresPermission("change", PermissionLevel.Restricted)]
     IAsyncEnumerable&lt;SettingsProposal[]&gt; WatchProposalsAsync(…);          // The open questions
@@ -498,6 +504,7 @@ The change of melody.network is saved, as version 13. This is different now:
   cards/52:54:00:12:34:56/gateway is '192.168.1.1', from: machine.
 This PC reaches the machine at 192.168.1.50 with it.</code></pre>
   <p class="block"><code>melody settings undo melody.network</code> brings the values of version 12 back, as version 14.</p>
+  <p class="block"><code>melody settings export</code> writes what the machine sets into a file, and <code>melody settings apply</code> brings it to the same machine or to another one. Each group is one change with its own check and trial, and the groups that can cut the connection come last.</p>
   <p class="block">The MCP server for developers has five tools for all settings: <code>settings_search</code>, <code>settings_get</code>, <code>settings_change</code>, <code>settings_undo</code> and <code>settings_confirm</code>. An agent finds what it needs without reading everything, and the schema tells it what is possible. Descriptions of a package and names of networks were written by strangers, so an agent gets them marked as data.</p>
 </section>
 
@@ -554,7 +561,7 @@ This PC reaches the machine at 192.168.1.50 with it.</code></pre>
       <tr><td class="letter">7</td><td><strong>Replaced settings</strong>: the old value counts for a new setting. This comes right after step 3.</td><td>A service gets a setting with another type, and nobody has to type a value again, neither after the update nor after going back</td></tr>
     </tbody>
   </table></div>
-  <p class="block">Steps 1, 2, 3 and 7 are built, and step 4 is next. Wi-Fi comes after step 5, with a plan of its own.</p>
+  <p class="block">Steps 1, 2, 3, 4 and 7 are built, and step 5 is next. Wi-Fi comes after it, with a plan of its own.</p>
 </section>
 
 <section id="decisions">
