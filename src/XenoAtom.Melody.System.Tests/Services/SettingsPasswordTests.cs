@@ -33,8 +33,8 @@ public sealed class SettingsPasswordTests
 
     private string SecretsFile => Path.Combine(_folder, "state", "secrets", Clock, "main.json");
 
-    private SettingsMachine Create(string image = "{}", SettingsMode mode = SettingsMode.Normal, bool allowsPasswords = true, params BootSetting[] commandLine) =>
-        new(_folder, image, hasDisplay: false, commandLine, members: Members, mode: mode, allowsPasswords: allowsPasswords);
+    private SettingsMachine Create(string image = "{}", SettingsMode mode = SettingsMode.Normal, bool allowsPasswords = true, string members = Members, params BootSetting[] commandLine) =>
+        new(_folder, image, hasDisplay: false, commandLine, members: members, mode: mode, allowsPasswords: allowsPasswords);
 
     private static SettingEdit Edit(string path, string json) => new(path, SettingEditKind.Set, json);
 
@@ -547,6 +547,34 @@ public sealed class SettingsPasswordTests
         Assert.IsFalse(machine.Harness.Launcher.Processes.Exists(static process => process.StartSettings![Clock].Contains("7c1e")));
 
         string Describe() => string.Join('|', Directory.GetFiles(Path.Combine(_folder, "state"), "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Select(static file => $"{file} {File.ReadAllText(file)}"));
+    }
+
+    /// <summary>After an update, the version from before can come back. It has neither the setting nor the right.</summary>
+    [TestMethod]
+    [DataRow("place", "\"Hall\"")]
+    [DataRow("zone", "\"CET\"")]
+    public async Task AnEarlierVersion_KeepsThePasswordWithoutShowingIt(string changed, string value)
+    {
+        await using (SettingsMachine newer = Create())
+        {
+            await newer.StartAsync();
+            await SetAsync(newer, newer.OpenEditor(), "password", First, Edit("zone", "\"UTC\""));
+        }
+        string secrets = File.ReadAllText(SecretsFile);
+        await using (SettingsMachine earlier = Create(allowsPasswords: false, members: $"{TestSettings.Zone}, {TestSettings.Place}"))
+        {
+            ISettings client = earlier.OpenEditor();
+            Assert.AreEqual("""{"zone":"UTC"}""", await earlier.StartAsync());
+            await ChangeAsync(earlier, client, Edit(changed, value));
+            SettingsState state = await ReadAsync(client);
+            Assert.DoesNotContain("7c1e", JsonSerializer.Serialize(state, SettingsJson.Default.SettingsState));
+            Assert.AreEqual(("password", "What this machine sets does not count: There is no such setting."), (state.Problems.Single().Path, state.Problems.Single().Text));
+        }
+        Assert.AreEqual(secrets, File.ReadAllText(SecretsFile));
+
+        // When the earlier version has changed what the password is for, nobody gets it for the other value.
+        await using SettingsMachine again = Create();
+        Assert.AreEqual(changed == "zone" ? $$"""{"zone":"CET","password":{{Lost}}}""" : $$"""{"zone":"UTC","place":"Hall","password":{{JsonSerializer.Serialize(First)}}}""", await again.StartAsync());
     }
 
     [TestMethod]

@@ -38,6 +38,9 @@ public sealed class VmImage
 
     private static readonly Lazy<Task<VmImage>> HardwareImage = new(static () => Task.Run(() => BuildCoreAsync("hardware", static options => (options.IncludeHardware, options.IsStick) = (VmRun.Architecture == TargetArchitecture.X64, true))));
 
+    private static readonly Lazy<Task<VmImage>> HardwareServicesImage = new(static () => Task.Run(() => BuildCoreAsync("hardware-services",
+        static options => (options.IncludeHardware, options.IsStick, options.ImageProjectPath) = (VmRun.Architecture == TargetArchitecture.X64, true, TestImageProject))));
+
     private static string TestImageProject => Path.Combine(VmRun.Current.RepositoryRoot, "src", "XenoAtom.Melody.TestImage", "XenoAtom.Melody.TestImage.csproj");
 
     private readonly Lazy<Task<VmImageDisk>> _disk;
@@ -70,6 +73,11 @@ public sealed class VmImage
     /// On an Arm computer, it has only what a virtual machine needs, because QEMU has no parts of an Arm PC.
     /// </summary>
     public static Task<VmImage> Hardware => HardwareImage.Value;
+
+    /// <summary>
+    /// Gets the same as <see cref="Hardware"/>, with the services of <see cref="WithTestServices"/>.
+    /// </summary>
+    public static Task<VmImage> HardwareWithTestServices => HardwareServicesImage.Value;
 
     /// <summary>
     /// Gets the id of the generation in the image, or <see langword="null"/> when this run did not build it.

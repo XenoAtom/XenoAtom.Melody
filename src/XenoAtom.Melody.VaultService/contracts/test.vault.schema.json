@@ -1,0 +1,63 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "test.vault",
+  "x-jsonrpc-schema": true,
+  "description": "What the vault opens, and where it is.",
+  "type": "object",
+  "properties": {
+    "account": {
+      "description": "The name of the account.",
+      "type": "string",
+      "maxLength": 40,
+      "default": ""
+    },
+    "password": {
+      "description": "The password of the account.",
+      "type": ["string", "null"],
+      "default": null,
+      "writeOnly": true,
+      "x-secret": true,
+      "x-belongs-to": ["account"]
+    },
+    "networks": {
+      "description": "The networks that the vault knows.",
+      "type": "object",
+      "maxProperties": 4,
+      "additionalProperties": {
+        "description": "A network that the vault knows.",
+        "type": "object",
+        "properties": {
+          "ssid": {
+            "description": "The name that the network sends.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "password": {
+            "description": "The password of the network.",
+            "type": ["string", "null"],
+            "minLength": 8,
+            "maxLength": 63,
+            "default": null,
+            "writeOnly": true,
+            "x-secret": true,
+            "x-belongs-to": ["ssid"]
+          }
+        },
+        "required": [
+          "ssid"
+        ],
+        "additionalProperties": false
+      },
+      "default": {}
+    },
+    "place": {
+      "description": "Where the vault is. It can change this itself.",
+      "type": "string",
+      "maxLength": 40,
+      "default": ""
+    }
+  },
+  "additionalProperties": false,
+  "x-risk": "None"
+}

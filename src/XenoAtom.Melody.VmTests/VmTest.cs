@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ModelContextProtocol.Client;
@@ -107,6 +108,46 @@ public abstract class VmTest
         SettingsOutcome outcome = await vm.Device.ChangeSettingsAsync(group, (await vm.Device.GetSettingsAsync(group)).View, edits);
         Assert.AreEqual(SettingsResult.Saved, outcome.Change?.Result, $"{outcome.Change?.Error}{string.Join(' ', outcome.Problems.AsEnumerable())}");
     }
+
+    /// <summary>
+    /// The service of the test image that has passwords, and the name of its settings.
+    /// </summary>
+    protected const string Vault = "test.vault";
+
+    /// <summary>
+    /// The reason that <see cref="SetPasswordAsync"/> gives.
+    /// </summary>
+    protected const string PasswordReason = "A test of passwords";
+
+    /// <summary>
+    /// What is before a password in the file of System for it. A message has the same without a space, so a copy of one looks different.
+    /// </summary>
+    protected const string SecretsFileText = "\"text\": \"";
+
+    /// <summary>
+    /// Gets what the vault has. It starts with the first call.
+    /// </summary>
+    /// <param name="vm">The machine, with the test image.</param>
+    protected Task<VaultState> GetVaultAsync(MelodyVm vm) => RetryAsync("the vault", async cancellationToken => (true, await vm.Open<IVault>().GetAsync(cancellationToken)));
+
+    /// <summary>
+    /// Sets a password of the vault with the library of the PC, which every program uses, and waits until it is saved. The vault has to run.
+    /// </summary>
+    /// <param name="vm">The machine, with the test image.</param>
+    /// <param name="path">The setting.</param>
+    /// <param name="text">The password.</param>
+    /// <param name="edits">What else changes.</param>
+    protected static async Task SetPasswordAsync(MelodyVm vm, string path, string text, params SettingEdit[] edits)
+    {
+        SettingsOutcome outcome = await vm.Device.SetPasswordsAsync(Vault, (await vm.Device.GetSettingsAsync(Vault)).View, edits, [new(path, text)], new SettingsChangeOptions { Reason = PasswordReason });
+        Assert.AreEqual(SettingsResult.Saved, outcome.Change?.Result, $"{outcome.Change?.Error}{string.Join(' ', outcome.Problems.AsEnumerable())}");
+        Assert.AreEqual("{\"$secret\":true}", outcome.State!.Values.Single(value => value.Path == path).Value);
+    }
+
+    /// <summary>
+    /// Gets what the vault tells of a password.
+    /// </summary>
+    protected static string Hash(string password) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(password)));
 
     /// <summary>
     /// Has System send a signal to a service, or log what the service has used. The machine needs <c>melody.test_crash=service-signals</c>.
