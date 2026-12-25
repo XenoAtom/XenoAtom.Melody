@@ -115,6 +115,7 @@ public static class Program
 
         // verify-lock options
         var verifyCheckCache = false;
+        var verifyCheckUrls = false;
 
         // build-shim options
         var shimSourceDir = Path.Combine(Path.GetDirectoryName(lockPath) ?? Directory.GetCurrentDirectory(), "src", "native", "xenoatom_melody_linux");
@@ -482,8 +483,9 @@ public static class Program
                 new CommandUsage(),
                 _,
                 { "check-cache", "Also verify hashes of any matching artifacts already in cache", v => verifyCheckCache = v is not null },
+                { "check-urls", "Also ask the servers whether they still have each pinned file, for all architectures", v => verifyCheckUrls = v is not null },
                 new HelpOption(),
-                (ctx, _) =>
+                async (ctx, _) =>
                 {
                     var manifest = SubstrateLockManager.Load(lockPath);
                     var cache = verifyCheckCache ? new ArtifactCache(cacheDir, offline: true) : null;
@@ -503,11 +505,29 @@ public static class Program
                             ctx.Error.WriteLine($"ERROR: {error}");
                         }
 
-                        return ValueTask.FromResult(1);
+                        return 1;
+                    }
+
+                    if (verifyCheckUrls)
+                    {
+                        if (offline)
+                        {
+                            ctx.Error.WriteLine("ERROR: Cannot run 'verify-lock --check-urls' while --offline is enabled.");
+                            return 1;
+                        }
+
+                        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+                        IReadOnlyList<string> unavailable = await SubstrateLockManager.FindUnavailableAsync(manifest, http, cancellationToken).ConfigureAwait(false);
+                        if (unavailable.Count > 0)
+                        {
+                            foreach (string problem in unavailable) ctx.Error.WriteLine($"ERROR: {problem}");
+                            ctx.Error.WriteLine($"A new checkout cannot build an image without {(unavailable.Count == 1 ? "this file" : $"these {unavailable.Count} files")}. 'lock --update' pins the present packages of Alpine.");
+                            return 1;
+                        }
                     }
 
                     ctx.Out.WriteLine($"OK: '{lockPath}' is valid (Alpine {manifest.Alpine.Release}, {manifest.Alpine.Architectures.Count} arch(es), {manifest.DotNetSdk.Count} .NET SDK(s), {manifest.ZigToolchain.Count} Zig toolchain(s)).");
-                    return ValueTask.FromResult(0);
+                    return 0;
                 }
             },
             new Command("lock", "Inspect or update pinned hashes in substrate.lock.json")
@@ -583,12 +603,6 @@ public static class Program
 
                     using var http = new HttpClient();
                     var cache = new ArtifactCache(cacheDir, offline, http);
-
-                    foreach (var repo in archLock.Repositories)
-                    {
-                        logger.Info($"Ensuring APKINDEX ({repo.Name}/{arch})...");
-                        await cache.EnsureArtifactAsync(repo.IndexUrl, repo.IndexSha256, null, cancellationToken).ConfigureAwait(false);
-                    }
 
                     if (archLock.KernelFlavors.TryGetValue(requestedFlavor, out var flavor))
                     {

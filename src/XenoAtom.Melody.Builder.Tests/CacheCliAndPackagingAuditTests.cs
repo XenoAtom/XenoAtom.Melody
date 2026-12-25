@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Collections.Concurrent;
 using System.Formats.Tar;
 using System.IO;
 using System.IO.Compression;
@@ -47,6 +48,72 @@ public sealed class CacheCliAndPackagingAuditTests
             Assert.AreEqual(1, handler.Requests);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    [DataRow(HttpStatusCode.NotFound, true)]
+    [DataRow(HttpStatusCode.ServiceUnavailable, false)]
+    public async Task Cache_NamesTheFileThatCannotBeDownloaded(HttpStatusCode status, bool isGone)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "melody-cache-audit-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var http = new HttpClient(new FuncHandler(_ => status));
+            const string url = "https://example.invalid/main/x86_64/linux-virt-1-r0.apk";
+            var exception = await Assert.ThrowsExactlyAsync<HttpRequestException>(() => new ArtifactCache(root, false, http).EnsureArtifactAsync(url, new string('1', 64)));
+            Assert.AreEqual(status, exception.StatusCode);
+            StringAssert.Contains(exception.Message, url);
+            Assert.AreEqual(isGone, exception.Message.Contains("lock --update", StringComparison.Ordinal), exception.Message);
+            Assert.AreEqual(0, Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public async Task Lock_FindsEachPinnedFileThatIsGone()
+    {
+        var manifest = CreateManifest();
+        var arch = manifest.Alpine.Architectures["x86_64"];
+        arch.OptionalPackages = new() { ["hardware"] = [new LockedApkPackage { Name = "firmware", Version = "1", Url = "https://example.invalid/firmware", Sha256 = new string('1', 64) }] };
+        manifest.Alpine.Architectures["aarch64"] = new AlpineArchitectureLock { Packages = [new LockedApkPackage { Name = "sample", Version = "1", Url = "https://example.invalid/arm", Sha256 = new string('1', 64) }] };
+
+        var asked = new ConcurrentQueue<string>();
+        using var http = new HttpClient(new FuncHandler(request =>
+        {
+            Assert.AreEqual(HttpMethod.Head, request.Method, "Nothing is downloaded.");
+            string name = request.RequestUri!.AbsolutePath;
+            asked.Enqueue(name);
+            // The server of the tool is busy for a moment, which does not say that the file is gone.
+            return name switch { "/firmware" or "/arm" => HttpStatusCode.NotFound, "/tool" when asked.Count(other => other == name) == 1 => HttpStatusCode.ServiceUnavailable, _ => HttpStatusCode.OK };
+        }));
+        IReadOnlyList<string> unavailable = await SubstrateLockManager.FindUnavailableAsync(manifest, http);
+        CollectionAssert.AreEqual(new[] { "https://example.invalid/arm is gone (HTTP 404).", "https://example.invalid/firmware is gone (HTTP 404)." }, unavailable.ToArray());
+        CollectionAssert.AreEqual(new[] { "/arm", "/firmware", "/kernel", "/sample", "/tool", "/tool" }, asked.Order(StringComparer.Ordinal).ToArray(), "Two toolchains with one file need one question, and the index changes with each package.");
+    }
+
+    [TestMethod]
+    public async Task Cli_FetchNeedsNoIndexOfARepository()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "melody-cli-audit-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cache = new ArtifactCache(Path.Combine(root, "cache"), true);
+            var manifest = CreateManifest();
+            manifest.ZigToolchain[NativeShimBuilder.GetCurrentHostRid()] = manifest.ZigToolchain["win-x64"];
+            var arch = manifest.Alpine.Architectures["x86_64"];
+            byte[] data = "a file"u8.ToArray();
+            string digest = Convert.ToHexStringLower(SHA256.HashData(data));
+            arch.KernelFlavors["linux-virt"].Sha256 = arch.Packages[0].Sha256 = manifest.DotNetSdk["linux-musl-x64"].Sha256 = digest;
+            foreach (string url in new[] { arch.KernelFlavors["linux-virt"].Url, arch.Packages[0].Url, manifest.DotNetSdk["linux-musl-x64"].Url }) cache.PutVerifiedBytes(url, data, digest);
+            var lockPath = Path.Combine(root, "substrate.lock.json");
+            SubstrateLockManager.Save(lockPath, manifest);
+
+            // The mirror has another index after each change of any package, so the pinned one cannot be downloaded again.
+            Assert.AreEqual(0, await Program.Main(["--offline", "--arch", "x86_64", "--lock", lockPath, "--cache", cache.RootDirectory, "fetch"]));
+            Assert.AreEqual(1, await Program.Main(["--offline", "--lock", lockPath, "verify-lock", "--check-urls"]), "It needs the network.");
+        }
+        finally { Directory.Delete(root, true); }
     }
 
     [TestMethod]
@@ -383,6 +450,12 @@ public sealed class CacheCliAndPackagingAuditTests
                 RequestMessage = request,
             });
         }
+    }
+
+    private sealed class FuncHandler(Func<HttpRequestMessage, HttpStatusCode> answer) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(answer(request)) { RequestMessage = request });
     }
 
     private sealed class StaticResponseHandler(byte[] payload) : HttpMessageHandler
