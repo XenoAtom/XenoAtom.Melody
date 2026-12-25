@@ -30,7 +30,8 @@ namespace XenoAtom.Melody.VmTests;
 /// <param name="Corner">The color of the first pixel, as 0xRRGGBB.</param>
 /// <param name="Lines">A hash of each line with text, when it shows the console of the kernel. Two lines with the same text have the same one.</param>
 /// <param name="Picture">What it shows, in the form in which <see cref="IGrantedProbe.CaptureAsync"/> gives it.</param>
-public sealed record VmScreenshot(string Path, int ColorCount, int Corner, string[] Lines, ProbePicture Picture);
+/// <param name="Pixels">The color of each pixel, as 0xRRGGBB.</param>
+public sealed record VmScreenshot(string Path, int ColorCount, int Corner, string[] Lines, ProbePicture Picture, uint[] Pixels);
 
 /// <summary>
 /// One QEMU process that runs Melody with the settings of <c>melody-builder dev</c>.
@@ -642,12 +643,9 @@ public sealed class MelodyVm : IAsyncDisposable
             rest = rest[line.Length..];
         }
 
-        var colors = new HashSet<int>();
-        int corner = GetColor(screen);
-        for (; screen.Length >= 3; screen = screen[3..]) colors.Add(GetColor(screen));
-        return new VmScreenshot(path, colors.Count, corner, lines.ToArray(), picture);
-
-        static int GetColor(ReadOnlySpan<byte> pixel) => pixel[0] << 16 | pixel[1] << 8 | pixel[2];
+        var pixels = new uint[screen.Length / 3];
+        for (var i = 0; i < pixels.Length; i++) pixels[i] = (uint)(screen[3 * i] << 16 | screen[3 * i + 1] << 8 | screen[3 * i + 2]);
+        return new VmScreenshot(path, pixels.Distinct().Count(), (int)pixels[0], lines.ToArray(), picture, pixels);
     }
 
     private CancellationTokenSource CreateTimeout(TimeSpan timeout)
