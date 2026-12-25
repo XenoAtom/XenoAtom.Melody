@@ -38,7 +38,7 @@ internal sealed partial class SettingsManager
     {
         var page = new List<SettingsGroup>();
         int bytes = 0;
-        foreach (SettingsGroup group in GetGroups().Select(static item => new SettingsGroup(item.Schema.Name, item.Holder.Id, item.Schema.Description, FindRisk(item.Holder, item.Schema).ToString(), IsLive: false)))
+        foreach (SettingsGroup group in GetGroups().Select(static item => new SettingsGroup(item.Schema.Name, item.Holder.Id, item.Schema.Description, FindRisk(item.Holder, item.Schema).ToString(), item.Schema.IsLive)))
         {
             if (after is not null && string.CompareOrdinal(group.Name, after) <= 0) continue;
             bytes += GetMessageSize(group, SettingsJson.Default.SettingsGroup);

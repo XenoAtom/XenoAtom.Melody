@@ -3,7 +3,7 @@
 A setting is a value that somebody can change without a new version of a service: a name server, a time server, the address of a network card. System keeps the settings of all services, gives each service its own ones at its start, and changes them safely:
 
 > [!IMPORTANT]
-> System tries new values before saving them. If the service fails during the trial, or a required confirmation never comes, System starts it again with the saved values. A mistyped network address can interrupt your connection while the trial runs.
+> System tries new values before saving them. If the service fails during the trial, or a required confirmation never comes, the saved values come back. A mistyped network address can interrupt your connection while the trial runs.
 
 ## Change a Setting
 
@@ -123,6 +123,8 @@ sequenceDiagram
     Note over S,N: Without the last word of the PC,<br/>the service starts again with the saved values.
 ```
 
+A service can use the values of a [live group](#live-groups) without a new start.
+
 The service tries the new values before System saves them. What it needs until then depends on the **risk** that the service declares for the group:
 
 | Risk | A change is saved |
@@ -177,15 +179,32 @@ public async Task StartAsync(CancellationToken cancellationToken)
 }
 ```
 
+### Live groups
+
+A service can declare a group as live, as `melody.display` does. Then the process that runs gets the new values, and answers when it uses them. It has 10 seconds for this. The rest is the same trial, with the same risks and confirmations. [All Settings](10-all-settings.md) says which groups are live.
+
+| What happens | What System does |
+| :--- | :--- |
+| The service answers that it uses the new values | It waits 3 seconds, and for the confirmation when the risk needs one. Then it saves the values. |
+| Nobody confirms in time, or the service has a problem in these seconds | It sends the old values to the same process. Only when the process does not use them within 10 seconds does it start again. |
+| The service answers that it cannot use the new values, or does not answer in time | It starts the service again with the old values, because nobody knows what the process has done until then. A later answer changes nothing. |
+| The process ends | It starts the service again with the old values. |
+
+A service with a live group still starts again in these cases:
+
+- The change sets, removes or moves a password. Only a new process can receive one.
+- The service is not ready, for example because it has failed.
+- The process has other values than those that count now, or the service still has to [convert](#replaced-settings) one.
+
 ### Changes by the service itself
 
-A service can [change its own settings](01-writing-a-service.md#the-service-changes-its-own-settings) while it runs, for example because its app has a page for them. System checks such a change like each other one. Then the process uses the new values without a new start:
+A service can [change its own settings](01-writing-a-service.md#the-service-changes-its-own-settings) while it runs, for example because its app has a page for them. System checks such a change like each other one. Then the process uses the new values without a new start, whether or not the group is live:
 
 | What happens | What System does |
 | :--- | :--- |
 | The service does not say within 10 seconds that it uses the new values, or says that it cannot | It starts the service again with the old values. |
 | The service uses them | It waits 3 seconds, and for the confirmation when the risk needs one. Then it saves the values. |
-| The service fails before that, or nobody confirms in time | It starts the service again with the old values. |
+| The service fails before that, or nobody confirms in time | The old values come back: in the same process when the group is [live](#live-groups), otherwise with a new start. |
 | The new values are the same as the present ones | It saves the change, and the service has nothing to do. |
 
 - **The service gets no more rights by this.** It can change only its own groups. It cannot set a password or confirm its own change. A group with `WeakensSecurity` still needs [a person's approval](#ask-a-person).

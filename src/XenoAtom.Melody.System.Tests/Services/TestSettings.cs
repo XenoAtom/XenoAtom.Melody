@@ -61,8 +61,8 @@ internal static class TestSettings
         """;
 
     /// <summary>Writes the schema of a group.</summary>
-    internal static string Schema(string name, string members, SettingRisk risk = SettingRisk.None) =>
-        $$"""{ "$schema": "http://json-schema.org/draft-07/schema#", "title": "{{name}}", "x-jsonrpc-schema": true, "description": "The settings.", "type": "object", "properties": { {{members}} }, "additionalProperties": false, "x-risk": "{{risk}}" }""";
+    internal static string Schema(string name, string members, SettingRisk risk = SettingRisk.None, bool isLive = false) =>
+        $$"""{ "$schema": "http://json-schema.org/draft-07/schema#", "title": "{{name}}", "x-jsonrpc-schema": true, "description": "The settings.", "type": "object", "properties": { {{members}} }, "additionalProperties": false, "x-risk": "{{risk}}"{{(isLive ? ", \"x-live\": true" : "")}} }""";
 
     /// <summary>Writes the settings of a <c>service.json</c> with one group.</summary>
     internal static string Manifest(string name, string members, SettingRisk risk = SettingRisk.None) => $$""" "settings": { "{{name}}": {{Schema(name, members, risk)}} }""";

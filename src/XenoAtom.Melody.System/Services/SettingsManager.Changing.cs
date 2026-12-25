@@ -29,15 +29,16 @@ namespace XenoAtom.Melody.SystemHost;
 //   Checking    The gate. The service runs as before.     (gone)       Something is wrong, or the service, its owner or the view changes meanwhile. The id is forgotten.
 //               An identical request joins this one.      Saving       Only the source of a value changes, or nothing that runs now uses it (the command line, the rescue mode).
 //                                                         Stopping     The process that runs accepts the values. From here on, the caller is not needed any more.
-//                                                         Using        The same, when this process itself has asked for the change, see SettingsManager.Own.
+//                                                         Using        The same, when the group is live or this process itself has asked for the change, see SettingsManager.Live. A live group whose
+//                                                                      passwords change goes to Stopping, because a process gets a password only at its start.
 //   Stopping    The gate. A new view. Starts wait.        Starting     The process has ended.
 //               Kept descriptors stay open.               Undoing      The process does not die.
 //   Starting    The gate. One process has the values      Watching     The process is ready.
 //               from memory, with the mark of a trial.    Undoing      The process fails, or is not ready 10 seconds after its start was asked for.
 //               System begins here with its own           Saving       System uses the values at once. It has no process that could fail with them later.
 //               settings, see SystemHolder.               Undoing      The kernel refuses them.
-//   Using       The gate. A new view. The process that    Watching     The process says that it uses them.
-//               runs has got the values, and goes on.     Undoing      It says that it cannot, or fails, or says nothing for 10 seconds.
+//   Using       The gate. A new view. The process that    Watching     The process says that it uses them, for this change.
+//               runs gets the values, and goes on.        Undoing      It says that it cannot, or fails, or says nothing for 10 seconds. An answer after that has no effect.
 //   Watching    As before.                                Confirming   The process has not failed for 3 seconds, and the risk needs a confirmation.
 //                                                         Saving       The same, and the risk needs none.
 //                                                         Undoing      The process fails.
@@ -48,6 +49,8 @@ namespace XenoAtom.Melody.SystemHost;
 //               nothing stops that.                       Undoing      The file does not have them, or nobody knows it.
 //   Undoing     The gate. The old values are those of     Undone       The service is ready with the old values, or fails with them too, or is not ready in 10 seconds. The result has
 //               the memory. The process on trial ends.                 both reasons then, and the manager goes on with the service as after each other failure.
+//               In a live group, it first gets the old                 The process on trial says that it uses the old values. When it says anything else, or nothing for 10 seconds, it ends,
+//               values while it runs, if it still works.               and the service starts again with them.
 //   Saved,      Nothing. The gate is open, the view is    (gone)       20 other requests have ended after this one.
 //   Undone      new, and what nobody needs is closed.
 //   Refused,    Nothing. Nothing has changed.             (gone)       The same.
@@ -432,7 +435,7 @@ internal sealed partial class SettingsManager
         }
 
         if (error is null && holder.Keep(trial)) return CreateSaved(trial);
-        if (error is not null) SetStep(trial, Step.Undoing, s_endTimeout + ReadyTimeout);
+        if (error is not null) SetStep(trial, Step.Undoing, (trial.Use is null ? TimeSpan.Zero : UseTimeout) + s_endTimeout + ReadyTimeout);
         string? problem = await holder.StartAgainAsync(trial);
         if (error is null) return CreateSaved(trial, $"{holder.Id} has ended while its settings were saved. {(problem is null ? "It has started again with them." : $"It does not start again with them: {problem}")}");
         return CreateUndone(problem is null ? error : $"{error}\nThe settings from before count again, but {holder.Id} does not work with them either: {problem}");
@@ -464,12 +467,15 @@ internal sealed partial class SettingsManager
         return _time.GetElapsedTime(start, launch.ReadyAt!.Value) >= ReadyTimeout ? NotReady(service) : null;
     }
 
-    /// <summary>Lets the service use the new values, in a new process or in the one that has asked for them, and waits until it is sure that they work.</summary>
+    /// <summary>Lets the service use the new values, and waits until it is sure that they work.</summary>
+    /// <param name="trial">The change.</param>
+    /// <param name="launch">The process with the new values.</param>
+    /// <param name="running">The process that uses them while it runs, or <see langword="null"/> for a new one.</param>
     /// <returns>Why they do not, or <see langword="null"/>.</returns>
-    private async Task<string?> WaitUntilItWorksAsync(Trial trial, ServiceTrial launch)
+    private async Task<string?> WaitUntilItWorksAsync(Trial trial, ServiceTrial launch, IMelodyProcess? running)
     {
         string service = trial.Loaded.Holder.Id;
-        if (await (trial.Own is { } own ? WaitUntilUsedAsync(trial, launch, own) : StartWithNewAsync(trial, launch)) is { } reason) return reason;
+        if (await (running is null ? StartWithNewAsync(trial, launch) : WaitUntilUsedAsync(trial, launch, running)) is { } reason) return reason;
         TimeSpan ready = _time.GetElapsedTime(0, launch.ReadyAt!.Value);
         SetStep(trial, Step.Watching, WatchTime, ready);
         await WaitAsync(launch.Failed, GetTimeLeft(WatchTime));
@@ -810,8 +816,11 @@ internal sealed partial class SettingsManager
         /// <summary>Gets the question that led to the change, or <see langword="null"/>. Its client follows the change too.</summary>
         internal Question? Question { get; init; }
 
-        /// <summary>Gets the process that changes its own settings, or <see langword="null"/>. It uses the new values without a new start.</summary>
+        /// <summary>Gets the process that changes its own settings, or <see langword="null"/>.</summary>
         internal OwnChange? Own { get; init; }
+
+        /// <summary>Gets or sets the values that the process has to use while it runs: first the new ones, and the old ones when it goes back. It is <see langword="null"/> when a new process gets the new values.</summary>
+        internal ServiceUse? Use { get; set; }
 
         /// <summary>Gets or sets the process of the service with the new values. System itself has none.</summary>
         internal ServiceTrial? Launch { get; set; }
