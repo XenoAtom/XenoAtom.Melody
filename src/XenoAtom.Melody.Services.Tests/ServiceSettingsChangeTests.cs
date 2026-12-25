@@ -75,6 +75,7 @@ public sealed class ServiceSettingsChangeTests
 
         await AssertAsync("networks/home/security", "This must be one of: Copy, Direct.", SettingEdit.Set("networks/home/security", "Cable"));
         await AssertAsync("password", "This is a password. Its text cannot be here: only the method for passwords accepts it, for example with 'melody settings set'.", SettingEdit.Set("password", "another-52d8"));
+        await AssertAsync("password", "Only System uses the numbers of passwords. { \"$secret\": true } says that the present password stays.", SettingEdit.Set("password", new JsonObject { ["$secret"] = 1 }));
         await AssertAsync("password", "This password was set for another 'account' than now. Set it again together with 'account', or set it to null if there is none.", SettingEdit.Set("account", "you"));
         await AssertAsync("networks/home/password", "This password was set for another 'network-name' and 'security' than now. Set it again together with 'network-name' and 'security', or set it to null if there is none.",
             SettingEdit.Set("networks/home/security", "Direct"));

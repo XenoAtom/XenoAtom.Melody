@@ -107,7 +107,7 @@ internal sealed partial class SettingsManager
     {
         if (Mode == SettingsMode.Rescue) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
         if (ReadObject(overrides) is not { } values) return CreateRefusal(group, [new SettingProblem(string.Empty, "This is not a JSON object with each name only once.")]);
-        if (HasSecretNumber(overrides)) return CreateRefusal(group, [new SettingProblem(string.Empty, NoNumbers)]);
+        if (SettingsLayers.HasSecretNumber(overrides)) return CreateRefusal(group, [new SettingProblem(string.Empty, SettingsLayers.NoNumbers)]);
         var problems = new List<SettingProblem>();
         SettingsLayers.RestoreSecrets(group.Schema, values, group.Overrides, NoPassword, problems);
         if (problems.Count > 0) return CreateRefusal(group, problems);

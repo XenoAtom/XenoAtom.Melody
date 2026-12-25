@@ -2,7 +2,6 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
@@ -79,8 +78,7 @@ internal sealed partial class SettingsManager
     private async Task<Candidate> CreateCandidateAsync(Loaded loaded, Group group, SettingEdit[] edits, ServiceCheck check, params SettingPassword[] passwords)
     {
         if (edits.Length + passwords.Length is 0 or > MaxEdits || Array.IndexOf(edits, null) >= 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"A change has 1 to {MaxEdits} edits.");
-        var problems = new List<SettingProblem>();
-        problems.AddRange(edits.Where(static edit => HasSecretNumber(edit.Value)).Select(static edit => new SettingProblem(edit.Path, NoNumbers)));
+        List<SettingProblem> problems = SettingsLayers.CheckSecretNumbers(edits);
         if (problems.Count > 0) return CreateRefusal(group, problems);
 
         // An entry can change only when its dictionary is known. Unrelated settings of a weaker source can stay hidden.
@@ -104,8 +102,7 @@ internal sealed partial class SettingsManager
         return problems.Count == 0 ? await CreateCandidateAsync(loaded, group, overrides, check, secrets) : CreateRefusal(group, problems);
     }
 
-    private const string NoPassword = "There is no password here that could stay. A person can set one, for example with 'melody settings set'. Without a password, this is null.",
-        NoNumbers = "Only System uses the numbers of passwords. { \"$secret\": true } says that the present password stays.";
+    private const string NoPassword = "There is no password here that could stay. A person can set one, for example with 'melody settings set'. Without a password, this is null.";
 
     /// <summary>Gives each new password a number, and puts it into the values.</summary>
     /// <param name="holder">Who has the group.</param>
@@ -160,21 +157,6 @@ internal sealed partial class SettingsManager
         return secrets;
     }
 
-    /// <summary>Gets whether a client names a password by the number that only System uses.</summary>
-    private static bool HasSecretNumber(string? json)
-    {
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(json ?? "null");
-            return SettingsLayers.HasSecretNumber(document.RootElement);
-        }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
-        {
-            // Whoever reads the value refuses it.
-            return false;
-        }
-    }
-
     /// <summary>Lets the process that runs convert the old settings of a candidate, and leaves out again what the service refuses now. Without a process, the old settings stay pending.</summary>
     /// <param name="group">The group.</param>
     /// <param name="settings">The candidate.</param>
@@ -219,7 +201,7 @@ internal sealed partial class SettingsManager
         added ??= s_noSecrets;
 
         // No other number can come from System.
-        if (SettingsStore.GetNumbers(overrides).Except(SettingsStore.GetNumbers(group.Overrides)).Except(added.Keys).Any()) return CreateRefusal(group, [new SettingProblem(string.Empty, NoNumbers)]);
+        if (SettingsStore.GetNumbers(overrides).Except(SettingsStore.GetNumbers(group.Overrides)).Except(added.Keys).Any()) return CreateRefusal(group, [new SettingProblem(string.Empty, SettingsLayers.NoNumbers)]);
 
         // The file can have changed since the service has started. Then the client has not seen what counts, and the new view tells it.
         await CompleteAsync(loaded, group, settings => ConvertAsync(group, settings, check));

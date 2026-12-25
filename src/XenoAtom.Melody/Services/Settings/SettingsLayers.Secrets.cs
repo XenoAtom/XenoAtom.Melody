@@ -110,8 +110,29 @@ internal static partial class SettingsLayers
         }
     }
 
-    /// <summary>Finds out whether something from outside of System has the form that only the file of System has.</summary>
-    internal static bool HasSecretNumber(JsonElement value) => value.ValueKind switch
+    internal const string NoNumbers = "Only System uses the numbers of passwords. { \"$secret\": true } says that the present password stays.";
+
+    /// <summary>Refuses numbers in edits from outside System, including whole entries.</summary>
+    internal static List<SettingProblem> CheckSecretNumbers(SettingEdit[] edits) =>
+        [.. edits.Where(static edit => HasSecretNumber(edit.Value)).Select(static edit => new SettingProblem(edit.Path, NoNumbers))];
+
+    /// <summary>Gets whether a client names a password by the number that only System uses.</summary>
+    internal static bool HasSecretNumber(string? json)
+    {
+        if (json is null) return false;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(json);
+            return HasSecretNumber(document.RootElement);
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
+        {
+            // Whoever reads the value refuses it.
+            return false;
+        }
+    }
+
+    private static bool HasSecretNumber(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.Object => (SecretReference.TryRead(value, out int number, out _) && number > 0) || value.EnumerateObject().Any(static member => HasSecretNumber(member.Value)),
         JsonValueKind.Array => value.EnumerateArray().Any(HasSecretNumber),

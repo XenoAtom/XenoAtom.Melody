@@ -620,7 +620,8 @@ public sealed class TestMachine : IAsyncDisposable
         SettingsSchema schema = _schemas[request.Group];
         MelodySettingsInfo group = _service.Settings.First(settings => settings.Name == request.Group);
         JsonObject before = JsonNode.Parse(await process.ConvertAsync(group, schema, saved).ConfigureAwait(true))!.AsObject();
-        var problems = new List<SettingProblem>();
+        List<SettingProblem> problems = SettingsLayers.CheckSecretNumbers(request.Edits);
+        if (problems.Count > 0) return new ServiceSettingsAnswer([.. problems]);
         JsonObject? values = SettingsLayers.Apply(schema, before, [], request.Edits, problems);
         if (values is not null)
         {
