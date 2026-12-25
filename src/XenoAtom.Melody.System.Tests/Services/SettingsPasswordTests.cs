@@ -585,6 +585,20 @@ public sealed class SettingsPasswordTests
     }
 
     [TestMethod]
+    public async Task NoPasswordNumbersLeft_IsKnownBeforeTyping()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SecretsFile)!);
+        File.WriteAllText(SecretsFile, """{"format":1,"service":"sample.clock","group":"sample.clock","owner":"image","last":1000000000,"secrets":{}}""");
+        await using SettingsMachine machine = Create();
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        SettingsState state = await ReadAsync(client);
+        JsonRpcException refusal = await SettingsMachine.RefusedAsync(JsonRpcErrorCodes.WrongState, () => TrySetAsync(client, [], new SettingPassword("password", First)));
+        Assert.AreEqual(refusal.Message, state.NoPasswords);
+        Assert.IsFalse(state.IsReadOnly);
+    }
+
+    [TestMethod]
     public async Task TheKernelCommandLine_DoesNotTakeAPasswordToOtherValues()
     {
         await using (SettingsMachine before = Create())

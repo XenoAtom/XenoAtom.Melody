@@ -152,7 +152,7 @@ internal sealed partial class SettingsManager
         Notice: string.Join(' ', DescribeState(loaded).Concat(DescribeOld(merged))) is { Length: > 0 } notice ? notice : null,
         IsUncertain: (group.Uncertainty ?? group.Stored.Problem) is not null,
         IsReadOnly: Mode != SettingsMode.Normal || loaded.Owner.IsTemporary || loaded.Owner.Signer is null, // An uncertain group is not: only a tried change reads the disk again.
-        NoPasswords: SettingsSchema.HasSecret(group.Schema.Root) ? loaded.Holder.FindSecretsProblem() : null);
+        NoPasswords: SettingsSchema.HasSecret(group.Schema.Root) ? FindPasswordObstacle(loaded.Holder, group, 1) : null);
 
     private IEnumerable<string> DescribeState(Loaded loaded)
     {

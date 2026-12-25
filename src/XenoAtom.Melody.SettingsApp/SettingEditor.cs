@@ -29,6 +29,7 @@ internal static class SettingEditor
         { Schema: null } => "This version of the page does not know everything about these settings, so it cannot change them.",
         { Schema.Risk: SettingRisk.WeakensSecurity } => "A change of this group can make the machine less safe. So this page does not begin one, and only asks you when a program or a PC wants to.",
         { State.IsReadOnly: true } => string.Empty,
+        EditPage { Setting: { } setting } editor when setting.Type.Shape != editor.Shape => "The type of this setting has changed. Close this editor and open it again.",
         _ => null,
     };
 
@@ -49,7 +50,12 @@ internal static class SettingEditor
             _ when setting.ReplacedBy is { } newer => $"'{newer}' replaces this setting.",
             { Shape: SettingShape.Dictionary or SettingShape.Record } => "This page cannot change entries. Use 'melody settings set' on a paired PC.",
             { Shape: SettingShape.Secret } when state.NoPasswords is { } reason => reason,
+            { Shape: SettingShape.Secret, MinLength: > SettingsChecker.MaxSecretLength } or { Shape: SettingShape.Secret, MaxLength: 0 } =>
+                "No password length meets both the limits of this setting and those of System.",
             { Shape: SettingShape.Secret } when isObserved => "The diagnostics of .NET are open for this page, so others could read a password in its memory. Start the page again to close them.",
+            { Shape: SettingShape.Secret } when setting.BelongsTo.Any(name => Find(schema.Root.Find(name)!, state) is null or { Source: "command-line" }) =>
+                "What this password belongs to is unknown or set by the kernel command line. Check the settings before setting a password.",
+            { Shape: SettingShape.Text, CanBeNull: true } when value?.Value == "\"\"" => "This setting has an empty text. An empty field would set it to null instead. Use 'melody settings set' on a paired PC.",
             _ when value?.Source == "command-line" => "The kernel command line sets this, so a change would have no effect.",
             _ when FindPassword(setting, schema, state) is { } password => $"The password '{password.Name}' belongs to this. Reset the password first, change this, and then set the password again.",
             { Shape: SettingShape.List } when value is not null && JsonNode.Parse(value.Value) is JsonArray list && list.Any(static item => SettingText.Write(item).Length == 0) => "This list has an empty value, which this page cannot write. Use 'melody settings set' on a paired PC.",
@@ -101,6 +107,7 @@ internal static class SettingEditor
     {
         edit = null;
         bool isList = setting.Type.Shape == SettingShape.List;
+        if (!isList && texts.Length != 1) return (0, "This setting needs one value.");
         SettingNode type = isList ? setting.Type.Element! : setting.Type;
         var list = new JsonArray();
         JsonNode? value = null;

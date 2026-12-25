@@ -37,11 +37,13 @@ internal sealed class SettingsApp
     private readonly Lock _gate = new();
     private PageState _state = new();
     private readonly Dictionary<PageCommand, long> _enabledFrom = []; // Under _gate: the first picture with this answer enabled.
+    private long _editorFrom = long.MaxValue; // First picture of the current values in the editor, under _gate.
     private readonly PasswordInput _password = new(); // Under _gate, see Update.
 
     // Only the loop of the events uses them.
     private PointerEvent? _pointer; // Null when a program has moved it, until a person does.
     private double _wheel;
+    private string? _heldKey; // The key that has typed into the present field, as long as it is the last one.
     private CancellationTokenSource _pageEnded = new(); // Ends what follows the page on the screen.
 
     private SettingsApp(MelodyClient melody, AppSurface surface, TimeProvider clock, CancellationToken ended)
@@ -96,7 +98,15 @@ internal sealed class SettingsApp
             lock (_gate)
             {
                 swapchain.Present();
-                if (!state.HasFocus || !view.CanRead || state.Question is not { } question || !ReferenceEquals(question, _state.Question) || state.Interruptions != _state.Interruptions) continue;
+                if (!state.HasFocus || !view.CanRead || state.Interruptions != _state.Interruptions) continue;
+                if (state.Page is EditPage { State: not null } editor)
+                {
+                    if (_state.Page is not EditPage current || !ReferenceEquals(editor.State, current.State)) continue;
+                    _editorFrom = Math.Min(_editorFrom, _surface.LastPresented);
+                    // The person can have typed again while this picture was drawn.
+                    if (!ReferenceEquals(editor.Texts, current.Texts)) continue;
+                }
+                if (state.Question is not { } question || !ReferenceEquals(question, _state.Question)) continue;
                 foreach (PageButton button in view.Buttons)
                 {
                     if (button.IsEnabled && state.CanAnswer(button.Action.Command)) _enabledFrom.TryAdd(button.Action.Command, _surface.LastPresented);
@@ -203,6 +213,9 @@ internal sealed class SettingsApp
     private void OnKey(KeyEvent key)
     {
         PageState now = GetState();
+        // A held key goes on only in the field where the person has pressed it. It can come from the page before.
+        if (!key.IsRepeat) _heldKey = null;
+        else if (now.Page is EditPage && key.Key is not (KeyNames.PageDown or KeyNames.PageUp) && key.Key != _heldKey) return;
         if (now is { Page: EditPage page, Selected: { Command: PageCommand.Type, Number: var field } place } && PageContent.Create(now).Actions.Contains(place) && Type(page, field, key)) return;
 
         // The keyboard goes through the rows of a page when they do something, and scrolls otherwise. A held key cannot choose an answer.
@@ -256,32 +269,47 @@ internal sealed class SettingsApp
                 if (!key.IsRepeat) Select(next < (isPassword ? PasswordInput.Fields : page.Texts.Length) ? new PageAction(PageCommand.Type, next) : new PageAction(PageCommand.Save));
                 return true;
             case KeyNames.Backspace when isPassword:
-                TypePassword(field, null);
+                TypePassword(page, field, null);
                 return true;
             case KeyNames.Backspace when field < page.Texts.Length && page.Texts[field] is { Length: > 0 } before:
                 int count = before.Length > 1 && char.IsSurrogatePair(before[^2], before[^1]) ? 2 : 1;
-                Update(state => state.WithText(field, before[..^count]));
+                TypeText(page, field, key.Key, before[..^count]);
                 break;
             case not KeyNames.Backspace when text.Length == 0:
                 return false;
             case not KeyNames.Backspace when isPassword:
-                TypePassword(field, text);
+                TypePassword(page, field, text);
                 return true;
             case not KeyNames.Backspace when field < page.Texts.Length && page.Texts[field].Length + text.Length <= SettingEditor.MaxLength:
-                Update(state => state.WithText(field, page.Texts[field] + text));
+                TypeText(page, field, key.Key, page.Texts[field] + text);
                 break;
         }
-        Select(new PageAction(PageCommand.Type, field)); // The row can have become longer than the page.
         return true;
     }
 
-    /// <summary>Lets a key change the password.</summary>
+    /// <summary>Gets whether a key was for what the screen shows. It can have come before the first picture of this editor, or before the one with another account.</summary>
+    private bool CanType(PageState state, EditPage page) => ReferenceEquals(page, state.Page) && _surface.ImageAtLastEvent >= _editorFrom;
+
+    /// <summary>Lets a key change a text that is on the screen.</summary>
+    /// <param name="page">The editor the key was for.</param>
+    /// <param name="field">The number of the field.</param>
+    /// <param name="key">The name of the key, which can go on while the person holds it.</param>
+    /// <param name="text">The new text of the field.</param>
+    private void TypeText(EditPage page, int field, string key, string text) => Update(state =>
+    {
+        if (!CanType(state, page)) return state;
+        _heldKey = key;
+        return CreateView(state.WithText(field, text)).Select(new PageAction(PageCommand.Type, field)); // The row can have become longer than the page.
+    });
+
+    /// <summary>Lets a key change the password. It does not go on while the person holds it, because nobody sees how often.</summary>
+    /// <param name="page">The editor the key was for.</param>
     /// <param name="field">The number of the field.</param>
     /// <param name="text">What the key adds, or <see langword="null"/> to remove the last character.</param>
-    private void TypePassword(int field, string? text) => Update(state =>
+    private void TypePassword(EditPage page, int field, string? text) => Update(state =>
     {
         // Other settings can have come since the key. Then nothing is chosen any more, and the key is no beginning of another password.
-        if (state is not { Page: EditPage { Before: { } before } page, Selected: { Command: PageCommand.Type, Number: var chosen } } || chosen != field) return state;
+        if (!CanType(state, page) || page.Before is not { } before) return state;
         if (text is null) _password.RemoveLast(field);
         else _password.Add(before, field, text);
         return CreateView(state with { Page = page with { Problem = null } }).Select(new PageAction(PageCommand.Type, field));
@@ -315,6 +343,7 @@ internal sealed class SettingsApp
     /// <summary>Does what a person has chosen. Only the loop of the events calls it, for a key or a click of a person.</summary>
     private void Run(PageAction action)
     {
+        _heldKey = null;
         switch (action.Command)
         {
             case PageCommand.Back:
@@ -324,13 +353,13 @@ internal sealed class SettingsApp
                 Open(new GroupPage(action.Name!), selected: null);
                 break;
             case PageCommand.OpenEditor when GetState().Page is GroupPage { State: { } values } page && page.Schema?.Root.Find(action.Name!) is { } setting:
-                Open(new EditPage(page.Group, setting.Name) { Schema = page.Schema, Texts = SettingEditor.GetTexts(setting, values) });
+                Open(new EditPage(page.Group, setting.Name, setting.Type.Shape) { Schema = page.Schema, Texts = SettingEditor.GetTexts(setting, values) });
                 break;
             case PageCommand.Type:
                 Select(action);
                 break;
             case PageCommand.Choose:
-                Update(state => state.WithText(0, action.Name!) with { Selected = new PageAction(PageCommand.Save) });
+                Update(state => _surface.ImageAtLastEvent < _editorFrom ? state : state.WithText(0, action.Name!) with { Selected = new PageAction(PageCommand.Save) });
                 break;
             case PageCommand.Save or PageCommand.Reset:
                 Save(action.Command);
@@ -453,7 +482,7 @@ internal sealed class SettingsApp
                 if (isPassword) password = _password.Take();
             }
             request = new SettingsRequest(id, page.Group, before.View, password is null ? [edit!] : []);
-            return state.Show(new ChangePage(id, page.Group, page.Schema!.Risk.ToString()) { Editor = page with { Problem = null } });
+            return state.Show(new ChangePage(id, page.Group, state.GetRisk(page).ToString()) { Editor = page with { Problem = null } });
         });
         if (request is null) return;
         _pageEnded.Cancel();
@@ -472,8 +501,12 @@ internal sealed class SettingsApp
         {
             try
             {
-                SettingsSchema? schema = ReadSchema(await _settings.DescribeAsync(group, pageEnded));
-                await foreach (SettingsState values in _settings.WatchAsync(group, pageEnded)) Show(page => page with { Schema = schema, State = values, Fault = null });
+                await foreach (SettingsState values in _settings.WatchAsync(group, pageEnded))
+                {
+                    // A service update can change the schema without ending the watch. Read the view first so a later change makes the request stale.
+                    SettingsSchema? schema = ReadSchema(await _settings.DescribeAsync(group, pageEnded));
+                    Show(page => page with { Schema = schema, State = values, Fault = null });
+                }
             }
             catch (JsonRpcException exception)
             {
@@ -662,6 +695,17 @@ internal sealed class SettingsApp
             if (next == _state) return;
             bool isInterrupted = next.Interruptions != _state.Interruptions;
             if (_password.HasText && (isInterrupted || _password.IsForOther(next.Question as SettingsState))) next = ForgetPassword(next, isInterrupted);
+            if (next.Page is EditPage editor && _state.Page is EditPage previous)
+            {
+                if (!ReferenceEquals(editor.State, previous.State))
+                {
+                    _editorFrom = long.MaxValue;
+                    next = next with { Scroll = 0, RowsSeen = 0, ReadToEnd = null };
+                    if (next.Selected?.Command is PageCommand.Save or PageCommand.Reset) next = next with { Selected = null };
+                }
+                if (!ReferenceEquals(editor.Texts, previous.Texts)) _enabledFrom.Clear();
+            }
+            if (next.Interruptions != _state.Interruptions) _editorFrom = long.MaxValue;
             if (!ReferenceEquals(next.Question, _state.Question) || next.Interruptions != _state.Interruptions) _enabledFrom.Clear();
             _state = next;
         }

@@ -50,7 +50,7 @@ public sealed class PageStateTests
     [TestMethod]
     public void NewValuesInAnEditor_NeedAnotherLook()
     {
-        var page = new EditPage("test.all", "count") { Schema = Samples.ParseSchema(), State = Samples.State, Texts = ["7"] };
+        var page = new EditPage("test.all", "count", SettingShape.Integer) { Schema = Samples.ParseSchema(), State = Samples.State, Texts = ["7"] };
         var shown = new PageState { HasFocus = true, Page = page };
         PageState ready = shown.GetReady(shown);
         Assert.IsTrue(ready.IsReady && ready.CanAnswer(PageCommand.Save) && ready.CanAnswer(PageCommand.Reset));
@@ -70,7 +70,7 @@ public sealed class PageStateTests
         Assert.IsNull(selected.Interrupt().Selected);
         PageState keep = new PageState { HasFocus = true, Page = new ChangePage("a", "melody.display", "LosesScreen") { Change = new(SettingsResult.Running, "confirming", NeedsConfirmation: true), SecondsLeft = 50 } };
         Assert.IsNull((keep with { Selected = new PageAction(PageCommand.Keep) }).Interrupt().Selected);
-        PageState edit = new() { Page = new EditPage("test.all", "count") { Texts = ["4"] }, Selected = new PageAction(PageCommand.Save) };
+        PageState edit = new() { Page = new EditPage("test.all", "count", SettingShape.Integer) { Texts = ["4"] }, Selected = new PageAction(PageCommand.Save) };
         Assert.IsNull(edit.Interrupt().Selected, "The values can come later.");
         PageState list = new() { Selected = new PageAction(PageCommand.OpenQuestion, 7) };
         Assert.AreEqual(list.Selected, list.Interrupt().Selected, "This is no answer.");

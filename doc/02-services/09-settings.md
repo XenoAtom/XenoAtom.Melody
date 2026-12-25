@@ -404,10 +404,11 @@ The app `melody.settings-page` shows the settings on the screen of the machine: 
 
 Choose a group, a setting and its new value, then "Save". "Reset" removes what this machine sets. The change works as one of `melody settings set`, with the same trial. The history names `melody.settings-page`.
 
-- A list has a field for each value. An empty field does not count.
+- A list has a field for each value. An empty field does not count. In a field, the page shows a backslash as `\\` so it cannot look like the start of a Unicode escape.
+- A key that you hold goes on only in the field where you pressed it, and never in a password.
 - The page checks the value before it asks System. If System refuses the change, "Edit again" goes back to what you typed.
-- When somebody else changes the group while you type, your text stays, except a password. The page shows the new values, and "Save" waits until you could see them.
-- Type a [password](#passwords) twice. The page shows [what it belongs to](#what-a-password-belongs-to), such as an account.
+- When somebody else changes the group while you type, your text stays, except a password. The page clears any choice of "Save" or "Reset". You can type again once the screen shows the new settings. If the setting has changed type, reopen its editor.
+- Type a [password](#passwords) twice. The fields and [what the password belongs to](#what-a-password-belongs-to), such as an account, must fit on the screen together.
 - **A password goes only to an account that you have seen.** The page forgets what you typed when something else changes the group, or the connection to System is lost. It does the same when another app comes to the front, the size of the screen changes, or a program types.
 
 **The page has no editor for some settings,** and says why before you type anything:
@@ -416,7 +417,8 @@ Choose a group, a setting and its new value, then "Save". "Reset" removes what t
 - All settings while System accepts no new value, for example in the [rescue mode](#rescue-mode-and-setup).
 - An entry of a dictionary, such as a network card. Use `melody settings set` on a paired PC.
 - A setting that the kernel command line sets, or that a newer one replaces.
-- A password that System would not take, for example because diagnostics are open.
+- A password that System would not take, for example because diagnostics are open. This includes a password that belongs to a value from the kernel command line, or to one that the page does not know.
+- An empty string in a setting that also accepts `null`, or a list with an empty item. The fields cannot distinguish an empty string from a missing value. Use `melody settings set` on a paired PC.
 - A setting that a password of this machine [belongs to](#what-a-password-belongs-to), also a [lost](#a-lost-password) one. Reset the password, change the setting, and then set the password again. On a paired PC, `melody settings set` changes both together.
 
 ### Answer a question on the machine
@@ -424,7 +426,7 @@ Choose a group, a setting and its new value, then "Save". "Reset" removes what t
 The page asks the same question as `melody settings allow`. **Only a person at the machine can answer it.** The rules for an answer also count for "Save" and "Reset":
 
 - **The keys and clicks of a program do nothing.** `melody.display` marks all events that come from the [calls of `melody.input`](06-display-and-input.md#the-input), which a paired PC uses too. The page ignores them, says that a program types, and takes no answer for the next second. After a program has moved the pointer, a click counts only when a person has moved it again.
-- **An answer needs a question that was on the screen.** The screen must show it for one second without another app in front or input from a program. A key or click counts only if the picture already showed the answer as available. To allow a change, scroll through the whole question. A resize starts it again at the top. A screen too small to show the buttons cannot take an answer.
+- **An answer needs a question that was on the screen.** The screen must show it for one second without another app in front or input from a program. A key or click counts only if the picture already showed the answer as available. Except for passwords, an edited value must appear before you can save it. To allow a change, scroll through the whole question. A resize starts it again at the top. A screen too small to show the buttons cannot take an answer.
 - **Nothing is chosen at first.** A held key can scroll but cannot choose an answer. Changing focus, resizing the screen or input from a program clears the choice. The page sends one decision for the question it showed. If the reply is lost, it can send the same approval again with the same id. System refuses a stale question.
 - **Words of others are yellow on the question and in the editor**, such as a name, a reason or a value. Characters outside ASCII appear as `\u00E9`. A continuation of such text starts with `| `. The page and the PC quote unusual setting paths as JSON, so a literal backslash cannot be mistaken for an escape.
 

@@ -70,7 +70,8 @@ internal sealed record GroupPage(string Group) : ValuesPage(Group);
 /// <summary>The editor of one setting. For a password it has no text: <see cref="PasswordInput"/> keeps what a person types, and nothing of it is on the screen.</summary>
 /// <param name="Group">The name of the group.</param>
 /// <param name="Name">The name of the setting.</param>
-internal sealed record EditPage(string Group, string Name) : ValuesPage(Group)
+/// <param name="Shape">The kind of setting these fields were created for, even after reloading the schema.</param>
+internal sealed record EditPage(string Group, string Name, SettingShape Shape) : ValuesPage(Group)
 {
     /// <summary>Gets what the fields have, see <see cref="SettingEditor"/>. A list has one for each value, and an empty one at the end.</summary>
     internal string[] Texts { get; init; } = [];
@@ -213,6 +214,10 @@ internal sealed record PageState
         PageCommand.Reset => Page is EditPage { Before: { } before, Setting: { } setting } && SettingEditor.IsSet(setting, before),
         _ => false,
     };
+
+    /// <summary>System can require a network confirmation even when the schema declares no risk.</summary>
+    internal SettingRisk GetRisk(EditPage editor) => editor.Schema!.Risk == SettingRisk.None && Array.Exists(Groups, group => group.Name == editor.Group && group.Risk == nameof(SettingRisk.LosesConnection))
+        ? SettingRisk.LosesConnection : editor.Schema.Risk;
 
     /// <summary>Goes to another page.</summary>
     internal PageState Show(Page page) => Interrupt() with { Page = page, Selected = null, Scroll = 0, RowsSeen = 0, ReadToEnd = null };

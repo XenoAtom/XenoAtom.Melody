@@ -169,6 +169,122 @@ public sealed partial class SettingsAppTests
     });
 
     [TestMethod]
+    public Task FirstPasswordKey_NeedsTheNewAccountOnScreen() => RunAsync(async () =>
+    {
+        await EditAsync("password");
+        await GetReadyAsync(Save);
+        _display.IsAutomatic = false;
+        _settings.Values.Value = Create(account: "other");
+        await _display.WaitForAsync(() => _display.Surface!.Waiting.Count > 0);
+        Write("first");
+        ResumeDisplay();
+        await SeeAsync("It is for: account \"other\"");
+        await GetReadyAsync(Save);
+        Click(Save);
+        await _display.WaitForAsync(() => Read().Has("There is no password yet.") || Read().Has("The two texts are not the same."));
+        Assert.IsTrue(Read().Has("There is no password yet."));
+        Assert.IsEmpty(_settings.Requests);
+    });
+
+    [TestMethod]
+    public Task Save_NeedsTheChangedValueOnScreen() => RunAsync(async () =>
+    {
+        await EditAsync("count");
+        await GetReadyAsync(Save);
+        _display.IsAutomatic = false;
+        Press(KeyNames.Backspace);
+        Write("6");
+        Click(Save);
+        Press(KeyNames.Escape);
+        ResumeDisplay();
+        await _display.WaitForAsync(() => Read().Has("System checks the change.") || Read().Has("count: 4, from: machine"));
+        Assert.IsEmpty(_settings.Requests);
+    });
+
+    [TestMethod]
+    public Task HeldKeyFromTheGroup_CannotBeginTyping() => RunAsync(async () =>
+    {
+        await EditAsync("count");
+        await GetReadyAsync(Save);
+        Send(new SurfaceEvent(Key: new KeyEvent("1", 28, IsDown: true, IsRepeat: true, KeyModifiers.None, "1")));
+        Write("2");
+        await _display.WaitForAsync(() => Read().Has("> 42_") || Read().Has("> 412_"));
+        Assert.IsTrue(Read().Has("> 42_"));
+    });
+
+    /// <summary>A person can hold Backspace to remove a text, in the field where the key was pressed. In a password, nobody would see how much is left.</summary>
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public Task HeldKey_GoesOnInItsFieldOnly(bool isPassword) => RunAsync(async () =>
+    {
+        await EditAsync(isPassword ? "password" : "servers");
+        await GetReadyAsync(Save);
+        SurfaceEvent held = Key("X", "x"), again = held with { Key = held.Key! with { IsRepeat = true } };
+        SurfaceEvent backspace = Key(KeyNames.Backspace), backspaceAgain = backspace with { Key = backspace.Key! with { IsRepeat = true } };
+        if (isPassword)
+        {
+            foreach (string text in (string[])["Password:", "Again:"])
+            {
+                Click(text);
+                Write("s3cre");
+                foreach (SurfaceEvent e in (SurfaceEvent[])[held, again, again, backspace, backspaceAgain, backspaceAgain]) Send(e);
+                Write("t");
+            }
+            await SeeAsync("Again:    _");
+            Click(Save);
+            await ExpectRequestsAsync("password melody.time 1-5 password");
+            CollectionAssert.AreEqual((string[])["s3cret"], _settings.Passwords);
+            return;
+        }
+        foreach (SurfaceEvent e in (SurfaceEvent[])[held, again, again]) Send(e);
+        await SeeAsync("> a.examplexxx_");
+        foreach (SurfaceEvent e in (SurfaceEvent[])[backspace, backspaceAgain, backspaceAgain, backspaceAgain]) Send(e);
+        await SeeAsync("> a.exampl_");
+        Press(KeyNames.Down);
+        foreach (SurfaceEvent e in (SurfaceEvent[])[backspaceAgain, again]) Send(e);
+        Write("y");
+        await SeeAsync("> b.exampley_");
+        Assert.IsTrue(Read().Has("> a.exampl"));
+    });
+
+    private void ResumeDisplay()
+    {
+        lock (_display.Gate)
+        {
+            _display.IsAutomatic = true;
+            while (_display.Surface!.Waiting.Count > 0) _display.Surface.Show();
+        }
+    }
+
+    [TestMethod]
+    public Task NewSchema_DoesNotReuseFieldsOfAnEarlierType() => RunAsync(async () =>
+    {
+        await EditAsync("count");
+        await GetReadyAsync(Save);
+        _settings.Schema = Samples.Schema.Replace("\"type\": \"integer\", \"format\": \"int32\", \"minimum\": 1, \"maximum\": 10, \"default\": 3", "\"type\": \"string\", \"default\": \"three\"", StringComparison.Ordinal);
+        _settings.Values.Value = Samples.State with { View = "1-6", Values = [new("count", "\"five\"", "machine")] };
+        await _display.WaitForAsync(() => Read().Has("The type of this setting has changed.") || Read().Has("Now: \"five\""));
+        Assert.IsFalse(Read().Has(Save));
+        Assert.IsFalse(Read().Has(Reset));
+    });
+
+    [TestMethod]
+    public Task NewValues_DeselectAnEarlierSave() => RunAsync(async () =>
+    {
+        await EditAsync("count");
+        await GetReadyAsync(Save);
+        Press(KeyNames.Enter);
+        await SeeAsync("Tab goes to the next field or button.");
+        _settings.Values.Value = Create(count: 5);
+        await SeeAsync("Now: 5, from: machine");
+        await GetReadyAsync(Save);
+        Press(KeyNames.Enter, KeyNames.Escape);
+        await _display.WaitForAsync(() => Read().Has("System checks the change.") || Read().Has("count: 5, from: machine"));
+        Assert.IsEmpty(_settings.Requests);
+    });
+
+    [TestMethod]
     public Task Program_CannotTypeOrSave() => RunAsync(async () =>
     {
         await EditAsync("count");

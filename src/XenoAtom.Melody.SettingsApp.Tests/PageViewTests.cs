@@ -111,6 +111,15 @@ public sealed class PageViewTests
     }
 
     [TestMethod]
+    public void Editor_ShowsTheRiskSystemRequiresEvenWhenTheSchemaSaysNone()
+    {
+        PageState state = Edit("count");
+        var page = (EditPage)state.Page;
+        state = state with { Page = page with { Group = "melody.network" }, Groups = [new("melody.network", "melody.network", "", "LosesConnection", false)] };
+        Assert.IsTrue(Samples.Read(state).Has("The risk: a wrong value can cut the network."));
+    }
+
+    [TestMethod]
     public void Editor_SaysTheRisk_AndWhyItIsNotPossible()
     {
         PageState state = Edit("count");
@@ -122,7 +131,7 @@ public sealed class PageViewTests
         Assert.IsTrue(Read(page with { State = null, Fault = "No service has it." }).Has("No service has it."));
         Assert.IsTrue(Read(page with { State = Samples.State with { IsReadOnly = true } }).Has("System accepts no change of this group now."));
         Assert.IsTrue(Read(page with { Schema = Samples.ParseSchema(Samples.RiskySchema) }).Has("A change of this group can make the machine less safe."));
-        Assert.IsTrue(Read(new EditPage("test.all", "gone") { Schema = page.Schema, State = page.State }).Has("The service does not have this setting any more."));
+        Assert.IsTrue(Read(new EditPage("test.all", "gone", SettingShape.Text) { Schema = page.Schema, State = page.State }).Has("The service does not have this setting any more."));
 
         ScreenText Read(EditPage page) => Samples.Read(state with { Page = page });
     }
@@ -156,6 +165,35 @@ public sealed class PageViewTests
         state = state.WithText(0, longText);
         var view = new PageView(state, Samples.Width, Samples.Height);
         Assert.IsTrue(Samples.Read(view.Select(new PageAction(PageCommand.Type))).Has("x_"), "The end of the text is where the person types.");
+    }
+
+    [TestMethod]
+    public void Editor_DoesNotHideTheEndOfALongField()
+    {
+        PageState state = Edit("zone").WithText(0, new string('x', 4096));
+        var view = new PageView(state, 640, 320);
+        PageState atCursor = view.Select(new PageAction(PageCommand.Type));
+        Assert.IsTrue(Samples.Read(atCursor, 640, 320).Has("x_"));
+    }
+
+    [TestMethod]
+    public void PasswordEditor_NeedsTheAccountAndFieldsTogether()
+    {
+        PageState state = Edit("password");
+        var view = new PageView(state, 640, 200);
+        Assert.IsFalse(view.CanRead);
+        Assert.IsTrue(Samples.Read(state, 640, 200).Has("The screen is too small"));
+        Assert.IsTrue(new PageView(state, 640, 480).CanRead);
+    }
+
+    [TestMethod]
+    public void Editor_MarksTheInitialValueAsForeign()
+    {
+        ScreenText text = Samples.Read(Edit("servers"));
+        Assert.AreEqual(Palette.Busy, text.GetColor("a.example"));
+        PageState zone = Edit("zone");
+        Assert.IsTrue(Samples.Read(zone.WithText(0, "é")).Has(@"> \u00E9_"));
+        Assert.IsTrue(Samples.Read(zone.WithText(0, @"\u00E9")).Has(@"> \\u00E9_"), "A literal backslash is not the start of an escape.");
     }
 
     [TestMethod]
@@ -353,7 +391,8 @@ public sealed class PageViewTests
     private static PageState Edit(string name)
     {
         SettingsSchema schema = Samples.ParseSchema();
-        var page = new EditPage("test.all", name) { Schema = schema, State = Samples.State, Texts = SettingEditor.GetTexts(schema.Root.Find(name)!, Samples.State) };
+        SettingMember setting = schema.Root.Find(name)!;
+        var page = new EditPage("test.all", name, setting.Type.Shape) { Schema = schema, State = Samples.State, Texts = SettingEditor.GetTexts(setting, Samples.State) };
         return new PageState { Page = page, HasFocus = true, Selected = new PageAction(PageCommand.Type) };
     }
 

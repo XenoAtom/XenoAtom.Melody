@@ -30,10 +30,11 @@ internal sealed class PasswordInput
 
     private readonly char[][] _texts = [.. Enumerable.Range(0, Fields).Select(static _ => GC.AllocateArray<char>(MaxLength, pinned: true))];
     private readonly int[] _lengths = new int[Fields];
+    private bool _overflowed;
     private SettingsState? _settings; // Null without a text.
 
     /// <summary>Gets whether somebody has typed something.</summary>
-    internal bool HasText => _lengths.AsSpan().ContainsAnyExcept(0);
+    internal bool HasText => _overflowed || _lengths.AsSpan().ContainsAnyExcept(0);
 
     /// <summary>Gets whether the text is for other settings than these. Equal values from a later message are other settings too, because something else can have counted in between.</summary>
     /// <param name="settings">What <see cref="EditPage.Before"/> has now.</param>
@@ -46,9 +47,11 @@ internal sealed class PasswordInput
     internal void Add(SettingsState settings, int field, ReadOnlySpan<char> text)
     {
         if (!HasText) _settings = settings;
-        int count = Math.Min(text.Length, MaxLength - _lengths[field]);
-        text[..count].CopyTo(_texts[field].AsSpan(_lengths[field]));
-        _lengths[field] += count;
+        // Once characters have been lost, Backspace cannot recover what the person typed.
+        if (text.Length > MaxLength - _lengths[field]) _overflowed = true;
+        if (_overflowed) return;
+        text.CopyTo(_texts[field].AsSpan(_lengths[field]));
+        _lengths[field] += text.Length;
     }
 
     /// <summary>Removes the last character.</summary>
@@ -68,6 +71,7 @@ internal sealed class PasswordInput
     internal string? FindProblem(SettingNode type, SettingsState settings) =>
         !HasText ? "There is no password yet. Type it twice."
         : IsForOther(settings) ? OtherSettings
+        : _overflowed ? "The password is too long. Type it again."
         : !CryptographicOperations.FixedTimeEquals(MemoryMarshal.AsBytes(GetText(0)), MemoryMarshal.AsBytes(GetText(1))) ? "The two texts are not the same. Type the password again, twice."
         : SettingsChecker.FindSecretProblem(type, GetText(0));
 
@@ -84,6 +88,7 @@ internal sealed class PasswordInput
     {
         foreach (char[] text in _texts) CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(text.AsSpan()));
         Array.Clear(_lengths);
+        _overflowed = false;
         _settings = null;
     }
 

@@ -31,6 +31,9 @@ internal readonly record struct TextRun(string Text, Ink Ink)
     /// <summary>Writes a text of somebody else.</summary>
     internal static TextRun Foreign(string text, Ink ink = Ink.Foreign) => new(Escape(text, isQuoted: false), ink);
 
+    /// <summary>A field has plain text, not JSON. Distinguish a literal backslash from a character written as an escape.</summary>
+    internal static TextRun Field(string text) => Foreign(text.Replace("\\", "\\\\", StringComparison.Ordinal));
+
     /// <summary>Writes a free text of somebody else between quotation marks. It cannot end them itself.</summary>
     internal static TextRun Quote(string text) => new($"\"{Escape(text, isQuoted: true)}\"", Ink.Foreign);
 

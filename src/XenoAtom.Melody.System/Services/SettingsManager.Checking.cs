@@ -104,6 +104,10 @@ internal sealed partial class SettingsManager
 
     private const string NoPassword = "There is no password here that could stay. A person can set one, for example with 'melody settings set'. Without a password, this is null.";
 
+    /// <summary>What a client can know before a person types a password. Check it again for the actual number in a request.</summary>
+    private static string? FindPasswordObstacle(Holder holder, Group group, int count) =>
+        holder.FindSecretsProblem() ?? (group.Secrets.Last > SecretReference.MaxNumber - count ? group.Secrets.Problem ?? "System has no number any more for another password." : null);
+
     /// <summary>Gives each new password a number, and puts it into the values.</summary>
     /// <param name="holder">Who has the group.</param>
     /// <param name="group">The group.</param>
@@ -115,10 +119,9 @@ internal sealed partial class SettingsManager
     /// <exception cref="JsonRpcException">The service cannot have a password (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
     private Dictionary<int, NewSecret> AddPasswords(Holder holder, Group group, ref JsonObject overrides, JsonObject below, SettingPassword[] passwords, List<SettingProblem> problems)
     {
-        if (holder.FindSecretsProblem() is { } withheld) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, withheld);
+        if (FindPasswordObstacle(holder, group, passwords.Length) is { } withheld) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, withheld);
         SettingsSchema schema = group.Schema;
         int last = group.Secrets.Last;
-        if (last > SecretReference.MaxNumber - passwords.Length) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, group.Secrets.Problem ?? "System has no number any more for another password.");
 
         // No password of an earlier version has one of these numbers.
         var texts = new Dictionary<int, string>();

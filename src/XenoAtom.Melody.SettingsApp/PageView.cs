@@ -4,6 +4,7 @@
 
 using System.Drawing;
 using XenoAtom.Melody.Dashboard;
+using XenoAtom.Melody.Services;
 using static XenoAtom.Melody.Dashboard.Palette;
 
 namespace XenoAtom.Melody.SettingsApp;
@@ -66,9 +67,9 @@ internal sealed class PageView
     /// <summary>Gets the number of the row after the last visible one.</summary>
     internal int RowsThrough => Math.Min(Scroll + _rowCount, _rows.Length);
 
-    /// <summary>Gets whether the question and its buttons can be read. The short confirmation must fit in one picture.</summary>
+    /// <summary>Gets whether the question and its buttons can be read. A password must be on the same screen as what it belongs to.</summary>
     internal bool CanRead => _rowCount > 0 && _columnCount >= MinColumns && (_buttons.Length == 0 || _buttons[^1].Right <= _panel.Right)
-        && (_state.Page is not ChangePage || _rows.Length <= _rowCount);
+        && (_state.Page is not (ChangePage or EditPage { Shape: SettingShape.Secret }) || _rows.Length <= _rowCount);
 
     /// <summary>Gets whether the panel shows the last row. An image that is too small for text never does.</summary>
     internal bool IsAtEnd => CanRead && RowsThrough == _rows.Length;
@@ -105,7 +106,9 @@ internal sealed class PageView
     internal PageState Select(PageAction next)
     {
         int first = Array.FindIndex(_rows, row => row.Action == next), last = Array.FindLastIndex(_rows, row => row.Action == next);
-        return _state with { Selected = next, Scroll = first < 0 ? Scroll : Math.Min(Math.Max(Scroll, last - _rowCount + 1), first) };
+        // In a field longer than the screen, show the cursor at the end rather than the beginning.
+        int top = next.Command == PageCommand.Type ? Math.Max(first, last - _rowCount + 1) : first;
+        return _state with { Selected = next, Scroll = first < 0 ? Scroll : Math.Min(Math.Max(Scroll, last - _rowCount + 1), top) };
     }
 
     internal void Draw(Canvas canvas)

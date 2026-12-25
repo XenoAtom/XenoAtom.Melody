@@ -125,6 +125,42 @@ public sealed class SettingEditorTests
     }
 
     [TestMethod]
+    public void PasswordNeedsAnAccountThatTheMachineCanSave()
+    {
+        SettingMember password = Find("password");
+        SettingsState state = Samples.State with { Values = [new("account", "\"boot\"", "command-line")] };
+        Assert.Contains("kernel command line", SettingEditor.FindObstacle(password, s_schema, state, isObserved: false)!);
+        Assert.IsNotNull(SettingEditor.FindObstacle(password, s_schema, state with { Values = [] }, isObserved: false));
+        Assert.IsNull(SettingEditor.FindObstacle(password, s_schema, state with { Values = [new("account", "null", "default")] }, isObserved: false));
+    }
+
+    [TestMethod]
+    public void Editor_CannotReuseFieldsOfADifferentType()
+    {
+        Assert.IsNotNull(SettingEditor.FindProblem(Find("count"), ["3", "7"], out SettingEdit? edit));
+        Assert.IsNull(edit);
+        var page = new EditPage("test.all", "mode", SettingShape.Secret) { Schema = s_schema, State = Samples.State, Texts = [] };
+        Assert.IsNull(page.Before, "An old password editor has no public fields. It cannot change a choice.");
+        Assert.IsNull((page with { Name = "password", Shape = SettingShape.Text, Texts = ["old"] }).Before, "An old text editor cannot become a password editor.");
+    }
+
+    [TestMethod]
+    [DataRow("\"minLength\": 1025")]
+    [DataRow("\"maxLength\": 0")]
+    public void ImpossiblePasswordLength_IsKnownBeforeTyping(string length)
+    {
+        SettingsSchema schema = Samples.ParseSchema(Samples.Schema.Replace("\"minLength\": 4", length, StringComparison.Ordinal));
+        Assert.IsNotNull(SettingEditor.FindObstacle(schema.Root.Find("password")!, schema, Samples.State, isObserved: false));
+    }
+
+    [TestMethod]
+    public void EmptyText_IsNotSilentlyTurnedIntoNull()
+    {
+        SettingsState state = Samples.State with { Values = [new("zone", "\"\"", "machine")] };
+        Assert.IsNotNull(SettingEditor.FindObstacle(Find("zone"), s_schema, state));
+    }
+
+    [TestMethod]
     public void GroupWithoutAnEditor_SaysWhy()
     {
         var page = new GroupPage("test.all") { Schema = s_schema, State = Samples.State };
@@ -142,6 +178,18 @@ public sealed class SettingEditorTests
         Assert.IsTrue(SettingEditor.IsSet(Find("password"), Samples.State));
         Assert.IsFalse(SettingEditor.IsSet(Find("mode"), Samples.State));
         Assert.IsTrue(SettingEditor.IsSet(Find("mode"), Samples.State with { Overrides = """{"mode":"Quick"}""" }), "A value that does not count can go away too.");
+    }
+
+    [TestMethod]
+    public void OversizedPassword_IsNeverSilentlyShortened()
+    {
+        var input = new PasswordInput();
+        input.Add(Samples.State, 0, new string('a', SettingsChecker.MaxSecretLength * 3));
+        for (int i = 0; i <= SettingsChecker.MaxSecretLength; i++) input.RemoveLast(0);
+        input.Add(Samples.State, 1, new string('a', SettingsChecker.MaxSecretLength));
+        Assert.IsNotNull(input.FindProblem(Find("password").Type, Samples.State));
+        input.Clear();
+        Assert.IsFalse(input.HasText);
     }
 
     [TestMethod]

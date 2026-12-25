@@ -84,7 +84,8 @@ internal sealed partial record PageContent
         lines.Add(new PageLine(0, TextRun.Foreign(type.Description)));
         lines.Add(new PageLine(0, ["Now", .. SettingEditor.Find(setting, values) is { } value ? Describe(value, Ink.Foreign) : [": nothing"]]));
         if (setting.BelongsTo.Length > 0) lines.Add(new PageLine(0, "It is for: ", TextRun.Foreign(string.Join(", ", setting.BelongsTo.Select(name => $"{QuestionText.DescribePath(name)} {SettingEditor.Find(page.Schema!.Root.Find(name)!, values)?.Value ?? "nothing"}")))));
-        if (page.Schema!.Risk != SettingRisk.None) lines.Add(new PageLine(0, QuestionText.DescribeRisk(page.Schema.Risk.ToString(), onPc: false)));
+        SettingRisk risk = state.GetRisk(page);
+        if (risk != SettingRisk.None) lines.Add(new PageLine(0, QuestionText.DescribeRisk(risk.ToString(), onPc: false)));
         if (isSet) lines.Add(new PageLine(0, new TextRun("Reset removes what this machine sets. Then the value of the image or the default counts.", Ink.Muted)));
         lines.Add(new PageLine(0));
 
@@ -110,7 +111,7 @@ internal sealed partial record PageContent
                 // The page shows the settings of the other change while one runs, so it is not known what a password would be for.
                 PageAction? action = isPassword && values.Trial is not null ? null : new PageAction(PageCommand.Type, i);
                 string name = (isPassword, i) switch { (true, 0) => "Password: ", (true, _) => "Again:    ", _ => "> " };
-                lines.Add(new PageLine(0, name, TextRun.Foreign(isPassword ? string.Empty : page.Texts[i], Ink.Normal), new TextRun(action is not null && state.Selected == action ? "_" : string.Empty, Ink.Accent)) { Action = action });
+                lines.Add(new PageLine(0, name, TextRun.Field(isPassword ? string.Empty : page.Texts[i]), new TextRun(action is not null && state.Selected == action ? "_" : string.Empty, Ink.Accent)) { Action = action });
             }
         }
         if (page.Problem is { } problem) lines.AddRange([new PageLine(0), .. PageLine.FromText(problem, Ink.Bad)]);
