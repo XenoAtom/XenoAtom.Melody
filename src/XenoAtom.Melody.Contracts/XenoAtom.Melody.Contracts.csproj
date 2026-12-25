@@ -6,6 +6,8 @@
     <IsPackable>true</IsPackable>
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Tools and agents read the documents of the contracts, so everything in them has a description, also a type of another project. -->
+    <WarningsAsErrors>$(WarningsAsErrors);JRPC017</WarningsAsErrors>
   </PropertyGroup>
 
   <PropertyGroup>

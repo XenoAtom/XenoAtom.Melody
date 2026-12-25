@@ -913,4 +913,4 @@ surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
 | `MEL202` | The package and the service would have different versions, or NuGet would write the version in another way |
 | `MEL203` | The service cannot be packed. The message says why, for example because of a `<RuntimeIdentifier>`, or because it was not built before `dotnet pack --no-build`. |
 
-The codes `JRPC001` to `JRPC011` are mistakes in a contract, such as a type that cannot be sent. `JRPC012` to `JRPC016` are mistakes in the record of a group of settings, such as a property without a comment (`JRPC013`).
+The codes `JRPC001` to `JRPC011` are mistakes in a contract, such as a type that cannot be sent. `JRPC012` to `JRPC016` are mistakes in the record of a group of settings, such as a property without a comment (`JRPC013`). `JRPC017` names a part of a contract without a description, also a type of another project that does not have `<GenerateDocumentationFile>`. Only an IDE shows it, until `<WarningsAsErrors>JRPC017</WarningsAsErrors>` makes it an error.
