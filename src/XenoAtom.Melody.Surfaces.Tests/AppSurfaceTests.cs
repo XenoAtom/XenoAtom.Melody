@@ -191,7 +191,7 @@ public sealed class AppSurfaceTests
     }
 
     [TestMethod]
-    public async Task Restart_ShowsTheLastImageAgain_AndTheAppSeesNothing()
+    public async Task Restart_ShowsTheLastImageAgain_AndTheAppOnlySeesTheFocus()
     {
         await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
         screen.Display.Surface!.Send(new SurfaceEvent(HasFocus: true));
@@ -224,7 +224,7 @@ public sealed class AppSurfaceTests
         screen.Display.Surface.Show();
         await PresentAsync(screen, images);
         screen.Display.Surface.Send(new SurfaceEvent(CloseRequested: true));
-        Assert.AreEqual("A up, close", await ReadUntilAsync(screen, "close"));
+        Assert.AreEqual("A up, focus True, close", await ReadUntilAsync(screen, "close"));
     }
 
     [TestMethod]
@@ -394,6 +394,60 @@ public sealed class AppSurfaceTests
         Assert.AreEqual("Move", screen.Display.Surface!.Cursors[0]);
     }
 
+    /// <summary>An app that asks a person something has to know when the question is on the screen, and not only on its way.</summary>
+    [TestMethod]
+    public async Task WaitUntilShown_EndsWhenTheScreenHasTheImage()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        SurfaceImages images = await AttachAsync(screen);
+        await PresentAsync(screen, images);
+        Task first = screen.Surface.WaitUntilShownAsync();
+        await PresentAsync(screen, images);
+        Task second = screen.Surface.WaitUntilShownAsync();
+        FakeSurface surface = screen.Display.Surface!;
+        await screen.Display.WaitForAsync(() => surface.Waiting.Count == 2);
+        surface.Show();
+        await first.WaitAsync(s_timeout);
+        Assert.IsFalse(second.IsCompleted);
+
+        // The display ends before it has shown the second one. The next one gets it.
+        await screen.Display.RestartAsync();
+        surface = screen.Display.Surface!;
+        await screen.Display.WaitForAsync(() => surface.Waiting.Count == 1);
+        Assert.IsFalse(second.IsCompleted);
+        surface.Show();
+        await second.WaitAsync(s_timeout);
+        await screen.Surface.WaitUntilShownAsync().WaitAsync(s_timeout);
+
+        // It is not on the screen, and the surface ends.
+        await PresentAsync(screen, images);
+        Task last = screen.Surface.WaitUntilShownAsync();
+        await screen.Surface.DisposeAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => last.WaitAsync(s_timeout));
+    }
+
+    [TestMethod]
+    public async Task Input_BelongsToThePictureOnScreen_NotOneShownWhileItWaits()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        SurfaceImages images = await AttachAsync(screen);
+        await PresentAsync(screen, images);
+        Task<bool> skipped = screen.Surface.WaitUntilShownAsync();
+        await PresentAsync(screen, images);
+        await screen.Display.RestartAsync();
+        FakeSurface surface = screen.Display.Surface!;
+        await screen.Display.WaitForAsync(() => surface.Waiting.Count == 1);
+        surface.Show();
+        Assert.IsFalse(await skipped.WaitAsync(s_timeout), "Only the last picture went to the next display.");
+        surface.Send(SurfaceEventQueueTests.Key("A", isDown: true));
+        await PresentAsync(screen, images);
+        surface.Show();
+        Assert.IsTrue(await screen.Surface.WaitUntilShownAsync().WaitAsync(s_timeout));
+        Assert.AreEqual("A down", await ReadUntilAsync(screen, "A down"));
+        Assert.AreEqual(2L, screen.Surface.ImageAtLastEvent);
+        Assert.AreEqual(3L, screen.Surface.LastPresented);
+    }
+
     [TestMethod]
     public async Task Restart_DuringAFrame_ShowsTheFrameInTheNewDisplay()
     {
@@ -451,6 +505,33 @@ public sealed class AppSurfaceTests
         images = await AttachAsync(screen);
         await PresentAsync(screen, images);
         Assert.HasCount(1, screen.Display.Surface!.Presented);
+    }
+
+    [TestMethod]
+    public async Task Formats_AreAnotherObject_OnlyWhenTheDisplayShowsOtherImages()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        ImageFormats before = await RestartAsync(new ImageFormats(null, [], [FakeDisplay.Xr24]));
+        foreach (Func<ImageFormats> create in (Func<ImageFormats>[])[
+            () => Create("226:128", [0, 1], [2]), () => Create("226:129", [0, 1], [2]), () => Create("226:129", [0], [2]), () => Create("226:129", [0], [2, 3]), () => new ImageFormats(null, [], [FakeDisplay.Xr24])])
+        {
+            ImageFormats next = await RestartAsync(create());
+            Assert.AreNotSame(before, next);
+
+            // An ordinary crash of the display changes nothing.
+            Assert.AreSame(next, await RestartAsync(create()));
+            before = next;
+        }
+
+        async Task<ImageFormats> RestartAsync(ImageFormats formats)
+        {
+            screen.Display.Formats = formats;
+            await screen.Display.RestartAsync();
+            await AttachAsync(screen); // It waits until the app has the display.
+            return screen.Surface.Formats;
+        }
+
+        static ImageFormats Create(string node, ulong[] direct, ulong[] composed) => new(node, [new FormatModifiers(FakeDisplay.Xr24, direct, composed)], [FakeDisplay.Xr24]);
     }
 
     [TestMethod]

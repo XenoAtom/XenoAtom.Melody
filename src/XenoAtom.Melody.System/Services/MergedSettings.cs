@@ -268,6 +268,14 @@ internal sealed class MergedSettings
             [.. settings.List().Select(static value => (value.Path, value.Value?.ToJsonString())), .. settings._pending.Select(static conversion => (conversion.Name, (string?)$"from {conversion.Values}"))];
     }
 
+    /// <summary>Gets whether the service gets the same passwords at the same places. A process gets their texts only at its start.</summary>
+    internal bool HasSamePasswords(MergedSettings other)
+    {
+        return Get(this).SetEquals(Get(other));
+
+        static HashSet<(string, int)> Get(MergedSettings settings) => [.. SettingsLayers.FindSecrets(settings.Schema, settings.Values).Where(static place => place.Number > 0).Select(static place => (place.Path, place.Number))];
+    }
+
     private static (string Source, string Values, string Ignored) Describe(SettingsLayer layer) => (layer.Source, layer.Values.ToJsonString(), string.Join(' ', layer.Ignored));
 
     private bool IsPending(string name) => _pending.Exists(conversion => conversion.Name == name);

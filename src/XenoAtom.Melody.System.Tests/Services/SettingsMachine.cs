@@ -53,13 +53,14 @@ internal sealed class SettingsMachine : IAsyncDisposable
     /// <param name="id">Another id of the service, which is then the name of its group too.</param>
     /// <param name="system">Uses the settings of the machine itself, or <see langword="null"/> without them. They are the first group then.</param>
     /// <param name="allowsPasswords">Whether the image allows the service to have passwords.</param>
-    internal SettingsMachine(string folder, string image = "{}", bool hasDisplay = false, BootSetting[]? commandLine = null, SettingRisk risk = SettingRisk.None, string? members = null, SettingsMode mode = SettingsMode.Normal, string id = Clock, MachineService? system = null, bool allowsPasswords = true)
+    /// <param name="isLive">Whether the service uses other values of the group <see cref="Clock"/> while it runs.</param>
+    internal SettingsMachine(string folder, string image = "{}", bool hasDisplay = false, BootSetting[]? commandLine = null, SettingRisk risk = SettingRisk.None, string? members = null, SettingsMode mode = SettingsMode.Normal, string id = Clock, MachineService? system = null, bool allowsPasswords = true, bool isLive = false)
     {
         _allowsPasswords = allowsPasswords;
         Root = Path.Combine(folder, "state", "settings");
         ServiceEntry service = ManagerHarness.Service(id);
         members ??= $"{TestSettings.Zone}, {TestSettings.Place}, {TestSettings.Cards}";
-        var groups = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal) { [id] = TestSettings.Json(TestSettings.Schema(id, members, risk)) };
+        var groups = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal) { [id] = TestSettings.Json(TestSettings.Schema(id, members, risk, isLive)) };
         if (hasDisplay) groups.Add(Display, TestSettings.Json(TestSettings.Schema(Display, TestSettings.Place)));
         service = service with { Manifest = service.Manifest with { Settings = groups }, Settings = new(StringComparer.Ordinal) { [id] = TestSettings.Json(image) } };
         (BootPlan plan, ServicePolicy policy) = CreatePlan(service);

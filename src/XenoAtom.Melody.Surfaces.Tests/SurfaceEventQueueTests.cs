@@ -21,6 +21,24 @@ public sealed class SurfaceEventQueueTests
         Assert.AreEqual("pointer 2, Left down, pointer 4, Left up", ReadAll());
     }
 
+    /// <summary>The user can have moved the pointer by one pixel only, from a place that a program has chosen.</summary>
+    [TestMethod]
+    public void PointerOfAProgram_IsNotHiddenByTheNextPosition()
+    {
+        _queue.Add(Pointer(1) with { IsFromProgram = true });
+        _queue.Add(Pointer(2));
+        _queue.Add(Pointer(3));
+        _queue.Add(Button(isDown: true));
+        _queue.Add(Pointer(4));
+        bool[] marks = new bool[3];
+        for (int i = 0; i < marks.Length; i++)
+        {
+            Assert.IsTrue(_queue.TryRead(out SurfaceEvent? item));
+            marks[i] = item.IsFromProgram;
+        }
+        CollectionAssert.AreEqual(new[] { true, false, false }, marks);
+    }
+
     [TestMethod]
     public void State_KeepsOnlyTheLastValue()
     {
@@ -31,6 +49,52 @@ public sealed class SurfaceEventQueueTests
             _queue.Add(new SurfaceEvent(HasFocus: i % 2 == 1));
         }
         Assert.AreEqual("5000x5000, close, focus False", ReadAll());
+    }
+
+    [TestMethod]
+    public void FocusAndSize_DoNotMovePastInput()
+    {
+        _queue.Add(new SurfaceEvent(HasFocus: true));
+        Assert.AreEqual("focus True", ReadAll());
+        for (int i = 1; i <= 2; i++)
+        {
+            _queue.Add(new SurfaceEvent(HasFocus: false));
+            _queue.Add(new SurfaceEvent(HasFocus: true));
+            _queue.Add(new SurfaceEvent(Resized: new SurfaceSize(i, i)));
+            _queue.Add(Button(isDown: true));
+            _queue.Add(Button(isDown: false));
+        }
+        Assert.AreEqual("focus True, 1x1, Left down, Left up, focus True, 2x2, Left down, Left up", ReadAll());
+    }
+
+    [TestMethod]
+    public void DroppedPointer_DoesNotLeaveClicksAtTheOldPlace()
+    {
+        _queue.Add(Pointer(1));
+        for (int i = 1; i < SurfaceEventQueue.MaxCount; i++) _queue.Add(new SurfaceEvent(Scroll: new ScrollEvent(0, 1)));
+        _queue.Add(Pointer(2) with { IsFromProgram = true });
+        while (_queue.TryRead(out _)) { }
+        _queue.Add(Button(isDown: true));
+        _queue.Add(Button(isDown: false));
+        Assert.AreEqual("", ReadAll());
+        _queue.Add(Pointer(3));
+        _queue.Add(Button(isDown: true));
+        Assert.AreEqual("pointer 3, Left down", ReadAll());
+    }
+
+    [TestMethod]
+    public void Overflow_StillTellsTheAppThatAProgramIntervened()
+    {
+        for (int i = 0; i < SurfaceEventQueue.MaxCount; i++) _queue.Add(new SurfaceEvent(Scroll: new ScrollEvent(0, 1)));
+        for (int i = 0; i < SurfaceEventQueue.MaxCount; i++)
+        {
+            _queue.Add(Key("A", isDown: true) with { IsFromProgram = true });
+            _queue.Add(new SurfaceEvent(Resized: new SurfaceSize(i, i)));
+        }
+        Assert.IsLessThanOrEqualTo(SurfaceEventQueue.MaxCount + 2, _queue.Count);
+        bool marked = false;
+        while (_queue.TryRead(out SurfaceEvent? item)) marked |= item.IsFromProgram;
+        Assert.IsTrue(marked);
     }
 
     [TestMethod]
@@ -53,7 +117,7 @@ public sealed class SurfaceEventQueueTests
         _queue.Add(Key("B", isDown: false));
         _queue.Add(Button(isDown: true));
         _queue.Add(new SurfaceEvent(HasFocus: false));
-        Assert.AreEqual("A down, B down, B up, Left down, A up, Left up, focus False", ReadAll());
+        Assert.AreEqual("focus True, A down, B down, B up, Left down, A up, Left up, focus False", ReadAll());
 
         // What the user still holds is nothing for the app until it is pressed again.
         _queue.Add(new SurfaceEvent(HasFocus: true));

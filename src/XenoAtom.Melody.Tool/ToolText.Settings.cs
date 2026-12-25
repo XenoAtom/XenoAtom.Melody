@@ -54,16 +54,7 @@ internal static partial class ToolText
         : Clean($"{FormatTable(["NUMBER", "WHO", "GROUP", "RISK"], proposals.Select(static proposal => new[] { proposal.Number.ToString(CultureInfo.InvariantCulture), FormatWho(proposal), proposal.Group, proposal.Risk }))}\n'melody settings allow <number>' shows what would change, and asks. 'melody settings refuse <number>' ends the question.");
 
     /// <summary>Shows a person what somebody asks for: both what this machine would set, and what would count then.</summary>
-    public static string Format(SettingsQuestion question)
-    {
-        SettingsProposal proposal = question.Proposal;
-        var text = new StringBuilder();
-        text.AppendLine($"{FormatWho(proposal)} asks to change {proposal.Group}.");
-        text.AppendLine($"The risk: {DescribeRisk(proposal.Risk)}");
-        text.AppendLine(question.Reason is { } reason ? $"The reason in the words of who asks, which nobody has checked: {Quote(reason)}" : "Who asks has given no reason.");
-        foreach (SettingDifference change in question.Changes) text.AppendLine().AppendLine(Format(change));
-        return Clean(text.ToString());
-    }
+    public static string Format(SettingsQuestion question) => Clean($"{Format(QuestionText.Describe(question, onPc: true))}\n");
 
     /// <summary>Tells what has become of one group of a file, or what would become of it.</summary>
     /// <param name="result">The result.</param>
@@ -82,24 +73,17 @@ internal static partial class ToolText
     }
 
     /// <summary>Shows both what this machine would set, and what would count then.</summary>
-    private static string Format(SettingDifference change)
-    {
-        bool isEntry = change.Path.Contains('/');
-        string about = change.Description.Length > 0 ? $"\n  The service says about it: {Quote(change.Description)}" : "";
-        return $"{Clean(change.Path)} ({Clean(change.Action)}){about}\n  Now:  {Describe(change.Before, change.OverrideBefore, isEntry)}\n  Then: {Describe(change.After, change.OverrideAfter, isEntry)}";
+    private static string Format(SettingDifference change) => Format(QuestionText.Describe(change));
 
-        static string Describe(SettingValue? value, string? set, bool isEntry)
-        {
-            string effective = value is null ? "nothing" : $"{FindPassword(value.Value) ?? Clean(value.Value.ReplaceLineEndings(" "))}, from: {Clean(value.Source)}";
-            string stored = set switch
-            {
-                null => "sets nothing",
-                "null" when isEntry => "removes it",
-                _ => $"sets {FindPassword(set) ?? Clean(set.ReplaceLineEndings(" "))}",
-            };
-            return $"{effective}. This machine {stored}.";
-        }
-    }
+    private static string Format(IEnumerable<QuestionLine> lines) => string.Join('\n', lines.Select(static line => $"{new string(' ', 2 * line.Indent)}{Format(line.Parts)}"));
+
+    /// <summary>Cleans the words of others one by one, so an unfinished terminal sequence cannot hide the rest of the question.</summary>
+    private static string Format(QuestionPart[] parts) => string.Concat(parts.Select(static part => part.Origin switch
+    {
+        QuestionOrigin.Question => part.Text,
+        QuestionOrigin.Quote => Quote(part.Text),
+        _ => Clean(part.Text.ReplaceLineEndings(" ")),
+    }));
 
     /// <summary>Tells what has become of a change.</summary>
     /// <param name="outcome">The end of the change.</param>
@@ -147,27 +131,15 @@ internal static partial class ToolText
         SettingValue[] values = [.. after.Values.Where(value => Array.IndexOf(passwords, value.Path) >= 0 || Array.Find(before.Values, other => other.Path == value.Path) != value)];
         string[] gone = [.. before.Values.Select(static value => value.Path).Except(after.Values.Select(static value => value.Path))];
         if (values.Length + gone.Length == 0) return "The same values count as before.";
-        return $"This is different now:\n{string.Join('\n', [.. values.Select(value => $"  {value.Path} is {(Array.IndexOf(passwords, value.Path) >= 0 ? "the new " : "")}{FindPassword(value.Value) ?? (FormatValue(value.Value) is { Length: > 0 } text ? $"'{text}'" : "empty")}, from: {value.Source}."), .. gone.Select(static path => $"  {path} is gone.")])}";
+        return $"This is different now:\n{string.Join('\n', [.. values.Select(value => $"  {value.Path} is {(Array.IndexOf(passwords, value.Path) >= 0 ? "the new " : "")}{QuestionText.FindPassword(value.Value) ?? (FormatValue(value.Value) is { Length: > 0 } text ? $"'{text}'" : "empty")}, from: {value.Source}."), .. gone.Select(static path => $"  {path} is gone.")])}";
     }
 
-    private static string FormatWho(SettingsProposal proposal) => proposal.For is { } pc ? $"The PC '{pc}'" : proposal.By;
-
-    private static string DescribeRisk(string risk) => risk switch
-    {
-        nameof(SettingRisk.None) => "a wrong value cuts neither the connection nor the screen.",
-        nameof(SettingRisk.LosesConnection) => "a wrong value can cut the connection. The change goes back when this PC does not reach the machine with it.",
-        nameof(SettingRisk.LosesScreen) => "a wrong value can make the screen dark. The change goes back unless you see the screen.",
-        nameof(SettingRisk.WeakensSecurity) => "it can make the machine less safe.",
-        _ => $"{risk}, which this version of 'melody' does not know.",
-    };
+    private static string FormatWho(SettingsProposal proposal) => Format(QuestionText.DescribeWho(proposal));
 
     /// <summary>Writes a value as somebody types it for <c>melody settings set</c>. A password is only a word in brackets.</summary>
-    private static string FormatValue(string json) => FindPassword(json) is { } password ? $"({password})" : SettingText.Write(JsonNode.Parse(json));
+    private static string FormatValue(string json) => QuestionText.FindPassword(json) is { } password ? $"({password})" : SettingText.Write(JsonNode.Parse(json));
 
-    /// <summary>Describes a password in words, or gets <see langword="null"/> for each other value.</summary>
-    private static string? FindPassword(string json) => JsonNode.Parse(json) is var value && !SecretReference.IsMark(value) ? null : SecretReference.IsLost(value) ? "password that cannot be used any more" : "password";
-
-    /// <summary>Quotes each field separately so an unfinished terminal sequence cannot hide the rest of the question.</summary>
+    /// <summary>Writes a free text of somebody else on one line.</summary>
     private static string Quote(string text) => $"\"{Clean(text.ReplaceLineEndings(" ")).Replace("\\", "\\\\").Replace("\"", "\\\"")}\"";
 
     private static string FindDescription(SettingsSchema? schema, string path)

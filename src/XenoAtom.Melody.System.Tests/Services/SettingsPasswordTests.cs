@@ -467,6 +467,31 @@ public sealed class SettingsPasswordTests
         await ChangeAsync(machine, client, Reset("zone"), Edit("password", "null"));
     }
 
+    /// <summary>The settings page changes one setting at a time, so a person gets to another account in three steps. No step depends on the text of the old password.</summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task WhatThePasswordBelongsTo_CanChangeAfterAReset(bool isLost)
+    {
+        await using (SettingsMachine before = Create())
+        {
+            await before.StartAsync();
+            await SetAsync(before, before.OpenEditor(), "password", First, Edit("zone", "\"Rome\""));
+        }
+        if (isLost) File.Delete(SecretsFile);
+        await using SettingsMachine machine = Create();
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        Assert.AreEqual(isLost ? Lost : Set, JsonNode.Parse((await ReadAsync(client)).Overrides)!["password"]!.ToJsonString());
+        Assert.StartsWith("password:", await RefusedAsync(client, Edit("zone", "\"Paris\"")));
+        await ChangeAsync(machine, client, Reset("password"));
+        await ChangeAsync(machine, client, Edit("zone", "\"Paris\""));
+        Assert.IsNull(Started(machine)["password"]);
+        await SetAsync(machine, client, "password", Second);
+        Assert.AreEqual(("Paris", Second), (Started(machine)["zone"]!.GetValue<string>(), Started(machine)["password"]!.GetValue<string>()));
+        Assert.IsEmpty((await ReadAsync(client)).Problems);
+    }
+
     [TestMethod]
     public async Task APreviewShowsTheSameLostPasswordAsTheGroup()
     {
@@ -560,6 +585,20 @@ public sealed class SettingsPasswordTests
     }
 
     [TestMethod]
+    public async Task NoPasswordNumbersLeft_IsKnownBeforeTyping()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SecretsFile)!);
+        File.WriteAllText(SecretsFile, """{"format":1,"service":"sample.clock","group":"sample.clock","owner":"image","last":1000000000,"secrets":{}}""");
+        await using SettingsMachine machine = Create();
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        SettingsState state = await ReadAsync(client);
+        JsonRpcException refusal = await SettingsMachine.RefusedAsync(JsonRpcErrorCodes.WrongState, () => TrySetAsync(client, [], new SettingPassword("password", First)));
+        Assert.AreEqual(refusal.Message, state.NoPasswords);
+        Assert.IsFalse(state.IsReadOnly);
+    }
+
+    [TestMethod]
     public async Task TheKernelCommandLine_DoesNotTakeAPasswordToOtherValues()
     {
         await using (SettingsMachine before = Create())
@@ -607,6 +646,9 @@ public sealed class SettingsPasswordTests
         Assert.DoesNotContain("7c1e", JsonSerializer.Serialize(state, SettingsJson.Default.SettingsState));
         if (reason is not null) Assert.Contains(reason, state.Problems.Single().Text);
 
+        // A client knows it before somebody types a password.
+        Assert.AreEqual(reason ?? "The image does not allow sample.clock to have a password.", state.NoPasswords);
+        Assert.AreEqual(version == "deployed", state.IsReadOnly);
         JsonRpcException exception = await SettingsMachine.RefusedAsync(JsonRpcErrorCodes.WrongState, () => TrySetAsync(client, [], new SettingPassword("password", Second)));
         Assert.DoesNotContain(Second, exception.Message);
         Assert.AreEqual(files, Describe(), "The password of the first one stays.");

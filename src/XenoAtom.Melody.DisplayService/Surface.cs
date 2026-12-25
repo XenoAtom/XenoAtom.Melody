@@ -65,9 +65,12 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
             }
             BeginCall();
         }
-        catch
+        catch (Exception exception)
         {
             foreach (AppImage image in accepted) image.Detach();
+
+            // The app waits for another surface then.
+            if (exception is JsonRpcException { Code: JsonRpcErrorCodes.Unavailable } reason) display.EndSurfaces([this], reason);
             throw;
         }
         int first = images.Attach(accepted);

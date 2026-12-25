@@ -451,6 +451,37 @@ var options = new TestMachineOptions { Provide = [_network], Settings = [new Clo
 await using TestMachine machine = await TestMachine.StartAsync<ClockService>(options);
 ```
 
+### Live settings
+
+After a change, System starts the service again with the new values. This is right for most services: they are small, and start in a moment. When a new start costs people something, such as all their windows, the service can use other values while it runs. Declare the group with `IsLive`, and implement `IUseSettings<T>` in the class of the service:
+
+```csharp
+[MelodySettings("sample.lamp", SettingRisk.None, IsLive = true, Json = typeof(LampJson))]
+public sealed record LampSettings
+{
+    /// <summary>How bright the lamp is, in percent.</summary>
+    [Range(1, 100)]
+    public int Brightness { get; init; } = 80;
+}
+
+[MelodyService("sample.lamp")]
+public sealed class LampService(LampSettings settings) : IUseSettings<LampSettings>, IServiceStart
+{
+    public Task StartAsync(CancellationToken cancellationToken) => ShineAsync(settings.Brightness, cancellationToken);
+
+    public Task UseSettingsAsync(LampSettings settings, CancellationToken cancellationToken) => ShineAsync(settings.Brightness, cancellationToken);
+}
+```
+
+- **The end of the method says that the service uses the values**, so do not end it before that is true. It has 10 seconds. When it throws an exception, the person who made the change sees its message. Do not include passwords. The log shows the exception type and stack without the message.
+- **The values can go back.** They are on trial like those of each other change. When the trial fails, the same method [gets the old values](09-settings.md#live-groups), also after an exception or when it has needed too long. `context.SettingsSaved` tells when the new ones are saved.
+- **So the method has to find its way back from a change that is only half done.** Do not compare the new values with those of the last call to decide what there is to do, because that call may not have finished. Compare them with what the service really uses. When the method does not use the old values within 10 seconds either, System starts the service again with them.
+- **The method runs on the event loop**, after `StartAsync` has ended, and never twice at the same time. Its token ends when System no longer waits for it, or when the service stops. End the method then, because the old values wait for that.
+- **A new start stays possible.** The constructor still gets the first values. Only a new process can receive a new password or get one back. Both ways of applying settings must lead to the same state.
+- In a test, `UseSettingsAsync` of the [test machine](#testing) gives the service other values, and a second call brings the old ones back.
+
+The analyzer [`MEL012`](#errors-of-the-build) checks that the declaration and the class fit together.
+
 ### The service changes its own settings
 
 An app of a service can have a page for its settings. The service then changes them with `ServiceContext`, and uses the new values at once:
@@ -465,7 +496,7 @@ public Task<SettingProblem[]> SetServersAsync(string[] servers, string changeId,
 ```
 
 - **System checks the change first**, as [each other one](09-settings.md#changes-by-the-service-itself). The method returns the problems, and then nothing has changed.
-- **The function gets the new values** and has 10 seconds to use them. When it throws an exception or needs longer, System starts the service again with the old values. The one who has asked for the change can see the message of the exception.
+- **The function gets the new values** and has 10 seconds to use them. When it throws an exception, the one who has asked for the change can see its message. After an exception, after more than 10 seconds or when the trial fails later, the old values come back. A [live group](#live-settings) gets them with `UseSettingsAsync` in the same process, as soon as the function has ended. Any other service starts again with them.
 - **The values are saved 3 seconds later**, when the service still works. `context.SettingsSaved` tells when. With the risk `LosesConnection` or `LosesScreen`, the change also needs a confirmation. For this, the app chooses 128 random bits as the `Id`, follows the change with `WatchChangeAsync` of `melody.settings`, and calls `ConfirmAsync` there. It needs no permission for it, only the contract. The service cannot confirm the change itself.
 - **Check what a person types before you ask.** A service can ask for 10 changes, and then for one more every 5 minutes. A change that System refuses counts too, so typing errors can use them up.
 - The service cannot set a password or change another service's settings. A version deployed from the PC cannot change any settings.
@@ -812,6 +843,8 @@ surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
 | `Open<T>(new ServiceCaller(…))` | A client that the service sees as this caller |
 | `WaitForConditionAsync`, `GetCondition` | The conditions that the service sets; they become false when it stops, fails or restarts |
 | `RestartAsync` | Ends the service as a crash does, in the middle of its work, and starts it again. Its state directory and the descriptors that it kept are still there. |
+| `UseSettingsAsync` | Gives a live group new values. The service has 10 seconds to use them. If it refuses or times out, the test machine sends the old values. It restarts the service if that fails too. |
+| `SaveSettingsAsync` | Saves a trial after the service accepts its values. For a failed change by the service itself, the test calls `RestartAsync` if the old values cannot come back live. This lets the test see the original exception first. |
 | `WaitForFailureAsync` | Waits until the service fails, and returns the exception |
 | `StopAsync` | Stops the service as a machine does |
 | `ConnectAppAsync()` | The `MelodyClient` of an [app](#apps), which uses the service and the objects of `provide`. `StopAsync` cancels its token `Stopping` too. |
@@ -869,6 +902,7 @@ surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
 | `MEL009` | The name of a group of settings does not belong to the service. It is the id of the service, or this id and one more word. |
 | `MEL010` | The constructor gets two groups of settings with the same name |
 | `MEL011` | A record has a setting with `[ReplacedBy]` and does not implement `IReplaceSettings<T>`, or the reverse |
+| `MEL012` | The constructor gets live settings and the service does not implement `IUseSettings<T>`, or the reverse |
 | `MEL101` | The project has the output type `MelodyService` or `MelodyApp`, and neither a class with `[MelodyService]` nor an `[assembly: MelodyApp]` |
 | `MEL102` | An attribute has an impossible value, such as the port 70000 |
 | `MEL103` | A contract has no description, or a group of settings no schema, because its project does not use the SDK |

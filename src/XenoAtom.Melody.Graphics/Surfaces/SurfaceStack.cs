@@ -9,8 +9,8 @@ namespace XenoAtom.Melody.Graphics.Surfaces;
 /// </summary>
 /// <typeparam name="TSurface">The type of a surface.</typeparam>
 /// <remarks>
-/// After a crash of the display, the apps come back in any order. So the stack can begin with the order of before, and each app gets its place again. Until the one in front is back, there is no surface in front,
-/// also not a new one: otherwise the next keys would go to an app that was behind.
+/// After a crash of the display, the apps come back in any order. So the stack can begin with the order of before, and each app gets its place again. The same is true for a surface that the display itself has ended
+/// (<see cref="KeepPlace"/>). Until the app in front is back, there is no surface in front, also not a new one: otherwise the next keys would go to an app that was behind.
 /// </remarks>
 public sealed class SurfaceStack<TSurface> where TSurface : class
 {
@@ -54,6 +54,14 @@ public sealed class SurfaceStack<TSurface> where TSurface : class
         if (place < 0) return false;
         _places.RemoveAt(place);
         return true;
+    }
+
+    /// <summary>Removes a surface, and keeps its place until its app adds the next one.</summary>
+    /// <param name="surface">The surface. When it was not added, nothing happens.</param>
+    public void KeepPlace(TSurface surface)
+    {
+        int place = _places.FindIndex(place => ReferenceEquals(place.Surface, surface));
+        if (place >= 0) _places[place] = (null, _places[place].App);
     }
 
     /// <summary>Brings the next surface to the front, and puts the one in front behind all others. So each surface has its turn.</summary>

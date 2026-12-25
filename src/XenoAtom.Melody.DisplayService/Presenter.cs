@@ -10,7 +10,10 @@ using XenoAtom.Melody.Linux;
 namespace XenoAtom.Melody.DisplayService;
 
 /// <summary>Shows the surface in front on the screen of the card, one picture after the other. Without something new, it only waits.</summary>
-internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> stack)
+/// <param name="context">The service.</param>
+/// <param name="stack">The surfaces.</param>
+/// <param name="usesGpu">Whether the cards can use their GPU.</param>
+internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> stack, bool usesGpu)
 {
     /// <summary>How long to wait after a picture that the card did not show, the first time and at most.</summary>
     private static readonly TimeSpan s_firstPause = TimeSpan.FromMilliseconds(100), s_lastPause = TimeSpan.FromSeconds(1.6);
@@ -24,6 +27,9 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
     private FramePlan _plan;
     private long _lastChange = context.Time.GetTimestamp();
     private TaskCompletionSource? _cardIsNext;
+    private bool _usesGpu = usesGpu;
+    private bool? _nextUsesGpu;
+    private TaskCompletionSource? _hasShown;
 
     /// <summary>Gets the card. It changes only between two pictures.</summary>
     internal DisplayCard? Card { get; private set; }
@@ -39,6 +45,9 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
 
     /// <summary>Gets what is called when <see cref="Card"/> or its screen can be another one.</summary>
     internal required Action OnCardChanged { get; init; }
+
+    /// <summary>Gets what is called when the cards can use their GPU from now on, or cannot anymore.</summary>
+    internal required Action<bool> OnGpuChanged { get; init; }
 
     /// <summary>Gets what is called when the screen shows a surface, or none. The surface can have ended while its picture was on the way.</summary>
     internal required Action<Surface?> OnShown { get; init; }
@@ -67,11 +76,22 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
         return _cardIsNext.Task;
     }
 
+    /// <summary>Lets the cards use their GPU from the next picture on, or not anymore. It is also for each card that comes later.</summary>
+    /// <returns>A task that ends when the screen has shown a picture in this way, or when there is no screen.</returns>
+    internal Task UseGpuAsync(bool usesGpu)
+    {
+        _nextUsesGpu = usesGpu;
+        _hasShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _changed.Set();
+        return _hasShown.Task;
+    }
+
     internal async Task RunAsync(CancellationToken stopping)
     {
         TimeSpan pause = s_firstPause;
         while (true)
         {
+            if (_nextUsesGpu is { } usesGpu) ChangeGpu(usesGpu);
             if (_next is not null || _wantsNoCard) ChangeCard();
             if (!HasNewPicture)
             {
@@ -118,6 +138,7 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
             _error = null;
             (Shown, image) = (image, Shown);
             _lastChange = context.Time.GetTimestamp();
+            if (_nextUsesGpu is null) _hasShown?.TrySetResult(); // Otherwise the change came while this picture was on its way.
             OnShown(front);
             if (front is null) return true;
             front.Way = plan;
@@ -148,6 +169,19 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
         return true;
     }
 
+    private void ChangeGpu(bool usesGpu)
+    {
+        _nextUsesGpu = null;
+        _isOld = true;
+        if (usesGpu != _usesGpu)
+        {
+            _usesGpu = usesGpu;
+            Card?.AllowGpu(usesGpu);
+            OnGpuChanged(usesGpu);
+        }
+        if (Card?.Screen is null) _hasShown!.TrySetResult();
+    }
+
     private void ChangeCard()
     {
         DisplayCard? previous = Card;
@@ -160,8 +194,10 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
             Shown?.EndUse();
             Shown = null;
         }
+        Card?.AllowGpu(_usesGpu);
         Card?.UpdateScreen();
         if (previous != Card || Card?.Screen is null) OnShown(null);
+        if (Card?.Screen is null) _hasShown?.TrySetResult();
         OnCardChanged();
 
         // The images that only this card knows have ended now, so nothing of them stays in it.

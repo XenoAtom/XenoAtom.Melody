@@ -47,6 +47,7 @@ public sealed class AppSurface : IAsyncDisposable
     private ImageFormats _formats = new(null, [], []);
     private bool _hasShown;
     private long _shownCount;
+    private long _lastPresented;
     private TimeSpan _firstShown;
     private TimeSpan _lastShown;
     private TimeSpan _delays;
@@ -104,7 +105,7 @@ public sealed class AppSurface : IAsyncDisposable
         }
     }
 
-    /// <summary>Gets which images the display can show. It can be another one after a restart.</summary>
+    /// <summary>Gets which images the display can show. It is another object only when they are others than before, for example because a person has turned the GPU of the display off.</summary>
     internal ImageFormats Formats
     {
         get
@@ -116,7 +117,8 @@ public sealed class AppSurface : IAsyncDisposable
     /// <summary>Gets the next event if there is one. A program with one loop reads all of them after each image.</summary>
     /// <param name="surfaceEvent">
     /// The event, with one member that is set: <see cref="SurfaceEvent.Resized"/>, <see cref="SurfaceEvent.HasFocus"/>, <see cref="SurfaceEvent.CloseRequested"/>, <see cref="SurfaceEvent.Key"/>,
-    /// <see cref="SurfaceEvent.Pointer"/>, <see cref="SurfaceEvent.Button"/> or <see cref="SurfaceEvent.Scroll"/>. The surface keeps those about images for itself.
+    /// <see cref="SurfaceEvent.Pointer"/>, <see cref="SurfaceEvent.Button"/> or <see cref="SurfaceEvent.Scroll"/>. When program input is lost to an overflow, only <see cref="SurfaceEvent.IsFromProgram"/>
+    /// is set. The surface keeps events about images for itself.
     /// </param>
     /// <returns><see langword="false"/> if no event waits.</returns>
     public bool TryReadEvent([NotNullWhen(true)] out SurfaceEvent? surfaceEvent)
@@ -301,8 +303,44 @@ public sealed class AppSurface : IAsyncDisposable
                 rendered?.Dispose();
                 return;
             }
-            images.SetLast(image, rendered);
+            images.SetLast(image, rendered, ++_lastPresented);
             if (_surface is not null && !images.IsRefused) images.SendLast(_surface);
+        }
+    }
+
+    /// <summary>Gets the number of the last image presented by the app, counted from one.</summary>
+    internal long LastPresented
+    {
+        get
+        {
+            lock (_gate) return _lastPresented;
+        }
+    }
+
+    /// <summary>Gets the number of the image on the screen at the last event read by the app, or zero before the first image.</summary>
+    internal long ImageAtLastEvent
+    {
+        get
+        {
+            lock (_gate) return _events.ImageAtLastEvent;
+        }
+    }
+
+    /// <summary>Waits until the screen shows the last image that was presented until now, or a later one. This can take as long as another app is in front.</summary>
+    /// <returns>Whether that very image is on the screen. A new display can have skipped it.</returns>
+    internal async Task<bool> WaitUntilShownAsync()
+    {
+        long number;
+        lock (_gate) number = _lastPresented;
+        while (true)
+        {
+            Task changed;
+            lock (_gate)
+            {
+                if (_events.OnScreen >= number) return _events.OnScreen == number;
+                changed = GetChange();
+            }
+            await changed.WaitAsync(_stopping).ConfigureAwait(false);
         }
     }
 
@@ -358,7 +396,7 @@ public sealed class AppSurface : IAsyncDisposable
             lock (_gate)
             {
                 _surface = null;
-                _events.ReleaseAll();
+                _events.Add(new SurfaceEvent(HasFocus: false));
                 NotifyChange();
             }
             await surface.DisposeAsync().ConfigureAwait(false);
@@ -376,7 +414,7 @@ public sealed class AppSurface : IAsyncDisposable
             int? first = images is null or { IsRefused: true } ? null : await TryAttachAsync(surface, images).ConfigureAwait(false);
             lock (_gate)
             {
-                _formats = formats;
+                if (!HasSame(_formats, formats)) _formats = formats;
                 _surface = surface;
 
                 // Before the image, so that the screen never shows the image with another one.
@@ -396,6 +434,9 @@ public sealed class AppSurface : IAsyncDisposable
             _attaching.Release();
         }
     }
+
+    private static bool HasSame(ImageFormats before, ImageFormats after) => before.RenderNode == after.RenderNode && before.SharedMemory.AsSpan().SequenceEqual(after.SharedMemory) && before.DmaBuf.Length == after.DmaBuf.Length
+        && before.DmaBuf.Zip(after.DmaBuf).All(static pair => pair.First.Format == pair.Second.Format && pair.First.Direct.AsSpan().SequenceEqual(pair.Second.Direct) && pair.First.Composed.AsSpan().SequenceEqual(pair.Second.Composed));
 
     /// <summary>Sends the cursor to the display. Without one, the next display gets it. The caller holds the lock.</summary>
     private void SendCursor()
@@ -472,11 +513,12 @@ public sealed class AppSurface : IAsyncDisposable
     /// <summary>An image is on the screen. The caller holds the lock.</summary>
     private void OnShown(ShownImage shown)
     {
-        if (_images?.Show(shown.Image) is not { } presented) return;
+        if (_images?.Show(shown.Image) is not var (presented, number)) return;
         _hasShown = true;
         if (_shownCount++ == 0) _firstShown = shown.Time;
         _lastShown = shown.Time;
         _delays += shown.Time - presented;
+        _events.OnScreen = number;
     }
 
     /// <summary>Waits for a display, or for another one than before.</summary>

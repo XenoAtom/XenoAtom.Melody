@@ -104,13 +104,20 @@ public sealed class SettingsPageTests
     }
 
     [TestMethod]
+    public void ALiveGroup_IsMarked()
+    {
+        string page = SettingsPage.Write([Parse("sample.a", "\"x\": { \"description\": \"One.\", \"type\": \"string\", \"default\": \"\" }", isLive: true)]);
+        Assert.Contains("\nThe group. The risk is `LosesScreen`. The group is [live](09-settings.md#live-groups).\n", page);
+    }
+
+    [TestMethod]
     public void TwoGroupsWithOneName_AreRefused()
     {
         SettingsSchema schema = Parse("sample.a", "\"x\": { \"description\": \"One.\", \"type\": \"string\", \"default\": \"\" }");
         Assert.AreEqual("Two projects have the group 'sample.a'.", Assert.ThrowsExactly<InvalidDataException>(() => SettingsPage.Write([schema, schema])).Message);
     }
 
-    private static SettingsSchema Parse(string name, string members) => SettingsSchema.Parse(JsonElement.Parse($$"""
-        { "$schema": "http://json-schema.org/draft-07/schema#", "title": "{{name}}", "x-jsonrpc-schema": true, "description": "The group.", "type": "object", "properties": { {{members}} }, "additionalProperties": false, "x-risk": "LosesScreen" }
+    private static SettingsSchema Parse(string name, string members, bool isLive = false) => SettingsSchema.Parse(JsonElement.Parse($$"""
+        { "$schema": "http://json-schema.org/draft-07/schema#", "title": "{{name}}", "x-jsonrpc-schema": true, "description": "The group.", "type": "object", "properties": { {{members}} }, "additionalProperties": false, "x-risk": "LosesScreen"{{(isLive ? ", \"x-live\": true" : "")}} }
         """));
 }

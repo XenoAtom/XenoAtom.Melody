@@ -35,3 +35,6 @@ using XenoAtom.Melody.Services;
 
 // Without a GPU, Vulkan draws with one thread for each processor.
 [assembly: Grant("melody.demo", Uid = 912, Contracts = ["melody.display"], Devices = ["gpu:write"], MemoryMiB = 512, Processes = 128)]
+
+// The person at the machine changes the settings with it, and answers the questions of others. So it is a part of the security of the machine.
+[assembly: Grant("melody.settings-page", Uid = 913, Contracts = ["melody.display", "melody.settings/read", "melody.settings/change"], MemoryMiB = 128)]

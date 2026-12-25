@@ -42,6 +42,9 @@ internal static class Diagnostics
     internal static readonly DiagnosticDescriptor WrongReplacement = Create("MEL011", "Replaced setting and conversion that do not belong together",
         "The record '{0}' {1}");
 
+    internal static readonly DiagnosticDescriptor WrongLiveGroup = Create("MEL012", "Live settings that the service does not use, or other ones that it uses as if they were live",
+        "The service '{0}' {1}");
+
     private static DiagnosticDescriptor Create(string id, string title, string message, DiagnosticSeverity severity = DiagnosticSeverity.Error, bool isAtEnd = false) =>
         new(id, title, message, "Melody", severity, isEnabledByDefault: true, customTags: isAtEnd ? [WellKnownDiagnosticTags.CompilationEnd] : []);
 }

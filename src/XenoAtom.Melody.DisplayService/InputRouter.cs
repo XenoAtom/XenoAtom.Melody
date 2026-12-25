@@ -10,6 +10,7 @@ namespace XenoAtom.Melody.DisplayService;
 /// <remarks>
 /// <para>A key that goes up belongs to the surface in which it went down. So a surface that comes to the front never sees the end of a key that was typed in another one.</para>
 /// <para>For an app, all keyboards are one, and all mice too: a key is down until nobody holds it anymore, on whichever keyboard.</para>
+/// <para>What a program has made with <see cref="IInput"/> has a mark, because some apps only believe a person.</para>
 /// </remarks>
 internal sealed class InputRouter
 {
@@ -18,11 +19,14 @@ internal sealed class InputRouter
     private Surface? _focus;
     private int _width, _height;
     private double _x, _y;
+    private bool _isPointerOfProgram; // The last movement was one of a program, or its origin is unknown.
 
     /// <summary>Creates the router.</summary>
     /// <param name="pointer">Where the pointer was for the process before, or <see langword="null"/>. <see cref="Resize"/> limits it to the screen.</param>
     internal InputRouter((int X, int Y)? pointer = null)
     {
+        // The position that survives a crash has no record of who moved it.
+        _isPointerOfProgram = pointer is not null;
         Pointer = pointer;
         if (pointer is not null) (_x, _y) = pointer.Value;
     }
@@ -50,7 +54,7 @@ internal sealed class InputRouter
         _focus = next;
         previous?.Notify(new SurfaceEvent(HasFocus: false));
         next?.Notify(new SurfaceEvent(HasFocus: true));
-        if (Pointer is not null) next?.Notify(new SurfaceEvent(Pointer: new PointerEvent(_x, _y)));
+        if (Pointer is not null) next?.Notify(new SurfaceEvent(Pointer: new PointerEvent(_x, _y), IsFromProgram: _isPointerOfProgram));
     }
 
     /// <summary>Takes the focus away from a surface that has ended.</summary>
@@ -69,6 +73,7 @@ internal sealed class InputRouter
     internal void Handle(InputEvent input)
     {
         if (input.Key is { } key) Handle(input.Device, key);
+        if (input.Pointer is not null || input.Moved is not null) _isPointerOfProgram = IsProgram(input.Device);
         if (input.Pointer is { } position) MovePointer(position.X * _width, position.Y * _height, _width, _height);
         if (input.Moved is { } movement)
         {
@@ -77,8 +82,11 @@ internal sealed class InputRouter
             MovePointer(_x + movement.X, _y + movement.Y, _width, _height);
         }
         if (input.Button is { } button) Handle(input.Device, button);
-        if (input.Scroll is { } scroll) _focus?.Notify(new SurfaceEvent(Scroll: scroll));
+        if (input.Scroll is { } scroll) _focus?.Notify(new SurfaceEvent(Scroll: scroll, IsFromProgram: IsProgram(input.Device)));
     }
+
+    /// <summary>Gets whether a device is none, but the calls of <see cref="IInput"/>.</summary>
+    private static bool IsProgram(int device) => device == 0;
 
     /// <summary>Releases everything that is down, because nobody will tell when it goes up.</summary>
     internal void ReleaseAll()
@@ -112,7 +120,7 @@ internal sealed class InputRouter
             _keys[(device, key.Code)] = key;
         }
         else if (!_keys.Remove((device, key.Code)) || IsDown(key.Code)) return;
-        _focus!.Notify(new SurfaceEvent(Key: key));
+        _focus!.Notify(new SurfaceEvent(Key: key, IsFromProgram: IsProgram(device)));
 
         bool IsDown(int code) => _keys.Keys.Any(item => item.Code == code);
     }
@@ -122,7 +130,7 @@ internal sealed class InputRouter
         bool wasDown = IsDown();
         if (button.IsDown && _focus is not null) _buttons.Add((device, button.Button));
         else if (!button.IsDown) _buttons.Remove((device, button.Button));
-        if (IsDown() != wasDown) _focus!.Notify(new SurfaceEvent(Button: button));
+        if (IsDown() != wasDown) _focus!.Notify(new SurfaceEvent(Button: button, IsFromProgram: IsProgram(device)));
 
         bool IsDown() => _buttons.Any(item => item.Button == button.Button);
     }
@@ -133,6 +141,6 @@ internal sealed class InputRouter
         (_x, _y) = (Math.Clamp(x, 0, width - 1), Math.Clamp(y, 0, height - 1));
         Pointer = ((int)_x, (int)_y);
         OnPointerMoved();
-        _focus?.Notify(new SurfaceEvent(Pointer: new PointerEvent(_x, _y)));
+        _focus?.Notify(new SurfaceEvent(Pointer: new PointerEvent(_x, _y), IsFromProgram: _isPointerOfProgram));
     }
 }

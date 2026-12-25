@@ -20,9 +20,9 @@ namespace XenoAtom.Melody.DisplayService;
 [MelodyService("melody.display", Start = ServiceStart.Boot)]
 [WaitFor("devices.ready")]
 [UseDevice("display", ReadWrite = true)]
-internal sealed class DisplayService : IDisplay, IServiceStart
+internal sealed class DisplayService : IDisplay, IServiceStart, IUseSettings<DisplaySettings>
 {
-    /// <summary>How long the app that was in front has to come back after a crash of the display. The others wait behind it.</summary>
+    /// <summary>How long an app has to come back after a crash of the display, or after the display has ended its surface. The app that was in front keeps the others behind it for so long.</summary>
     internal static readonly TimeSpan ReturnTime = TimeSpan.FromSeconds(2);
 
     private const int MaxTitleLength = 200;
@@ -48,12 +48,14 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     private DisplayCard? _card;
     private string? _state;
     private int _lastId;
+    private int _lastWait;
+    private int _imageChanges; // How often the display can show other images than before.
 
-    public DisplayService(DisplaySettings settings, ServiceContext context, IInput input, IDevices devices) : this(context, input, devices, new DrmMachine(context, settings))
+    public DisplayService(DisplaySettings settings, ServiceContext context, IInput input, IDevices devices) : this(settings, context, input, devices, new DrmMachine(context))
     {
     }
 
-    private DisplayService(ServiceContext context, IInput input, IDevices devices, DisplayMachine machine)
+    private DisplayService(DisplaySettings settings, ServiceContext context, IInput input, IDevices devices, DisplayMachine machine)
     {
         (_context, _input, _devices, _machine) = (context, input, devices, machine);
         _table = new SurfaceTable(new SurfaceLimits(), _machine.Inspect);
@@ -61,14 +63,14 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         _stack = new SurfaceStack<Surface>(_order.Value.Split('\n', StringSplitOptions.RemoveEmptyEntries));
         _position = OpenPosition(context.TakeDescriptor(PositionName));
         _router = new InputRouter(_position?.Value) { OnNextSurface = ShowNextSurface, OnPointerMoved = OnPointerMoved };
-        _presenter = new Presenter(context, _stack) { GetPointer = GetPointer, OnCardChanged = OnCardChanged, OnShown = OnShown };
+        _presenter = new Presenter(context, _stack, settings.UseGpu) { GetPointer = GetPointer, OnCardChanged = OnCardChanged, OnGpuChanged = OnGpuChanged, OnShown = OnShown };
         _pointer = new PointerPresenter(context, _presenter) { GetPointer = () => GetPointer(_router!.Focused), OnRefused = OnPointerRefused };
     }
 
     internal Logger Log => _context.Log;
 
     /// <summary>Creates the service with other cards, for a test.</summary>
-    internal static DisplayService Create(ServiceContext context, IInput input, IDevices devices, DisplayMachine machine) => new(context, input, devices, machine);
+    internal static DisplayService Create(ServiceContext context, IInput input, IDevices devices, DisplayMachine machine) => new(context.GetSettings<DisplaySettings>(), context, input, devices, machine);
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -78,9 +80,12 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         _context.RunInBackground(ReadInputAsync);
         _context.RunInBackground(KeepOrderAsync);
         if (_position is not null) _context.RunInBackground(KeepPositionAsync);
-        if (_stack.IsWaiting) _context.RunInBackground(StopWaitingAsync);
+        if (_stack.IsWaiting) WaitForApps();
         return Task.CompletedTask;
     }
+
+    /// <summary>Uses the GPU, or not anymore, without another process. The apps create their surfaces again. It ends when the screen has shown a picture in the new way.</summary>
+    public Task UseSettingsAsync(DisplaySettings settings, CancellationToken cancellationToken) => _presenter.UseGpuAsync(settings.UseGpu).WaitAsync(cancellationToken);
 
     public IAsyncEnumerable<ScreenInfo[]> WatchScreensAsync(CancellationToken cancellationToken) => _screens.WatchAsync(cancellationToken);
 
@@ -163,12 +168,13 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     }
 
     /// <summary>For <see cref="Surface"/>: makes the images of one call known to the card, which has to be the same one for all of them.</summary>
-    /// <exception cref="JsonRpcException">The display cannot show one of them.</exception>
+    /// <exception cref="JsonRpcException">The display cannot show one of them. With <see cref="JsonRpcErrorCodes.Unavailable"/>, the surface has to end.</exception>
     internal async Task PrepareAsync(AppImage[] images, CancellationToken cancellationToken)
     {
         if (Array.TrueForAll(images, static image => image.Memory == ImageMemory.SharedMemory)) return;
         await _hasLooked.Task.WaitAsync(cancellationToken);
         DisplayCard card = _presenter.Card ?? throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The machine has no screen, so the display only takes shared memory.");
+        int changes = _imageChanges;
         foreach (AppImage image in images)
         {
             if (image.Memory == ImageMemory.SharedMemory) continue;
@@ -176,6 +182,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
             await _preparation.WaitAsync(cancellationToken); // The next picture waits for one image at most, however many the apps bring.
             try
             {
+                CheckImages(); // A different card can have taken over while this image waited for its turn.
                 reason = await AskAsync(card.PrepareAsync(image));
             }
             finally
@@ -184,8 +191,13 @@ internal sealed class DisplayService : IDisplay, IServiceStart
                 await Task.Run(static () => { }, CancellationToken.None);
                 _preparation.Release();
             }
-            if (card != _presenter.Card) throw CreateCardChanged();
+            CheckImages();
             if (reason is not null) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, reason);
+        }
+
+        void CheckImages()
+        {
+            if (changes != _imageChanges) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The display can show other images now than a moment ago. Create the surface again.");
         }
     }
 
@@ -262,17 +274,33 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     /// <summary>From the presenter of the pointer: the CPU has to draw it, and it can only draw into a copy of an image.</summary>
     private void OnPointerRefused()
     {
+        _imageChanges++; // Also invalidate GPU images whose attachment is still in progress.
         Log.Warn($"The card {_presenter.Card!.ToString()} does not take the picture of the pointer. From now on, the CPU draws it into each picture of the screen.");
-        EndGpuSurfaces(new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The display only copies images in shared memory from now on, because the card does not draw the cursor. Create the surface again."));
+        EndSurfaces(GetSurfacesOfAGpu(), new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The display only copies images in shared memory from now on, because the card does not draw the cursor. Create the surface again."));
     }
 
-    /// <summary>Ends the surfaces with images that cannot be shown anymore. Their apps create them again, like after a crash.</summary>
-    private void EndGpuSurfaces(JsonRpcException reason)
+    /// <summary>From the presenter, between two pictures. After it, an app asks again which images the display can show.</summary>
+    private void OnGpuChanged(bool usesGpu)
     {
-        foreach (Surface surface in _surfaces.ToArray())
+        _imageChanges++;
+        Log.Info(usesGpu ? "The display can use the GPU from now on." : "The display does not use the GPU anymore.");
+        if (usesGpu) EndSurfaces([.. _surfaces], new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The display can show images of the GPU from now on. Create the surface again."));
+        else EndSurfaces(GetSurfacesOfAGpu(), new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The display only copies images in shared memory from now on, because its settings turn the GPU off. Create the surface again."));
+    }
+
+    private Surface[] GetSurfacesOfAGpu() => [.. _surfaces.Where(static surface => surface.Images.HasGpuMemory)];
+
+    /// <summary>Ends surfaces whose images cannot be shown anymore, or not in the best way. Their apps create them again, like after a crash, and get their places again.</summary>
+    internal void EndSurfaces(Surface[] surfaces, JsonRpcException reason)
+    {
+        if (surfaces.Length == 0) return;
+        foreach (Surface surface in surfaces)
         {
-            if (surface.Images.HasGpuMemory) surface.End(reason);
+            _stack.KeepPlace(surface);
+            surface.End(reason);
         }
+        OnOrderChanged();
+        WaitForApps();
     }
 
     /// <summary>From the presenter, between two pictures.</summary>
@@ -282,8 +310,9 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         if (card != _card)
         {
             // Only the card of before knows their images.
-            EndGpuSurfaces(CreateCardChanged());
+            EndSurfaces(GetSurfacesOfAGpu(), CreateCardChanged());
             _card = card;
+            _imageChanges++;
         }
 
         string state = card is null ? "There is no card that can show something." : $"The card {card} has {(card.Screen is { } monitor ? $"the screen {monitor.Name} with {monitor.Width} x {monitor.Height} pixels at {monitor.RefreshRate:0.##} Hz" : "no monitor")}.";
@@ -393,11 +422,17 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         await _context.KeepAsync(PositionName, file, stopping);
     }
 
-    private async Task StopWaitingAsync(CancellationToken stopping)
+    /// <summary>Gives the apps of the free places some time to come back. Another wait after this one takes over all of them.</summary>
+    private void WaitForApps()
     {
-        await Task.Delay(ReturnTime, _context.Time, stopping);
-        _stack.StopWaiting();
-        OnOrderChanged();
+        int wait = ++_lastWait;
+        _context.RunInBackground(async stopping =>
+        {
+            await Task.Delay(ReturnTime, _context.Time, stopping);
+            if (wait != _lastWait) return;
+            _stack.StopWaiting();
+            OnOrderChanged();
+        });
     }
 
     /// <summary>A card can be closed while it still answers.</summary>

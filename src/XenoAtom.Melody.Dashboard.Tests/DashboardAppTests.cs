@@ -104,25 +104,28 @@ public sealed class DashboardAppTests
     });
 
     [TestMethod]
-    public Task Button_StartsTheDemoWithThePointer() => RunAsync(async () =>
+    [DataRow("melody.demo")]
+    [DataRow("melody.settings-page")]
+    public Task Button_StartsItsAppWithThePointer(string app) => RunAsync(async () =>
     {
-        Rectangle button = DashboardView.GetButton(Samples.Width, Samples.Height);
+        DashboardButton chosen = DashboardButton.All.Single(button => button.App == app);
+        Rectangle button = DashboardView.GetPlace(chosen, Samples.Width, Samples.Height);
         _display.Surface!.Send(Button(isDown: true)); // The pointer is not there.
         _display.Surface!.Send(Button(isDown: false));
         _display.Surface!.Send(new SurfaceEvent(Pointer: new PointerEvent(button.X + 0.5, button.Y + 0.5)));
-        await ExpectAsync(state => state with { IsButtonHovered = true });
+        await ExpectAsync(state => state with { Hovered = chosen });
         await _display.WaitForAsync(() => _display.Surface!.Cursors is ["Hand"]);
         Assert.AreEqual(0, _services.StartCount);
 
         _display.Surface!.Send(Button(isDown: true));
-        Assert.AreEqual("melody.demo", await _services.Started.Task.WaitAsync(s_timeout));
-        await ExpectAsync(state => state with { IsDemoStarting = true });
+        Assert.AreEqual(app, await _services.Started.Task.WaitAsync(s_timeout));
+        await ExpectAsync(state => state with { Starting = chosen });
         _services.StartResult.SetResult();
-        await ExpectAsync(state => state with { IsDemoStarting = false });
+        await ExpectAsync(state => state with { Starting = null });
 
         _display.Surface!.Send(new SurfaceEvent(HasFocus: true));
-        _display.Surface!.Send(new SurfaceEvent(HasFocus: false)); // The demo is in front.
-        await ExpectAsync(state => state with { IsButtonHovered = false });
+        _display.Surface!.Send(new SurfaceEvent(HasFocus: false)); // The app is in front.
+        await ExpectAsync(state => state with { Hovered = null });
         await _display.WaitForAsync(() => _display.Surface!.Cursors is ["Hand", "Arrow"]);
         Assert.AreEqual(1, _services.StartCount);
     });
@@ -131,11 +134,47 @@ public sealed class DashboardAppTests
     public Task Enter_StartsTheDemoOnce_AndShowsWhyItFailed() => RunAsync(async () =>
     {
         _display.Surface!.Send(s_enter);
-        await ExpectAsync(state => state with { IsDemoStarting = true });
+        await ExpectAsync(state => state with { Starting = DashboardButton.Demo });
         _display.Surface!.Send(Key(KeyNames.Enter, isDown: false));
         _display.Surface!.Send(s_enter);
+        Rectangle button = DashboardView.GetPlace(DashboardButton.Settings, Samples.Width, Samples.Height);
+        _display.Surface!.Send(new SurfaceEvent(Pointer: new PointerEvent(button.X + 0.5, button.Y + 0.5)));
+        // A disabled button has no hover color. Only the cursor proves the app has read the second key.
+        await _display.WaitForAsync(() => _display.Surface!.Cursors.LastOrDefault() is "Hand");
+        await ExpectAsync(state => state with { Hovered = DashboardButton.Settings });
         _services.StartResult.SetException(new JsonRpcException(ServicesErrorCodes.StartFailed, "The demo has no driver."));
-        await ExpectAsync(state => state with { IsDemoStarting = false, DemoFault = "The demo has no driver." });
+        await ExpectAsync(state => state with { Starting = null, StartFault = "The demo has no driver." });
+        Assert.AreEqual(1, _services.StartCount);
+    });
+
+    [TestMethod]
+    public Task KeyS_OpensTheSettings_AndTellsHowToFindThemWhenTheyRun() => RunAsync(async () =>
+    {
+        ServiceStatus page = Samples.Service("melody.settings-page");
+        _services.Send(page);
+        await ExpectAsync(state => state with { Services = [page] });
+        _display.Surface!.Send(new SurfaceEvent(Key: new KeyEvent("S", 31, IsDown: true, IsRepeat: false, KeyModifiers.None, "s")));
+        Assert.AreEqual("melody.settings-page", await _services.Started.Task.WaitAsync(s_timeout));
+        await ExpectAsync(state => state with { Starting = DashboardButton.Settings });
+        _services.StartResult.SetResult();
+        await ExpectAsync(state => state with { Starting = null, StartFault = "This app runs already. Alt+Tab brings it to the front." });
+        _display.Surface!.Send(new SurfaceEvent(HasFocus: true));
+        _display.Surface!.Send(new SurfaceEvent(HasFocus: false));
+        await ExpectAsync(state => state with { StartFault = null });
+    });
+
+    [TestMethod]
+    public Task Resize_DropsTheButtonAtTheOldPosition() => RunAsync(async () =>
+    {
+        Rectangle button = DashboardView.GetPlace(DashboardButton.Settings, Samples.Width, Samples.Height);
+        _display.Surface!.Send(new SurfaceEvent(Pointer: new PointerEvent(button.X + 1, button.Y + 1)));
+        await ExpectAsync(state => state with { Hovered = DashboardButton.Settings });
+        _display.Size = new SurfaceSize(1024, 400);
+        _display.Surface.Send(Button(isDown: true));
+        Rectangle next = DashboardView.GetPlace(DashboardButton.Demo, 1024, 400);
+        _display.Surface.Send(new SurfaceEvent(Pointer: new PointerEvent(next.X + 1, next.Y + 1)));
+        await ExpectAsync(state => state with { Hovered = DashboardButton.Demo });
+        Assert.AreEqual(0, _services.StartCount);
     });
 
     [TestMethod]

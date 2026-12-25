@@ -47,6 +47,7 @@ internal static class ServiceParser
 
         var parameters = ImmutableArray.CreateBuilder<ParameterModel>();
         var groups = ImmutableArray.CreateBuilder<GroupModel>();
+        var live = new List<ITypeSymbol>();
         foreach (IParameterSymbol parameter in FindConstructor(type)?.Parameters ?? [])
         {
             Location? place = parameter.Locations.FirstOrDefault();
@@ -59,6 +60,8 @@ internal static class ServiceParser
         foreach (INamedTypeSymbol contract in type.AllInterfaces)
         {
             if (GetContract(contract) is { } model) provides.Add(model);
+            if (Is(contract, "IUseSettings") && !live.Exists(record => SymbolEqualityComparer.Default.Equals(record, contract.TypeArguments[0])))
+                Report(Diagnostics.WrongLiveGroup, location, type.Name, $"implements IUseSettings<{contract.TypeArguments[0].Name}>, but its constructor has no such parameter with live settings. Add IsLive = true to the [MelodySettings] of the record, or remove the interface.");
         }
         provides.Sort(static (first, second) => string.CompareOrdinal(first.TypeName, second.TypeName));
 
@@ -86,6 +89,13 @@ internal static class ServiceParser
             bool converts = record.AllInterfaces.Any(type => Is(type, "IReplaceSettings") && SymbolEqualityComparer.Default.Equals(type.TypeArguments[0], record));
             if (hasReplaced && !converts) Report(Diagnostics.WrongReplacement, place, record.Name, $"has a setting with [ReplacedBy], but it does not implement IReplaceSettings<{record.Name}>. A machine that has a value for the old setting needs this conversion.");
             else if (converts && !hasReplaced) Report(Diagnostics.WrongReplacement, place, record.Name, $"implements IReplaceSettings<{record.Name}>, but none of its settings has a [ReplacedBy]. Mark the old setting, or remove the interface.");
+
+            if (attribute.NamedArguments.Any(static argument => argument is { Key: "IsLive", Value.Value: true }))
+            {
+                live.Add(record);
+                if (!type.AllInterfaces.Any(user => Is(user, "IUseSettings") && SymbolEqualityComparer.Default.Equals(user.TypeArguments[0], record)))
+                    Report(Diagnostics.WrongLiveGroup, place, type.Name, $"gets the live settings {record.Name}, but it does not implement IUseSettings<{record.Name}>. System gives it other values while it runs.");
+            }
 
             // The generator of XenoAtom.JsonRpc reports a record without a JSON context.
             if (attribute.NamedArguments.FirstOrDefault(static argument => argument.Key == "Json").Value.Value is not INamedTypeSymbol json)

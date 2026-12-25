@@ -85,6 +85,8 @@ internal abstract class ProcessHost : IMelodyProcess
 
     public abstract Task<string> ReplaceSettingsAsync(string group, string values, CancellationToken cancellationToken);
 
+    public abstract Task<string?> UseSettingsAsync(string group, string values, CancellationToken cancellationToken);
+
     public virtual Task KeepSettingsAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     public abstract Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken);

@@ -32,6 +32,11 @@
     <ProjectReference Include="..\XenoAtom.Melody.Sdk.Tests\XenoAtom.Melody.Sdk.Tests.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
   </ItemGroup>
 
+  <!-- A test reads the text of the settings page from a picture of the screen. -->
+  <ItemGroup>
+    <Compile Include="..\XenoAtom.Melody.SettingsApp.Tests\ScreenText.cs;..\XenoAtom.Melody.Dashboard\BitmapFont8x8.cs;..\XenoAtom.Melody.Dashboard\Palette.cs" LinkBase="Screen" />
+  </ItemGroup>
+
   <!-- The key that signs the packages of the tests. Only XenoAtom.Melody.TestImage trusts it. -->
   <ItemGroup>
     <None Include="TestRepository.pem" CopyToOutputDirectory="PreserveNewest" />
@@ -67,6 +72,7 @@
     <LinuxTestProject Include="..\XenoAtom.Melody.Surfaces.Tests\XenoAtom.Melody.Surfaces.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.DemoApp.Tests\XenoAtom.Melody.DemoApp.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Dashboard.Tests\XenoAtom.Melody.Dashboard.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.SettingsApp.Tests\XenoAtom.Melody.SettingsApp.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.System.Tests\XenoAtom.Melody.System.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Graphics.Tests\XenoAtom.Melody.Graphics.Tests.csproj" />
     <ProjectReference Include="@(LinuxTestProject)" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />

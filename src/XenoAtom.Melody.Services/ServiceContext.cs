@@ -20,6 +20,9 @@ public sealed class ServiceContext
     // Any thread can read it. A change replaces it as a whole.
     private volatile Dictionary<string, string> _settings;
 
+    // System makes one change at a time. But the old values can come back while the service still tries the new ones, because it has needed too long.
+    private readonly SemaphoreSlim _use = new(1);
+
     internal ServiceContext(ServiceHost host, StartInfo info)
     {
         _host = host;
@@ -45,8 +48,8 @@ public sealed class ServiceContext
         ?? throw new InvalidOperationException($"The service '{Id}' has no state directory. Add [UseStateDirectory] to its class.");
 
     /// <summary>
-    /// Gets a group of settings, as a parameter of the constructor does. It does not change while the service runs, because the service starts again after a change. Only <see cref="ChangeSettingsAsync"/> gives this
-    /// process other values.
+    /// Gets a group of settings, as a parameter of the constructor does. The service starts again after a change, so the values stay the same while it runs. Only a change of the service itself with
+    /// <see cref="ChangeSettingsAsync"/> and a change of a live group with <see cref="IUseSettings{T}"/> give this process other values.
     /// </summary>
     /// <typeparam name="T">A record with a <see cref="MelodySettingsAttribute"/> that is a parameter of the constructor of the service.</typeparam>
     /// <returns>The record. What nobody has set has its default.</returns>
@@ -65,8 +68,9 @@ public sealed class ServiceContext
     /// values without a new start, and System saves them when the service still works with them after 3 seconds.
     /// </summary>
     /// <remarks>
-    /// <para>The service has 10 seconds to use the values. When <paramref name="use"/> fails or needs longer, or when the service fails before the values are saved, System starts it again with the old ones.
-    /// <see cref="SettingsSaved"/> tells when they are saved. The task of this method ends before that, as soon as the service uses them.</para>
+    /// <para>The service has 10 seconds to use the values. When <paramref name="use"/> fails or needs longer, or when the trial fails before the values are saved, the old ones come back. A live group gets them
+    /// with <see cref="IUseSettings{T}"/>, as soon as <paramref name="use"/> has ended. Any other service starts again with them, and so does one that has failed. <see cref="SettingsSaved"/> tells when the
+    /// new ones are saved. The task of this method ends before that, as soon as the service uses them.</para>
     /// <para>A change that can cut the connection or the screen also needs a confirmation. The client that asks the service for the change chooses a <see cref="ServiceSettingsChange.Id"/>, follows the change with
     /// <c>melody.settings</c>, and confirms it there. It needs no permission for this. The service itself cannot confirm its change.</para>
     /// <para>A service cannot set a password, cannot change the settings of another service, and cannot make a change that needs a person. A version that was deployed from the PC cannot change its settings, because
@@ -76,8 +80,8 @@ public sealed class ServiceContext
     /// </remarks>
     /// <typeparam name="T">A record with a <see cref="MelodySettingsAttribute"/> that is a parameter of the constructor of the service.</typeparam>
     /// <param name="change">The change.</param>
-    /// <param name="use">Uses the new values. It runs on the <see cref="Loop"/>, and gets <see cref="Stopping"/>. When it throws an exception, whoever follows the change sees the message, and so does the log. It must
-    /// not have a password.</param>
+    /// <param name="use">Uses the new values. It runs on the <see cref="Loop"/>, and gets <see cref="Stopping"/>. When it throws an exception, whoever follows the change sees the message, so it must not have a
+    /// password. This method throws the same exception again. The log has its message only when your code lets it end a call.</param>
     /// <returns>What is wrong with the change. Then nothing has happened. Without a problem, the service uses the new values now. When they are the same as before, <paramref name="use"/> was not called.</returns>
     /// <exception cref="InvalidOperationException">The constructor has no such parameter.</exception>
     /// <exception cref="JsonRpcException">System cannot make this change now. Its <see cref="JsonRpcException.Code"/> is one of <c>melody.settings</c>, or <see cref="JsonRpcErrorCodes.Exhausted"/> after too many
@@ -97,14 +101,9 @@ public sealed class ServiceContext
         // It cannot be cancelled: after a change that System has accepted, the service has to use the values.
         ServiceSettingsAnswer answer = await _host.System.ChangeSettingsAsync(new ServiceSettingsRequest(group.Name, [.. change.Edits], change.Id, change.Reason), CancellationToken.None);
         if (answer.Values is not { } marked) return answer.Problems;
-        _host.TrySettings();
         try
         {
-            // System sends no password again. Those that count now are the ones from before, at the same places.
-            string values = SecretReference.RestoreTexts(JsonNode.Parse(marked), JsonNode.Parse(_settings.GetValueOrDefault(group.Name, "{}")))!.ToJsonString();
-            T settings = group.Read(values);
-            _settings = new Dictionary<string, string>(_settings) { [group.Name] = values };
-            await use(settings, Stopping);
+            await UseSettingsAsync(group, marked, values => use(group.Read(values), Stopping), Stopping);
         }
         catch (Exception exception) when (!Stopping.IsCancellationRequested)
         {
@@ -122,9 +121,33 @@ public sealed class ServiceContext
         return [];
     }
 
+    /// <summary>Lets the service use values that System has sent while it runs. They are not saved yet. On the loop.</summary>
+    /// <param name="group">The group.</param>
+    /// <param name="marked">The values. For a password, there is only a mark.</param>
+    /// <param name="use">Uses them.</param>
+    /// <param name="cancellationToken">Stops to wait for the end of an earlier use.</param>
+    internal async Task UseSettingsAsync(MelodySettingsInfo group, string marked, Func<string, Task> use, CancellationToken cancellationToken)
+    {
+        await _use.WaitAsync(cancellationToken);
+        try
+        {
+            _host.TrySettings();
+
+            // System sends no password again. Those that count now are the ones from before, at the same places.
+            string values = SecretReference.RestoreTexts(JsonNode.Parse(marked), JsonNode.Parse(_settings.GetValueOrDefault(group.Name, "{}")))!.ToJsonString();
+            _settings = new Dictionary<string, string>(_settings) { [group.Name] = values };
+            await use(values);
+        }
+        finally
+        {
+            _use.Release();
+        }
+    }
+
     /// <summary>
     /// Gets a task that ends when the settings of this process are saved. At an ordinary start it has already ended. After a change, the service first tries the new values: until the task ends, they can go back.
-    /// The process stops then, and the next one gets the old values. After <see cref="ChangeSettingsAsync"/>, this is another task than before.
+    /// Then the process stops and the next one gets the old values, or this one gets them with <see cref="IUseSettings{T}"/>. Each time when the process gets other values, this is another task. The one of values
+    /// that have gone back never ends.
     /// </summary>
     /// <remarks>
     /// Most services do not need it. It is for one whose settings leave something behind that outlives the process, such as the address of a network card. Such a service should not be ready before the new values

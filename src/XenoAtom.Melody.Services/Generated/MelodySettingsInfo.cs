@@ -32,11 +32,16 @@ public abstract class MelodySettingsInfo
     /// <exception cref="InvalidOperationException">The values do not fit the record, or there is no result.</exception>
     internal virtual string? Replace(string json) => null;
 
+    /// <summary>Finds the live handler before the context takes any new values.</summary>
+    /// <exception cref="InvalidOperationException">The service cannot use other values while it runs.</exception>
+    internal abstract Func<string, Task> BindUse(object service, CancellationToken cancellationToken);
+
     /// <summary>Writes the record with all its values and with the texts of its passwords, for a test.</summary>
     internal abstract string WriteWithSecrets(object settings);
 
-    /// <summary>Writes the record that a service gets when nobody has set anything, for a test.</summary>
-    internal abstract string WriteDefault();
+    /// <summary>Adds the defaults of the settings that nobody has set, for a test. A password is only <c>(secret)</c>.</summary>
+    /// <param name="json">The values that somebody has set.</param>
+    internal abstract string AddDefaults(string json);
 }
 
 /// <summary>For generated code: reads a group of settings, without reflection.</summary>
@@ -75,6 +80,9 @@ public class MelodySettingsInfo<T>(string name, JsonSerializerContext context) :
         return problems.ToArray();
     }
 
+    internal sealed override Func<string, Task> BindUse(object service, CancellationToken cancellationToken) => service is IUseSettings<T> user
+        ? json => user.UseSettingsAsync(Read(json), cancellationToken) : throw new InvalidOperationException($"The service cannot use other settings of '{Name}' while it runs. Its class does not implement {nameof(IUseSettings<>)}<{typeof(T).Name}>.");
+
     /// <summary>Writes the record. A password is only <c>(secret)</c>.</summary>
     internal string Write(T settings) => JsonSerializer.Serialize(settings, JsonRpcTypes.Get<T>(_options));
 
@@ -85,7 +93,7 @@ public class MelodySettingsInfo<T>(string name, JsonSerializerContext context) :
         return JsonSerializer.Serialize((T)settings, JsonRpcTypes.Get<T>(_withSecrets));
     }
 
-    internal sealed override string WriteDefault() => Write(Read("{}"));
+    internal sealed override string AddDefaults(string json) => Write(Read(json));
 }
 
 /// <summary>For generated code: reads a group of settings with old ones that newer ones replace.</summary>

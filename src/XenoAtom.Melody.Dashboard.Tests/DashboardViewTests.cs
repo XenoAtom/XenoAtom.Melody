@@ -31,11 +31,17 @@ public sealed class DashboardViewTests
             ("time zone", s_state with { Zone = Samples.Zone }),
             ("PC", s_state with { Controllers = "DESK" }),
             ("two PCs", s_state with { Controllers = "DESK, laptop" }),
-            ("pointer", s_state with { IsButtonHovered = true }),
-            ("starting", s_state with { IsDemoStarting = true }),
-            ("demo fault", s_state with { DemoFault = "It has no driver." }),
+            ("pointer on the demo", s_state with { Hovered = DashboardButton.Demo }),
+            ("pointer on the settings", s_state with { Hovered = DashboardButton.Settings }),
+            ("demo starts", s_state with { Starting = DashboardButton.Demo }),
+            ("settings start", s_state with { Starting = DashboardButton.Settings }),
+            ("fault of an app", s_state with { StartFault = "It has no driver." }),
         ];
-        foreach ((string name, DashboardState state) in changes) CollectionAssert.AreNotEqual(picture, Samples.Draw(state), name);
+        uint[][] pictures = [picture, .. changes.Select(static change => Samples.Draw(change.State))];
+        for (int i = 0; i < pictures.Length; i++)
+        {
+            for (int other = 0; other < i; other++) CollectionAssert.AreNotEqual(pictures[other], pictures[i], $"{changes[i - 1].Name} looks like picture {other}");
+        }
     }
 
     /// <summary>The times of the services and of the messages are in the same zone as the one of the machine. So a person can compare them.</summary>
@@ -78,7 +84,7 @@ public sealed class DashboardViewTests
             Messages = [.. Enumerable.Range(0, 200).Select(static i => Samples.Message($"{i} {new string('x', 500)}"))],
             Address = new string('9', 1000),
             Controllers = new string('c', 1000),
-            DemoFault = new string('?', 1000),
+            StartFault = new string('?', 1000),
         };
         uint[] picture = Samples.Draw(state, width, height);
         Assert.DoesNotContain(0u, picture, "A pixel was not drawn, so it still has what an earlier image had.");

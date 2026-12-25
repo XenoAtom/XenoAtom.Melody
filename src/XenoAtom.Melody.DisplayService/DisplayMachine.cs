@@ -55,6 +55,10 @@ internal abstract class DisplayCard : IDisposable
     /// <summary>Gets the pointer that the card shows over the picture, or <see langword="null"/> without one.</summary>
     internal abstract Pointer? Pointer { get; }
 
+    /// <summary>Says whether the card can use its GPU. It can before the first call. No picture may be on its way.</summary>
+    /// <param name="isAllowed">Without it, the card only takes shared memory, and forgets the GPU with everything that it knows. The images of a GPU have no way to the screen then.</param>
+    internal abstract void AllowGpu(bool isAllowed);
+
     /// <summary>Uses the monitor that <see cref="DisplayMachine.FindCardAsync"/> has found last. No picture may be on its way.</summary>
     internal abstract void UpdateScreen();
 

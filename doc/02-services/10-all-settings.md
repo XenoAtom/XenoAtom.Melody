@@ -15,7 +15,7 @@ The default is the value of the service. An image can have another one. A `*` in
 
 ## melody.display
 
-How the machine makes its picture. The risk is `LosesScreen`.
+How the machine makes its picture. The risk is `LosesScreen`. The group is [live](09-settings.md#live-groups).
 
 | Setting | Value | Default | Description |
 | :--- | :--- | :--- | :--- |

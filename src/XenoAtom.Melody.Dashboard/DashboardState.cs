@@ -33,12 +33,23 @@ internal sealed record DashboardState
     /// <summary>Gets the time zone of the machine, in which all times are shown.</summary>
     internal TimeZoneInfo Zone { get; init; } = TimeZoneInfo.Utc;
 
-    /// <summary>Gets whether the pointer is on the button.</summary>
-    internal bool IsButtonHovered { get; init; }
+    /// <summary>Gets the button that the pointer is on, or <see langword="null"/>.</summary>
+    internal DashboardButton? Hovered { get; init; }
 
-    /// <summary>Gets whether the demo starts now. The button does nothing meanwhile.</summary>
-    internal bool IsDemoStarting { get; init; }
+    /// <summary>Gets the button whose app starts now, or <see langword="null"/>. The buttons do nothing meanwhile.</summary>
+    internal DashboardButton? Starting { get; init; }
 
-    /// <summary>Gets why the demo did not start the last time, or <see langword="null"/>.</summary>
-    internal string? DemoFault { get; init; }
+    /// <summary>Gets why the last button brought no app to the front, or <see langword="null"/>.</summary>
+    internal string? StartFault { get; init; }
+}
+
+/// <summary>A button that starts an app.</summary>
+/// <param name="Text">Its text.</param>
+/// <param name="App">The id of the app.</param>
+internal sealed record DashboardButton(string Text, string App)
+{
+    internal static readonly DashboardButton Demo = new("Start the demo", "melody.demo"), Settings = new("Settings", "melody.settings-page");
+
+    /// <summary>All buttons, from left to right.</summary>
+    internal static readonly DashboardButton[] All = [Demo, Settings];
 }

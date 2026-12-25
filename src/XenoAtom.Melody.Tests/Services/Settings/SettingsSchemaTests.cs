@@ -91,6 +91,13 @@ public sealed class SettingsSchemaTests
     }
 
     [TestMethod]
+    public void OnlyAMarkedGroup_IsLive()
+    {
+        Assert.IsFalse(TestSchemas.Network.IsLive);
+        Assert.IsTrue(SettingsSchema.Parse(TestSchemas.Json(TestSchemas.Group(TestSchemas.Members).Replace("\"x-risk\"", "\"x-live\":true,\"x-risk\""))).IsLive);
+    }
+
+    [TestMethod]
     [DataRow("\"type\":\"string\",\"pattern\":\"a\"", "\"a\"", "'x' has 'pattern', which this version of Melody does not know there")]
     [DataRow("\"$ref\":\"#/a\"", "1", "'x' has no type that this version of Melody knows")]
     [DataRow("\"type\":\"string\",\"$ref\":\"#/a\"", "\"\"", "'x' has '$ref', which this version of Melody does not know there")]
@@ -139,7 +146,8 @@ public sealed class SettingsSchemaTests
     }
 
     [TestMethod]
-    [DataRow("\"x-risk\":\"LosesConnection\"", "\"x-live\":true", "the group is live, which this version of Melody does not support yet")]
+    [DataRow("\"x-risk\":\"LosesConnection\"", "\"x-live\":false", "the group has an 'x-live' that is not true")]
+    [DataRow("\"x-risk\":\"LosesConnection\"", "\"x-live\":\"true\"", "the group has an 'x-live' that is not true")]
     [DataRow("\"x-risk\":\"LosesConnection\"", "\"x-risk\":\"All\"", "the group has 'All' for 'x-risk', which this version of Melody does not know")]
     [DataRow("\"x-risk\":\"LosesConnection\"", "\"required\":[]", "the group has 'required', which this version of Melody does not know there")]
     [DataRow("draft-07", "draft-08", "the group does not have the schema of a record")]

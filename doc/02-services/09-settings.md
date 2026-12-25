@@ -3,7 +3,7 @@
 A setting is a value that somebody can change without a new version of a service: a name server, a time server, the address of a network card. System keeps the settings of all services, gives each service its own ones at its start, and changes them safely:
 
 > [!IMPORTANT]
-> System tries new values before saving them. If the service fails during the trial, or a required confirmation never comes, System starts it again with the saved values. A mistyped network address can interrupt your connection while the trial runs.
+> System tries new values before saving them. If the service fails during the trial, or a required confirmation never comes, the saved values come back. A mistyped network address can interrupt your connection while the trial runs.
 
 ## Change a Setting
 
@@ -123,6 +123,8 @@ sequenceDiagram
     Note over S,N: Without the last word of the PC,<br/>the service starts again with the saved values.
 ```
 
+A service can use the values of a [live group](#live-groups) without a new start.
+
 The service tries the new values before System saves them. What it needs until then depends on the **risk** that the service declares for the group:
 
 | Risk | A change is saved |
@@ -177,19 +179,38 @@ public async Task StartAsync(CancellationToken cancellationToken)
 }
 ```
 
-### Changes by the service itself
+### Live groups
 
-A service can [change its own settings](01-writing-a-service.md#the-service-changes-its-own-settings) while it runs, for example because its app has a page for them. System checks such a change like each other one. Then the process uses the new values without a new start:
+A service can declare a group as live, as `melody.display` does. Then the process that runs gets the new values, and answers when it uses them. It has 10 seconds for this. The rest is the same trial, with the same risks and confirmations. [All Settings](10-all-settings.md) says which groups are live.
 
 | What happens | What System does |
 | :--- | :--- |
-| The service does not say within 10 seconds that it uses the new values, or says that it cannot | It starts the service again with the old values. |
-| The service uses them | It waits 3 seconds, and for the confirmation when the risk needs one. Then it saves the values. |
-| The service fails before that, or nobody confirms in time | It starts the service again with the old values. |
+| The service answers that it uses the new values | It waits 3 seconds, and for the confirmation when the risk needs one. Then it saves the values. |
+| The service answers that it cannot use the new values, or does not answer in time | It sends the old values to the same process, which has 10 seconds again. A late answer about the new values changes nothing. |
+| Nobody confirms in time, or the disk does not save the values | It sends the old values to the same process too. |
+| The service does not use the old values in time either | It starts the service again with the old values. |
+| The service fails: its process ends, or does not answer to System any more | It starts the service again with the old values at once. |
+
+A service with a live group still starts again in these cases:
+
+- The change sets, removes or moves a password. Only a new process can receive one.
+- The service is not ready, for example because it has failed.
+- The process did not receive this group at startup, or the service still has to [convert](#replaced-settings) an old value.
+
+### Changes by the service itself
+
+A service can [change its own settings](01-writing-a-service.md#the-service-changes-its-own-settings) while it runs, for example because its app has a page for them. System checks such a change like each other one. Then the process uses the new values without a new start, whether or not the group is live:
+
+| What happens | What System does |
+| :--- | :--- |
+| The service uses them, and says so within 10 seconds | It waits 3 seconds, and for the confirmation when the risk needs one. Then it saves the values. |
+| The service says that it cannot use them, or says nothing in time | The old values come back. When the group is [live](#live-groups), the same process gets them first. Otherwise the service starts again with them. |
+| Nobody confirms in time, or the disk does not save the values | The old values come back in the same way. |
+| The service fails before the values are saved | It starts the service again with the old values. |
 | The new values are the same as the present ones | It saves the change, and the service has nothing to do. |
 
 - **The service gets no more rights by this.** It can change only its own groups. It cannot set a password or confirm its own change. A group with `WeakensSecurity` still needs [a person's approval](#ask-a-person).
-- **Only a new process can receive a password.** If the change would make a lost password usable again, use `melody settings set` instead. System then starts the service again with that password.
+- **Only a new process can receive a password.** If the change would make a lost password usable again, System refuses it. Use `melody settings set` instead. A service can remove a password while it runs. If that change fails, even a live group needs a new process to get the password back.
 - **An app can follow and confirm the change** without a permission for `melody.settings`. It gives the service a random id for the change, and uses the same id with `WatchChangeAsync` and `ConfirmAsync`. This works only for a change that a service makes in its own settings.
 - **A service can ask for 10 changes, and then for one more every 5 minutes.** Each request counts, even when System is busy or refuses it. System keeps at most five [earlier versions](#files) from the service itself. This leaves room for changes made by a person.
 - **Only the version that is installed can do this**, and only in the normal system. A version deployed from the PC cannot, because nothing of it is saved.
@@ -208,7 +229,7 @@ melody settings set sample.login account=me password
 > Melody does not encrypt its disk yet. **Whoever takes the disk, or a copy of it, can read each password.** This can include one that you have replaced or removed, because the disk only marks its space as free.
 
 - **There is no other way in.** A password does not go into an argument, a file or a script, because each of them keeps it. An agent cannot set one either. A question for [another person](#ask-a-person) never has one.
-- **There is no way out.** `melody settings get` shows `(password)`. In JSON, `{ "$secret": true }` stands for a password, and `null` for none.
+- **There is no way out.** `melody settings get` and the [settings page](#the-settings-page) show `(password)`. In JSON, `{ "$secret": true }` stands for a password, and `null` for none.
 - **Only a service of the image can get one**, and only when the image [grants](02-service-manager.md#grants) it `Secrets = true`. A package cannot, also when it replaces a service of the image or has its name. A version deployed from the PC gets none, because the PC can read its memory.
 - **A password comes only from the machine.** The image and the kernel command line cannot set one. A list cannot have passwords, but each entry of a dictionary can.
 
@@ -225,7 +246,7 @@ A password is only for the account or the network that it was typed for. The ser
 
 ### A lost password
 
-A password can be set, but not usable: its file is missing or damaged, or a kernel parameter changes what it belongs to. This is not the same as no password, so System does not hide it. `melody settings get` shows `(password that cannot be used any more)`, and in JSON it is `{ "$secret": false }`. The service learns that [its password is lost](01-writing-a-service.md#a-password). System leaves out an entry of a dictionary whose password is lost, also when the image has the same entry.
+A password can be set, but not usable: its file is missing or damaged, or a kernel parameter changes what it belongs to. This is not the same as no password, so System does not hide it. `melody settings get` and the settings page show `(password that cannot be used any more)`, and in JSON it is `{ "$secret": false }`. The service learns that [its password is lost](01-writing-a-service.md#a-password). System leaves out an entry of a dictionary whose password is lost, also when the image has the same entry.
 
 A lost password still belongs to the same settings. To change them, set the password again in the same change or explicitly clear it. System refuses to install Melody on another disk while a password is lost.
 
@@ -236,7 +257,9 @@ A lost password still belongs to the same settings. To change them, set the pass
 | The terminal | It does not show what you type after the question. It shows keys that you press before the question. |
 | The command `melody`, or a program with `MelodyDevice` | Only its memory has the text, and only for this change. No file and no message has it. |
 | The connection | [TLS 1.3](../01-design/04-capabilities-and-security.md#access-from-the-pc) with the keys of both sides. |
-| `melody.devlink`, where this connection ends | It passes the message on and logs nothing of it. While its [diagnostics](07-hot-reload-and-profilers.md#passwords) are open, the PC sends no password, and System takes none. |
+| The [settings page](#the-settings-page), when somebody types on the machine itself | The screen shows nothing of it, not even how long it is. Only the memory of the page has the text, until the request is sent, or until another app or a program comes in between. The page takes none while its own diagnostics are open. |
+| `melody.input` and `melody.display`, which bring each key to the page | They log no keys. But nothing tells the page whether a PC has opened their diagnostics. |
+| `melody.devlink`, where the connection of a PC ends | It passes the message on and logs nothing of it. While its [diagnostics](07-hot-reload-and-profilers.md#passwords) are open, the PC sends no password, and System takes none. |
 | System | Its memory has the text during a change, and at each start of the service. Its own diagnostics are never open. |
 | `/melody/state/secrets/<service>/` | Only System can read the folder. The file is not encrypted. The [file of the group](#files) has only a number. |
 | The start message for the service | It goes over the connection between System and this one process. A check of new values never has the text. |
@@ -344,6 +367,7 @@ Everybody who may open the contract `melody.settings` can list the groups, read 
 | `melody.settings/propose` | [Ask a person](#ask-a-person) for a change. It needs `read` too. |
 | `melody.settings/change` | Change all groups except those with `WeakensSecurity`, and answer the questions of others. It needs `read` too. |
 
+- **On the machine itself**, only the [settings page](#the-settings-page) has `read` and `change`.
 - **No package gets `melody.settings/change`**, because a program that has it can answer for a person.
 - **Each [paired PC](../01-design/04-capabilities-and-security.md#access-from-the-pc)** has all three. `melody.devlink` tells System which PC asks, so the history names the PC, and one PC cannot confirm the change of another one.
 - **Settings are not secrets**, except [passwords](#passwords). Whoever has `read` sees all other values. System logs the names of the settings that change, not their values or the keys of entries. The [kernel logs its command line](../01-design/04-capabilities-and-security.md#services-and-their-settings), including `melody.set`.
@@ -363,14 +387,55 @@ await foreach (SettingsChange change in settings.WatchChangeAsync(id, cancellati
 
 `melody settings proposals` lists the open questions. `melody settings allow <number>` shows one, with each value before and after, and asks at the terminal. No option skips this.
 
-- **Nobody answers their own question.** For a service, this means every process of it, and for a PC every program with the same paired key. So the question of a PC needs another paired PC.
+- **Nobody answers their own question.** For a service, this means every process of it. For a PC it means every program with the same paired key. The question of a PC needs the settings page or another paired PC.
 - **System writes the question** from the change and from the descriptions of the settings. Only the reason is the text of the one who asks, and it is shown as such.
 - **After a yes**, System checks both clients and the exact change again. A busy machine leaves the question open. A different result expires the question. The client that allowed the change confirms it if confirmation is needed.
 - **A PC needs no claim to ask.** It claims the machine to apply or allow a change. If a change needs approval, the command releases its claim and offers to ask another PC. Ctrl+C ends the wait, not an open question or an accepted change.
 - **A question ends without a change** when somebody refuses it, after ten minutes, when a value of the group changes in the meantime, when the one who asks loses the right to do so, and when System starts again.
 - Each program and each paired key can have one question. The machine can have 16 in all, including requests it is still checking. Unpairing a PC ends its connections and expires its questions.
 
-System knows which program has answered, and not whether a person has read the question. So only a program that shows it to a person should get `melody.settings/change`.
+System knows which program has answered, and not whether a person has read the question or seen the screen. It trusts this program. So only a program that makes sure of it should get `melody.settings/change`. In the image of Melody, this is the settings page.
+
+## The Settings Page
+
+The app `melody.settings-page` shows the settings on the screen of the machine: the open questions, all groups, and the values of a group with [where they come from](#where-a-value-comes-from). The button "Settings" of the dashboard opens it, or the key `S` there. A new question appears in its list, and never comes to the front by itself.
+
+### Change a setting on the machine
+
+Choose a group, a setting and its new value, then "Save". "Reset" removes what this machine sets. The change works as one of `melody settings set`, with the same trial. The history names `melody.settings-page`.
+
+- A list has a field for each value. An empty field does not count. In a field, the page shows a backslash as `\\` so it cannot look like the start of a Unicode escape.
+- A key that you hold goes on only in the field where you pressed it, and never in a password.
+- The page checks the value before it asks System. If System refuses the change, "Edit again" goes back to what you typed.
+- When somebody else changes the group while you type, your text stays, except a password. The page clears any choice of "Save" or "Reset". You can type again once the screen shows the new settings. If the setting has changed type, reopen its editor.
+- Type a [password](#passwords) twice. The fields and [what the password belongs to](#what-a-password-belongs-to), such as an account, must fit on the screen together.
+- **A password goes only to an account that you have seen.** The page forgets what you typed when something else changes the group, or the connection to System is lost. It does the same when another app comes to the front, the size of the screen changes, or a program types.
+
+**The page has no editor for some settings,** and says why before you type anything:
+
+- **All settings of a group with the risk `WeakensSecurity`.** A person has to allow such a change after a question, and the page never answers its own question. No service of the image has such a group.
+- All settings while System accepts no new value, for example in the [rescue mode](#rescue-mode-and-setup).
+- An entry of a dictionary, such as a network card. Use `melody settings set` on a paired PC.
+- A setting that the kernel command line sets, or that a newer one replaces.
+- A password that System would not take, for example because diagnostics are open. This includes a password that belongs to a value from the kernel command line, or to one that the page does not know.
+- An empty string in a setting that also accepts `null`, or a list with an empty item. The fields cannot distinguish an empty string from a missing value. Use `melody settings set` on a paired PC.
+- A setting that a password of this machine [belongs to](#what-a-password-belongs-to), also a [lost](#a-lost-password) one. Reset the password, change the setting, and then set the password again. On a paired PC, `melody settings set` changes both together.
+
+### Answer a question on the machine
+
+The page asks the same question as `melody settings allow`. **Only a person at the machine can answer it.** The rules for an answer also count for "Save" and "Reset":
+
+- **The keys and clicks of a program do nothing.** `melody.display` marks all events that come from the [calls of `melody.input`](06-display-and-input.md#the-input), which a paired PC uses too. The page ignores them, says that a program types, and takes no answer for the next second. After a program has moved the pointer, a click counts only when a person has moved it again.
+- **An answer needs a question that was on the screen.** The screen must show it for one second without another app in front or input from a program. A key or click counts only if the picture already showed the answer as available. Except for passwords, an edited value must appear before you can save it. To allow a change, scroll through the whole question. A resize starts it again at the top. A screen too small to show the buttons cannot take an answer.
+- **Nothing is chosen at first.** A held key can scroll but cannot choose an answer. Changing focus, resizing the screen or input from a program clears the choice. The page sends one decision for the question it showed. If the reply is lost, it can send the same approval again with the same id. System refuses a stale question.
+- **Words of others are yellow on the question and in the editor**, such as a name, a reason or a value. Characters outside ASCII appear as `\u00E9`. A continuation of such text starts with `| `. The page and the PC quote unusual setting paths as JSON, so a literal backslash cannot be mistaken for an escape.
+
+When System asks for confirmation during a trial with the risk `LosesScreen` or `LosesConnection`, the page asks "Keep these settings?" and counts down the seconds System reported. The page always reaches System, so only a person can say whether the network works for others. If nobody confirms the change in time, System brings the old values back. Closing the page does not cancel a confirmation already sent. The page waits for System to report the result. Neither pressing the button nor reaching zero proves what happened.
+
+**What it cannot protect:**
+
+- Whoever connects a keyboard to the machine counts as a person.
+- No package can have the id of the page or `melody.settings/change`. But a paired PC of a development image can deploy another version of the page, or a service with this permission. It can also answer the questions of other PCs and of services by itself, with `melody settings allow`.
 
 ## Rescue Mode and Setup
 
@@ -394,7 +459,7 @@ Each group has a file of its own:
 - When somebody has replaced the file since System read it, System refuses the next change, because it would lose what the new file has. System then reads the file again, and the same change can be repeated.
 - A file that somebody has edited by hand can have two spellings of one key. Neither entry counts, and System refuses to change them until the whole dictionary is reset.
 - The folder `earlier/` keeps up to ten earlier versions. Version 0 includes any settings inherited from the earlier file. System checks an undo against the current image and kernel command line. If it changes the saved settings, it creates a new revision.
-- After a failed write, System reads the file again. If it finds a readable version, that version counts. Otherwise System keeps the last known values in memory and refuses further changes to the group until the file can be read.
+- After a failed write, System reads the file again. If it finds a readable version, that version counts. Otherwise System keeps the last known values in memory. Each change that somebody tries then reads the file again first. If this works, whoever makes the change has to look at the values of the file and repeat it. Until then, System refuses each change of the group.
 - A damaged file costs only its own group. The last earlier version that System can read counts instead, or only the other sources when there is none. The log and `melody settings get` tell why. The next change keeps the damaged file in `earlier/`, with a name such as `main.12.bad`.
 - The file of a group has a number for each password, such as `{ "$secret": 14 }`, and the file below `secrets` has its text. System writes a new text before the group names it. It deletes an old text only after the disk has the group without it. After a power cut, the group has its old password or the new one. The next start of the service deletes a text that no group names. System never uses a number twice, and never accepts one from a client.
 - After a [rollback](05-packages-and-updates.md#a-new-image), an earlier version of Melody can find a password that it does not know. It keeps the number, and `melody settings get` shows it as a problem. It neither reads nor deletes the text. After the next update, the password counts again. If somebody has changed what it belongs to in the meantime, it is [lost](#a-lost-password).

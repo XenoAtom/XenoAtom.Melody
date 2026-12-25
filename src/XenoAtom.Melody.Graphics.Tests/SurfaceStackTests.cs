@@ -77,6 +77,25 @@ public sealed class SurfaceStackTests
     }
 
     [TestMethod]
+    public void SurfaceThatTheDisplayEnds_KeepsItsPlace()
+    {
+        var stack = new SurfaceStack<string>();
+        foreach (string name in (string[])["back", "middle", "front"]) stack.Add(name, $"app.{name}");
+        stack.KeepPlace("back");
+        Assert.AreEqual("front", stack.Front);
+        stack.KeepPlace("front");
+        stack.KeepPlace("unknown");
+        Assert.IsTrue(stack.IsWaiting);
+        Assert.AreEqual("middle", string.Join(' ', stack.Surfaces));
+        Assert.AreEqual("app.front app.middle app.back", string.Join(' ', stack.Apps));
+        Assert.IsFalse(stack.Remove("front"), "It is not there anymore.");
+
+        stack.Add("back again", "app.back");
+        stack.Add("front again", "app.front");
+        Assert.AreEqual("front again middle back again", string.Join(' ', stack.Surfaces));
+    }
+
+    [TestMethod]
     public void AltTab_DoesNotWait()
     {
         var stack = new SurfaceStack<string>(["app.front", "app.back"]);

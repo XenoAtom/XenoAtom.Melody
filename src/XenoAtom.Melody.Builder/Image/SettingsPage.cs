@@ -80,7 +80,7 @@ internal static class SettingsPage
         foreach (SettingsSchema group in sorted) page.Append(CultureInfo.InvariantCulture, $"| [`{group.Name}`](#{group.Name.Replace(".", "")}) | {Escape(group.Description)} | `{group.Risk}` |\n");
         foreach (SettingsSchema group in sorted)
         {
-            page.Append(CultureInfo.InvariantCulture, $"\n## {group.Name}\n\n{Escape(group.Description)} The risk is `{group.Risk}`.\n\n| Setting | Value | Default | Description |\n| :--- | :--- | :--- | :--- |\n");
+            page.Append(CultureInfo.InvariantCulture, $"\n## {group.Name}\n\n{Escape(group.Description)} The risk is `{group.Risk}`.{(group.IsLive ? " The group is [live](09-settings.md#live-groups)." : "")}\n\n| Setting | Value | Default | Description |\n| :--- | :--- | :--- | :--- |\n");
             WriteMembers(page, group.Root, "");
         }
         return page.ToString();

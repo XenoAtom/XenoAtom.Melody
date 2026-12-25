@@ -245,6 +245,39 @@ public sealed class AnalyzerTests
         """));
 
     [TestMethod]
+    public async Task MEL012_LiveSettingsThatTheServiceDoesNotUse()
+    {
+        (string id, string code, string message) = Assert.ContainsSingle(await Compiler.AnalyzeAsync($$"""
+            [MelodySettings("a.b", SettingRisk.None, Json = typeof(Json), IsLive = true)] record S;
+            [MelodyService("a.b")] class C { public C(S settings) { } }
+            {{Json}}
+            """));
+        Assert.AreEqual(("MEL012", "settings"), (id, code));
+        Assert.AreEqual("The service 'C' gets the live settings S, but it does not implement IUseSettings<S>. System gives it other values while it runs.", message);
+    }
+
+    [TestMethod]
+    [DataRow("IsLive = false", "S settings", DisplayName = "The group is not live")]
+    [DataRow("IsLive = true", "", DisplayName = "The constructor does not get the group")]
+    public async Task MEL012_ServiceThatWaitsForOtherSettingsInVain(string live, string parameter)
+    {
+        (string id, string code, string message) = Assert.ContainsSingle(await Compiler.AnalyzeAsync($$"""
+            [MelodySettings("a.b", SettingRisk.None, Json = typeof(Json), {{live}})] record S;
+            [MelodyService("a.b")] class C : IUseSettings<S> { public C({{parameter}}) { } public System.Threading.Tasks.Task UseSettingsAsync(S settings, System.Threading.CancellationToken cancellationToken) => System.Threading.Tasks.Task.CompletedTask; }
+            {{Json}}
+            """));
+        Assert.AreEqual(("MEL012", "C"), (id, code));
+        Assert.AreEqual("The service 'C' implements IUseSettings<S>, but its constructor has no such parameter with live settings. Add IsLive = true to the [MelodySettings] of the record, or remove the interface.", message);
+    }
+
+    [TestMethod]
+    public async Task LiveSettingsThatTheServiceUses_AreRight() => Assert.IsEmpty(await Compiler.AnalyzeAsync($$"""
+        [MelodySettings("a.b", SettingRisk.None, Json = typeof(Json), IsLive = true)] record S;
+        [MelodyService("a.b")] class C : IUseSettings<S> { public C(S settings) { } public System.Threading.Tasks.Task UseSettingsAsync(S settings, System.Threading.CancellationToken cancellationToken) => System.Threading.Tasks.Task.CompletedTask; }
+        {{Json}}
+        """));
+
+    [TestMethod]
     public async Task SettingsByReference_AreNoParameter()
     {
         (string id, string code, _) = Assert.ContainsSingle(await Compiler.AnalyzeAsync($$"""[MelodySettings("a.b", SettingRisk.None, Json = typeof(Json))] record S; [MelodyService("a.b")] class C { public C(in S settings) { } } {{Json}}"""));

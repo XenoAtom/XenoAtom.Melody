@@ -7,7 +7,7 @@ using System.Text.Json.Serialization;
 namespace XenoAtom.Melody.DisplayService;
 
 /// <summary>How the machine makes its picture.</summary>
-[MelodySettings("melody.display", SettingRisk.LosesScreen, Json = typeof(DisplaySettingsJson))]
+[MelodySettings("melody.display", SettingRisk.LosesScreen, IsLive = true, Json = typeof(DisplaySettingsJson))]
 internal sealed record DisplaySettings
 {
     /// <summary>Whether the display may use the GPU. Without it, the CPU copies each image, which is slower and also works with a faulty driver.</summary>

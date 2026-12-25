@@ -38,7 +38,7 @@ internal sealed partial class SettingsManager
     {
         var page = new List<SettingsGroup>();
         int bytes = 0;
-        foreach (SettingsGroup group in GetGroups().Select(static item => new SettingsGroup(item.Schema.Name, item.Holder.Id, item.Schema.Description, FindRisk(item.Holder, item.Schema).ToString(), IsLive: false)))
+        foreach (SettingsGroup group in GetGroups().Select(static item => new SettingsGroup(item.Schema.Name, item.Holder.Id, item.Schema.Description, FindRisk(item.Holder, item.Schema).ToString(), item.Schema.IsLive)))
         {
             if (after is not null && string.CompareOrdinal(group.Name, after) <= 0) continue;
             bytes += GetMessageSize(group, SettingsJson.Default.SettingsGroup);
@@ -150,7 +150,9 @@ internal sealed partial class SettingsManager
         [.. merged.List().Select(static value => new SettingValue(value.Path, SettingsLayers.HideSecrets(value.Value)?.ToJsonString() ?? "null", value.Source))],
         [.. DescribeProblems(group.Uncertainty ?? group.Stored.Problem, merged).OrderBy(static problem => problem.Key, StringComparer.Ordinal).Select(static problem => new SettingProblem(problem.Key, problem.Value))],
         Notice: string.Join(' ', DescribeState(loaded).Concat(DescribeOld(merged))) is { Length: > 0 } notice ? notice : null,
-        IsUncertain: (group.Uncertainty ?? group.Stored.Problem) is not null);
+        IsUncertain: (group.Uncertainty ?? group.Stored.Problem) is not null,
+        IsReadOnly: Mode != SettingsMode.Normal || loaded.Owner.IsTemporary || loaded.Owner.Signer is null, // An uncertain group is not: only a tried change reads the disk again.
+        NoPasswords: SettingsSchema.HasSecret(group.Schema.Root) ? FindPasswordObstacle(loaded.Holder, group, 1) : null);
 
     private IEnumerable<string> DescribeState(Loaded loaded)
     {

@@ -318,7 +318,11 @@ public sealed record SettingMatch(string Group, string Path, string Description)
 /// <param name="Trial">The change that is tried now, or <see langword="null"/>. <paramref name="Overrides"/> still has what is saved. <paramref name="Values"/> has the values on trial, and the saved ones again as soon as the change is undone.</param>
 /// <param name="Notice">Something else that a person has to know, such as why nothing can be changed now, or that a value comes from an old setting. <see langword="null"/> when there is nothing.</param>
 /// <param name="IsUncertain">Whether this machine can have saved something else than <paramref name="Overrides"/>, for example because its file is damaged and an earlier version counts. <paramref name="Problems"/> tells why. It is <see langword="false"/> when the values are known and only do not count.</param>
-public sealed record SettingsState(string Group, int Revision, string View, string Overrides, SettingValue[] Values, SettingProblem[] Problems, SettingsTrial? Trial = null, string? Notice = null, bool IsUncertain = false);
+/// <param name="IsReadOnly">Whether System refuses each new value now, so a client need not ask a person for one. <paramref name="Notice"/> or <paramref name="Problems"/> tells why. In the rescue mode, a reset is still possible.
+/// A group with the risk <c>WeakensSecurity</c> is not read-only, because a person can allow a change of it. Nor is a group that is uncertain after a failure of the disk: the next change that somebody tries reads the disk again.</param>
+/// <param name="NoPasswords">Why the service of the group cannot have a password, although the group has a setting for one, or <see langword="null"/>.</param>
+public sealed record SettingsState(string Group, int Revision, string View, string Overrides, SettingValue[] Values, SettingProblem[] Problems, SettingsTrial? Trial = null, string? Notice = null, bool IsUncertain = false,
+    bool IsReadOnly = false, string? NoPasswords = null);
 
 /// <summary>A value of a setting.</summary>
 /// <param name="Path">The path, such as <c>nameServers</c>, or <c>cards/52:54:00:12:34:56/address</c> for a member of an entry.</param>

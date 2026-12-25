@@ -96,6 +96,12 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     /// <summary>Gets or sets the answer to the conversion of old settings. By default, the service has none.</summary>
     internal Func<string, string, Task<string>> OnReplaceSettings { get; set; } = static (group, _) => throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The settings '{group}' have none that is replaced.");
 
+    /// <summary>Gets or sets the answer to other values of a live group. By default, the service uses them at once.</summary>
+    internal Func<string, CancellationToken, Task<string?>> OnUseSettings { get; set; } = static (_, _) => Task.FromResult<string?>(null);
+
+    /// <summary>Gets the values of live groups that the service has got since its start, the oldest first.</summary>
+    internal List<string> LiveSettings { get; } = [];
+
     internal Func<Task> OnPing { get; set; } = static () => Task.CompletedTask;
 
     /// <summary>Gets or sets the answer to the stop. The default is an answer and the end of the process.</summary>
@@ -130,7 +136,7 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     /// <summary>Gets whether these settings were only tried.</summary>
     internal bool IsTrial { get; private set; }
 
-    /// <summary>The service has got other settings for a change of its own, and tries them.</summary>
+    /// <summary>The service has got other settings while it runs, and tries them.</summary>
     internal void TrySettings() => (IsTrial, HasSavedSettings) = (true, false);
 
     /// <summary>Gets whether the process knows that its settings are saved.</summary>
@@ -234,6 +240,14 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     {
         Verify();
         return OnReplaceSettings(group, values);
+    }
+
+    public Task<string?> UseSettingsAsync(string group, string values, CancellationToken cancellationToken)
+    {
+        Verify();
+        LiveSettings.Add(values);
+        TrySettings();
+        return OnUseSettings(values, cancellationToken);
     }
 
     public Task KeepSettingsAsync(CancellationToken cancellationToken)

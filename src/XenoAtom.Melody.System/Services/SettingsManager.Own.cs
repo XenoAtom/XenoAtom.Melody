@@ -11,12 +11,9 @@ using XenoAtom.Melody.Services.Control;
 namespace XenoAtom.Melody.SystemHost;
 
 // A service that changes its own settings while it runs. The change goes through the same gate, the same checks and the same steps as each other one, see SettingsManager.Changing. Only three things are
-// different, and they are here: who may ask for it, how often, and that the process uses the new values without a new start.
+// different, and they are here: who may ask for it, how often, and that the process gets the new values with the answer. It uses them without a new start, see SettingsManager.Live.
 internal sealed partial class SettingsManager
 {
-    /// <summary>How long the process has until it uses the new values.</summary>
-    internal static readonly TimeSpan UseTimeout = TimeSpan.FromSeconds(10);
-
     /// <summary>How many changes a service can make one after the other. Each one writes on the disk, and nobody else can change anything meanwhile.</summary>
     internal const int MaxOwnChanges = 10;
 
@@ -63,12 +60,9 @@ internal sealed partial class SettingsManager
     /// <exception cref="JsonRpcException">System does not wait for that, or not any more (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
     internal void UseOwn(string service, IMelodyProcess process, string? problem)
     {
-        // The timer can be late.
-        if (_trial is not { Own: { } own, Operation.Step: Step.Using } trial || own.Process != process || own.Used.IsCompleted
-            || !trial.Loaded.Holder.Works(trial) || GetSecondsLeft(trial.Operation.State.Value.End) == 0)
+        // In a live group, System can also wait for the process to go back to the old values. It has sent these itself, and this is no answer to them.
+        if (_trial is not { Own: not null, Operation.Step: Step.Using, Use: { } use } trial || use.Process != process || !TryAnswer(trial, use, problem))
             throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"System does not wait for {service} to use other settings. It has {UseTimeout.TotalSeconds:0} seconds for that, and then the old ones come back.");
-        trial.Launch!.ReadyAt = _time.GetTimestamp();
-        own.SetUsed(problem);
     }
 
     /// <summary>Gets whether an id belongs to a change that a service has made in its own settings. Its client needs no permission to follow and to confirm it: only the service has got the id, and each one is a random number.</summary>
@@ -97,24 +91,11 @@ internal sealed partial class SettingsManager
             throw new JsonRpcException(SettingsErrorCodes.OldRevision, $"The settings of {group.Schema.Name} have changed since {loaded.Holder.Id} has got them. It needs a new start before it can change them.");
     }
 
-    /// <summary>Lets the process that has asked for a change use the new values, which it gets with the answer. This runs before the answer is sent.</summary>
-    /// <returns>Why it does not use them, or <see langword="null"/>.</returns>
-    private async Task<string?> WaitUntilUsedAsync(Trial trial, ServiceTrial launch, OwnChange own)
-    {
-        string service = trial.Loaded.Holder.Id;
-        SetStep(trial, Step.Using, UseTimeout);
-        if (!_manager.BeginTrial(service, own.Process, launch)) return $"{service} has ended before it has used the new settings.";
-        await WaitAsync(Task.WhenAny((Task)own.Used, launch.Failed), UseTimeout);
-        if (own.Used.IsCompleted) return await own.Used is { } problem ? $"{service} cannot use the new settings: {SettingProblems.Shorten(problem.Length == 0 ? "It gives no reason." : problem, SettingProblems.MaxTextLength)}" : null;
-        return launch.Failed.IsCompleted ? $"{service} has failed before it has used the new settings: {await launch.Failed}" : $"{service} has not used the new settings after {UseTimeout.TotalSeconds:0} seconds.";
-    }
-
     /// <summary>A process that changes its own settings.</summary>
     /// <param name="process">The process.</param>
     /// <param name="hasClient">Whether somebody else knows the id of the change, and can confirm it.</param>
     private sealed class OwnChange(IMelodyProcess process, bool hasClient)
     {
-        private readonly TaskCompletionSource<string?> _used = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<SettingsChange> _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal IMelodyProcess Process => process;
@@ -124,13 +105,8 @@ internal sealed partial class SettingsManager
         /// <summary>Gets or sets what the process has to use, or <see langword="null"/> when it has the same values already.</summary>
         internal string? Values { get; set; }
 
-        /// <summary>Gets why the process cannot use the values, or <see langword="null"/> when it does. The task ends when it has said so.</summary>
-        internal Task<string?> Used => _used.Task;
-
         /// <summary>Gets how the change has ended.</summary>
         internal Task<SettingsChange> Ended => _ended.Task;
-
-        internal void SetUsed(string? problem) => _used.TrySetResult(problem);
 
         internal void SetEnd(SettingsChange end) => _ended.TrySetResult(end);
     }

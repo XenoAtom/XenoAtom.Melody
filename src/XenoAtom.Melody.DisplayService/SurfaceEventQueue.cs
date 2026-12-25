@@ -61,9 +61,9 @@ internal sealed class SurfaceEventQueue
 
     private static SurfaceEvent? Merge(SurfaceEvent last, SurfaceEvent added) => (last, added) switch
     {
-        ({ Pointer: not null }, { Pointer: not null }) => added,
+        ({ Pointer: not null }, { Pointer: not null }) => added with { IsFromProgram = last.IsFromProgram || added.IsFromProgram },
         ({ Resized: not null }, { Resized: not null }) => added,
-        ({ Scroll: { } one }, { Scroll: { } two }) => new SurfaceEvent(Scroll: new ScrollEvent(one.X + two.X, one.Y + two.Y)),
+        ({ Scroll: { } one }, { Scroll: { } two }) => new SurfaceEvent(Scroll: new ScrollEvent(one.X + two.X, one.Y + two.Y), IsFromProgram: last.IsFromProgram || added.IsFromProgram),
         _ => null,
     };
 

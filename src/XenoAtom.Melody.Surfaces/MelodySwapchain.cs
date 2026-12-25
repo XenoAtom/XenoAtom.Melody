@@ -8,7 +8,7 @@ namespace XenoAtom.Melody.Surfaces;
 
 /// <summary>
 /// The images of an app that draws with the GPU. It follows the size of the surface by itself, so an app never calls <see cref="Swapchain.Resize"/>. After a change of the size,
-/// <see cref="Swapchain.Framebuffer"/> has the new one.
+/// <see cref="Swapchain.Framebuffer"/> has the new one. In the same way, it creates other images when the display can show better ones than before.
 /// </summary>
 /// <remarks>
 /// <see cref="Swapchain.Acquire()"/> waits until an image is free. The screen shows all images in their order, so an app gets its speed, and waits while another app is in front of it. It returns
@@ -36,6 +36,7 @@ public sealed class MelodySwapchain : Swapchain
     // What tells the display that an image is finished. They are empty when the driver has no sync files.
     private readonly GraphicsSemaphore[] _rendered = [];
     private SurfaceImages? _images;
+    private ImageFormats? _formats; // What the display could show when the images were created.
 
     /// <summary>Creates a swapchain with its images. A surface has one.</summary>
     /// <param name="device">The device, from <see cref="AppGraphics.CreateDevice(AppSurface)"/>.</param>
@@ -65,7 +66,7 @@ public sealed class MelodySwapchain : Swapchain
     protected override SwapchainStatus AcquireCore(TimeSpan timeout, out SwapchainAcquisition acquisition)
     {
         acquisition = default;
-        if (!_surface.IsCurrent(_images)) CreateImages();
+        if (!_surface.IsCurrent(_images) || !ReferenceEquals(_formats, _surface.Formats)) CreateImages();
         if (_surface.AcquireAsync(_images!, timeout).AsTask().GetAwaiter().GetResult() is not { } image) return SwapchainStatus.Timeout;
 
         // The display has finished with the image, so the GPU has too. Only a display that has crashed gives images back earlier.
@@ -113,10 +114,11 @@ public sealed class MelodySwapchain : Swapchain
     private void CreateImages()
     {
         _images = null;
+        ImageFormats formats = _formats = _surface.Formats;
         SurfaceSize size = _surface.Size;
         TextureDescription description = TextureDescription.Texture2D((uint)size.Width, (uint)size.Height, 1, 1, PixelFormat.B8_G8_R8_A8_UNorm, TextureUsage.RenderTarget);
         JsonRpcException? refusal = null;
-        foreach (ulong[] modifiers in FindLayouts(description))
+        foreach (ulong[] modifiers in FindLayouts(formats, description))
         {
             try
             {
@@ -134,9 +136,8 @@ public sealed class MelodySwapchain : Swapchain
     }
 
     /// <summary>Finds the layouts to try, the best ones first: those that the screen reads itself, those that the GPU of the display draws, and none for shared memory.</summary>
-    private IEnumerable<ulong[]> FindLayouts(TextureDescription description)
+    private IEnumerable<ulong[]> FindLayouts(ImageFormats formats, TextureDescription description)
     {
-        ImageFormats formats = _surface.Formats;
         if ((Device.Features & (GraphicsFeatures.ExternalMemoryDmaBuf | GraphicsFeatures.DrmFormatModifier)) == (GraphicsFeatures.ExternalMemoryDmaBuf | GraphicsFeatures.DrmFormatModifier))
         {
             foreach (FormatModifiers format in formats.DmaBuf.Where(static format => format.Format == SharedMemory.Xr24))

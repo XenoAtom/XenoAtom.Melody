@@ -144,6 +144,26 @@ public sealed class CursorTests
     }
 
     [TestMethod]
+    public async Task RestoredPointer_IsNotAMovementByAPerson()
+    {
+        await using TestDisplay display = await StartAsync();
+        TestSurface first = await display.ShowSurfaceAsync(1);
+        await display.Input.SendAsync(new InputEvent(0, Pointer: new PointerEvent(0.25, 0.5)));
+        await display.WaitForPointerAsync((160, 240), CursorShape.Arrow);
+        await display.CrashAsync(1);
+        await first.WaitForEndAsync();
+
+        await using TestSurface next = await display.CreateSurfaceAsync(1);
+        await next.AttachAsync();
+        await next.Surface.PresentAsync(1, null);
+        SurfaceEvent restored = await next.WaitForAsync(static item => item.Pointer is not null);
+        Assert.AreEqual(new PointerEvent(160, 240), restored.Pointer);
+        Assert.IsTrue(restored.IsFromProgram);
+        await display.Input.SendAsync(new InputEvent(1, Moved: new PointerMovement(1, 0)));
+        Assert.IsFalse((await next.WaitForAsync(static item => item.Pointer is not null)).IsFromProgram);
+    }
+
+    [TestMethod]
     public void Mouse_GoesOnFromThePositionOfBefore()
     {
         var router = new InputRouter((600, 100)) { OnNextSurface = static () => { }, OnPointerMoved = static () => { } };

@@ -26,6 +26,7 @@ internal sealed class ServiceHost : ProcessHost
 
     // One for each user that has ever called, and these are only the services and apps of the machine.
     private readonly Dictionary<uint, LoopShare> _shares = [];
+    private ServiceContext? _context;
     private object? _instance;
     private Task? _started;
     private Task? _stopped;
@@ -93,6 +94,25 @@ internal sealed class ServiceHost : ProcessHost
             throw new JsonRpcException(JsonRpcErrorCodes.InternalError, $"The service cannot convert this value: its code failed with {exception.GetType().Name}. The log has more.");
         }
         return Task.FromResult(result ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The settings '{group}' have none that is replaced."));
+    }
+
+    public override async Task<string?> UseSettingsAsync(string group, string values, CancellationToken cancellationToken)
+    {
+        MelodySettingsInfo settings = FindSettings(group);
+        if (!_isReady || _stopped is not null || IsEnding) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The service '{Service.Id}' can use other settings only while it is ready.");
+
+        // It is not disposed, because the service can keep its token.
+        CancellationToken isOver = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Stopping).Token;
+        try
+        {
+            await _context!.UseSettingsAsync(settings, values, settings.BindUse(_instance!, isOver), isOver);
+            return null;
+        }
+        catch (Exception exception) when (!isOver.IsCancellationRequested)
+        {
+            ReportFailure("live change", group, exception);
+            return exception.Message;
+        }
     }
 
     private MelodySettingsInfo FindSettings(string group) =>
@@ -205,7 +225,8 @@ internal sealed class ServiceHost : ProcessHost
         {
             if (info.Id != Service.Id) throw new InvalidOperationException($"This program is the service '{Service.Id}', and not '{info.Id}'.");
             if (IsDevelopment) LoopMethods.Follow();
-            _instance = Platform.CreateService(Service, new ServiceContext(this, info));
+            _context = new ServiceContext(this, info);
+            _instance = Platform.CreateService(Service, _context);
             if (_instance is IServiceStart service)
             {
                 // It is not disposed, because the service can keep its token.

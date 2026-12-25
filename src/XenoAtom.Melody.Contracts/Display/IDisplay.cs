@@ -19,7 +19,7 @@ public interface IDisplay
 
     /// <summary>Gets which images the display can show.</summary>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>The formats. They can be others after the display has started again.</returns>
+    /// <returns>The formats. They can be others for the next surface: after the display has started again, or has ended a surface with <see cref="JsonRpcErrorCodes.Unavailable"/>.</returns>
     [Idempotent]
     Task<ImageFormats> GetFormatsAsync(CancellationToken cancellationToken = default);
 
@@ -28,7 +28,10 @@ public interface IDisplay
     /// </summary>
     /// <param name="options">What the surface is.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>The surface. It ends with its client, and its images are then free.</returns>
+    /// <returns>
+    /// The surface. It ends with its client, and its images are then free. The display can end it with <see cref="JsonRpcErrorCodes.Unavailable"/>, for example when it cannot show images of a GPU anymore. The app then
+    /// creates another one, as after a crash of the display, and gets its place on the screen again.
+    /// </returns>
     Task<ISurface> CreateSurfaceAsync(SurfaceOptions options, CancellationToken cancellationToken = default);
 
     /// <summary>Gets the surfaces of all apps.</summary>
@@ -184,7 +187,7 @@ public enum ImageMemory
 public sealed record CapturedImage(int Width, int Height, int Stride, uint Format, OwnedFd Pixels);
 
 /// <summary>
-/// What happened to a surface: one member is set, and the others are not sent. Without one, it is an event of a newer display, which the app ignores.
+/// What happened to a surface: one member is set besides <paramref name="IsFromProgram"/>, and the others are not sent. Without one, it is an event of a newer display, which the app ignores.
 /// </summary>
 /// <param name="Resized">The surface has this size now. The app attaches images of this size.</param>
 /// <param name="Shown">An image is on the screen.</param>
@@ -195,6 +198,8 @@ public sealed record CapturedImage(int Width, int Height, int Stride, uint Forma
 /// <param name="Pointer">The pointer is at this position, in pixels of the surface: it has moved, or the surface has just got the keys.</param>
 /// <param name="Button">A button of the pointer went down or up.</param>
 /// <param name="Scroll">A wheel has turned.</param>
+/// <param name="IsFromProgram">Whether a program has made the key, the position, the click or the turn with <see cref="IInput"/>, for example for a PC, and not a person at a device. An app in which a person
+/// allows something does not count it. One movement by a program marks a whole batch. A position restored after a restart has this mark too, because its origin is unknown.</param>
 public sealed record SurfaceEvent(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SurfaceSize? Resized = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ShownImage? Shown = null,
@@ -204,7 +209,8 @@ public sealed record SurfaceEvent(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] KeyEvent? Key = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PointerEvent? Pointer = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ButtonEvent? Button = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ScrollEvent? Scroll = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ScrollEvent? Scroll = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IsFromProgram = false);
 
 /// <summary>The size of a surface.</summary>
 /// <param name="Width">The width in pixels.</param>

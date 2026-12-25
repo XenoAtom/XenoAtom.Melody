@@ -585,7 +585,7 @@ public sealed class SettingsOwnChangeTests
         await machine.Harness.AdvanceAsync(3);
         Assert.AreEqual(SettingsResult.Undone, (await machine.EndAsync(editor, id)).Result);
         machine.OnSave = null;
-        Assert.IsTrue((await machine.ReadAsync()).IsUncertain);
+        Assert.IsTrue(await machine.ReadAsync() is { IsUncertain: true, IsReadOnly: false });
         File.Delete(folder);
         Directory.Move(away, folder);
         File.Move(fileAway, file);

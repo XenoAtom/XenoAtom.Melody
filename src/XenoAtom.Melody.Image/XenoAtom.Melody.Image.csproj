@@ -21,6 +21,7 @@
     <MelodyService Include="..\XenoAtom.Melody.InputService\XenoAtom.Melody.InputService.csproj" />
     <MelodyApp Include="..\XenoAtom.Melody.Dashboard\XenoAtom.Melody.Dashboard.csproj" />
     <MelodyApp Include="..\XenoAtom.Melody.DemoApp\XenoAtom.Melody.DemoApp.csproj" />
+    <MelodyApp Include="..\XenoAtom.Melody.SettingsApp\XenoAtom.Melody.SettingsApp.csproj" />
   </ItemGroup>
 
   <ItemGroup>

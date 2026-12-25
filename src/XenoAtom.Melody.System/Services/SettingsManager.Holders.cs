@@ -101,12 +101,12 @@ internal sealed partial class SettingsManager
         /// <returns><see langword="false"/> when they do not work any more. Then <see cref="StartAgainAsync"/> has to follow.</returns>
         internal abstract bool Keep(Trial trial);
 
-        /// <summary>Uses what is saved.</summary>
+        /// <summary>Uses what is saved: in the process that runs when the group is live and this works, and otherwise in a new one.</summary>
         /// <returns>Why this does not work, or <see langword="null"/>.</returns>
         internal abstract Task<string?> StartAgainAsync(Trial trial);
     }
 
-    /// <summary>A service of the plan. It gets its values at the start of its process, so each change starts it again, except one that it has asked for itself.</summary>
+    /// <summary>A service of the plan. It gets its values at the start of its process, so each change starts it again, except one in a live group and one that it has asked for itself.</summary>
     private sealed class ServiceHolder(SettingsManager settings, ServiceEntry service) : Holder
     {
         private readonly ServiceManager _manager = settings._manager;
@@ -139,8 +139,9 @@ internal sealed partial class SettingsManager
 
         internal override Task<string?> TryAsync(Trial trial)
         {
-            trial.Launch = trial.Own is null ? new ServiceTrial((_, process) => settings.GetForTrialAsync(trial, process)) : new ServiceTrial();
-            return settings.WaitUntilItWorksAsync(trial, trial.Launch);
+            IMelodyProcess? running = trial.Own?.Process ?? FindLive(trial.Loaded, trial.Group, trial.Candidate.Merged);
+            trial.Launch = running is null ? new ServiceTrial((_, process) => settings.GetForTrialAsync(trial, process)) : new ServiceTrial();
+            return settings.WaitUntilItWorksAsync(trial, trial.Launch, running);
         }
 
         internal override bool Works(Trial trial) => trial.Launch is { } launch && _manager.IsReady(Id, launch);
@@ -148,12 +149,11 @@ internal sealed partial class SettingsManager
         internal override bool Keep(Trial trial)
         {
             if (_manager.EndTrial(Id, trial.Launch!) is not { } process) return false;
-            trial.Group.Given = (process.Control, trial.Candidate.Merged);
             _ = TellAsync(process.Control);
             return true;
         }
 
-        internal override Task<string?> StartAgainAsync(Trial trial) => settings.StartAgainAsync(Id, trial.Author.By);
+        internal override async Task<string?> StartAgainAsync(Trial trial) => await settings.GoBackAsync(trial) ? null : await settings.StartAgainAsync(Id, trial.Author.By);
 
         /// <summary>Tells the process that it can keep what comes from its settings. One that ends now starts again with them.</summary>
         private static async Task TellAsync(IMelodyProcess process)
@@ -237,6 +237,8 @@ internal sealed partial class SettingsManager
             public Task<SettingProblem[]> CheckSettingsAsync(string group, string values, CancellationToken cancellationToken) => Task.FromResult(machine.Check(values));
 
             public Task<string> ReplaceSettingsAsync(string group, string values, CancellationToken cancellationToken) => throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The settings '{group}' have none that is replaced.");
+
+            public Task<string?> UseSettingsAsync(string group, string values, CancellationToken cancellationToken) => throw new NotSupportedException();
 
             public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
