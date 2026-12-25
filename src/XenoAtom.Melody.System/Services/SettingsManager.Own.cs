@@ -72,7 +72,7 @@ internal sealed partial class SettingsManager
     /// <summary>Gets whether an id belongs to a change that a service has made in its own settings. Its client needs no permission to follow and to confirm it: only the service has got the id, and each one is a random number.</summary>
     private bool IsOwnChange(string id) => _operations.GetValueOrDefault(id) is { IsOwn: true };
 
-    /// <summary>Counts a change of a service.</summary>
+    /// <summary>Counts a request of a service. One with a mistake counts too: it takes the gate, and asks the process.</summary>
     /// <exception cref="JsonRpcException">There are too many (<see cref="JsonRpcErrorCodes.Exhausted"/>).</exception>
     private void CountOwnChange(Holder holder)
     {
@@ -80,7 +80,7 @@ internal sealed partial class SettingsManager
         TimeSpan now = _time.GetElapsedTime(0), free = _ownChanges.GetValueOrDefault(owner);
         if (free < now) free = now;
         TimeSpan wait = free + OwnChangeInterval - now - (MaxOwnChanges * OwnChangeInterval);
-        if (wait > TimeSpan.Zero) throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"{holder.Id} has changed its settings too often. It can do so again in {Math.Ceiling(wait.TotalSeconds):0} seconds.");
+        if (wait > TimeSpan.Zero) throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"{holder.Id} has asked for too many changes of its settings. It can ask again in {Math.Ceiling(wait.TotalSeconds):0} seconds.");
         _ownChanges[owner] = free + OwnChangeInterval;
     }
 

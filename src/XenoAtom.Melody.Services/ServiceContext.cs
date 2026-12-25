@@ -69,8 +69,10 @@ public sealed class ServiceContext
     /// <see cref="SettingsSaved"/> tells when they are saved. The task of this method ends before that, as soon as the service uses them.</para>
     /// <para>A change that can cut the connection or the screen also needs a confirmation. The client that asks the service for the change chooses a <see cref="ServiceSettingsChange.Id"/>, follows the change with
     /// <c>melody.settings</c>, and confirms it there. It needs no permission for this. The service itself cannot confirm its change.</para>
-    /// <para>A service cannot set a password, cannot change the settings of another service, and cannot make a change that needs a person. After 10 changes, it can make one more every 5 minutes. A version that was
-    /// deployed from the PC cannot change its settings, because nothing of it is saved.</para>
+    /// <para>A service cannot set a password, cannot change the settings of another service, and cannot make a change that needs a person. A version that was deployed from the PC cannot change its settings, because
+    /// nothing of it is saved.</para>
+    /// <para>A service can ask for 10 changes, and then for one more every 5 minutes. A change that System refuses counts too, because its check also takes time. So check what a person types before you ask for a change:
+    /// typing errors can use up the 10 changes.</para>
     /// </remarks>
     /// <typeparam name="T">A record with a <see cref="MelodySettingsAttribute"/> that is a parameter of the constructor of the service.</typeparam>
     /// <param name="change">The change.</param>
@@ -79,7 +81,7 @@ public sealed class ServiceContext
     /// <returns>What is wrong with the change. Then nothing has happened. Without a problem, the service uses the new values now. When they are the same as before, <paramref name="use"/> was not called.</returns>
     /// <exception cref="InvalidOperationException">The constructor has no such parameter.</exception>
     /// <exception cref="JsonRpcException">System cannot make this change now. Its <see cref="JsonRpcException.Code"/> is one of <c>melody.settings</c>, or <see cref="JsonRpcErrorCodes.Exhausted"/> after too many
-    /// changes. Or the service has needed too long (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
+    /// requests. Or the service has needed too long (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
     public async Task<SettingProblem[]> ChangeSettingsAsync<T>(ServiceSettingsChange change, Func<T, CancellationToken, Task> use) where T : class
     {
         ArgumentNullException.ThrowIfNull(change);

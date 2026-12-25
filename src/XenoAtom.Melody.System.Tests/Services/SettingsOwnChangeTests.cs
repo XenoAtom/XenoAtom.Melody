@@ -488,7 +488,7 @@ public sealed class SettingsOwnChangeTests
         await UntilIdleAsync(machine);
         for (int i = 0; i < 5; i++) await SaveAsync(machine, Zone($"Zone {i}"));
         JsonRpcException refusal = await RefusedAsync(JsonRpcErrorCodes.Exhausted, machine);
-        StringAssert.StartsWith(refusal.Message, "sample.clock has changed its settings too often. It can do so again in ");
+        StringAssert.StartsWith(refusal.Message, "sample.clock has asked for too many changes of its settings. It can ask again in ");
         Assert.IsNull(await machine.Harness.RunAsync(_ => machine.Gate.Busy));
 
         // A person can always change them.
