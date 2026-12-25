@@ -97,10 +97,13 @@ internal static class SettingsPage
                 page.Append(CultureInfo.InvariantCulture, $"| `{Escape(name)}` | | | `{Escape(SettingPath.Append(path, replacement))}` replaces this setting. |\n");
                 continue;
             }
-            page.Append(CultureInfo.InvariantCulture, $"| `{Escape(name)}` | {Escape(DescribeValue(member.Type))} | {DescribeDefault(member)} | {Escape(member.Type.Description)} |\n");
+            page.Append(CultureInfo.InvariantCulture, $"| `{Escape(name)}` | {Escape(DescribeValue(member.Type))}{DescribeOwners(member)} | {DescribeDefault(member)} | {Escape(member.Type.Description)} |\n");
             if (member.Type.Shape == SettingShape.Dictionary) WriteMembers(page, member.Type.Element!, $"{name}/*");
         }
     }
+
+    /// <summary>Says what a password belongs to, because nobody can change that without the password.</summary>
+    private static string DescribeOwners(SettingMember member) => member.BelongsTo.Length == 0 ? "" : $" It belongs to {string.Join(" and ", member.BelongsTo.Select(static name => $"`{Escape(name)}`"))} in the same place.";
 
     /// <summary>Says which values are possible, in the words of the error messages.</summary>
     private static string DescribeValue(SettingNode type)
@@ -124,7 +127,7 @@ internal static class SettingsPage
         SettingShape.Integer => $"a whole number{SettingsChecker.DescribeLimits(type)}",
         SettingShape.Number => $"a number{SettingsChecker.DescribeLimits(type)}",
         SettingShape.Choice => $"one of {string.Join(", ", type.Choices.Select(static choice => $"`{choice.Name}`"))}",
-        _ => (type.Format is { } format ? TextFormats.Describe(format) : "a text") + (SettingsChecker.DescribeLength(type) is { Length: > 0 } length ? $" with {length}" : ""),
+        _ => (type.Shape == SettingShape.Secret ? "a password" : type.Format is { } format ? TextFormats.Describe(format) : "a text") + (SettingsChecker.DescribeLength(type) is { Length: > 0 } length ? $" with {length}" : ""),
     };
 
     private static string DescribeCount(SettingNode type, string what) => type.MaxCount is { } count ? string.Create(CultureInfo.InvariantCulture, $" with at most {count} {what}") : "";
