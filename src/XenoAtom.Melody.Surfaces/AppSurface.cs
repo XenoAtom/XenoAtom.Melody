@@ -47,8 +47,7 @@ public sealed class AppSurface : IAsyncDisposable
     private ImageFormats _formats = new(null, [], []);
     private bool _hasShown;
     private long _shownCount;
-    private long _lastPresented; // The number of the last image, counted from 1, and of the last one on the screen.
-    private long _lastOnScreen;
+    private long _lastPresented;
     private TimeSpan _firstShown;
     private TimeSpan _lastShown;
     private TimeSpan _delays;
@@ -118,7 +117,8 @@ public sealed class AppSurface : IAsyncDisposable
     /// <summary>Gets the next event if there is one. A program with one loop reads all of them after each image.</summary>
     /// <param name="surfaceEvent">
     /// The event, with one member that is set: <see cref="SurfaceEvent.Resized"/>, <see cref="SurfaceEvent.HasFocus"/>, <see cref="SurfaceEvent.CloseRequested"/>, <see cref="SurfaceEvent.Key"/>,
-    /// <see cref="SurfaceEvent.Pointer"/>, <see cref="SurfaceEvent.Button"/> or <see cref="SurfaceEvent.Scroll"/>. The surface keeps those about images for itself.
+    /// <see cref="SurfaceEvent.Pointer"/>, <see cref="SurfaceEvent.Button"/> or <see cref="SurfaceEvent.Scroll"/>. When program input is lost to an overflow, only <see cref="SurfaceEvent.IsFromProgram"/>
+    /// is set. The surface keeps events about images for itself.
     /// </param>
     /// <returns><see langword="false"/> if no event waits.</returns>
     public bool TryReadEvent([NotNullWhen(true)] out SurfaceEvent? surfaceEvent)
@@ -308,9 +308,27 @@ public sealed class AppSurface : IAsyncDisposable
         }
     }
 
+    /// <summary>Gets the number of the last image presented by the app, counted from one.</summary>
+    internal long LastPresented
+    {
+        get
+        {
+            lock (_gate) return _lastPresented;
+        }
+    }
+
+    /// <summary>Gets the number of the image on the screen at the last event read by the app, or zero before the first image.</summary>
+    internal long ImageAtLastEvent
+    {
+        get
+        {
+            lock (_gate) return _events.ImageAtLastEvent;
+        }
+    }
+
     /// <summary>Waits until the screen shows the last image that was presented until now, or a later one. This can take as long as another app is in front.</summary>
-    /// <returns>A task that ends then, or is canceled with the surface.</returns>
-    internal async Task WaitUntilShownAsync()
+    /// <returns>Whether that very image is on the screen. A new display can have skipped it.</returns>
+    internal async Task<bool> WaitUntilShownAsync()
     {
         long number;
         lock (_gate) number = _lastPresented;
@@ -319,7 +337,7 @@ public sealed class AppSurface : IAsyncDisposable
             Task changed;
             lock (_gate)
             {
-                if (_lastOnScreen >= number) return;
+                if (_events.OnScreen >= number) return _events.OnScreen == number;
                 changed = GetChange();
             }
             await changed.WaitAsync(_stopping).ConfigureAwait(false);
@@ -378,7 +396,7 @@ public sealed class AppSurface : IAsyncDisposable
             lock (_gate)
             {
                 _surface = null;
-                _events.ReleaseAll();
+                _events.Add(new SurfaceEvent(HasFocus: false));
                 NotifyChange();
             }
             await surface.DisposeAsync().ConfigureAwait(false);
@@ -500,7 +518,7 @@ public sealed class AppSurface : IAsyncDisposable
         if (_shownCount++ == 0) _firstShown = shown.Time;
         _lastShown = shown.Time;
         _delays += shown.Time - presented;
-        _lastOnScreen = number;
+        _events.OnScreen = number;
     }
 
     /// <summary>Waits for a display, or for another one than before.</summary>

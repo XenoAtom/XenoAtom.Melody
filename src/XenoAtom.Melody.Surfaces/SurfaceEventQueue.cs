@@ -14,12 +14,18 @@ internal sealed class SurfaceEventQueue
     /// <summary>An app that does not read its events loses the input after this many.</summary>
     internal const int MaxCount = 1000;
 
-    private readonly List<SurfaceEvent> _events = [];
+    private readonly List<(SurfaceEvent Event, long Image)> _events = [];
 
     // What is down after the last event of the queue.
     private readonly Dictionary<int, KeyEvent> _keys = [];
     private readonly HashSet<PointerButton> _buttons = [];
-    private bool _hasFocus;
+    private bool _hasFocus, _lostPointer;
+
+    /// <summary>Gets or sets the number of the picture on the screen when the next event arrives.</summary>
+    internal long OnScreen { get; set; }
+
+    /// <summary>Gets which picture the last event read by the app belongs to, even if the screen has shown other pictures since.</summary>
+    internal long ImageAtLastEvent { get; private set; }
 
     /// <summary>Gets the number of events that wait.</summary>
     internal int Count => _events.Count;
@@ -29,8 +35,12 @@ internal sealed class SurfaceEventQueue
 
     internal bool TryRead([NotNullWhen(true)] out SurfaceEvent? surfaceEvent)
     {
-        surfaceEvent = _events.Count == 0 ? null : _events[0];
-        if (surfaceEvent is null) return false;
+        if (_events.Count == 0)
+        {
+            surfaceEvent = null;
+            return false;
+        }
+        (surfaceEvent, ImageAtLastEvent) = _events[0];
         _events.RemoveAt(0);
         return true;
     }
@@ -56,12 +66,12 @@ internal sealed class SurfaceEventQueue
                 AddButton(surfaceEvent, button);
                 break;
             case { Pointer: not null }:
-                if (_events is [.., { Pointer: not null } last])
+                if (_events is [.., { Event: { Pointer: not null } last }])
                 {
                     _events.RemoveAt(_events.Count - 1);
                     if (last.IsFromProgram) surfaceEvent = surfaceEvent with { IsFromProgram = true };
                 }
-                AddInput(surfaceEvent);
+                _lostPointer = !AddInput(surfaceEvent);
                 break;
             case { Scroll: not null }:
                 AddInput(surfaceEvent);
@@ -70,7 +80,7 @@ internal sealed class SurfaceEventQueue
     }
 
     /// <summary>Tells the app that all keys and buttons are up, because nobody will say it: the surface has no focus or no display.</summary>
-    internal void ReleaseAll()
+    private void ReleaseAll()
     {
         foreach (KeyEvent key in _keys.Values) Append(new SurfaceEvent(Key: key with { IsDown = false, IsRepeat = false, Modifiers = KeyModifiers.None, Text = null }));
         foreach (PointerButton button in _buttons) Append(new SurfaceEvent(Button: new ButtonEvent(button, IsDown: false)));
@@ -109,30 +119,43 @@ internal sealed class SurfaceEventQueue
         {
             if (_buttons.Remove(button.Button)) Append(surfaceEvent);
         }
-        else if (AddInput(surfaceEvent))
+        // After an overflow the app still has the old position, possibly over a different button.
+        else if (!_lostPointer && AddInput(surfaceEvent))
         {
             _buttons.Add(button.Button);
         }
     }
 
-    /// <summary>Only the last value of a state counts, so an app that does not read has one of each kind at most.</summary>
+    /// <summary>Keep only the last state between inputs. A focus or size change before a click must still come before it.</summary>
     private void ReplaceState(SurfaceEvent surfaceEvent, Predicate<SurfaceEvent> isSameState)
     {
-        _events.RemoveAll(isSameState);
+        for (int i = _events.Count - 1; i >= 0; i--)
+        {
+            SurfaceEvent previous = _events[i].Event;
+            if (previous is { Key: not null } or { Pointer: not null } or { Button: not null } or { Scroll: not null }) break;
+            if (!isSameState(previous)) continue;
+            _events.RemoveAt(i);
+            break;
+        }
         Append(surfaceEvent);
     }
 
     /// <summary>What goes up is always added: there is not more of it than what went down.</summary>
     private bool AddInput(SurfaceEvent surfaceEvent)
     {
-        if (_events.Count >= MaxCount) return false;
+        if (_events.Count >= MaxCount)
+        {
+            // The input itself is lost. Keep one warning so the next human input cannot answer without another look.
+            if (surfaceEvent.IsFromProgram) ReplaceState(new SurfaceEvent(IsFromProgram: true), static other => other.IsFromProgram);
+            return false;
+        }
         Append(surfaceEvent);
         return true;
     }
 
     private void Append(SurfaceEvent surfaceEvent)
     {
-        _events.Add(surfaceEvent);
+        _events.Add((surfaceEvent, OnScreen));
         Version++;
     }
 }

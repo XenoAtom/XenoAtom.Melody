@@ -19,12 +19,14 @@ internal sealed class InputRouter
     private Surface? _focus;
     private int _width, _height;
     private double _x, _y;
-    private bool _isPointerOfProgram; // The last movement was one of a program.
+    private bool _isPointerOfProgram; // The last movement was one of a program, or its origin is unknown.
 
     /// <summary>Creates the router.</summary>
     /// <param name="pointer">Where the pointer was for the process before, or <see langword="null"/>. <see cref="Resize"/> limits it to the screen.</param>
     internal InputRouter((int X, int Y)? pointer = null)
     {
+        // The position that survives a crash has no record of who moved it.
+        _isPointerOfProgram = pointer is not null;
         Pointer = pointer;
         if (pointer is not null) (_x, _y) = pointer.Value;
     }

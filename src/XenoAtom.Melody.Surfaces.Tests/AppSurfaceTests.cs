@@ -427,6 +427,28 @@ public sealed class AppSurfaceTests
     }
 
     [TestMethod]
+    public async Task Input_BelongsToThePictureOnScreen_NotOneShownWhileItWaits()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        SurfaceImages images = await AttachAsync(screen);
+        await PresentAsync(screen, images);
+        Task<bool> skipped = screen.Surface.WaitUntilShownAsync();
+        await PresentAsync(screen, images);
+        await screen.Display.RestartAsync();
+        FakeSurface surface = screen.Display.Surface!;
+        await screen.Display.WaitForAsync(() => surface.Waiting.Count == 1);
+        surface.Show();
+        Assert.IsFalse(await skipped.WaitAsync(s_timeout), "Only the last picture went to the next display.");
+        surface.Send(SurfaceEventQueueTests.Key("A", isDown: true));
+        await PresentAsync(screen, images);
+        surface.Show();
+        Assert.IsTrue(await screen.Surface.WaitUntilShownAsync().WaitAsync(s_timeout));
+        Assert.AreEqual("A down", await ReadUntilAsync(screen, "A down"));
+        Assert.AreEqual(2L, screen.Surface.ImageAtLastEvent);
+        Assert.AreEqual(3L, screen.Surface.LastPresented);
+    }
+
+    [TestMethod]
     public async Task Restart_DuringAFrame_ShowsTheFrameInTheNewDisplay()
     {
         await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());

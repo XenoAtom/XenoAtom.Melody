@@ -199,7 +199,7 @@ public sealed record CapturedImage(int Width, int Height, int Stride, uint Forma
 /// <param name="Button">A button of the pointer went down or up.</param>
 /// <param name="Scroll">A wheel has turned.</param>
 /// <param name="IsFromProgram">Whether a program has made the key, the position, the click or the turn with <see cref="IInput"/>, for example for a PC, and not a person at a device. An app in which a person
-/// allows something does not count it. When one event stands for several movements, it is enough that one of them comes from a program.</param>
+/// allows something does not count it. One movement by a program marks a whole batch. A position restored after a restart has this mark too, because its origin is unknown.</param>
 public sealed record SurfaceEvent(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SurfaceSize? Resized = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ShownImage? Shown = null,
