@@ -80,5 +80,6 @@
   </ItemGroup>
 
   <Import Project="..\XenoAtom.Melody.Tool.Tests\DotnetTrace.targets" />
+  <Import Project="..\XenoAtom.Melody.Remote\buildTransitive\XenoAtom.Melody.Remote.targets" />
 
 </Project>

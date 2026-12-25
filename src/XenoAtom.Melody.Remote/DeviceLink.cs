@@ -51,7 +51,8 @@ internal sealed class DeviceLink : IDisposable
     /// <summary>How long an address that the network has named keeps its place. A stranger can accept a connection and then say nothing.</summary>
     private static readonly TimeSpan s_timeForFoundAddress = TimeSpan.FromSeconds(2);
 
-    // On macOS, SslStream has TLS 1.3 only through the framework Network, which .NET uses when it is asked for it. It reads this at the first use of TLS.
+    // TLS 1.3 on macOS: see XenoAtom.Melody.Remote.targets, which switches it on for a program that is built with this library. This is for the others, such as a script in PowerShell. It works as long as
+    // the process has not used TLS before.
     static DeviceLink()
     {
         if (OperatingSystem.IsMacOS()) AppContext.SetSwitch("System.Net.Security.UseNetworkFramework", true);

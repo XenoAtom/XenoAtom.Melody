@@ -288,6 +288,7 @@ await foreach (ServiceStatus[] services in device.Open<IServices>().WatchAsync()
 - After a lost connection, the next call opens a new one.
 - A `MelodyDeviceException` has a `NextStep`: what the person at the PC can do.
 - For a contract without its C# interface, there are `DescribeAsync` and `CallAsync`.
+- On macOS, the package switches on `System.Net.Security.UseNetworkFramework` in the configuration of your program, because .NET 11 has TLS 1.3 only with it. This applies to all TLS connections of the program. Code that loads the library into another program, such as a script in PowerShell, has to connect to the machine before that program uses HTTPS.
 - The [boot tests](../01-design/06-build-qemu-and-mcp.md#boot-tests) of Melody use it as `vm.Device`.
 
 ## Who Gets In

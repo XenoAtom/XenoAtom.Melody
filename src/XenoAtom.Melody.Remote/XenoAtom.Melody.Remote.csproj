@@ -24,6 +24,11 @@
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
   </ItemGroup>
 
+  <!-- For the programs that use the package. Those of this repository import the file themselves. -->
+  <ItemGroup>
+    <None Include="buildTransitive\*" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="MinVer">
       <PrivateAssets>all</PrivateAssets>

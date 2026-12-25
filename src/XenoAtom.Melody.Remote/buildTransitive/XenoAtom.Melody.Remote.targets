@@ -1,0 +1,9 @@
+<Project>
+  <!--
+    A machine is only reached with TLS 1.3. On macOS, SslStream has it only through the framework Network, and only when this switch is on (.NET 11). .NET reads the switch once, at the first use of
+    TLS in the process. So it belongs in the configuration of the program: code that sets it comes too late when the program has already used HTTPS. Other systems ignore it.
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.Net.Security.UseNetworkFramework" Value="true" />
+  </ItemGroup>
+</Project>

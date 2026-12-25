@@ -82,5 +82,29 @@ public sealed class PackageTests
         Assert.Contains("melody.display", manifest.Use.Contracts.Select(static contract => contract.Contract));
     }
 
+    /// <summary>.NET reads this switch once, at the first use of TLS. A program that has used HTTPS before its first connection to a machine would have no TLS 1.3 on macOS.</summary>
+    [TestMethod]
+    [Timeout(180_000, CooperativeCancellation = true)]
+    public async Task ProgramForThePC_HasTls13OnMacOS_FromItsStart()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(s_packages.Folder, "Lab")).FullName, output = Path.Combine(folder, "out");
+        await File.WriteAllTextAsync(Path.Combine(folder, "Lab.csproj"), $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <OutputType>Exe</OutputType>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="XenoAtom.Melody.Remote" Version="{s_packages.Version}" />
+              </ItemGroup>
+            </Project>
+            """, TestContext.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(folder, "Program.cs"), """
+            await using XenoAtom.Melody.Remote.MelodyDevice device = await XenoAtom.Melody.Remote.MelodyDevice.ConnectAsync();
+            """, TestContext.CancellationToken);
+        await MelodyPackages.RunDotnetAsync(folder, ["build", "--output", output, "-nologo", "-nodeReuse:false", "-warnaserror"], TestContext.CancellationToken);
+        Assert.Contains("\"System.Net.Security.UseNetworkFramework\": true", File.ReadAllText(Path.Combine(output, "Lab.runtimeconfig.json")));
+    }
+
     private static string GetMetadata(string name) => typeof(PackageTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(attribute => attribute.Key == name).Value!;
 }

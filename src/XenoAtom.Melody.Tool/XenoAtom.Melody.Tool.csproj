@@ -34,4 +34,6 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
   </ItemGroup>
+
+  <Import Project="..\XenoAtom.Melody.Remote\buildTransitive\XenoAtom.Melody.Remote.targets" />
 </Project>
