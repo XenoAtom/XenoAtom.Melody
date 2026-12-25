@@ -20,6 +20,9 @@ internal static class SecretReference
     /// <summary>The only member of the object. No setting can have this name.</summary>
     internal const string Name = "$secret";
 
+    /// <summary>The highest number that a password can have. No machine gets there, but a damaged file can.</summary>
+    internal const int MaxNumber = 1_000_000_000;
+
     /// <summary>Creates the form of the file.</summary>
     /// <param name="number">The number of the text, at least 1.</param>
     internal static JsonObject Create(int number) => new() { [Name] = number };
@@ -55,11 +58,11 @@ internal static class SecretReference
         }
 
         isUsable = content.ValueKind is JsonValueKind.True or JsonValueKind.Number;
-        return content.ValueKind is JsonValueKind.True or JsonValueKind.False || (content.ValueKind == JsonValueKind.Number && content.TryGetInt32(out number) && number > 0);
+        return content.ValueKind is JsonValueKind.True or JsonValueKind.False || (content.ValueKind == JsonValueKind.Number && content.TryGetInt32(out number) && number is > 0 and <= MaxNumber);
     }
 
     /// <summary>Gets the number of a checked value in the form of the file.</summary>
     /// <returns>The number, or 0 when the value is a mark or no reference.</returns>
-    internal static int GetNumber(JsonNode? value) => value is JsonObject { Count: 1 } reference && reference[Name] is JsonValue content && content.GetValueKind() == JsonValueKind.Number && content.TryGetValue(out int number) ? number
-        : 0;
+    internal static int GetNumber(JsonNode? value) => value is JsonObject { Count: 1 } reference && reference[Name] is JsonValue content && content.GetValueKind() == JsonValueKind.Number && content.TryGetValue(out int number)
+        && number is > 0 and <= MaxNumber ? number : 0;
 }

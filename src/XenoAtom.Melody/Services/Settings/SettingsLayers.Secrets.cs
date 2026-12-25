@@ -27,10 +27,11 @@ internal sealed record SecretPlace(string Path, SettingMember Member, SettingNod
     /// <summary>Gets the number that is there, or 0.</summary>
     internal int Number => SecretReference.GetNumber(Value);
 
-    /// <summary>Gets what the password belongs to: the values beside it that <see cref="SettingMember.BelongsTo"/> names, also the defaults.</summary>
-    /// <remarks>An entry has all of them itself. For a setting, <see cref="Record"/> has to be what counts, and not only what one source sets.</remarks>
-    internal JsonObject GetOwner() => new(Member.BelongsTo.Select(name =>
-        KeyValuePair.Create(name, Record.TryGetPropertyValue(name, out JsonNode? value) ? value?.DeepClone() : SettingsLayers.ToNode(Type.Find(name)!.Default))));
+    /// <summary>Gets what the password is for: the values beside it that <see cref="SettingMember.BelongsTo"/> names, also the defaults. The same values always give the same text.</summary>
+    /// <param name="values">The record with the values, or <see langword="null"/> for <see cref="Record"/>. An entry has all of them itself. For a setting, this has to be what counts, and not only what one source sets.</param>
+    /// <returns>A JSON object.</returns>
+    internal string GetBinding(JsonObject? values = null) => new JsonObject(Member.BelongsTo.Order(StringComparer.Ordinal).Select(name =>
+        KeyValuePair.Create(name, (values ?? Record).TryGetPropertyValue(name, out JsonNode? value) ? value?.DeepClone() : SettingsLayers.ToNode(Type.Find(name)!.Default)))).ToJsonString();
 }
 
 // Passwords. The values of a group have only a SecretReference, and these methods are the only ones that put something else into its place.

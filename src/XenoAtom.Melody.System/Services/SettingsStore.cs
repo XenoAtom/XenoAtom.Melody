@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -53,6 +54,9 @@ internal enum SettingsSaveStep
     /// <summary>Before the folders are created.</summary>
     Folders,
 
+    /// <summary>Before new passwords are written.</summary>
+    Secrets,
+
     /// <summary>Before the old version gets its place among the earlier ones.</summary>
     Archive,
 
@@ -65,14 +69,18 @@ internal enum SettingsSaveStep
     /// <summary>Before the disk is asked again.</summary>
     Flush,
 
+    /// <summary>Before the passwords are deleted that the new version does not need.</summary>
+    Forget,
+
     /// <summary>Before the oldest versions are deleted.</summary>
     Prune,
 }
 
 /// <summary>
-/// The files with what this machine sets. Each group has a file of its own, so a damaged one costs one group only, and the last ten versions before it. Only System uses them, and no service sees them.
+/// The files with what this machine sets. Each group has a file of its own, so a damaged one costs one group only, and the last ten versions before it. Its passwords have another file, in a folder beside
+/// this one. Only System uses them, and no service sees them.
 /// </summary>
-/// <param name="root">The folder for all groups, <see cref="Folder"/>. The folder of its parent has to be there.</param>
+/// <param name="root">The folder for all groups, <see cref="Folder"/>. The passwords are beside it, in <see cref="SecretsFolder"/>. The folder of its parent has to be there.</param>
 /// <param name="time">Gives the time of a version.</param>
 /// <param name="onStep">Is called at each step of <see cref="Save"/>. It is for tests.</param>
 /// <remarks>
@@ -81,7 +89,7 @@ internal enum SettingsSaveStep
 /// <para>Both copies of the system use these files. So a value that the schema does not know stays in them, and a file with a newer format is never replaced.</para>
 /// <para>Nothing of it runs on the loop of the manager, and only one call runs at a time.</para>
 /// </remarks>
-internal sealed class SettingsStore(string root, TimeProvider time, Action<SettingsSaveStep>? onStep = null)
+internal sealed partial class SettingsStore(string root, TimeProvider time, Action<SettingsSaveStep>? onStep = null)
 {
     /// <summary>The folder on a machine. A new format gets another folder.</summary>
     internal const string Folder = "/melody/state/settings";
@@ -187,13 +195,14 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
     /// <param name="author">Who changes it.</param>
     /// <param name="initial">What this machine has set before its first version. It becomes the version 0.</param>
     /// <param name="expected">What the manager read before it applied the edit. A full replacement needs no earlier values.</param>
+    /// <param name="secrets">The passwords that <paramref name="values"/> name for the first time, by their numbers.</param>
     /// <returns>The new version, which has replaced the old one.</returns>
     /// <exception cref="ArgumentException">The group cannot belong to the service.</exception>
     /// <exception cref="InvalidDataException">The new version is too large, or the file has a newer format. The old version stays.</exception>
     /// <exception cref="IOException">The new version cannot be written. The old version stays, unless the message says that this is not known.</exception>
     /// <exception cref="UnauthorizedAccessException">The new version cannot be written. The old version stays.</exception>
     /// <exception cref="LinuxException">The new version cannot be written. The old version stays.</exception>
-    internal SavedSettings Save(string service, string group, string owner, JsonObject values, SettingsAuthor author, JsonObject initial, StoredSettings? expected = null)
+    internal SavedSettings Save(string service, string group, string owner, JsonObject values, SettingsAuthor author, JsonObject initial, StoredSettings? expected = null, IReadOnlyDictionary<int, NewSecret>? secrets = null)
     {
         string name = GetFileName(service, group);
         onStep?.Invoke(SettingsSaveStep.Folders);
@@ -217,6 +226,7 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
         StoredRevision revision = Create(service, group, owner, values, author, highest + 1, time.GetUtcNow());
         byte[] content = revision.ToJson();
         if (DescribeSize(group, content) is { } tooLarge) throw new InvalidDataException(tooLarge);
+        if (secrets is { Count: > 0 }) AddSecrets(states, service, group, name, owner, GetNumbers(found.Content is { } old ? StoredRevision.Parse(old, service, group).Values : found.Current?.Values), secrets);
 
         onStep?.Invoke(SettingsSaveStep.Archive);
         string file = name + ".json";
@@ -239,6 +249,7 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
         }
 
         string? notice = Write(folder, group, file, content);
+        if (notice is null) ForgetSecrets(service, group, name, GetNumbers(values));
         Prune(folder, earlier, name);
         return new SavedSettings(revision, notice);
     }
@@ -281,8 +292,18 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
     internal bool Delete(string service)
     {
         if (!ServiceName.IsValid(service)) throw new ArgumentException($"'{service}' is not the id of a service.", nameof(service));
-        if (!Directory.Exists(root)) return false;
-        using var all = new SecureDirectory(root);
+
+        // The passwords first. After a power cut, a group without them says that they are lost, and nobody would look for passwords without a group.
+        Delete(Path.Combine(State, SecretsFolder), service);
+        bool exists = Delete(root, service);
+        if (exists) _uncertain.RemoveWhere(group => SettingsGroupName.FindWord(service, group) is not null);
+        return exists;
+    }
+
+    private static bool Delete(string folder, string service)
+    {
+        if (!Directory.Exists(folder)) return false;
+        using var all = new SecureDirectory(folder);
 
         // Away from its name first, so that a new service with this id never finds half of it.
         string path = Path.Combine(all.AccessPath, service);
@@ -291,7 +312,6 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
         {
             Directory.Move(path, Path.Combine(all.AccessPath, $"{DeletingPrefix}{service}-{Guid.NewGuid():N}"));
             all.Flush();
-            _uncertain.RemoveWhere(group => SettingsGroupName.FindWord(service, group) is not null);
         }
 
         // Also what a power cut has left of an earlier time.
@@ -468,11 +488,15 @@ internal sealed class SettingsStore(string root, TimeProvider time, Action<Setti
     }
 
     /// <summary>Reads at most one settings file, also for the file of an earlier version of Melody.</summary>
-    internal static byte[] ReadFile(FileStream file)
+    internal static byte[] ReadFile(FileStream file) => ReadFile(file, MaxLength);
+
+    private static byte[] ReadFile(FileStream file, int maxLength)
     {
-        var content = new byte[MaxLength + 1];
+        var content = new byte[maxLength + 1];
         int length = file.ReadAtLeast(content, content.Length, throwOnEndOfStream: false);
-        return length <= MaxLength ? content[..length] : throw new InvalidDataException($"It has more than {MaxLength} bytes.");
+        byte[] result = length <= maxLength ? content[..length] : throw new InvalidDataException($"It has more than {maxLength} bytes.");
+        CryptographicOperations.ZeroMemory(content);
+        return result;
     }
 
     private static bool HasContent(SecureDirectory folder, string name, byte[] content)
