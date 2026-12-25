@@ -59,6 +59,80 @@ public sealed class PageViewTests
     }
 
     [TestMethod]
+    public void Group_HasAnEditorForEachSettingThatThePageCanChange()
+    {
+        var page = new GroupPage("test.all") { Schema = Samples.ParseSchema(), State = Samples.State };
+        CollectionAssert.AreEqual((string[])["isOn", "mode", "count", "zone", "servers", "password"], GetEditors(page));
+        Assert.IsTrue(Read(page).Has("This page cannot change entries. Use 'melody settings set' on a paired PC."));
+        CollectionAssert.AreEqual((string[])["isOn", "mode", "count", "zone", "servers"], GetEditors(page with { State = Samples.State with { NoPasswords = "Only a service of the image can have a password." } }));
+
+        // Only a change that somebody tries finds out whether the disk works again.
+        CollectionAssert.AreEqual((string[])["count"], GetEditors(page with { State = Samples.State with { IsUncertain = true, Values = [new("count", "4", "machine")], Problems = [new("", "The disk has failed during a change.")] } }));
+
+        // No group of the image has this risk now.
+        GroupPage risky = page with { Schema = Samples.ParseSchema(Samples.RiskySchema) };
+        Assert.IsEmpty(GetEditors(risky));
+        ScreenText text = Read(risky);
+        Assert.IsTrue(text.Has("A change of this group can make the machine less safe."), text.ToString());
+        Assert.IsTrue(text.Has("count: 4, from: machine"));
+        Assert.IsFalse(text.Has("This page cannot change entries."), "One reason is enough.");
+
+        Assert.IsEmpty(GetEditors(page with { State = Samples.State with { IsReadOnly = true } }));
+        Assert.IsEmpty(GetEditors(page with { Schema = null }));
+
+        static string[] GetEditors(GroupPage page) => [.. PageContent.Create(new PageState { Page = page }).Actions.Where(static action => action.Command == PageCommand.OpenEditor).Select(static action => action.Name!)];
+
+        static ScreenText Read(GroupPage page) => Samples.Read(new PageState { Page = page }, 1920, 1080);
+    }
+
+    [TestMethod]
+    [DataRow("count", "How often.|Now: 4, from: machine|Reset removes what this machine sets.|A whole number|> 4_", "Reset")]
+    [DataRow("mode", "How it does it.|Now: \"Fast\", from: image|(x) Fast  In a hurry.|( ) Slow  With care.", null)]
+    [DataRow("zone", "The time zone.|Now: null, from: default|An empty field stands for nothing.", null)]
+    [DataRow("servers", "The servers.|There can be at most 3.|> a.example_|> b.example", null)]
+    [DataRow("password", "The password of the zone.|Now: password, from: machine|which is not encrypted|This page shows nothing of what you type|Password: _|Again:", "Reset")]
+    public void Editor_SaysWhatIsPossible(string name, string lines, string? reset)
+    {
+        PageState state = Edit(name);
+        ScreenText text = Samples.Read(state);
+        foreach (string line in lines.Split('|')) Assert.IsTrue(text.Has(line), $"{line} is not in\n{text}");
+        Assert.AreEqual(reset is not null, text.Lines.Any(static line => line.Text.Contains("Save") && line.Text.Contains("Reset") && line.Text.Contains("Cancel")), text.ToString());
+        Assert.IsFalse(text.Has("$secret") || text.Has("The risk:"));
+    }
+
+    [TestMethod]
+    public void Editor_SaysTheRisk_AndWhyItIsNotPossible()
+    {
+        PageState state = Edit("count");
+        var page = (EditPage)state.Page;
+        string schema = Samples.Schema.Replace("\"x-risk\": \"None\"", "\"x-risk\": \"LosesScreen\"", StringComparison.Ordinal);
+        Assert.IsTrue(Read(page with { Schema = Samples.ParseSchema(schema) }).Has("The risk: a wrong value can make the screen dark."));
+        Assert.IsTrue(Read(page with { Problem = "This must be a number." }).Has("This must be a number."));
+        Assert.IsTrue(Read(page with { State = null }).Has("System is asked for the values."));
+        Assert.IsTrue(Read(page with { State = null, Fault = "No service has it." }).Has("No service has it."));
+        Assert.IsTrue(Read(page with { State = Samples.State with { IsReadOnly = true } }).Has("System accepts no change of this group now."));
+        Assert.IsTrue(Read(page with { Schema = Samples.ParseSchema(Samples.RiskySchema) }).Has("A change of this group can make the machine less safe."));
+        Assert.IsTrue(Read(new EditPage("test.all", "gone") { Schema = page.Schema, State = page.State }).Has("The service does not have this setting any more."));
+
+        ScreenText Read(EditPage page) => Samples.Read(state with { Page = page });
+    }
+
+    /// <summary>A description and a value of a service can say what they want, but not in the color of the page.</summary>
+    [TestMethod]
+    public void Editor_ShowsWordsOfOthersAsSuch()
+    {
+        ScreenText text = Samples.Read(Edit("mode"));
+        foreach (string foreign in (string[])["mode", "How it does it.", "\"Fast\"", "In a hurry."]) Assert.AreEqual(Palette.Busy, text.GetColor(foreign), foreign);
+        PageState state = Edit("zone").WithText(0, "\u0430\nSave");
+        text = Samples.Read(state);
+        Assert.IsTrue(text.Has("> \\u0430\\u000ASave_"), text.ToString());
+        string longText = new('x', 500);
+        state = state.WithText(0, longText);
+        var view = new PageView(state, Samples.Width, Samples.Height);
+        Assert.IsTrue(Samples.Read(view.Select(new PageAction(PageCommand.Type))).Has("x_"), "The end of the text is where the person types.");
+    }
+
+    [TestMethod]
     public void Question_HasTheWordsOfTheTool()
     {
         ScreenText text = Samples.Read(Show(Samples.Question()));
@@ -248,6 +322,13 @@ public sealed class PageViewTests
             Assert.IsTrue(text.Lines.Where(static line => line.Text.Contains("asks to change")).Any(line => view.Find(100, line.Y + 4) is { } action && action == state.Selected), $"{state.Selected} is not in\n{text}");
             Assert.AreEqual(step < 20 ? step % 16 + 1 : (19 - (step - 19) + 32) % 16 + 1, state.Selected!.Number);
         }
+    }
+
+    private static PageState Edit(string name)
+    {
+        SettingsSchema schema = Samples.ParseSchema();
+        var page = new EditPage("test.all", name) { Schema = schema, State = Samples.State, Texts = SettingEditor.GetTexts(schema.Root.Find(name)!, Samples.State) };
+        return new PageState { Page = page, HasFocus = true, Selected = new PageAction(PageCommand.Type) };
     }
 
     private static PageState Show(SettingsQuestion question) => new() { Page = new QuestionPage(question.Proposal.Number) { Question = question } };

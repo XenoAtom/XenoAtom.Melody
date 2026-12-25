@@ -98,7 +98,12 @@ internal sealed class PageView
         PageAction[] actions = [.. _content.Actions];
         if (actions.Length == 0) return _state with { Selected = null };
         int before = Array.IndexOf(actions, _state.Selected);
-        PageAction next = actions[before < 0 ? (step > 0 ? 0 : actions.Length - 1) : (before + step + actions.Length) % actions.Length];
+        return Select(actions[before < 0 ? (step > 0 ? 0 : actions.Length - 1) : (before + step + actions.Length) % actions.Length]);
+    }
+
+    /// <summary>Chooses something, and shows its rows.</summary>
+    internal PageState Select(PageAction next)
+    {
         int first = Array.FindIndex(_rows, row => row.Action == next), last = Array.FindLastIndex(_rows, row => row.Action == next);
         return _state with { Selected = next, Scroll = first < 0 ? Scroll : Math.Min(Math.Max(Scroll, last - _rowCount + 1), first) };
     }

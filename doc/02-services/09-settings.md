@@ -257,7 +257,9 @@ A lost password still belongs to the same settings. To change them, set the pass
 | The terminal | It does not show what you type after the question. It shows keys that you press before the question. |
 | The command `melody`, or a program with `MelodyDevice` | Only its memory has the text, and only for this change. No file and no message has it. |
 | The connection | [TLS 1.3](../01-design/04-capabilities-and-security.md#access-from-the-pc) with the keys of both sides. |
-| `melody.devlink`, where this connection ends | It passes the message on and logs nothing of it. While its [diagnostics](07-hot-reload-and-profilers.md#passwords) are open, the PC sends no password, and System takes none. |
+| The [settings page](#the-settings-page), when somebody types on the machine itself | The screen shows nothing of it, not even how long it is. Only the memory of the page has the text, until the request is sent, or until another app or a program comes in between. The page takes none while its own diagnostics are open. |
+| `melody.input` and `melody.display`, which bring each key to the page | They log no keys. But nothing tells the page whether a PC has opened their diagnostics. |
+| `melody.devlink`, where the connection of a PC ends | It passes the message on and logs nothing of it. While its [diagnostics](07-hot-reload-and-profilers.md#passwords) are open, the PC sends no password, and System takes none. |
 | System | Its memory has the text during a change, and at each start of the service. Its own diagnostics are never open. |
 | `/melody/state/secrets/<service>/` | Only System can read the folder. The file is not encrypted. The [file of the group](#files) has only a number. |
 | The start message for the service | It goes over the connection between System and this one process. A check of new values never has the text. |
@@ -396,14 +398,33 @@ System knows which program has answered, and not whether a person has read the q
 
 ## The Settings Page
 
-The app `melody.settings-page` shows the settings on the screen of the machine: the open questions, all groups, and the values of a group with [where they come from](#where-a-value-comes-from). A new question appears in its list, and never comes to the front by itself.
+The app `melody.settings-page` shows the settings on the screen of the machine: the open questions, all groups, and the values of a group with [where they come from](#where-a-value-comes-from). The button "Settings" of the dashboard opens it, or the key `S` there. A new question appears in its list, and never comes to the front by itself.
 
-It asks the same question as `melody settings allow`. **Only a person at the machine can answer it:**
+### Change a setting on the machine
+
+Choose a group, a setting and its new value, then "Save". "Reset" removes what this machine sets. The change works as one of `melody settings set`, with the same trial. The history names `melody.settings-page`.
+
+- A list has a field for each value. An empty field does not count.
+- The page checks the value before it asks System. If System refuses the change, "Edit again" goes back to what you typed.
+- When somebody else changes the group while you type, your text stays. The page shows the new values, and "Save" waits until you could see them.
+- Type a [password](#passwords) twice. When another app comes to the front or a program types, the page forgets what you typed.
+
+**The page has no editor for some settings,** and says why before you type anything:
+
+- **All settings of a group with the risk `WeakensSecurity`.** A person has to allow such a change after a question, and the page never answers its own question. No service of the image has such a group.
+- All settings while System accepts no new value, for example in the [rescue mode](#rescue-mode-and-setup).
+- An entry of a dictionary, such as a network card. Use `melody settings set` on a paired PC.
+- A setting that the kernel command line sets, or that a newer one replaces.
+- A password that System would not take, for example because diagnostics are open.
+
+### Answer a question on the machine
+
+The page asks the same question as `melody settings allow`. **Only a person at the machine can answer it.** The rules for an answer also count for "Save" and "Reset":
 
 - **The keys and clicks of a program do nothing.** `melody.display` marks all events that come from the [calls of `melody.input`](06-display-and-input.md#the-input), which a paired PC uses too. The page ignores them, says that a program types, and takes no answer for the next second. After a program has moved the pointer, a click counts only when a person has moved it again.
 - **An answer needs a question that was on the screen.** The screen must show it for one second without another app in front or input from a program. A key or click counts only if the picture already showed the answer as available. To allow a change, scroll through the whole question. A resize starts it again at the top. A screen too small to show the buttons cannot take an answer.
 - **Nothing is chosen at first.** A held key can scroll but cannot choose an answer. Changing focus, resizing the screen or input from a program clears the choice. The page sends one decision for the question it showed. If the reply is lost, it can send the same approval again with the same id. System refuses a stale question.
-- **Words of others are yellow on the question**, such as a name, a reason or a value. Characters outside ASCII appear as `\u00E9`. A continuation of such text starts with `| `. The page and the PC quote unusual setting paths as JSON, so a literal backslash cannot be mistaken for an escape.
+- **Words of others are yellow on the question and in the editor**, such as a name, a reason or a value. Characters outside ASCII appear as `\u00E9`. A continuation of such text starts with `| `. The page and the PC quote unusual setting paths as JSON, so a literal backslash cannot be mistaken for an escape.
 
 When System asks for confirmation during a trial with the risk `LosesScreen` or `LosesConnection`, the page asks "Keep these settings?" and counts down the seconds System reported. The page always reaches System, so only a person can say whether the network works for others. If nobody confirms the change in time, System brings the old values back. Closing the page does not cancel a confirmation already sent. The page waits for System to report the result. Neither pressing the button nor reaching zero proves what happened.
 

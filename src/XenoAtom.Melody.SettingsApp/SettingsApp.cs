@@ -41,6 +41,7 @@ internal sealed class SettingsApp
     // Only the loop of the events uses them.
     private PointerEvent? _pointer; // Null when a program has moved it, until a person does.
     private double _wheel;
+    private readonly PasswordInput _password = new();
     private CancellationTokenSource _pageEnded = new(); // Ends what follows the page on the screen.
 
     private SettingsApp(MelodyClient melody, AppSurface surface, TimeProvider clock, CancellationToken ended)
@@ -68,6 +69,7 @@ internal sealed class SettingsApp
         await ended.CancelAsync();
         await surface.DisposeAsync(); // Ends the wait for the screen.
         await Task.WhenAll(parts).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        app._password.Clear();
         await first;
     }
 
@@ -100,7 +102,7 @@ internal sealed class SettingsApp
                     if (button.IsEnabled && state.CanAnswer(button.Action.Command)) _enabledFrom.TryAdd(button.Action.Command, _surface.LastPresented);
                 }
             }
-            if (state.ReadyFor is null || state.RowsSeen < view.RowsThrough) Start(GetReadyAsync(state, view));
+            if (!state.IsReady || state.RowsSeen < view.RowsThrough) Start(GetReadyAsync(state, view));
         }
     }
 
@@ -111,7 +113,7 @@ internal sealed class SettingsApp
     {
         if (!await _surface.WaitUntilShownAsync()) return;
         Update(state => state.Saw(shown, view));
-        if (shown.ReadyFor is not null) return;
+        if (shown.IsReady) return;
         await Task.Delay(ReadTime, _clock, _ended);
         Update(state => state.GetReady(shown));
     }
@@ -163,11 +165,13 @@ internal sealed class SettingsApp
             {
                 _pointer = null;
                 Update(static state => state.Resize());
+                ForgetPassword();
             }
             if (e.HasFocus is { } hasFocus)
             {
                 _pointer = null;
                 Update(state => state.Interrupt() with { HasFocus = hasFocus });
+                ForgetPassword();
                 if (hasFocus) _reloads.Writer.TryWrite(true);
             }
             if (e.IsFromProgram)
@@ -175,6 +179,7 @@ internal sealed class SettingsApp
                 // Its pointer can be over a button, so the next click does not count before a person has moved it.
                 if (e.Pointer is not null) _pointer = null;
                 Update(static state => state.Interrupt() with { IsProgramTyping = true });
+                ForgetPassword();
             }
             else if (GetState().HasFocus)
             {
@@ -200,20 +205,23 @@ internal sealed class SettingsApp
 
     private void OnKey(KeyEvent key)
     {
-        bool isList = GetState().Page is ListPage;
-        // A held key can scroll, but cannot select anything on a new page or give an answer.
-        if (key.IsRepeat && key.Key is not (KeyNames.PageDown or KeyNames.PageUp) && (isList || key.Key is not (KeyNames.Down or KeyNames.Up))) return;
+        PageState now = GetState();
+        if (now is { Page: EditPage page, Selected: { Command: PageCommand.Type, Number: var field } place } && PageContent.Create(now).Actions.Contains(place) && Type(page, field, key)) return;
+
+        // The keyboard goes through the rows of a page when they do something, and scrolls otherwise. A held key cannot choose an answer.
+        bool hasRows = Array.Exists(PageContent.Create(now).Lines, static line => line.Action is not null);
+        if (key.IsRepeat && key.Key is not (KeyNames.PageDown or KeyNames.PageUp) && ((hasRows && now.Question is not null) || key.Key is not (KeyNames.Down or KeyNames.Up))) return;
         switch (key.Key)
         {
             case KeyNames.Tab:
                 Select((key.Modifiers & KeyModifiers.Shift) != 0 ? -1 : 1);
                 break;
-            case KeyNames.Down when isList:
-            case KeyNames.Right when !isList:
+            case KeyNames.Down when hasRows:
+            case KeyNames.Right when !hasRows:
                 Select(1);
                 break;
-            case KeyNames.Up when isList:
-            case KeyNames.Left when !isList:
+            case KeyNames.Up when hasRows:
+            case KeyNames.Left when !hasRows:
                 Select(-1);
                 break;
             case KeyNames.Down:
@@ -238,7 +246,52 @@ internal sealed class SettingsApp
         }
     }
 
+    /// <summary>Lets a key type into a field of the editor.</summary>
+    /// <returns><see langword="false"/> when it does something else.</returns>
+    private bool Type(EditPage page, int field, KeyEvent key)
+    {
+        bool isPassword = page.Setting?.Type.Shape == SettingShape.Secret;
+        string text = key.Text is { } typed && !typed.Any(char.IsControl) ? typed : string.Empty;
+        switch (key.Key)
+        {
+            case KeyNames.Enter or KeyNames.KeypadEnter:
+                int next = field + 1;
+                if (!key.IsRepeat) Select(next < (isPassword ? PasswordInput.Fields : page.Texts.Length) ? new PageAction(PageCommand.Type, next) : new PageAction(PageCommand.Save));
+                return true;
+            case KeyNames.Backspace when isPassword:
+                _password.RemoveLast(field);
+                break;
+            case KeyNames.Backspace when field < page.Texts.Length && page.Texts[field] is { Length: > 0 } before:
+                int count = before.Length > 1 && char.IsSurrogatePair(before[^2], before[^1]) ? 2 : 1;
+                Update(state => state.WithText(field, before[..^count]));
+                break;
+            case not KeyNames.Backspace when text.Length == 0:
+                return false;
+            case not KeyNames.Backspace when isPassword:
+                _password.Add(field, text);
+                break;
+            case not KeyNames.Backspace when field < page.Texts.Length && page.Texts[field].Length + text.Length <= SettingEditor.MaxLength:
+                Update(state => state.WithText(field, page.Texts[field] + text));
+                break;
+        }
+        if (isPassword) ShowProblem(null);
+        Select(new PageAction(PageCommand.Type, field)); // The row can have become longer than the page.
+        return true;
+    }
+
+    /// <summary>After an interruption, nothing is chosen any more, and nobody sees how much of a password was there.</summary>
+    private void ForgetPassword()
+    {
+        if (!_password.HasText) return;
+        _password.Clear();
+        ShowProblem("Another app or a program came in between. Type the password again.");
+    }
+
+    private void ShowProblem(string? problem) => Update(state => state.Page is EditPage page ? state with { Page = page with { Problem = problem } } : state);
+
     private void Select(int step) => Update(state => CreateView(state).Select(step));
+
+    private void Select(PageAction action) => Update(state => CreateView(state).Select(action));
 
     private void ScrollBy(int rows) => Update(state => state with { Scroll = CreateView(state with { Scroll = CreateView(state).Scroll + rows }).Scroll });
 
@@ -256,12 +309,22 @@ internal sealed class SettingsApp
         switch (action.Command)
         {
             case PageCommand.Back:
-                if (GetState().Page is ChangePage { HasEnded: false }) break;
-                Open(new ListPage());
-                _reloads.Writer.TryWrite(true);
+                GoBack();
                 break;
             case PageCommand.OpenGroup:
-                Start(FollowGroupAsync(action.Name!, Open(new GroupPage(action.Name!))));
+                Open(new GroupPage(action.Name!), selected: null);
+                break;
+            case PageCommand.OpenEditor when GetState().Page is GroupPage { State: { } values } page && page.Schema?.Root.Find(action.Name!) is { } setting:
+                Open(new EditPage(page.Group, setting.Name) { Schema = page.Schema, Texts = SettingEditor.GetTexts(setting, values) });
+                break;
+            case PageCommand.Type:
+                Select(action);
+                break;
+            case PageCommand.Choose:
+                Update(state => state.WithText(0, action.Name!) with { Selected = new PageAction(PageCommand.Save) });
+                break;
+            case PageCommand.Save or PageCommand.Reset:
+                Save(action.Command);
                 break;
             case PageCommand.OpenQuestion:
                 var waiting = new QuestionPage(action.Number);
@@ -275,12 +338,46 @@ internal sealed class SettingsApp
         }
     }
 
+    private void GoBack()
+    {
+        switch (GetState().Page)
+        {
+            case ChangePage { HasEnded: false }:
+                break; // It is not known yet what the settings are.
+            case ChangePage { HasNotBegun: true, Editor: { } editor }:
+                Open(editor);
+                break;
+            case ChangePage { Editor: { } editor }:
+                Open(new GroupPage(editor.Group), new PageAction(PageCommand.OpenEditor, Name: editor.Name));
+                break;
+            case EditPage editor:
+                Open(new GroupPage(editor.Group), new PageAction(PageCommand.OpenEditor, Name: editor.Name));
+                break;
+            default:
+                Open(new ListPage());
+                _reloads.Writer.TryWrite(true);
+                break;
+        }
+    }
+
+    /// <summary>Goes to an editor. The keyboard is at its first field, or at the value that is chosen.</summary>
+    private void Open(EditPage page) => Open(page, page.Texts is [var text] && page.Setting is { } setting && SettingEditor.GetChoices(setting.Type).Length > 0 ? new PageAction(PageCommand.Choose, Name: text) : new PageAction(PageCommand.Type));
+
+    /// <summary>Goes to a page with the values of a group, and follows them as long as it is there.</summary>
+    private void Open(ValuesPage page, PageAction? selected)
+    {
+        CancellationToken pageEnded = Open((Page)(page with { State = null, Fault = null }));
+        Update(state => state with { Selected = selected });
+        Start(FollowGroupAsync(page.Group, pageEnded));
+    }
+
     /// <summary>Goes to a page. What has followed the one before ends.</summary>
     /// <returns>A token for what follows this page.</returns>
     private CancellationToken Open(Page page)
     {
         _pageEnded.Cancel();
         _pageEnded.Dispose();
+        _password.Clear();
         _pageEnded = CancellationTokenSource.CreateLinkedTokenSource(_ended);
         Update(state => state.Show(page));
         return _pageEnded.Token;
@@ -289,12 +386,11 @@ internal sealed class SettingsApp
     /// <summary>Gives the answer of the person to the question on the screen, when it counts. The question is gone from the page at the same moment, so there is one answer at most.</summary>
     private void Answer(PageCommand command)
     {
-        string id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        string id = CreateId();
         Page? answered = null;
         Update(state =>
         {
-            // The input can have waited in the queue while the button became enabled.
-            if (!state.CanAnswer(command) || !_enabledFrom.TryGetValue(command, out long first) || _surface.ImageAtLastEvent < first) return state;
+            if (!Counts(state, command)) return state;
             answered = state.Page;
             return (command, state.Page) switch
             {
@@ -307,7 +403,8 @@ internal sealed class SettingsApp
         switch (answered)
         {
             case QuestionPage { Question: { } question } when command == PageCommand.Allow:
-                Start(AllowAsync(question, id));
+                // System refuses when another change has this number now, or when the settings are not those of the question.
+                Start(FollowChangeAsync(id, BeginAsync(id, () => _settings.AllowAsync(question.Proposal.Number, question.View, id, _ended))));
                 break;
             case QuestionPage { Question: { } question }:
                 Start(RefuseAsync(question));
@@ -317,6 +414,47 @@ internal sealed class SettingsApp
                 break;
         }
     }
+
+    /// <summary>Gets whether an answer counts. Only an update of the state calls it, because the input can have waited in the queue while the button became enabled.</summary>
+    private bool Counts(PageState state, PageCommand command) => state.CanAnswer(command) && _enabledFrom.TryGetValue(command, out long first) && _surface.ImageAtLastEvent >= first;
+
+    private static string CreateId() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+
+    /// <summary>Changes the setting of the editor for the person at the machine. When something is wrong with the value, the editor says so and stays.</summary>
+    private void Save(PageCommand command)
+    {
+        string id = CreateId();
+        SettingsRequest? request = null;
+        string path = string.Empty;
+        bool hasPassword = false;
+        Update(state =>
+        {
+            if (!Counts(state, command) || state.Page is not EditPage { Before: { } before, Setting: { } setting } page) return state;
+            path = page.Path;
+            SettingEdit? edit = new(path, SettingEditKind.Reset);
+            if (command == PageCommand.Save)
+            {
+                hasPassword = setting.Type.Shape == SettingShape.Secret;
+                (int Field, string Text)? problem = !hasPassword ? SettingEditor.FindProblem(setting, page.Texts, out edit) : _password.FindProblem(setting.Type) is { } wrong ? (0, wrong) : null;
+                if (problem is var (field, text))
+                {
+                    if (hasPassword) _password.Clear();
+                    PageAction first = SettingEditor.GetChoices(setting.Type).Length > 0 ? new(PageCommand.Choose, Name: page.Texts[0]) : new(PageCommand.Type, field);
+                    return CreateView(state with { Page = page with { Problem = text } }).Select(first);
+                }
+            }
+            request = new SettingsRequest(id, page.Group, before.View, hasPassword ? [] : [edit!]);
+            return state.Show(new ChangePage(id, page.Group, page.Schema!.Risk.ToString()) { Editor = page with { Problem = null } });
+        });
+        if (request is null) return;
+        _pageEnded.Cancel();
+        Task<bool> begun = hasPassword ? SetPasswordAsync(request, path, _password.Take()) : BeginAsync(id, () => _settings.ChangeAsync(request, _ended));
+        Start(FollowChangeAsync(id, begun));
+    }
+
+    /// <summary>Sends a password that a person has typed. Nothing else has its text, and only as long as the request runs.</summary>
+    private Task<bool> SetPasswordAsync(SettingsRequest request, string path, string text) =>
+        BeginAsync(request.Id, () => _settings.SetPasswordsAsync(new PasswordsRequest(request.Id, request.Group, request.View, [], [new SettingPassword(path, text)]), _ended));
 
     /// <summary>Follows the values of a group while its page is on the screen.</summary>
     private async Task FollowGroupAsync(string group, CancellationToken pageEnded)
@@ -336,7 +474,7 @@ internal sealed class SettingsApp
             await Task.Delay(s_retryDelay, _clock, pageEnded);
         }
 
-        void Show(Func<GroupPage, GroupPage> change) => Update(state => pageEnded.IsCancellationRequested || state.Page is not GroupPage page ? state : state with { Page = change(page) });
+        void Show(Func<ValuesPage, ValuesPage> change) => Update(state => pageEnded.IsCancellationRequested || state.Page is not ValuesPage page ? state : state with { Page = change(page) });
 
         static SettingsSchema? ReadSchema(string text)
         {
@@ -367,18 +505,21 @@ internal sealed class SettingsApp
         Update(state => state.WithQuestion(waiting, question, fault));
     }
 
-    /// <summary>Allows exactly the change that the screen has shown: System refuses when another one has this number, or when the settings are not those of the question.</summary>
-    private async Task AllowAsync(SettingsQuestion question, string id)
+    /// <summary>Sends a request for a change until System has answered it.</summary>
+    /// <param name="id">The id of the change.</param>
+    /// <param name="send">Sends the request, always the same one.</param>
+    /// <returns>Whether the change has begun. Otherwise the page says why not.</returns>
+    private async Task<bool> BeginAsync(string id, Func<Task<SettingProblem[]>> send)
     {
         bool canHaveBegun = false;
         while (true)
         {
             try
             {
-                SettingProblem[] problems = await _settings.AllowAsync(question.Proposal.Number, question.View, id, _ended);
-                if (problems.Length == 0) break;
+                SettingProblem[] problems = await send();
+                if (problems.Length == 0) return true;
                 Update(state => state.WithChange(id, page => page with { Fault = string.Join('\n', problems.AsEnumerable()) }));
-                return;
+                return false;
             }
             catch (JsonRpcException exception)
             {
@@ -387,12 +528,11 @@ internal sealed class SettingsApp
                 if (!canHaveBegun || !IsLost(exception))
                 {
                     Update(state => state.WithChange(id, page => page with { Fault = exception.Message, CanHaveBegun = canHaveBegun }));
-                    return;
+                    return false;
                 }
             }
             await Task.Delay(s_lostDelay, _ended);
         }
-        await FollowChangeAsync(id);
     }
 
     private async Task RefuseAsync(SettingsQuestion question)
@@ -432,8 +572,11 @@ internal sealed class SettingsApp
     }
 
     /// <summary>Follows a change until System says how it has ended.</summary>
-    private async Task FollowChangeAsync(string id)
+    /// <param name="id">The id of the change.</param>
+    /// <param name="begun">Tells whether it begins. It is not the request itself, which can have a password.</param>
+    private async Task FollowChangeAsync(string id, Task<bool> begun)
     {
+        if (!await begun) return;
         CancellationTokenSource? step = null;
         try
         {

@@ -46,9 +46,12 @@ internal static class Samples
         new("password", """{"$secret":true}""", "machine"), new("cards/eth0/address", "\"10.0.0.2/24\"", "machine"),
     ], []);
 
-    internal static SettingsSchema ParseSchema()
+    /// <summary><see cref="Schema"/> for a group whose change can make the machine less safe. Such a group cannot have a password.</summary>
+    internal static readonly string RiskySchema = string.Join('\n', Schema.Split('\n').Where(static line => !line.Contains("x-secret", StringComparison.Ordinal))).Replace("\"x-risk\": \"None\"", "\"x-risk\": \"WeakensSecurity\"", StringComparison.Ordinal);
+
+    internal static SettingsSchema ParseSchema(string text = Schema)
     {
-        using JsonDocument schema = JsonDocument.Parse(Schema);
+        using JsonDocument schema = JsonDocument.Parse(text);
         return SettingsSchema.Parse(schema.RootElement);
     }
 

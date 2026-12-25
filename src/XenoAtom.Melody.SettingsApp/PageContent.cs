@@ -31,6 +31,7 @@ internal sealed partial record PageContent(string Title, PageLine[] Lines, PageB
             QuestionPage page => Create(state, page),
             ChangePage page => Create(state, page),
             GroupPage page => Create(page),
+            EditPage page => Create(state, page),
             _ => CreateList(state),
         };
         return state.IsProgramTyping ? content with { Hint = "A program types or moves the pointer. This page only listens to a person at the machine." } : content;
@@ -96,7 +97,8 @@ internal sealed partial record PageContent(string Title, PageLine[] Lines, PageB
         {
             lines.Add(new PageLine(0, page switch
             {
-                { Fault: not null } => new TextRun(!page.CanHaveBegun ? "Nothing was changed." : "It is not known what has become of the change. Look at the settings.", Ink.Bad),
+                { HasNotBegun: true } => new TextRun("Nothing was changed.", Ink.Bad),
+                { Fault: not null } => new TextRun("It is not known what has become of the change. Look at the settings.", Ink.Bad),
                 { Change.Result: SettingsResult.Saved } => new TextRun("The new settings are saved.", Ink.Good),
                 { Change.Result: SettingsResult.Undone } => new TextRun("The change is undone, and the settings from before count again.", Ink.Bad),
                 _ => new TextRun("The change has ended.", Ink.Bad),
@@ -105,8 +107,9 @@ internal sealed partial record PageContent(string Title, PageLine[] Lines, PageB
             {
                 if (text is not null) lines.AddRange([new PageLine(0), .. PageLine.FromText(text)]);
             }
-            buttons = [new PageButton("Back", new PageAction(PageCommand.Back))];
-            hint = "Press Escape to go back.";
+            bool canEdit = page is { HasNotBegun: true, Editor: not null };
+            buttons = [new PageButton(canEdit ? "Edit again" : "Back", new PageAction(PageCommand.Back))];
+            hint = canEdit ? "Press Escape to go back to the editor." : "Press Escape to go back.";
         }
         else if (page.IsAsking)
         {

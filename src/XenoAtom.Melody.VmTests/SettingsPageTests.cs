@@ -66,6 +66,83 @@ public sealed class SettingsPageTests : VmTest
         Assert.AreEqual(1, (await vm.Device.GetSettingsAsync(Time)).Revision);
     }
 
+    /// <summary>The dashboard opens the page, and the person needs nothing but the keyboard: for a list, for a mistake, and for a password that nobody sees.</summary>
+    [TestMethod]
+    public async Task A_person_changes_the_settings_of_the_machine()
+    {
+        const string password = "saddle-2f86d0ce"; // Nothing has this text by chance.
+        using var disk = await VmDisk.CreatePreparedAsync();
+        string log, serialLog;
+        await using (MelodyVm vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, Disk = disk }))
+        {
+            await WaitForFrontAsync(vm, Dashboard);
+            await vm.PressKeysAsync("s");
+            await WaitForFrontAsync(vm, Page);
+
+            // A list, first with a mistake.
+            await OpenGroupAsync(vm, Time);
+            await SeeAsync(vm, "servers: [], from: default", picture: "9-group");
+            await ChooseRowAsync(vm, rows: 1);
+            await SeeAsync(vm, "Each value has a field of its own.");
+            await TypeAsync(vm, "10.0.2.2:x");
+            await SeeAsync(vm, "> 10.0.2.2:x_");
+            await SaveAsync(vm, fields: 2);
+            await SeeAsync(vm, "This must be a name or an address", Palette.Bad, picture: "10-mistake");
+            await vm.PressKeysAsync("backspace");
+            await TypeAsync(vm, "1123");
+            await SeeAsync(vm, "> 10.0.2.2:1123_", picture: "11-list");
+            await SaveAsync(vm, fields: 2);
+            await SeeAsync(vm, "The new settings are saved.");
+            SettingsRevision revision = (await ReadHistoryAsync(vm, Time))[0];
+            Assert.AreEqual((1, Page, null, null), (revision.Revision, revision.By, revision.For, revision.AllowedBy));
+            Assert.AreEqual(new SettingValue("servers", "[\"10.0.2.2:1123\"]", "machine"), (await vm.Device.GetSettingsAsync(Time)).Values.Single());
+
+            // Back to what the image has.
+            await vm.PressKeysAsync("esc");
+            await SeeAsync(vm, "servers: [\"10.0.2.2:1123\"], from: machine");
+            await vm.PressKeysAsync("ret"); // It is still chosen.
+            await SeeAsync(vm, "Reset", Palette.Text);
+            await ChooseRowAsync(vm, rows: 3); // The other field, Save, Reset.
+            await SeeAsync(vm, "The new settings are saved.");
+            Assert.AreEqual("default", (await vm.Device.GetSettingsAsync(Time)).Values.Single().Source);
+
+            // A password. Each picture is the same as before the first key.
+            Assert.IsNull((await GetVaultAsync(vm)).Password);
+            await vm.PressKeysAsync("esc");
+            await SeeAsync(vm, "servers: [], from: default");
+            await vm.PressKeysAsync("esc");
+            await OpenGroupAsync(vm, Vault);
+            await SeeAsync(vm, "password: null, from: default");
+            await ChooseRowAsync(vm, rows: 2);
+            await SeeAsync(vm, "This page shows nothing of what you type");
+            await SeeAsync(vm, "Save", Palette.Text);
+            string before = await ReadScreenAsync(vm);
+            await TypeAsync(vm, password);
+            await vm.PressKeysAsync("ret");
+            await SeeAsync(vm, "Again:    _", picture: "12-password");
+            await TypeAsync(vm, password);
+            await vm.PressKeysAsync("up");
+            await SeeAsync(vm, "Password: _");
+            Assert.AreEqual(before, await ReadScreenAsync(vm));
+            await SaveAsync(vm, fields: 2);
+            await SeeAsync(vm, "The new settings are saved.", picture: "13-password-saved");
+            Assert.AreEqual(Hash(password), (await GetVaultAsync(vm)).Password);
+            await vm.PressKeysAsync("esc");
+            await SeeAsync(vm, "password: password, from: machine");
+
+            log = await vm.LogsAsync();
+            await vm.PressPowerButtonAsync();
+            await vm.WaitForPowerOffAsync(TimeSpan.FromSeconds(20));
+            serialLog = vm.SerialLogPath;
+        }
+        Assert.Contains("melody.settings-page changes 'password' of test.vault.", log);
+        Assert.DoesNotContain(password[^8..], log);
+        Assert.DoesNotContain(password[^8..], await File.ReadAllTextAsync(serialLog));
+        string[] places = await disk.FindAsync(password, contextLength: SecretsFileText.Length);
+        Assert.IsNotEmpty(places);
+        foreach (string place in places) Assert.AreEqual(SecretsFileText, place);
+    }
+
     /// <summary>All windows stay open while the display changes how it makes its picture. The new way counts only after somebody has seen the screen.</summary>
     [TestMethod]
     public async Task The_display_changes_its_settings_and_all_windows_stay_open()
@@ -100,7 +177,25 @@ public sealed class SettingsPageTests : VmTest
         Assert.AreEqual(SettingsResult.Undone, (await ReadToEndAsync(expired)).Result);
         await ExpectAsync(revision: 1, off, on, off);
 
+        // The person makes the change without a question of others, and has to confirm it too.
+        await vm.PressKeysAsync("esc");
+        await OpenGroupAsync(vm, Display);
+        await SeeAsync(vm, "useGpu: false, from: machine");
+        await ChooseRowAsync(vm, rows: 1);
+        await SeeAsync(vm, "(x) false");
+        await vm.PressKeysAsync("up");
+        await vm.PressKeysAsync("ret");
+        await SeeAsync(vm, "(x) true", picture: "8-choice");
+        await SeeAsync(vm, "Save", Palette.Text);
+        await vm.PressKeysAsync("ret");
+        await SeeAsync(vm, Keep, Palette.Text);
+        await ChooseAsync(vm, tabs: 1);
+        await SeeAsync(vm, "The new settings are saved.");
+        await ExpectAsync(revision: 2, off, on, off, on);
+
         // Each window can still be used.
+        await vm.PressKeysAsync("esc");
+        await SeeAsync(vm, "useGpu: true, from: machine");
         await vm.PressKeysAsync("esc");
         await SeeAsync(vm, "Groups");
         await vm.PressKeysAsync("alt", "tab");
@@ -150,6 +245,41 @@ public sealed class SettingsPageTests : VmTest
     {
         for (int i = 0; i < tabs; i++) await vm.PressKeysAsync("tab");
         await vm.PressKeysAsync("ret");
+    }
+
+    /// <summary>Goes down in a list, and opens what is there.</summary>
+    private static async Task ChooseRowAsync(MelodyVm vm, int rows)
+    {
+        for (int i = 0; i < rows; i++) await vm.PressKeysAsync("down");
+        await vm.PressKeysAsync("ret");
+    }
+
+    /// <summary>Opens a group of the list, in which nothing is chosen.</summary>
+    private async Task OpenGroupAsync(MelodyVm vm, string group)
+    {
+        await SeeAsync(vm, group);
+        List<SettingsGroup> groups = [];
+        while (await vm.Open<ISettings>().ListAsync(groups.LastOrDefault()?.Name) is { Length: > 0 } next) groups.AddRange(next);
+        await ChooseRowAsync(vm, groups.FindIndex(item => item.Name == group) + 1);
+    }
+
+    /// <summary>Types a text on the US keyboard of the machine.</summary>
+    private static async Task TypeAsync(MelodyVm vm, string text)
+    {
+        foreach (char c in text) await vm.PressKeysAsync(c switch { ':' => ["shift", "semicolon"], '.' => ["dot"], '-' => ["minus"], _ => [c.ToString()] });
+    }
+
+    /// <summary>Saves what is in an editor, whose first field is chosen. Enter goes through the fields to the button.</summary>
+    private async Task SaveAsync(MelodyVm vm, int fields)
+    {
+        await SeeAsync(vm, "Save", Palette.Text);
+        for (int i = 0; i <= fields; i++) await vm.PressKeysAsync("ret");
+    }
+
+    private static async Task<string> ReadScreenAsync(MelodyVm vm)
+    {
+        VmScreenshot screen = await vm.ScreenshotAsync();
+        return ScreenText.Read(screen.Pixels, screen.Picture.Width, screen.Picture.Height).ToString();
     }
 
     /// <summary>Has a service ask a person, and waits until the question is open.</summary>

@@ -12,7 +12,7 @@ namespace XenoAtom.Melody.SettingsApp.Tests;
 
 /// <summary>The app with a display and settings that the test plays. The test looks at the screen as a person does, and sends the events of a keyboard and a pointer.</summary>
 [TestClass]
-public sealed class SettingsAppTests
+public sealed partial class SettingsAppTests
 {
     private const string Allow = "Allow this change", Refuse = "Refuse", Keep = "Keep these settings", Row = "The PC 'desk' asks to change melody.network.", Reason = "The requester's reason";
 
@@ -368,7 +368,7 @@ public sealed class SettingsAppTests
     public Task LostAnswer_AsksSystemForTheSameChangeAgain(bool isKnown) => RunAsync(async () =>
     {
         List<string> ids = [];
-        _settings.OnAllow = async () =>
+        _settings.OnChange = async () =>
         {
             ids.Add(_settings.Id);
             if (ids.Count == 1) await JsonRpcConnection.Current!.CloseAsync(new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The connection is lost."));
@@ -404,7 +404,7 @@ public sealed class SettingsAppTests
     [TestMethod]
     public Task ChangeThatSystemRefuses_SaysWhy() => RunAsync(async () =>
     {
-        _settings.OnAllow = static () => throw new JsonRpcException(SettingsErrorCodes.OldRevision, "The settings have changed since the question.");
+        _settings.OnChange = static () => throw new JsonRpcException(SettingsErrorCodes.OldRevision, "The settings have changed since the question.");
         _settings.Ask(Samples.Question());
         await OpenAsync();
         await GetReadyAsync(Allow);

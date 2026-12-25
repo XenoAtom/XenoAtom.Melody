@@ -1,0 +1,356 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.Melody.Dashboard;
+
+namespace XenoAtom.Melody.SettingsApp.Tests;
+
+// A person changes the settings on the page.
+public sealed partial class SettingsAppTests
+{
+    private const string Save = "Save", Reset = "Reset", Type = "Type the value.";
+
+    [TestMethod]
+    public Task Editor_ChangesAValue() => RunAsync(async () =>
+    {
+        await EditAsync("count");
+        await SeeAsync("Now: 4, from: machine");
+        await SeeAsync("> 4_");
+        Press(KeyNames.Backspace);
+        Write("10");
+        await SeeAsync("> 10_");
+        Press(KeyNames.Enter); // Goes to the button.
+        await GetReadyAsync(Save);
+        Press(KeyNames.Enter);
+        await ExpectRequestsAsync("Set melody.time 1-5 count 10");
+        await SeeAsync("System checks the change.");
+        _settings.Change.Value = new SettingsChange(SettingsResult.Saved, "saved", Revision: 3);
+        await SeeAsync("The new settings are saved.");
+        Press(KeyNames.Escape);
+        await SeeAsync("count: 4, from: machine");
+        Press(KeyNames.Enter); // The same setting is still chosen.
+        await SeeAsync("> 4_");
+    });
+
+    [TestMethod]
+    public Task Editor_ChangesAChoiceWithThePointer() => RunAsync(async () =>
+    {
+        await EditAsync("mode");
+        await SeeAsync("(x) Fast  In a hurry.");
+        Click("( ) Slow  With care.");
+        await SeeAsync("(x) Slow  With care.");
+        await SeeAsync("( ) Fast  In a hurry.");
+        Assert.IsEmpty(_settings.Requests);
+        await GetReadyAsync(Save);
+        Click(Save);
+        await ExpectRequestsAsync("Set melody.time 1-5 mode \"Slow\"");
+    });
+
+    /// <summary>The keyboard begins at the present value.</summary>
+    [TestMethod]
+    public Task Editor_ChangesAChoiceWithTheKeyboard() => RunAsync(async () =>
+    {
+        await EditAsync("mode");
+        await SeeAsync("(x) Fast  In a hurry.");
+        await GetReadyAsync(Save);
+        Press(KeyNames.Down, KeyNames.Enter);
+        await SeeAsync("(x) Slow  With care.");
+        Press(KeyNames.Enter); // Goes on with the button.
+        await ExpectRequestsAsync("Set melody.time 1-5 mode \"Slow\"");
+    });
+
+    [TestMethod]
+    public Task Editor_ChangesAList() => RunAsync(async () =>
+    {
+        await EditAsync("servers");
+        await SeeAsync("> a.example_");
+        Press([.. Enumerable.Repeat(KeyNames.Backspace, "a.example".Length)]);
+        Press(KeyNames.Down, KeyNames.Down);
+        Write("c.example");
+        await SeeAsync("> c.example_");
+        await GetReadyAsync(Save);
+        Press(KeyNames.Enter, KeyNames.Enter); // All three have a value or had one, so there is no other field.
+        await ExpectRequestsAsync("""Set melody.time 1-5 servers ["b.example","c.example"]""");
+    });
+
+    [TestMethod]
+    public Task Reset_RemovesWhatTheMachineSets() => RunAsync(async () =>
+    {
+        await EditAsync("mode");
+        await GetReadyAsync(Save);
+        Assert.IsFalse(Read().Has(Reset), "This machine does not set it.");
+        Press(KeyNames.Escape);
+        await SeeAsync("mode: \"Fast\", from: image");
+        Press(KeyNames.Escape);
+        await EditAsync("count");
+        await GetReadyAsync(Reset);
+        Click(Reset);
+        await ExpectRequestsAsync("Reset melody.time 1-5 count");
+    });
+
+    /// <summary>System is not asked for something that it would refuse, and the person does not type it again.</summary>
+    [TestMethod]
+    public Task WrongValue_StaysInTheEditor() => RunAsync(async () =>
+    {
+        await EditAsync("count");
+        Write("2");
+        await SeeAsync("> 42_");
+        await GetReadyAsync(Save);
+        Click(Save);
+        await SeeAsync("10", Palette.Bad);
+        await SeeAsync("> 42_");
+        Assert.IsEmpty(_settings.Requests);
+        Press(KeyNames.Backspace, KeyNames.Backspace);
+        Write("5");
+        await SeeAsync("> 5_");
+        Press(KeyNames.Enter, KeyNames.Enter);
+        await ExpectRequestsAsync("Set melody.time 1-5 count 5");
+    });
+
+    [TestMethod]
+    public Task ChangeOfAnEditorThatSystemRefuses_GoesBackToTheText() => RunAsync(async () =>
+    {
+        _settings.OnChange = static () => Task.FromResult<SettingProblem[]>([new("count", "It is too much for this machine.")]);
+        await EditAsync("count");
+        Press(KeyNames.Backspace);
+        Write("9");
+        await GetReadyAsync(Save);
+        Click(Save);
+        await SeeAsync("count: It is too much for this machine.");
+        await SeeAsync("Nothing was changed.");
+        Click("Edit again");
+        await SeeAsync("> 9_");
+        _settings.OnChange = static () => Task.FromResult<SettingProblem[]>([]);
+        await GetReadyAsync(Save);
+        Click(Save);
+        await ExpectRequestsAsync("Set melody.time 1-5 count 9", "Set melody.time 1-5 count 9"); // Another change, and not the same again.
+    });
+
+    /// <summary>Somebody else changes the settings while a person types. The text stays, and the person has to see the new values before the change counts.</summary>
+    [TestMethod]
+    public Task NewValues_NeedAnotherLook() => RunAsync(async () =>
+    {
+        await EditAsync("count");
+        Press(KeyNames.Backspace);
+        Write("7");
+        await GetReadyAsync(Save);
+        _settings.Values.Value = Samples.State with { View = "1-6", Values = [new("count", "5", "machine")] };
+        await SeeAsync("Now: 5, from: machine");
+        Assert.AreEqual(Palette.MutedText, Read().GetColor(Save));
+        Press(KeyNames.Enter, KeyNames.Enter);
+        await SeeAsync("> 7");
+        await GetReadyAsync(Save);
+        Assert.IsEmpty(_settings.Requests);
+        Click(Save);
+        await ExpectRequestsAsync("Set melody.time 1-6 count 7");
+    });
+
+    /// <summary>What the page needs for a change can go away while a person types.</summary>
+    [TestMethod]
+    public Task EditorThatIsNotPossibleAnyMore_SaysWhy() => RunAsync(async () =>
+    {
+        await EditAsync("count");
+        await GetReadyAsync(Save);
+        _settings.Values.Value = Samples.State with { Trial = new("melody.devlink", "desk", null, 9) };
+        await SeeAsync("Another change of this group runs now.");
+        Assert.AreEqual(Palette.MutedText, Read().GetColor(Save));
+        Write("2");
+        await SeeAsync("> 42");
+        _settings.Values.Value = Samples.State with { Values = [new("count", "4", "command-line")] };
+        await SeeAsync("The kernel command line sets this");
+        Assert.IsFalse(Read().Has(Save));
+        Write("3");
+        Press(KeyNames.Enter);
+        _settings.Values.Value = Samples.State;
+        await SeeAsync("> 42");
+        Assert.IsEmpty(_settings.Requests);
+    });
+
+    [TestMethod]
+    public Task Program_CannotTypeOrSave() => RunAsync(async () =>
+    {
+        await EditAsync("count");
+        await GetReadyAsync(Save);
+        Send(Key("9", "9") with { IsFromProgram = true });
+        await SeeAsync("A program types or moves the pointer.");
+        Assert.IsTrue(Read().Has("> 4"));
+        foreach (string key in (string[])[KeyNames.Tab, KeyNames.Tab, KeyNames.Enter]) Send(Key(key) with { IsFromProgram = true });
+        await GetReadyAsync(Save);
+        Press(KeyNames.Enter, KeyNames.Escape); // Nothing is chosen any more.
+        await SeeAsync("count: 4, from: machine");
+        Assert.IsEmpty(_settings.Requests);
+    });
+
+    /// <summary>A key that was meant for another app is neither a text nor an answer.</summary>
+    [TestMethod]
+    public Task EditorAfterAnotherApp_WaitsForAChoice() => RunAsync(async () =>
+    {
+        await EditAsync("count");
+        Write("2");
+        await SeeAsync("> 42_");
+        Send(new SurfaceEvent(HasFocus: false));
+        Send(new SurfaceEvent(HasFocus: true));
+        await SeeAsync("Tab goes to the next field or button.");
+        Write("7");
+        Press(KeyNames.Enter, KeyNames.Tab);
+        await SeeAsync("> 42_");
+        Assert.IsEmpty(_settings.Requests);
+    });
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public Task LostAnswerToAChange_AsksForTheSameOneAgain(bool isPassword) => RunAsync(async () =>
+    {
+        int count = 0;
+        _settings.OnChange = async () =>
+        {
+            if (++count == 1) await JsonRpcConnection.Current!.CloseAsync(new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The connection is lost."));
+            return [];
+        };
+        await EditAsync(isPassword ? "password" : "count");
+        if (isPassword) await WritePasswordAsync("s3cret", "s3cret");
+        await GetReadyAsync(Save);
+        Click(Save);
+        string request = isPassword ? "password melody.time 1-5 password" : "Set melody.time 1-5 count 4";
+        await ExpectRequestsAsync(request, $"{request} again");
+        if (isPassword) Assert.AreEqual("s3cret", _settings.Password);
+        _settings.Change.Value = new SettingsChange(SettingsResult.Saved, "saved", Revision: 3);
+        await SeeAsync("The new settings are saved.");
+    });
+
+    /// <summary>No picture has anything of the password: each one is the same as before the person has typed.</summary>
+    [TestMethod]
+    public Task Password_IsNeverOnTheScreen() => RunAsync(async () =>
+    {
+        await EditAsync("password");
+        await GetReadyAsync(Save);
+        await SeeAsync("Password: _");
+        string before = Read().ToString();
+        Write("s3cret");
+        Press(KeyNames.Down);
+        await SeeAsync("Again:    _");
+        Write("s3cret");
+        Press(KeyNames.Up);
+        await SeeAsync("Password: _");
+        Assert.AreEqual(before, Read().ToString());
+        Press(KeyNames.Enter, KeyNames.Enter, KeyNames.Enter);
+        await ExpectRequestsAsync("password melody.time 1-5 password");
+        Assert.AreEqual("s3cret", _settings.Password);
+        await SeeAsync("System checks the change.");
+    });
+
+    [TestMethod]
+    public Task PasswordsThatAreDifferent_StartAgain() => RunAsync(async () =>
+    {
+        await EditAsync("password");
+        await WritePasswordAsync("s3cret", "secret");
+        await GetReadyAsync(Save);
+        Click(Save);
+        await SeeAsync("The two texts are not the same.");
+        await WritePasswordAsync("abc", "abc");
+        Click(Save);
+        await SeeAsync("4", Palette.Bad); // At least four characters.
+        Assert.IsEmpty(_settings.Requests);
+        await WritePasswordAsync("abcd", "abcd"); // Nothing of before is there any more.
+        Click(Save);
+        await ExpectRequestsAsync("password melody.time 1-5 password");
+        Assert.AreEqual("abcd", _settings.Password);
+    });
+
+    /// <summary>Nobody sees which part of the password is there after an interruption, so nothing of it stays.</summary>
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public Task Password_IsForgottenAfterAnInterruption(bool isProgram) => RunAsync(async () =>
+    {
+        await EditAsync("password");
+        await WritePasswordAsync("s3cret", "s3cret");
+        Send(isProgram ? Key("9", "9") with { IsFromProgram = true } : new SurfaceEvent(HasFocus: false));
+        await SeeAsync("Another app or a program came in between. Type the password again.");
+        if (!isProgram) Send(new SurfaceEvent(HasFocus: true));
+        await GetReadyAsync(Save);
+        Click(Save);
+        await SeeAsync("There is no password yet.", Palette.Bad);
+        Assert.IsEmpty(_settings.Requests);
+        await WritePasswordAsync("other", "other");
+        Click(Save);
+        await ExpectRequestsAsync("password melody.time 1-5 password");
+        Assert.AreEqual("other", _settings.Password);
+    });
+
+    /// <summary>A text that everybody can see stays when the display starts again. Of a password, nothing does.</summary>
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public Task DisplayThatComesBack_NeedsAChoiceInTheEditor(bool isPassword) => RunAsync(async () =>
+    {
+        await EditAsync(isPassword ? "password" : "count");
+        await GetReadyAsync(Save);
+        Write("2");
+        if (isPassword) Press(KeyNames.Down);
+        await SeeAsync(isPassword ? "Again:    _" : "> 42_"); // So the app has seen the key.
+        await _display.RestartAsync();
+        Send(new SurfaceEvent(HasFocus: true));
+        await SeeAsync(Save, Palette.MutedText);
+        await SeeAsync(isPassword ? "Type the password again." : "> 42");
+        await GetReadyAsync(Save);
+        Press(KeyNames.Enter, KeyNames.Space); // Nothing is chosen.
+        Write("3");
+        await SeeAsync("Tab goes to the next field or button.");
+        Assert.IsEmpty(_settings.Requests);
+        Click(Save);
+        if (isPassword) await SeeAsync("There is no password yet.");
+        else await SeeAsync("> 42_"); // It is too large, and still there.
+        Assert.IsEmpty(_settings.Requests);
+    });
+
+    /// <summary>The page shows the values, and says why it cannot change them, before a person types something for nothing.</summary>
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public Task GroupThatThePageCannotChange_HasNoEditors(bool isRisky) => RunAsync(async () =>
+    {
+        if (isRisky) _settings.Schema = Samples.RiskySchema;
+        else _settings.Values.Value = Samples.State with { IsReadOnly = true, Notice = "Nothing can change in the rescue mode." };
+        await SeeAsync("Where the time comes from.");
+        Click("Where the time comes from.");
+        await SeeAsync(isRisky ? "A change of this group can make the machine less safe." : "Nothing can change in the rescue mode.");
+        await SeeAsync("isOn: true, from: default");
+        Click("isOn: true, from: default");
+        Press(KeyNames.Down, KeyNames.Tab, KeyNames.Enter);
+        await SeeAsync("Groups"); // The only thing to choose is the way back.
+        Assert.IsEmpty(_settings.Requests);
+    });
+
+    private static SurfaceEvent Key(string name, string text) => new(Key: new KeyEvent(name, 28, IsDown: true, IsRepeat: false, KeyModifiers.None, text));
+
+    /// <summary>Opens the editor of a setting with the keyboard.</summary>
+    private async Task EditAsync(string setting)
+    {
+        await SeeAsync("Where the time comes from.");
+        Click("Where the time comes from.");
+        await SeeAsync("isOn: true, from: default");
+        string[] rows = ["isOn", "mode", "count", "zone", "servers", "password"];
+        Press([.. Enumerable.Repeat(KeyNames.Down, Array.IndexOf(rows, setting) + 1), KeyNames.Enter]);
+        await SeeAsync($"{setting} of melody.time");
+        await SeeAsync("Now: ");
+    }
+
+    /// <summary>Types into the field that is chosen.</summary>
+    private void Write(string text)
+    {
+        foreach (char c in text) Send(Key(char.ToUpperInvariant(c).ToString(), c.ToString()));
+    }
+
+    /// <summary>Types a password into both fields.</summary>
+    private async Task WritePasswordAsync(string first, string second)
+    {
+        Click("Password:");
+        Write(first);
+        Click("Again:");
+        await SeeAsync("Again:    _");
+        Write(second);
+    }
+}

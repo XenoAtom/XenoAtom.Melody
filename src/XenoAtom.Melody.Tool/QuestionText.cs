@@ -20,18 +20,8 @@ internal static class QuestionText
     /// <param name="onPc">Whether a new connection from this PC can confirm a network trial. On the machine itself only a person can.</param>
     internal static IEnumerable<QuestionLine> Describe(SettingsQuestion question, bool onPc)
     {
-        // A change of source alone needs no trial, even in a group that can cut the connection or the screen.
-        string risk = question.Proposal.Risk switch
-        {
-            nameof(SettingRisk.None) => "the service declares no risk to the network or screen.",
-            nameof(SettingRisk.LosesConnection) when onPc => "a wrong value can cut the network. When System tries new values, they only stay if this PC can connect with them.",
-            nameof(SettingRisk.LosesConnection) => "a wrong value can cut the network. When System tries new values, they only stay if you confirm them.",
-            nameof(SettingRisk.LosesScreen) => "a wrong value can make the screen dark. When System tries new values, they only stay if you confirm them.",
-            nameof(SettingRisk.WeakensSecurity) => "it can make the machine less safe.",
-            _ => "this version of Melody does not know the risk.",
-        };
         yield return new QuestionLine(0, [.. DescribeWho(question.Proposal), " asks to change ", QuestionPart.Value(question.Proposal.Group), "."]);
-        yield return new QuestionLine(0, [$"The risk: {risk}"]);
+        yield return new QuestionLine(0, [DescribeRisk(question.Proposal.Risk, onPc)]);
         yield return question.Reason is { } reason
             ? new QuestionLine(0, ["The requester's reason (not verified): ", QuestionPart.Quote(reason)])
             : new QuestionLine(0, ["The requester gave no reason."]);
@@ -41,6 +31,20 @@ internal static class QuestionText
             foreach (QuestionLine line in Describe(change)) yield return line;
         }
     }
+
+    /// <summary>Says what a wrong value can break, and what System does about it.</summary>
+    /// <param name="risk">The risk, as in <see cref="SettingsGroup.Risk"/>.</param>
+    /// <param name="onPc">Whether a new connection from this PC can confirm a network trial.</param>
+    internal static string DescribeRisk(string risk, bool onPc) => "The risk: " + risk switch
+    {
+        // A change of source alone needs no trial, even in a group that can cut the connection or the screen.
+        nameof(SettingRisk.None) => "the service declares no risk to the network or screen.",
+        nameof(SettingRisk.LosesConnection) when onPc => "a wrong value can cut the network. When System tries new values, they only stay if this PC can connect with them.",
+        nameof(SettingRisk.LosesConnection) => "a wrong value can cut the network. When System tries new values, they only stay if you confirm them.",
+        nameof(SettingRisk.LosesScreen) => "a wrong value can make the screen dark. When System tries new values, they only stay if you confirm them.",
+        nameof(SettingRisk.WeakensSecurity) => "it can make the machine less safe.",
+        _ => "this version of Melody does not know the risk.",
+    };
 
     /// <summary>Says who asks. The name of a PC and the id of a service are names that others have chosen.</summary>
     internal static QuestionPart[] DescribeWho(SettingsProposal proposal) => proposal.For is { } pc ? ["The PC '", QuestionPart.Value(pc), "'"] : [QuestionPart.Value(proposal.By)];

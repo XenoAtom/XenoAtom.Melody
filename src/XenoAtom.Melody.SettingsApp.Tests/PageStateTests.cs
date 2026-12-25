@@ -46,6 +46,23 @@ public sealed class PageStateTests
         Assert.IsFalse((s_ready with { HasFocus = false }).CanAnswer(PageCommand.Refuse));
     }
 
+    /// <summary>The values in an editor can change without an interruption. The screen has to show the new ones for some time too.</summary>
+    [TestMethod]
+    public void NewValuesInAnEditor_NeedAnotherLook()
+    {
+        var page = new EditPage("test.all", "count") { Schema = Samples.ParseSchema(), State = Samples.State, Texts = ["7"] };
+        var shown = new PageState { HasFocus = true, Page = page };
+        PageState ready = shown.GetReady(shown);
+        Assert.IsTrue(ready.IsReady && ready.CanAnswer(PageCommand.Save) && ready.CanAnswer(PageCommand.Reset));
+        Assert.IsTrue(ready.WithText(0, "8").CanAnswer(PageCommand.Save), "The person changes the text, and not the question.");
+
+        PageState changed = ready with { Page = page with { State = Samples.State with { View = "1-6" } } };
+        Assert.IsFalse(changed.IsReady || changed.CanAnswer(PageCommand.Save));
+        Assert.IsFalse(changed.GetReady(shown).IsReady);
+        Assert.IsTrue(changed.GetReady(changed).IsReady);
+        Assert.IsNull((ready with { Page = page with { State = Samples.State with { Trial = new("melody.devlink", "desk", null, 9) } } }).Question, "Another change runs.");
+    }
+
     [TestMethod]
     public void Interruption_ClearsTheChosenAnswer()
     {
@@ -53,6 +70,8 @@ public sealed class PageStateTests
         Assert.IsNull(selected.Interrupt().Selected);
         PageState keep = new PageState { HasFocus = true, Page = new ChangePage("a", "melody.display", "LosesScreen") { Change = new(SettingsResult.Running, "confirming", NeedsConfirmation: true), SecondsLeft = 50 } };
         Assert.IsNull((keep with { Selected = new PageAction(PageCommand.Keep) }).Interrupt().Selected);
+        PageState edit = new() { Page = new EditPage("test.all", "count") { Texts = ["4"] }, Selected = new PageAction(PageCommand.Save) };
+        Assert.IsNull(edit.Interrupt().Selected, "The values can come later.");
         PageState list = new() { Selected = new PageAction(PageCommand.OpenQuestion, 7) };
         Assert.AreEqual(list.Selected, list.Interrupt().Selected, "This is no answer.");
         Assert.IsNull(selected.Show(new ListPage()).ReadyFor);

@@ -25,8 +25,11 @@ internal sealed class FakeSettings : ISettings
     /// <summary>Gets what a change tells to its client. A test sets the next state.</summary>
     internal State<SettingsChange> Change { get; private set; } = new(new SettingsChange(SettingsResult.Running, "checking"));
 
-    /// <summary>Gets or sets what answers a request that allows a change. It can throw.</summary>
-    internal Func<Task<SettingProblem[]>> OnAllow { get; set; } = static () => Task.FromResult<SettingProblem[]>([]);
+    /// <summary>Gets or sets what describes the groups.</summary>
+    internal string Schema { get; set; } = Samples.Schema;
+
+    /// <summary>Gets or sets what answers a request that begins or allows a change. It can throw.</summary>
+    internal Func<Task<SettingProblem[]>> OnChange { get; set; } = static () => Task.FromResult<SettingProblem[]>([]);
 
     /// <summary>Gets or sets what answers a refusal. It can throw. Otherwise the question is gone.</summary>
     internal Func<Task>? OnRefuse { get; set; }
@@ -36,6 +39,9 @@ internal sealed class FakeSettings : ISettings
 
     /// <summary>Gets the id of the last change.</summary>
     internal string Id { get; private set; } = "";
+
+    /// <summary>Gets the text of the last password. The requests do not have it.</summary>
+    internal string? Password { get; private set; }
 
     /// <summary>Gets the requests until now.</summary>
     internal string[] Requests
@@ -70,7 +76,7 @@ internal sealed class FakeSettings : ISettings
     {
         Id = id;
         Add($"allow {proposal} {view}");
-        return OnAllow();
+        return OnChange();
     }
 
     public Task RefuseAsync(int proposal, string view, CancellationToken cancellationToken)
@@ -104,7 +110,7 @@ internal sealed class FakeSettings : ISettings
         return OnConfirm();
     }
 
-    public Task<string> DescribeAsync(string group, CancellationToken cancellationToken) => Task.FromResult(Samples.Schema);
+    public Task<string> DescribeAsync(string group, CancellationToken cancellationToken) => Task.FromResult(Schema);
 
     public Task<SettingMatch[]> SearchAsync(string words, CancellationToken cancellationToken) => throw new NotSupportedException();
 
@@ -125,9 +131,27 @@ internal sealed class FakeSettings : ISettings
 
     public Task<SettingProblem[]> CheckAsync(string group, SettingEdit[] edits, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-    public Task<SettingProblem[]> ChangeAsync(SettingsRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<SettingProblem[]> ChangeAsync(SettingsRequest request, CancellationToken cancellationToken)
+    {
+        SettingEdit edit = request.Edits.Single();
+        return ChangeAsync(request.Id, $"{edit.Kind} {request.Group} {request.View} {edit.Path} {edit.Value}".TrimEnd());
+    }
 
-    public Task<SettingProblem[]> SetPasswordsAsync(PasswordsRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<SettingProblem[]> SetPasswordsAsync(PasswordsRequest request, CancellationToken cancellationToken)
+    {
+        Assert.IsEmpty(request.Edits);
+        SettingPassword password = request.Passwords.Single();
+        Password = password.Text;
+        return ChangeAsync(request.Id, $"password {request.Group} {request.View} {password.Path}");
+    }
+
+    private Task<SettingProblem[]> ChangeAsync(string id, string request)
+    {
+        // A second request with the same id is the same change.
+        Add(id == Id ? $"{request} again" : request);
+        Id = id;
+        return OnChange();
+    }
 
     public Task<SettingProblem[]> UndoAsync(UndoRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
 
