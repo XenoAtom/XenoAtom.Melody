@@ -84,6 +84,26 @@ public sealed class SettingsPageTests
     }
 
     [TestMethod]
+    public void APassword_SaysWhatItBelongsTo()
+    {
+        string page = SettingsPage.Write([Parse("sample.login", """
+            "networks": {
+              "description": "The networks.", "type": "object", "default": {},
+              "additionalProperties": {
+                "description": "A network.", "type": "object", "additionalProperties": false, "required": ["ssid"],
+                "properties": {
+                  "ssid": { "description": "Its name.", "type": "string" },
+                  "password": { "description": "Its password.", "type": ["string", "null"], "minLength": 8, "maxLength": 63, "default": null, "writeOnly": true, "x-secret": true, "x-belongs-to": ["ssid"] }
+                }
+              }
+            },
+            "code": { "description": "The code of the door.", "type": ["string", "null"], "default": null, "writeOnly": true, "x-secret": true }
+            """)]);
+        Assert.Contains("| `networks/*/password` | A password with 8 to 63 characters. It can also have no value. It belongs to `ssid` in the same place. | No value | Its password. |", page);
+        Assert.Contains("| `code` | A password. It can also have no value. | No value | The code of the door. |", page);
+    }
+
+    [TestMethod]
     public void TwoGroupsWithOneName_AreRefused()
     {
         SettingsSchema schema = Parse("sample.a", "\"x\": { \"description\": \"One.\", \"type\": \"string\", \"default\": \"\" }");

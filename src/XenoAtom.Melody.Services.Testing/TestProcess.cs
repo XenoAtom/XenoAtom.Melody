@@ -52,7 +52,8 @@ internal sealed class TestProcess
     /// <summary>Starts the service.</summary>
     /// <param name="info">What System tells it. Its settings can have old ones that the service has to convert.</param>
     /// <param name="schemas">The schema of each group of settings.</param>
-    internal async Task StartAsync(StartInfo info, Dictionary<string, SettingsSchema> schemas)
+    /// <param name="getSecret">Gets the text of a password by its number.</param>
+    internal async Task StartAsync(StartInfo info, Dictionary<string, SettingsSchema> schemas, Func<int, string> getSecret)
     {
         // The methods that a connection calls run in the context in which it was started.
         _output.Follow();
@@ -69,10 +70,11 @@ internal sealed class TestProcess
                 SettingProblem[] problems = await Contract.CheckSettingsAsync(group.Name, "{}", CancellationToken.None).ConfigureAwait(false);
                 if (problems.Length > 0) throw new ArgumentException($"The service '{info.Id}' does not accept the defaults of {group.Type.Name}: {string.Join(" ", problems.AsEnumerable())}", "options");
 
-                string values = await ConvertAsync(group, schemas[group.Name], info.Settings[group.Name]).ConfigureAwait(false);
-                settings.Add(group.Name, values);
-                if (values == "{}") continue;
-                problems = await Contract.CheckSettingsAsync(group.Name, values, CancellationToken.None).ConfigureAwait(false);
+                SettingsSchema schema = schemas[group.Name];
+                JsonObject values = JsonNode.Parse(await ConvertAsync(group, schema, info.Settings[group.Name]).ConfigureAwait(false))!.AsObject();
+                settings.Add(group.Name, SettingsLayers.RevealSecrets(schema, values, getSecret).ToJsonString());
+                if (values.Count == 0) continue;
+                problems = await Contract.CheckSettingsAsync(group.Name, SettingsLayers.HideSecrets(schema, values).ToJsonString(), CancellationToken.None).ConfigureAwait(false);
                 if (problems.Length > 0) throw new ArgumentException($"The service '{info.Id}' does not accept the settings {group.Type.Name}: {string.Join(" ", problems.AsEnumerable())}", "options");
             }
             TestMachine.VerifySize(info.Id, settings);
@@ -97,7 +99,7 @@ internal sealed class TestProcess
     /// <summary>Lets the service convert its old settings, by the rule of System.</summary>
     /// <returns>The values without old settings.</returns>
     /// <exception cref="ArgumentException">The service cannot convert them.</exception>
-    private async Task<string> ConvertAsync(MelodySettingsInfo group, SettingsSchema schema, string values)
+    internal async Task<string> ConvertAsync(MelodySettingsInfo group, SettingsSchema schema, string values)
     {
         var layer = new SettingsLayer(SettingsLayers.Machine, JsonNode.Parse(values)!.AsObject());
         var converted = new List<(SettingConversion Conversion, JsonNode? Value)>();

@@ -95,4 +95,6 @@ public sealed record ProbeVersion(string Text, Guid SharedModule, string? Label)
 [JsonSerializable(typeof(ProbePicture))]
 [JsonSerializable(typeof(SettingEdit))]
 [JsonSerializable(typeof(SettingsChange))]
+[JsonSerializable(typeof(SettingProblem[]))]
+[JsonSerializable(typeof(VaultState))]
 public sealed partial class ProbeJson : JsonSerializerContext;

@@ -39,6 +39,9 @@ public sealed class GrantAttribute(string id) : Attribute
     /// <summary>Gets or sets the TCP and UDP ports on which the service can listen.</summary>
     public int[] ListenPorts { get; set; } = [];
 
+    /// <summary>Gets or sets whether the service gets the texts of the passwords in its settings, see <c>Secret</c>. An installed package or a version that the PC has deployed never gets them, whatever its name is.</summary>
+    public bool Secrets { get; set; }
+
     /// <summary>Gets or sets the kinds of scopes that the service can create.</summary>
     public string[] CreateScopes { get; set; } = [];
 

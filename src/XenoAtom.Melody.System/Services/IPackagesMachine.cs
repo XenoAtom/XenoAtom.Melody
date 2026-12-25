@@ -70,7 +70,7 @@ internal interface IPackagesMachine
     /// <exception cref="InvalidDataException">The system does not fit on the disk, or a content is damaged.</exception>
     /// <exception cref="IOException">The running system cannot be read, or the disk cannot be written.</exception>
     /// <exception cref="LinuxException">The disk cannot be written.</exception>
-    Task<string?> InstallToDiskAsync(string disk, byte[]? settings, Func<SystemCopyStep, Task> onStep, CancellationToken cancellationToken);
+    Task<string?> InstallToDiskAsync(string disk, TransferredSettings? settings, Func<SystemCopyStep, Task> onStep, CancellationToken cancellationToken);
 
     /// <summary>Orders the start of the other copy once, at the next start of the machine. It writes the disk and the firmware on another thread.</summary>
     /// <param name="waitForPc">Whether it only counts as working after the PC has confirmed it.</param>

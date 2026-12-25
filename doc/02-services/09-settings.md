@@ -26,7 +26,7 @@ These three edits form one change. The command follows it until it is saved or u
 | :--- | :--- |
 | `melody settings` | Lists the groups, and what a wrong value of each one can break |
 | `melody settings get <group>` | Shows each value, where it comes from, and what somebody has set that does not count |
-| `melody settings set <group> <path>=<text> …` | Changes one or more settings |
+| `melody settings set <group> <path>=<text> …` | Changes one or more settings. A [password](#passwords) is only its path, and the terminal asks for it |
 | `melody settings remove <group> <path> …` | Removes an entry, such as a network card, also when the image has it |
 | `melody settings reset <group> <path> …` | Goes back to the value of the image, or to the default |
 | `melody settings history <group>` | Shows the versions of what this machine has set: when, who and why, but no values |
@@ -42,9 +42,9 @@ Use commas to separate the items of a list. An empty value sets an empty list. A
 
 An entry comes from one source as a whole, so a single member of it cannot be reset. Set the member to another value, or reset the entry, such as `cards/52:54:00:12:34:56`.
 
-An agent has tools for the same: `settings_search`, `settings_get`, `settings_change`, `settings_undo` and `settings_confirm` of the [MCP server](04-from-the-pc.md#for-an-agent). Read the group with `settings_get` first. Pass its `view` to `settings_change` or `settings_undo`. The tools cannot submit or answer proposals. Use `settings_confirm` only after a person has seen that the screen still works. A raw call with `melody call` or `contract_call` can only read settings.
+An agent has tools for the same: `settings_search`, `settings_get`, `settings_change`, `settings_undo` and `settings_confirm` of the [MCP server](04-from-the-pc.md#for-an-agent). Read the group with `settings_get` first. Pass its `view` to `settings_change` or `settings_undo`. The tools cannot submit or answer proposals. Use `settings_confirm` only after a person has seen that the screen still works. No tool can set a [password](#passwords). A raw call with `melody call` or `contract_call` can only read settings.
 
-A C# program on the PC uses `MelodyDevice`, with `ChangeSettingsAsync` and the methods beside it. A service on the machine uses the contract `ISettings`.
+A C# program on the PC uses `MelodyDevice`, with `ChangeSettingsAsync` and the methods beside it. A service on the machine uses the contract `ISettings`. For its own settings, it can use [`ServiceContext`](#changes-by-the-service-itself).
 
 ## Where a Value Comes From
 
@@ -64,7 +64,7 @@ The last one of these sources that has a value wins:
 - When the same path occurs more than once in the image or on the command line, only the last value in that source counts. An invalid last value leaves the choice to the source below.
 - A kernel parameter for a group or a setting that the machine does not have has no effect, and is a warning in the log.
 - A service has five seconds to finish its checks. If it does not answer, the start fails. If the groups do not fit into the start message, System drops the largest converted value first. If there are no more converted values to drop, it uses the defaults for the largest group and checks the size again.
-- A version [deployed from the PC](04-from-the-pc.md#what-a-deployment-does) reads the settings of the installed service. Without an installed version it uses only its defaults. While such a version runs, its settings cannot be changed.
+- A version [deployed from the PC](04-from-the-pc.md#what-a-deployment-does) reads the settings of the installed service, but gets none of its [passwords](#passwords). Without an installed version it uses only its defaults. While such a version runs, its settings cannot be changed.
 
 ## Replaced Settings
 
@@ -177,6 +177,79 @@ public async Task StartAsync(CancellationToken cancellationToken)
 }
 ```
 
+### Changes by the service itself
+
+A service can [change its own settings](01-writing-a-service.md#the-service-changes-its-own-settings) while it runs, for example because its app has a page for them. System checks such a change like each other one. Then the process uses the new values without a new start:
+
+| What happens | What System does |
+| :--- | :--- |
+| The service does not say within 10 seconds that it uses the new values, or says that it cannot | It starts the service again with the old values. |
+| The service uses them | It waits 3 seconds, and for the confirmation when the risk needs one. Then it saves the values. |
+| The service fails before that, or nobody confirms in time | It starts the service again with the old values. |
+| The new values are the same as the present ones | It saves the change, and the service has nothing to do. |
+
+- **The service gets no more rights by this.** It can change only its own groups. It cannot set a password or confirm its own change. A group with `WeakensSecurity` still needs [a person's approval](#ask-a-person).
+- **Only a new process can receive a password.** If the change would make a lost password usable again, use `melody settings set` instead. System then starts the service again with that password.
+- **An app can follow and confirm the change** without a permission for `melody.settings`. It gives the service a random id for the change, and uses the same id with `WatchChangeAsync` and `ConfirmAsync`. This works only for a change that a service makes in its own settings.
+- **A service can ask for 10 changes, and then for one more every 5 minutes.** Each request counts, even when System is busy or refuses it. System keeps at most five [earlier versions](#files) from the service itself. This leaves room for changes made by a person.
+- **Only the version that is installed can do this**, and only in the normal system. A version deployed from the PC cannot, because nothing of it is saved.
+
+## Passwords
+
+A setting can be a password. Anyone who can read the settings can see whether a password is set. Only the service gets its text. No service in the image of Melody has a password yet. [All Settings](10-all-settings.md) says of each setting whether it is one.
+
+`melody settings set` takes only the path of a password, also together with other settings. The terminal then asks for the text twice, and does not show it:
+
+```sh
+melody settings set sample.login account=me password
+```
+
+> [!WARNING]
+> Melody does not encrypt its disk yet. **Whoever takes the disk, or a copy of it, can read each password.** This can include one that you have replaced or removed, because the disk only marks its space as free.
+
+- **There is no other way in.** A password does not go into an argument, a file or a script, because each of them keeps it. An agent cannot set one either. A question for [another person](#ask-a-person) never has one.
+- **There is no way out.** `melody settings get` shows `(password)`. In JSON, `{ "$secret": true }` stands for a password, and `null` for none.
+- **Only a service of the image can get one**, and only when the image [grants](02-service-manager.md#grants) it `Secrets = true`. A package cannot, also when it replaces a service of the image or has its name. A version deployed from the PC gets none, because the PC can read its memory.
+- **A password comes only from the machine.** The image and the kernel command line cannot set one. A list cannot have passwords, but each entry of a dictionary can.
+
+### What a password belongs to
+
+A password is only for the account or the network that it was typed for. The service [says which settings these are](01-writing-a-service.md#a-password). **When one of them would change and the password would stay, System refuses the change.** So nobody can send the password of one server to another one. Set the password again in the same change, or set it to `null` when there is none.
+
+| Command | What happens to a password |
+| :--- | :--- |
+| `reset`, and `set` of another value | The same rule counts for them. |
+| `undo` | System does not keep earlier passwords. The present one stays when it still belongs to the earlier values. Otherwise System refuses, and you set the values and the password yourself. An undo to a version without a password removes it. |
+| `export` | The file has `{ "$secret": true }`, and not the text. |
+| `apply` and `edit` | `{ "$secret": true }` keeps the present password, by the same rule. Another machine has none that could stay. Write `null` into the file for it, and set the password after `apply`. |
+
+### A lost password
+
+A password can be set, but not usable: its file is missing or damaged, or a kernel parameter changes what it belongs to. This is not the same as no password, so System does not hide it. `melody settings get` shows `(password that cannot be used any more)`, and in JSON it is `{ "$secret": false }`. The service learns that [its password is lost](01-writing-a-service.md#a-password). System leaves out an entry of a dictionary whose password is lost, also when the image has the same entry.
+
+A lost password still belongs to the same settings. To change them, set the password again in the same change or explicitly clear it. System refuses to install Melody on another disk while a password is lost.
+
+### Where the text can be
+
+| Place | What protects it there |
+| :--- | :--- |
+| The terminal | It does not show what you type after the question. It shows keys that you press before the question. |
+| The command `melody`, or a program with `MelodyDevice` | Only its memory has the text, and only for this change. No file and no message has it. |
+| The connection | [TLS 1.3](../01-design/04-capabilities-and-security.md#access-from-the-pc) with the keys of both sides. |
+| `melody.devlink`, where this connection ends | It passes the message on and logs nothing of it. While its [diagnostics](07-hot-reload-and-profilers.md#passwords) are open, the PC sends no password, and System takes none. |
+| System | Its memory has the text during a change, and at each start of the service. Its own diagnostics are never open. |
+| `/melody/state/secrets/<service>/` | Only System can read the folder. The file is not encrypted. The [file of the group](#files) has only a number. |
+| The start message for the service | It goes over the connection between System and this one process. A check of new values never has the text. |
+| The service | Its code can do anything with the text, so the image must trust it. The type [`Secret`](01-writing-a-service.md#a-password) never writes its text into a log, a message or JSON by itself. |
+| Diagnostics of .NET | A service with a password never gets the text while [they are open](07-hot-reload-and-profilers.md#passwords). |
+| A crash report | It has no memory of the process. The registers of the thread that crashed can still have a few characters. |
+| A dump of System itself, before `melody.crash` runs | [`/melody/crash-early`](../01-design/02-boot-and-self-hosting.md#no-crash-is-lost) can have the memory of System, and so the text. Only System can read this folder, and it deletes each dump when the crash service has it. |
+| An installation | The text is in a [file of its own](../01-design/02-boot-and-self-hosting.md#installing-on-another-disk) on the first partition of the new disk. The first start erases it. |
+
+The log, errors, the history, exports, questions and the answers of all tools have only the name of the setting, and whether there is a password.
+
+**On a development image, a paired PC can replace System or `melody.devlink`**, and then read every password. So whoever has the key of such a PC must be trusted with them too.
+
 ## The Machine Itself
 
 The name and the time zone of the machine are settings too:
@@ -206,7 +279,7 @@ System owns this group. An image cannot set either value. No service needs to re
 
 | Who | What happens |
 | :--- | :--- |
-| `melody.devlink` | It announces the new name. It keeps the old announcement until the new one is visible or five seconds have passed. Your PC recognizes the machine by its key. The pairing, open connections and name you use with `--device` stay the same. |
+| `melody.devlink` | It announces the new name. It keeps the old announcement for two more seconds after a first network card has announced the new name, so that its other addresses and cards can follow. After five seconds, the old one ends in any case. Your PC recognizes the machine by its key. The pairing, open connections and name you use with `--device` stay the same. |
 | `melody.dashboard` | It shows all times in the new time zone at once. |
 | `melody.network` | The DHCP server hears of the new name after the next start of the service. |
 | Each other service | A process gets both values at its start and keeps them: `Environment.MachineName` and `TimeZoneInfo.Local` change with its next start. |
@@ -273,7 +346,7 @@ Everybody who may open the contract `melody.settings` can list the groups, read 
 
 - **No package gets `melody.settings/change`**, because a program that has it can answer for a person.
 - **Each [paired PC](../01-design/04-capabilities-and-security.md#access-from-the-pc)** has all three. `melody.devlink` tells System which PC asks, so the history names the PC, and one PC cannot confirm the change of another one.
-- **Settings are not secrets.** Whoever has `read` sees all values. System logs the names of the settings that change, not their values or the keys of entries. The [kernel logs its command line](../01-design/04-capabilities-and-security.md#services-and-their-settings), including `melody.set`.
+- **Settings are not secrets**, except [passwords](#passwords). Whoever has `read` sees all other values. System logs the names of the settings that change, not their values or the keys of entries. The [kernel logs its command line](../01-design/04-capabilities-and-security.md#services-and-their-settings), including `melody.set`.
 
 ## Ask a Person
 
@@ -313,6 +386,7 @@ Each group has a file of its own:
 /melody/state/settings/melody.network/main.json               the group melody.network
 /melody/state/settings/melody.network/wifi.json               the group melody.network.wifi
 /melody/state/settings/melody.network/earlier/main.12.json    an earlier version of the first one
+/melody/state/secrets/sample.login/main.json                  the passwords of the group sample.login
 ```
 
 - A file has only what this machine sets, with its version, and who has changed it, when and why.
@@ -322,6 +396,8 @@ Each group has a file of its own:
 - The folder `earlier/` keeps up to ten earlier versions. Version 0 includes any settings inherited from the earlier file. System checks an undo against the current image and kernel command line. If it changes the saved settings, it creates a new revision.
 - After a failed write, System reads the file again. If it finds a readable version, that version counts. Otherwise System keeps the last known values in memory and refuses further changes to the group until the file can be read.
 - A damaged file costs only its own group. The last earlier version that System can read counts instead, or only the other sources when there is none. The log and `melody settings get` tell why. The next change keeps the damaged file in `earlier/`, with a name such as `main.12.bad`.
+- The file of a group has a number for each password, such as `{ "$secret": 14 }`, and the file below `secrets` has its text. System writes a new text before the group names it. It deletes an old text only after the disk has the group without it. After a power cut, the group has its old password or the new one. The next start of the service deletes a text that no group names. System never uses a number twice, and never accepts one from a client.
+- After a [rollback](05-packages-and-updates.md#a-new-image), an earlier version of Melody can find a password that it does not know. It keeps the number, and `melody settings get` shows it as a problem. It neither reads nor deletes the text. After the next update, the password counts again. If somebody has changed what it belongs to in the meantime, it is [lost](#a-lost-password).
 - System keeps members that only the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) understands. It refuses an edit that would discard them and an undo that would change them.
 - The files of a package stay when somebody removes the package, and go away when its data is removed too.
 - [`melody setup`](05-packages-and-updates.md#the-first-installation) takes the settings along to the new disk, without those of packages and without `earlier/`. [Installing on Another Disk](../01-design/02-boot-and-self-hosting.md#installing-on-another-disk) says how. What somebody changes later on the stick stays on the stick.
@@ -352,5 +428,6 @@ The log has a warning for each value of a setting that has no new name, such as 
 | Edits in one request | 64 |
 | Results of a search | 20 |
 | The reason of a change | One line of 200 characters |
-| Earlier versions of a group | 10 |
+| Earlier versions of a group | 10, at most 5 of them from the service itself |
+| A password | 1,024 characters, without control characters. Its text counts for the 48 KiB of the start message |
 | Changes and questions that System remembers after their end | 20, until its next start |

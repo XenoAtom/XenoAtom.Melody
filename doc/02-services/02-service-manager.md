@@ -51,6 +51,7 @@ A service gets what it [asks for](01-writing-a-service.md#what-a-service-asks-fo
 | `KernelRights` | Privileges of the kernel, such as `KernelRight.SetTime` |
 | `Programs` | Programs of the image that the service can start, such as `mke2fs` |
 | `Network`, `ListenPorts` | The network, and the ports to listen on |
+| `Secrets` | The texts of the [passwords](09-settings.md#passwords) in its settings. Only the version in the image gets them, and never a package or a version deployed from the PC |
 | `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | 96 MiB, 32 processes and threads, 100 percent of one processor, and 512 files, connections included, when the image does not say more |
 
 **A grant is for all [major versions](01-writing-a-service.md#a-new-version) of a contract**, because it does not name one. So a client can move to a new version without a change of the image. It still gets in each version only what it asks for there, and the level of a permission is the one of that version: `set` can be harmless in the first version, and need `melody.time/set` for the second one. The right of an [installed package](05-packages-and-updates.md#what-a-package-may-do) has no version either. When a package uses two versions with different levels, the higher one counts. Otherwise, a package could offer itself a version with a lower level.

@@ -110,13 +110,13 @@ internal sealed class LinuxPackagesMachine : IPackagesMachine
     }
 
     /// <inheritdoc />
-    public Task<string?> InstallToDiskAsync(string disk, byte[]? settings, Func<SystemCopyStep, Task> onStep, CancellationToken cancellationToken) => Task.Run(async () =>
+    public Task<string?> InstallToDiskAsync(string disk, TransferredSettings? settings, Func<SystemCopyStep, Task> onStep, CancellationToken cancellationToken) => Task.Run(async () =>
     {
         BootCopy current = GetCurrent();
         byte[] pairing = KernelRights.ReadPairing() ?? throw new InvalidOperationException("This machine is not paired, so nobody could reach the installed system. Start it from a stick that 'melody usb' has made.");
         using SystemInstaller installer = SystemInstaller.Open(current, BlockDeviceDiscovery.EnumerateDisks(), disk);
         var clock = Stopwatch.StartNew();
-        return await installer.WriteAsync(pairing, settings, async step =>
+        return await installer.WriteAsync(pairing, settings?.Settings, settings?.Secrets, async step =>
         {
             Log.Info($"Installation on {disk}: {step}, after {clock.ElapsedMilliseconds} ms.");
             await onStep(step).ConfigureAwait(false);

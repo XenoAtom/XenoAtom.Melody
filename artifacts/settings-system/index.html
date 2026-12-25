@@ -435,7 +435,7 @@ public static TimeSettings Replace(TimeSettings old) =&gt; new() { Sources = …
     <li><strong>No call returns it.</strong> Pages, agents, history and export only see that it is set.</li>
     <li><strong>One service gets it</strong>, with its settings at the start. The file is only for System.</li>
     <li><strong>An agent does not type it.</strong> It adds the network without the password, and gives the person the command that asks for it.</li>
-    <li><strong>A password belongs to its network.</strong> When the name of the network changes, System drops it. Otherwise, somebody could make the machine use it at a network of their own.</li>
+    <li><strong>A password belongs to its network.</strong> The name of the network cannot change while the password stays. Otherwise, somebody could make the machine use it at a network of their own.</li>
   </ul>
   <p class="block">Until Melody can encrypt its disk, whoever takes the disk can read the password. The documentation says so.</p>
 </section>

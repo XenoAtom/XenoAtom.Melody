@@ -10,7 +10,7 @@ using XenoAtom.Melody.Services;
 [assembly: Target("large", Includes = ["small"], IsDefault = true)]
 [assembly: Grant("test.one", Uid = 990)]
 [assembly: Grant("test.two", Uid = 991, Devices = ["input", "gpu:write"], KernelRights = [KernelRight.SetTime, KernelRight.ReadKernelLog], Programs = ["mke2fs", "mkfs.fat"], Contracts = ["melody.log/read"], Network = true,
-    ListenPorts = [80, 7700], CreateScopes = ["user"], MemoryMiB = 128, Processes = 0, CpuPercent = 50, OpenFiles = 100)]
+    ListenPorts = [80, 7700], Secrets = true, CreateScopes = ["user"], MemoryMiB = 128, Processes = 0, CpuPercent = 50, OpenFiles = 100)]
 [assembly: Setting("test.one", "servers", "a, b")]
 [assembly: Setting("test.one", "servers", "")]
 [assembly: TrustedOwner("XenoAtom", PermissionLevel.Restricted)]
@@ -46,6 +46,7 @@ public sealed class ImageDeclarationReaderTests
         Assert.AreEqual(990, one.Uid);
         Assert.AreEqual(new ResourceLimits(), one.Limits);
         Assert.IsFalse(one.Network);
+        Assert.IsFalse(one.Secrets);
         Assert.IsEmpty(one.Contracts);
 
         Assert.AreEqual(991, two.Uid);
@@ -55,6 +56,7 @@ public sealed class ImageDeclarationReaderTests
         CollectionAssert.AreEqual(new[] { "mke2fs", "mkfs.fat" }, two.Programs);
         CollectionAssert.AreEqual(new[] { "melody.log/read" }, two.Contracts);
         Assert.IsTrue(two.Network);
+        Assert.IsTrue(two.Secrets);
         CollectionAssert.AreEqual(new[] { 80, 7700 }, two.ListenPorts);
         CollectionAssert.AreEqual(new[] { "user" }, two.CreateScopes);
         Assert.AreEqual(new ResourceLimits { MemoryMiB = 128, Processes = 0, CpuPercent = 50, OpenFiles = 100 }, two.Limits, "The 0 is a mistake that the check of the grant has to see.");

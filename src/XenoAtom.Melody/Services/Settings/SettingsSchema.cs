@@ -35,6 +35,9 @@ internal sealed class SettingsSchema
     // The mark of its attribute [ReplacedBy]
     private const string Deprecated = "deprecated", ReplacedBy = "x-replaced-by";
 
+    // The marks of a password: the type Secret has the first two, and the attribute [BelongsTo] the third one.
+    private const string WriteOnly = "writeOnly", IsSecret = "x-secret", BelongsTo = "x-belongs-to";
+
     private SettingsSchema(string name, SettingRisk risk, SettingNode root)
     {
         Name = name;
@@ -74,6 +77,8 @@ internal sealed class SettingsSchema
             if (keywords.Find("x-live") is not null) throw keywords.Fail("is live, which this version of Melody does not support yet");
             SettingNode root = ReadRecord(keywords, string.Empty, level: 1);
             VerifyReplacements(root);
+            if (risk == SettingRisk.WeakensSecurity && HasSecret(root))
+                throw keywords.Fail($"has a password and the risk {nameof(SettingRisk.WeakensSecurity)}. A person has to allow each change of such a group after a question, and a question never has a password, so nobody could set it");
             return new SettingsSchema(name, risk, root);
         }
         catch (InvalidOperationException exception)
@@ -112,11 +117,32 @@ internal sealed class SettingsSchema
         {
             string name = property.Name;
             if (!SettingPath.IsName(name)) throw keywords.Fail($"has the member '{name}'. A name has {SettingPath.NameRule}");
+            if (name == SecretReference.Name) throw keywords.Fail($"has the member '{name}'. This name stands for a password");
             if (members.Exists(member => member.Name == name)) throw keywords.Fail($"has the member '{name}' twice");
             members.Add(ReadMember(property.Value, SettingPath.Append(path, name), name, required.Contains(name), level));
         }
         if (Array.Find(required, name => !members.Exists(member => member.Name == name)) is { } missing) throw keywords.Fail($"requires '{missing}', which it does not have");
+        VerifySecrets(members, path);
         return new SettingNode(SettingShape.Record, keywords.GetDescription()) { Members = [.. members] };
+    }
+
+    /// <summary>Checks what the passwords of a record belong to.</summary>
+    private static void VerifySecrets(List<SettingMember> members, string path)
+    {
+        foreach (SettingMember secret in members)
+        {
+            string subject = $"'{SettingPath.Append(path, secret.Name)}' belongs to";
+            foreach (string name in secret.BelongsTo)
+            {
+                if (name == secret.Name) throw new InvalidDataException($"{subject} itself");
+                if (members.Find(member => member.Name == name) is not { } other) throw new InvalidDataException($"{subject} '{name}', which is not beside it");
+                if (other.Type.Shape == SettingShape.Secret) throw new InvalidDataException($"{subject} '{name}', which is a password too");
+                if (other.Type.Shape == SettingShape.Dictionary) throw new InvalidDataException($"{subject} '{name}', which has entries");
+
+                // Only the service can convert an old value, so System would not know what the password is for.
+                if (other.ReplacedBy is not null || members.Exists(member => member.ReplacedBy == name)) throw new InvalidDataException($"{subject} '{name}', which is replaced or replaces another one");
+            }
+        }
     }
 
     /// <summary>Checks which settings are replaced. The build of the service does this too, but a package can come from somewhere else.</summary>
@@ -129,13 +155,22 @@ internal sealed class SettingsSchema
             if (name == member.Name) throw new InvalidDataException($"{subject} itself");
             if (root.Find(name) is not { } replacement) throw new InvalidDataException($"{subject} '{name}', which the group does not have");
             if (replacement.ReplacedBy is not null) throw new InvalidDataException($"{subject} '{name}', which is replaced too");
+
+            // A conversion would need the text, and the newer setting would get the right to a password by its name alone.
+            if (HasSecret(member.Type) || HasSecret(replacement.Type)) throw new InvalidDataException($"{subject} '{name}', and one of them has a password. A person has to enter it again, so only a new setting without this mark is possible");
         }
     }
+
+    /// <summary>Gets whether a value is a password, or has one in an entry.</summary>
+    internal static bool HasSecret(SettingNode type) => type.Shape == SettingShape.Secret || (type.Element is { } element && HasSecret(element)) || Array.Exists(type.Members, static member => HasSecret(member.Type));
 
     private static SettingMember ReadMember(JsonElement schema, string path, string name, bool isRequired, int level)
     {
         SettingNode type = ReadValue(schema, path, level, isMember: true);
         JsonElement? value = schema.TryGetProperty("default", out JsonElement found) ? found.Clone() : null;
+
+        // System drops a password that does not fit any more. And nobody else than a person sets one, so the message does not repeat what is there.
+        if (type.Shape == SettingShape.Secret && (isRequired || !type.CanBeNull || value is not { ValueKind: JsonValueKind.Null })) throw new InvalidDataException($"'{path}' is a password, so it cannot be required, and its default value can only be null");
         if (isRequired == value is not null) throw new InvalidDataException($"'{path}' {(isRequired ? "is required and has a default value" : "has no default value")}");
         if (value is { } json)
         {
@@ -147,7 +182,15 @@ internal sealed class SettingsSchema
             // System writes each other value like this, so a service sees only one spelling.
             if (json.ValueKind == JsonValueKind.String && json.GetString() != usual!.GetValue<string>()) throw new InvalidDataException($"the default value of '{path}' has another spelling than the usual one: {usual.ToJsonString()}");
         }
-        return new SettingMember(name, type, value) { ReplacedBy = ReadReplacement(schema, path) };
+        return new SettingMember(name, type, value) { ReplacedBy = ReadReplacement(schema, path), BelongsTo = ReadBelongsTo(schema, path) };
+    }
+
+    /// <summary>Reads what a password belongs to. Only <see cref="ReadValue"/> knows whether the keyword can be there, and only <see cref="VerifySecrets"/> knows the other members.</summary>
+    private static string[] ReadBelongsTo(JsonElement schema, string path)
+    {
+        if (!schema.TryGetProperty(BelongsTo, out JsonElement value)) return [];
+        string[] names = value.ValueKind == JsonValueKind.Array && value.EnumerateArray().All(static item => item.ValueKind == JsonValueKind.String) ? [.. value.EnumerateArray().Select(static item => item.GetString()!)] : [];
+        return names.Length > 0 && names.Distinct(StringComparer.Ordinal).Count() == names.Length ? names : throw new InvalidDataException($"'{path}' has a '{BelongsTo}' that is not a list of different names");
     }
 
     /// <summary>Reads the mark of a setting that a newer one replaces. Only <see cref="ReadValue"/> knows whether it can be there.</summary>
@@ -165,10 +208,12 @@ internal sealed class SettingsSchema
         string subject = isMember ? $"'{path}'" : $"a value of '{path}'";
         string type = Keywords.GetType(schema, subject, out bool canBeNull);
         bool isChoice = type == "string" && schema.TryGetProperty("enum", out _);
+        bool isSecret = type == "string" && (schema.TryGetProperty(IsSecret, out _) || schema.TryGetProperty(WriteOnly, out _));
         string[] known = type switch
         {
             "boolean" => [],
             "integer" or "number" => ["format", "minimum", "maximum"],
+            "string" when isSecret => ["minLength", "maxLength", WriteOnly, IsSecret, BelongsTo],
             "string" => isChoice ? ["enum", "x-enum-descriptions"] : ["minLength", "maxLength", "x-format"],
             "array" when isMember => ["items", "maxItems"],
             "object" when isMember => ["additionalProperties", "maxProperties", "x-key-format"],
@@ -185,12 +230,19 @@ internal sealed class SettingsSchema
             case "integer" or "number":
                 return ReadNumber(keywords, type == "integer" ? SettingShape.Integer : SettingShape.Number, description, canBeNull);
 
+            case "string" when isSecret:
+                if (keywords.Get(WriteOnly).ValueKind != JsonValueKind.True || keywords.Get(IsSecret).ValueKind != JsonValueKind.True) throw keywords.Fail($"has a '{WriteOnly}' or a '{IsSecret}' that is not true");
+
+                // A list is replaced as a whole, so nobody could say which of its passwords stays.
+                if (!isMember) throw keywords.Fail("is a password, which a list cannot have. Use a dictionary whose entries have one");
+                (int? shortest, int? longest) = GetLengths();
+                return new SettingNode(SettingShape.Secret, description) { CanBeNull = canBeNull, MinLength = shortest, MaxLength = longest };
+
             case "string" when isChoice:
                 return new SettingNode(SettingShape.Choice, description) { CanBeNull = canBeNull, Choices = ReadChoices(keywords, canBeNull) };
 
             case "string":
-                (int? minLength, int? maxLength) = (keywords.GetCount("minLength"), keywords.GetCount("maxLength"));
-                if (minLength > maxLength) throw keywords.Fail("has a minimum length above the maximum");
+                (int? minLength, int? maxLength) = GetLengths();
                 return new SettingNode(SettingShape.Text, description) { CanBeNull = canBeNull, MinLength = minLength, MaxLength = maxLength, Format = keywords.FindEnum<TextFormat>("x-format") };
         }
 
@@ -207,6 +259,12 @@ internal sealed class SettingsSchema
             KeyFormat = keywords.FindEnum<TextFormat>("x-key-format"),
             Element = ReadRecord(entry, $"{path}/*", last),
         };
+
+        (int? Shortest, int? Longest) GetLengths()
+        {
+            (int? shortest, int? longest) = (keywords.GetCount("minLength"), keywords.GetCount("maxLength"));
+            return shortest > longest ? throw keywords.Fail("has a minimum length above the maximum") : (shortest, longest);
+        }
     }
 
     private static SettingNode ReadNumber(Keywords keywords, SettingShape shape, string description, bool canBeNull)

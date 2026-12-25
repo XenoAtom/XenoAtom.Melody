@@ -226,6 +226,19 @@ public sealed class PackagePlanTests
         StringAssert.StartsWith(Create(CreateImage(), zone).LeftOut.Single().Reason, $"PLAN012: sample.zone 1.0.0 asks for {asked}, which no package gets: it could answer for a person.");
     }
 
+    /// <summary>Not a new one, and not one that takes the name of a service of the image, which would get what a person has typed for that one.</summary>
+    [TestMethod]
+    [DataRow("sample.zone", PackageSource.Pc)]
+    [DataRow("sample.zone", Owner)]
+    [DataRow("sample.clock", Owner)]
+    public void PackageWithAPassword_IsLeftOut(string id, string source)
+    {
+        PackageEntry package = Add(id, $"{UseLog}, {TestSettings.Manifest(id, $"{TestSettings.Zone}, {TestSettings.Password}")}", version: "1.1.0", source, accepted: ["replace:sample.clock"]);
+        PackagePlan plan = Create(CreateImage(isDevelopment: true), package);
+        Assert.AreEqual($"PLAN012: {id} 1.1.0 has a password among its settings. Only a service of the image can get one, and no package can, whatever its name is.", plan.LeftOut.Single().Reason);
+        Assert.IsEmpty(plan.Installed.FindErrors());
+    }
+
     [TestMethod]
     public void PackageThatAsksAPersonForAChange_IsPossible()
     {

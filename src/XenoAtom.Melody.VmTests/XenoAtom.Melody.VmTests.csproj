@@ -41,6 +41,7 @@
   <ItemGroup>
     <DeployedServiceProject Include="..\XenoAtom.Melody.ProbeService\XenoAtom.Melody.ProbeService.csproj" />
     <DeployedServiceProject Include="..\XenoAtom.Melody.GrantedProbeService\XenoAtom.Melody.GrantedProbeService.csproj" />
+    <DeployedServiceProject Include="..\XenoAtom.Melody.VaultService\XenoAtom.Melody.VaultService.csproj" />
     <DeployedServiceProject Include="..\XenoAtom.Melody.EarlierTimesService\XenoAtom.Melody.EarlierTimesService.csproj" />
     <DeployedServiceProject Include="..\XenoAtom.Melody.LaterTimesService\XenoAtom.Melody.LaterTimesService.csproj" />
     <DeployedServiceProject Include="..\XenoAtom.Melody.NetworkService\XenoAtom.Melody.NetworkService.csproj" />

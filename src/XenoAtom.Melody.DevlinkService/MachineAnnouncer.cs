@@ -23,6 +23,10 @@ internal sealed class MachineAnnouncer : IAsyncDisposable
     // The network needs about a second to accept a name. Without a card, it never does.
     private static readonly TimeSpan s_maxAnnouncement = TimeSpan.FromSeconds(5);
 
+    // XenoAtom.Mdns announces a name separately with IPv4 and with IPv6 on each card, and tells only of the first of these announcements. The others came at most 0.23 s later in a virtual machine. RFC 6762
+    // lets a machine wait a second longer when two of them ask for the same name at once. A member of the library that tells of all announcements would replace this pause.
+    private static readonly TimeSpan s_otherAnnouncements = TimeSpan.FromSeconds(2);
+
     private readonly MdnsNetwork _cards = new();
     private readonly MdnsResponder _responder;
     private readonly Logger _log;
@@ -88,14 +92,20 @@ internal sealed class MachineAnnouncer : IAsyncDisposable
             _announcement = added = Add(name);
         }
 
-        // Keep a visible name until the new one is announced. With no card there is nothing to withdraw, so do not delay the next name.
+        // Keep a visible name until the new one is announced everywhere. With no card there is nothing to withdraw, so do not delay the next name.
         if (old.IsAnnounced)
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopping);
             limit.CancelAfter(s_maxAnnouncement);
-            await added.WaitUntilAnnouncedAsync(limit.Token).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+            await WaitUntilAnnouncedEverywhereAsync(added, limit.Token).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
         }
         await old.DisposeAsync();
+
+        static async Task WaitUntilAnnouncedEverywhereAsync(MdnsAnnouncement announcement, CancellationToken cancellationToken)
+        {
+            await announcement.WaitUntilAnnouncedAsync(cancellationToken);
+            await Task.Delay(s_otherAnnouncements, cancellationToken);
+        }
     }
 
     /// <summary>Says goodbye, so that the PC does not look for a machine that is off.</summary>

@@ -98,6 +98,33 @@ public sealed class SettingsStoreTests
     }
 
     [TestMethod]
+    public void AtMostFiveEarlierVersionsAreFromTheService_EvenWhenThereIsRoom()
+    {
+        SettingsStore store = CreateStore();
+        for (int i = 1; i <= 8; i++) store.Save(Clock, Clock, Image, new JsonObject { ["greeting"] = $"service {i}" }, new SettingsAuthor(Clock), []);
+        Assert.AreSequenceEqual(new[] { 8, 7, 6, 5, 4, 3, 0 }, store.LoadHistory(Clock, Clock, Image).Select(static version => version.Revision));
+        Save(store, "person");
+        Assert.AreSequenceEqual(new[] { 9, 8, 7, 6, 5, 4, 0 }, store.LoadHistory(Clock, Clock, Image).Select(static version => version.Revision));
+    }
+
+    [TestMethod]
+    public void ChangesOfTheServiceItself_LeavePlaceForTheOthers()
+    {
+        SettingsStore store = CreateStore();
+        for (int i = 1; i <= 8; i++) Save(store, $"person {i}");
+        for (int i = 9; i <= 30; i++) store.Save(Clock, Clock, Image, Values($$"""{ "greeting": "service {{i}}" }"""), new SettingsAuthor(Clock), []);
+
+        // Five of a person, and five of the service.
+        AssertFiles([.. Enumerable.Range(4, 5).Concat(Enumerable.Range(25, 5)).Select(static number => $"earlier/main.{number}.json"), "main.json"]);
+        for (int i = 31; i <= 36; i++) Save(store, $"person {i}");
+        AssertFiles([.. Enumerable.Range(26, 10).Select(static number => $"earlier/main.{number}.json"), "main.json"]);
+
+        // A PC with the name of the service is not the service, and neither is a service that calls for a PC.
+        for (int i = 37; i <= 50; i++) store.Save(Clock, Clock, Image, Values($$"""{ "greeting": "pc {{i}}" }"""), new SettingsAuthor(Clock, Clock), []);
+        AssertFiles([.. Enumerable.Range(40, 10).Select(static number => $"earlier/main.{number}.json"), "main.json"]);
+    }
+
+    [TestMethod]
     public void OnlyTheOwner_CanReadTheFiles()
     {
         if (OperatingSystem.IsWindows())

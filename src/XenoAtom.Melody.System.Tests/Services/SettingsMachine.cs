@@ -9,6 +9,7 @@ using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Control;
 using XenoAtom.Melody.SystemHost;
 
 namespace XenoAtom.Melody.System.Tests;
@@ -24,6 +25,7 @@ internal sealed class SettingsMachine : IAsyncDisposable
     private readonly TestSockets _sockets = TestSockets.Create(isReal: false);
     private readonly List<JsonRpcConnection> _connections = [];
     private readonly BrokerClient _devlink = new("melody.devlink", 908, null);
+    private readonly bool _allowsPasswords;
     private ISettings? _reader, _editor;
 
     // The services that call melody.settings, with what the image grants to them. They never run here.
@@ -50,8 +52,10 @@ internal sealed class SettingsMachine : IAsyncDisposable
     /// <param name="mode">Whether the values of this machine count.</param>
     /// <param name="id">Another id of the service, which is then the name of its group too.</param>
     /// <param name="system">Uses the settings of the machine itself, or <see langword="null"/> without them. They are the first group then.</param>
-    internal SettingsMachine(string folder, string image = "{}", bool hasDisplay = false, BootSetting[]? commandLine = null, SettingRisk risk = SettingRisk.None, string? members = null, SettingsMode mode = SettingsMode.Normal, string id = Clock, MachineService? system = null)
+    /// <param name="allowsPasswords">Whether the image allows the service to have passwords.</param>
+    internal SettingsMachine(string folder, string image = "{}", bool hasDisplay = false, BootSetting[]? commandLine = null, SettingRisk risk = SettingRisk.None, string? members = null, SettingsMode mode = SettingsMode.Normal, string id = Clock, MachineService? system = null, bool allowsPasswords = true)
     {
+        _allowsPasswords = allowsPasswords;
         Root = Path.Combine(folder, "state", "settings");
         ServiceEntry service = ManagerHarness.Service(id);
         members ??= $"{TestSettings.Zone}, {TestSettings.Place}, {TestSettings.Cards}";
@@ -112,7 +116,7 @@ internal sealed class SettingsMachine : IAsyncDisposable
                 Id = client.Key,
                 Uid = 920 + i,
                 Contracts = client.Value is [ServiceRule.AllContracts] ? client.Value : [.. client.Value.Select(static permission => $"melody.settings{ServiceRule.PermissionSeparator}{permission}")],
-            })],
+            }), new ServiceRule { Id = id, Uid = 919, Secrets = _allowsPasswords }],
         });
 
         static ServiceEntry CreateClient(string id, string[] permissions)
@@ -169,6 +173,14 @@ internal sealed class SettingsMachine : IAsyncDisposable
 
     /// <summary>Opens <c>melody.settings</c> for a service that can only ask for a change.</summary>
     internal ISettings OpenAsker() => Open("sample.asker", "read", "propose");
+
+    /// <summary>Lets a developer start services with diagnostics, as System does. Nothing can be deployed.</summary>
+    /// <param name="folders">The folders of the deployments.</param>
+    internal async Task<IDeploy> StartDeploymentsAsync(DeploymentFolders folders)
+    {
+        await Harness.RunAsync(manager => Broker.Provide<IDeploy>(new DeploymentManager(manager, folders.CreateStorage(), new NoDeployments(), Gate, "image", folders.Run, Harness.Time) { FindDiagnosticsProblem = Settings.FindDiagnosticsProblemAsync }));
+        return Connect(_devlink, contract: "melody.deploy").GetClient<IDeploy>();
+    }
 
     /// <summary>Tells System that a PC is not paired any more, as <c>melody.devlink</c> does.</summary>
     internal Task RemovePcAsync(RelayedPc pc) => Harness.RunAsync(_ => Broker.RemovePc(_devlink, pc.Key));
@@ -234,7 +246,7 @@ internal sealed class SettingsMachine : IAsyncDisposable
         SettingsChange end = await UntilAsync(client, id);
         Assert.AreNotEqual(SettingsResult.Running, end.Result);
         Assert.IsNull(await Harness.RunAsync(_ => Gate.Busy), "The gate is open.");
-        Assert.IsNull((await ReadAsync(client, (await client.ListAsync()).First().Name)).Trial);
+        Assert.IsNull((await ReadAsync((await client.ListAsync()).First().Name)).Trial);
         return end;
     }
 
@@ -304,6 +316,26 @@ internal sealed class SettingsMachine : IAsyncDisposable
         return await EndAsync(_editor, id);
     }
 
+    /// <summary>Changes the first group as the service itself does, from its last process.</summary>
+    /// <param name="edits">The change.</param>
+    /// <param name="id">The id that a client has given to the service, or <see langword="null"/>.</param>
+    /// <param name="reason">The reason.</param>
+    /// <returns>What the service has to use now, or what is wrong.</returns>
+    internal async Task<ServiceSettingsAnswer> ChangeOwnAsync(SettingEdit[] edits, string? id = null, string? reason = null)
+    {
+        FakeProcess process = Harness.Launcher.Last(Service);
+        ServiceSettingsAnswer answer = await RunAsync(settings => settings.ChangeOwnAsync(new ServiceSettingsRequest(Service, edits, id, reason), Service, process));
+        if (answer.Values is not null) process.TrySettings();
+        return answer;
+    }
+
+    /// <summary>The last process of the service says what it has done with the values of its change.</summary>
+    internal async Task UseOwnAsync(string? problem = null)
+    {
+        FakeProcess process = Harness.Launcher.Last(Service);
+        await Harness.RunAsync(_ => Settings.UseOwn(Service, process, problem));
+    }
+
     /// <summary>Starts the service, and gets the values of its first group.</summary>
     internal async Task<string> StartAsync()
     {
@@ -321,6 +353,17 @@ internal sealed class SettingsMachine : IAsyncDisposable
         await Harness.DisposeAsync();
         _clients.Stop();
         await _clients.Ended;
+    }
+
+    private sealed class NoDeployments : IDeploymentMachine
+    {
+        public Task<Stream> OpenFileAsync(string sha256, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<LogEntry[]> GetMessagesAsync(string component, TimeSpan since, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<string?> FindCrashReportAsync(string component, TimeSpan since, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task StartGenerationAsync(string generation) => throw new NotSupportedException();
     }
 }
 

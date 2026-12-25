@@ -28,6 +28,7 @@ public sealed class PackagesServiceTests
     private readonly DeploymentFolders _folders = new();
     private readonly FakePackagesMachine _machine = new();
     private readonly List<string> _deletedSettings = [];
+    private readonly TransferredSettings _settings = new("the settings"u8.ToArray(), "the passwords"u8.ToArray());
     private bool _isConfirmed;
 
     private Func<Task<bool>> OnDeleteSettings { get; set; } = static () => Task.FromResult(true);
@@ -320,7 +321,10 @@ public sealed class PackagesServiceTests
             new(UpdateSteps.Done, 100) { Warning = "The firmware has not taken the entry." },
         }, await first.WaitAsync(DeploymentMachine.Timeout));
         CollectionAssert.AreEqual(new[] { "/dev/nvme0n1" }, _machine.Installed);
-        Assert.AreSequenceEqual("the settings"u8.ToArray(), _machine.Settings!);
+        Assert.AreEqual(("the settings", "the passwords"), _machine.Settings);
+
+        // The disk has them now, so the memory needs the passwords no more.
+        CollectionAssert.AreEqual(new byte[_settings.Secrets!.Length], _settings.Secrets);
 
         _machine.OnInstall = static (_, _) => throw new InvalidOperationException("/dev/nvme0n1 stays as it is: Melody runs from it.");
         await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "/dev/nvme0n1 stays as it is: Melody runs from it.", () => InstallAsync());
@@ -520,7 +524,7 @@ public sealed class PackagesServiceTests
         })
         {
             IsConfirmed = () => _isConfirmed,
-            ExportSettings = static () => Task.FromResult<byte[]?>("the settings"u8.ToArray()),
+            ExportSettings = () => Task.FromResult<TransferredSettings?>(_settings),
         };
 
     /// <summary>Offers the service, once for a machine, and connects melody.update with it.</summary>
@@ -674,11 +678,11 @@ public sealed class PackagesServiceTests
 
         internal List<string> Installed { get; } = [];
 
-        internal byte[]? Settings { get; private set; }
+        internal (string Settings, string Secrets)? Settings { get; private set; }
 
-        public async Task<string?> InstallToDiskAsync(string disk, byte[]? settings, Func<SystemCopyStep, Task> onStep, CancellationToken cancellationToken)
+        public async Task<string?> InstallToDiskAsync(string disk, TransferredSettings? settings, Func<SystemCopyStep, Task> onStep, CancellationToken cancellationToken)
         {
-            Settings = settings;
+            Settings = (Encoding.UTF8.GetString(settings!.Settings), Encoding.UTF8.GetString(settings.Secrets!));
             string? warning = await Task.Run(() => OnInstall(disk, onStep), CancellationToken.None);
             Installed.Add(disk);
             return warning;

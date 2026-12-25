@@ -90,12 +90,12 @@ internal static partial class ToolText
 
         static string Describe(SettingValue? value, string? set, bool isEntry)
         {
-            string effective = value is null ? "nothing" : $"{Clean(value.Value.ReplaceLineEndings(" "))}, from: {Clean(value.Source)}";
+            string effective = value is null ? "nothing" : $"{FindPassword(value.Value) ?? Clean(value.Value.ReplaceLineEndings(" "))}, from: {Clean(value.Source)}";
             string stored = set switch
             {
                 null => "sets nothing",
                 "null" when isEntry => "removes it",
-                _ => $"sets {Clean(set.ReplaceLineEndings(" "))}",
+                _ => $"sets {FindPassword(set) ?? Clean(set.ReplaceLineEndings(" "))}",
             };
             return $"{effective}. This machine {stored}.";
         }
@@ -104,14 +104,15 @@ internal static partial class ToolText
     /// <summary>Tells what has become of a change.</summary>
     /// <param name="outcome">The end of the change.</param>
     /// <param name="before">What has counted before it.</param>
-    public static string Format(SettingsOutcome outcome, SettingsState before)
+    /// <param name="passwords">The paths of its new passwords. The machine does not tell that a password is another one now.</param>
+    public static string Format(SettingsOutcome outcome, SettingsState before, params string[] passwords)
     {
         string group = before.Group;
         if (outcome.Problems.Length > 0) return Clean($"Nothing was changed.\n{Format(outcome.Problems)}\n'melody settings get {group}' shows the settings.");
-        if (outcome.Change is not { } change) return Clean($"It is not known what has become of the change of {group}. System may have restarted or forgotten the request. {FormatDifferences(before, outcome.State)}\nRead 'melody settings get {group}' before you change something again.");
+        if (outcome.Change is not { } change) return Clean($"It is not known what has become of the change of {group}. System may have restarted or forgotten the request. {FormatDifferences(before, outcome.State, [])}\nRead 'melody settings get {group}' before you change something again.");
         var text = new StringBuilder(change.Result switch
         {
-            SettingsResult.Saved => $"The change of {group} is saved{(change.Revision is { } revision ? $", as version {revision}" : "")}. {FormatDifferences(before, outcome.State)}",
+            SettingsResult.Saved => $"The change of {group} is saved{(change.Revision is { } revision ? $", as version {revision}" : "")}. {FormatDifferences(before, outcome.State, passwords)}",
             SettingsResult.Undone => $"The change of {group} is undone. {change.Error}",
             SettingsResult.Refused => $"A person has refused the change of {group}. Nothing was changed.",
             SettingsResult.Expired => $"The question about {group} has ended without an answer that counts. Nothing was changed. {change.Error}",
@@ -140,13 +141,13 @@ internal static partial class ToolText
     private static string Format(SettingProblem[] problems) => string.Join('\n', problems.Select(static problem => $"  {problem}"));
 
     /// <summary>Shows what counts in another way than before.</summary>
-    private static string FormatDifferences(SettingsState before, SettingsState? after)
+    private static string FormatDifferences(SettingsState before, SettingsState? after, string[] passwords)
     {
         if (after is null) return "The machine did not tell what counts now.";
-        SettingValue[] values = [.. after.Values.Where(value => Array.Find(before.Values, other => other.Path == value.Path) != value)];
+        SettingValue[] values = [.. after.Values.Where(value => Array.IndexOf(passwords, value.Path) >= 0 || Array.Find(before.Values, other => other.Path == value.Path) != value)];
         string[] gone = [.. before.Values.Select(static value => value.Path).Except(after.Values.Select(static value => value.Path))];
         if (values.Length + gone.Length == 0) return "The same values count as before.";
-        return $"This is different now:\n{string.Join('\n', [.. values.Select(static value => $"  {value.Path} is {FormatValue(value.Value) switch { "" => "empty", var text => $"'{text}'" }}, from: {value.Source}."), .. gone.Select(static path => $"  {path} is gone.")])}";
+        return $"This is different now:\n{string.Join('\n', [.. values.Select(value => $"  {value.Path} is {(Array.IndexOf(passwords, value.Path) >= 0 ? "the new " : "")}{FindPassword(value.Value) ?? (FormatValue(value.Value) is { Length: > 0 } text ? $"'{text}'" : "empty")}, from: {value.Source}."), .. gone.Select(static path => $"  {path} is gone.")])}";
     }
 
     private static string FormatWho(SettingsProposal proposal) => proposal.For is { } pc ? $"The PC '{pc}'" : proposal.By;
@@ -160,8 +161,11 @@ internal static partial class ToolText
         _ => $"{risk}, which this version of 'melody' does not know.",
     };
 
-    /// <summary>Writes a value as somebody types it for <c>melody settings set</c>.</summary>
-    private static string FormatValue(string json) => SettingText.Write(JsonNode.Parse(json));
+    /// <summary>Writes a value as somebody types it for <c>melody settings set</c>. A password is only a word in brackets.</summary>
+    private static string FormatValue(string json) => FindPassword(json) is { } password ? $"({password})" : SettingText.Write(JsonNode.Parse(json));
+
+    /// <summary>Describes a password in words, or gets <see langword="null"/> for each other value.</summary>
+    private static string? FindPassword(string json) => JsonNode.Parse(json) is var value && !SecretReference.IsMark(value) ? null : SecretReference.IsLost(value) ? "password that cannot be used any more" : "password";
 
     /// <summary>Quotes each field separately so an unfinished terminal sequence cannot hide the rest of the question.</summary>
     private static string Quote(string text) => $"\"{Clean(text.ReplaceLineEndings(" ")).Replace("\\", "\\\\").Replace("\"", "\\\"")}\"";

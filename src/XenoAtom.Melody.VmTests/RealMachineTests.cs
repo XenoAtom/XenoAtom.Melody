@@ -10,6 +10,7 @@ using ModelContextProtocol.Client;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Probe;
 using XenoAtom.Melody.Remote;
 using XenoAtom.Melody.Sdk.Tests;
 using XenoAtom.Melody.Services;
@@ -90,12 +91,15 @@ public sealed class RealMachineTests : VmTest
     [TestMethod]
     public async Task Goes_on_with_an_interrupted_installation()
     {
-        using VmDisk stick = await VmDisk.CreateStickAsync(), disk = await VmDisk.CreateForSetupAsync();
+        const string first = "horse-41d7be90", second = "staple-c25f08a3";
+        using VmDisk stick = await VmDisk.CreateStickAsync(await VmImage.HardwareWithTestServices), disk = await VmDisk.CreateForSetupAsync();
         disk.Speed = new QemuDiskSpeed(ReadBytesPerSecond: 50_000_000, ReadsPerSecond: 5000); // The installer reads all of it again, so the power goes while it does.
         await using (MelodyVm vm = await StartPcAsync(new() { Disk = stick, SecondDisk = disk, FirmwareChoosesDisk = true, IsLongTest = true }))
         {
             string answers = await ChooseNewDiskAsync(vm);
             await ChangeTwoGroupsAsync(vm, "first.example");
+            await GetVaultAsync(vm); // It starts with the first call.
+            await SetPasswordAsync(vm, "password", first, new SettingEdit("account", SettingEditKind.Set, "\"me\""));
             var verifying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             await using var lines = new LineWriter(line =>
             {
@@ -119,15 +123,33 @@ public sealed class RealMachineTests : VmTest
         Assert.AreEqual("first.example", groups.GetProperty("melody.time").GetProperty("servers")[0].GetString());
         Assert.IsTrue(await disk.EspContainsAsync("first.example"));
 
+        // The settings have only the number of the password. Its text is in a file of its own.
+        Assert.AreEqual("""{"$secret":1}""", JsonSerializer.Serialize(groups.GetProperty(Vault).GetProperty("password")));
+        Assert.DoesNotContain(first, Encoding.UTF8.GetString(transfer));
+        byte[]? passwords = await disk.ReadEspFileAsync(SystemDiskLayout.SecretsFile);
+        Assert.IsNotNull(passwords);
+        Assert.Contains(first, Encoding.UTF8.GetString(passwords));
+
         disk.Speed = null;
         await using (MelodyVm vm = await StartPcAsync(new() { Disk = stick, SecondDisk = disk, FirmwareChoosesDisk = true, IsLongTest = true }))
         {
             string answers = await ChooseNewDiskAsync(vm);
             await ChangeTwoGroupsAsync(vm, "second.example");
+            Assert.AreEqual(Hash(first), (await GetVaultAsync(vm)).Password);
+            await SetPasswordAsync(vm, "password", second);
             Assert.Contains("is already prepared for Melody", await SetupAsync(vm, answers));
             await AssertRunsFromDiskAsync(vm, "second.example");
+            VaultState vault = await GetVaultAsync(vm);
+            Assert.AreEqual(("me", Hash(second)), (vault.Account, vault.Password));
+            Assert.IsEmpty((await vm.Device.GetSettingsAsync(Vault, TestContext.CancellationToken)).Problems);
         }
-        await AssertHasNoPrivateFilesAsync(disk, "first.example", "second.example");
+        await AssertHasNoPrivateFilesAsync(disk, "first.example", "second.example", first, second);
+
+        // Only the file with the passwords has the text. The new disk never had the one from before the interruption anywhere else.
+        string[] places = await disk.FindAsync(second, contextLength: SecretsFileText.Length);
+        Assert.IsNotEmpty(places);
+        foreach (string before in places) Assert.AreEqual(SecretsFileText, before);
+        Assert.IsEmpty(await disk.FindAsync(first, contextLength: 0));
     }
 
     [TestMethod]
@@ -314,10 +336,10 @@ public sealed class RealMachineTests : VmTest
         }
     }
 
-    /// <summary>Checks that the first partition, which everybody can read, does not have the keys and the settings any more. The machine has both, because this PC has reached it.</summary>
+    /// <summary>Checks that the first partition, which everybody can read, does not have the keys, the settings and the passwords any more. The machine has both, because this PC has reached it.</summary>
     private static async Task AssertHasNoPrivateFilesAsync(VmDisk disk, params string[] texts)
     {
-        foreach (string name in (string[])[SystemDiskLayout.PairingFile, SystemDiskLayout.SettingsFile]) Assert.IsTrue(await disk.ReadEspFileAsync(name) is null, name);
+        foreach (string name in (string[])[SystemDiskLayout.PairingFile, SystemDiskLayout.SettingsFile, SystemDiskLayout.SecretsFile]) Assert.IsTrue(await disk.ReadEspFileAsync(name) is null, name);
         Assert.IsFalse(await disk.EspContainsAsync(Convert.ToBase64String(VmTestFolder.Current.Pair().MachineKey)), "The pairing key is still in the free space of the partition.");
         foreach (string text in texts) Assert.IsFalse(await disk.EspContainsAsync(text), $"'{text}' is still in the free space of the partition.");
     }

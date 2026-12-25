@@ -161,13 +161,21 @@ internal sealed class FakeSettings : ISettings
         return OnConfirm().WaitAsync(cancellationToken);
     }
 
-    /// <summary>Describes each group in the same way: a list, a number, and cards with an address.</summary>
+    /// <summary>Describes each group in the same way: a list, a number, a password, networks with a password, and cards with an address.</summary>
     public Task<string> DescribeAsync(string group, CancellationToken cancellationToken) => Task.FromResult($$"""
         {
           "$schema": "http://json-schema.org/draft-07/schema#", "title": "{{group}}", "x-jsonrpc-schema": true, "description": "The network.", "type": "object",
           "properties": {
             "nameServers": { "description": "The name servers.", "type": "array", "maxItems": 3, "items": { "type": "string", "x-format": "IPAddress" }, "default": [] },
             "retries": { "description": "How often it tries.", "type": "integer", "format": "int32", "minimum": 1, "maximum": 10, "default": 3 },
+            "password": { "description": "A password.", "type": ["string", "null"], "minLength": 8, "default": null, "writeOnly": true, "x-secret": true, "x-belongs-to": ["retries"] },
+            "networks": {
+              "description": "The networks.", "type": "object", "default": {},
+              "additionalProperties": {
+                "description": "A network.", "type": "object", "additionalProperties": false,
+                "properties": { "password": { "description": "Its password.", "type": ["string", "null"], "default": null, "writeOnly": true, "x-secret": true } }
+              }
+            },
             "cards": {
               "description": "The cards.", "type": "object", "maxProperties": 4, "x-key-format": "HardwareAddress", "default": {},
               "additionalProperties": {
@@ -201,6 +209,15 @@ internal sealed class FakeSettings : ISettings
         Question = new SettingsQuestion(proposal, View, request.Reason, [.. request.Edits.Select(static edit => new SettingDifference(edit.Path, "A setting.", "set", null, null, null, edit.Value))]);
         _now.Value = new SettingsChange(SettingsResult.Running, "asking", SecondsLeft: 600, Proposal: 7);
         return [];
+    }
+
+    /// <summary>Gets the passwords that have arrived, with the edits beside them in <see cref="Requests"/>.</summary>
+    internal List<SettingPassword> Passwords { get; } = [];
+
+    public Task<SettingProblem[]> SetPasswordsAsync(PasswordsRequest request, CancellationToken cancellationToken)
+    {
+        lock (Requests) Passwords.AddRange(request.Passwords);
+        return ChangeAsync(new SettingsRequest(request.Id, request.Group, request.View, request.Edits, request.Reason), cancellationToken);
     }
 
     public Task<SettingProblem[]> ProposeUndoAsync(UndoRequest request, CancellationToken cancellationToken) =>

@@ -20,6 +20,9 @@ internal enum SettingShape
     /// <summary>One of several names: an enum in C#.</summary>
     Choice,
 
+    /// <summary>A password. Its value is a <see cref="SecretReference"/>, and never the text.</summary>
+    Secret,
+
     /// <summary>Several values of a simple type.</summary>
     List,
 
@@ -55,7 +58,7 @@ internal sealed class SettingNode(SettingShape shape, string description)
 
     public JsonElement? Maximum { get; init; }
 
-    /// <summary>Gets the limits for the length of a text, in Unicode characters.</summary>
+    /// <summary>Gets the limits for the length of a text or of a password, in Unicode characters.</summary>
     public int? MinLength { get; init; }
 
     public int? MaxLength { get; init; }
@@ -95,4 +98,7 @@ internal sealed record SettingMember(string Name, SettingNode Type, JsonElement?
 
     /// <summary>Gets the name of the newer setting that replaces this one, or <see langword="null"/>. Only a setting itself can be replaced, not a member of an entry, and the newer one is never replaced too.</summary>
     public string? ReplacedBy { get; init; }
+
+    /// <summary>Gets the names of the members beside a password that say what it is for, such as the name of a network. When one of them changes, the password does not count any more.</summary>
+    public string[] BelongsTo { get; init; } = [];
 }

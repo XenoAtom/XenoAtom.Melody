@@ -55,7 +55,14 @@ internal sealed partial class SettingsManager
     {
         if (SettingsLayers.FindUnknownDifference(group.Schema.Root, group.Overrides, version.Values) is { } unknown)
             return CreateRefusal(group, [new SettingProblem(string.Empty, $"The version {version.Revision} has something else for '{unknown}', which this version of Melody does not know. The other copy of the system can bring it back.")]);
-        return await CreateReplacementAsync(loaded, group, version.Values, check);
+
+        // System keeps no earlier passwords. The one of today can take the place of an earlier one, as long as it belongs to the same values.
+        var problems = new List<SettingProblem>();
+        JsonObject values = version.Values.DeepClone().AsObject();
+        bool isOther = SettingsLayers.RestoreSecrets(group.Schema, values, group.Overrides, $"The version {version.Revision} had a password here that System does not have any more. Set the other values again instead, and type the password.", problems);
+        if (problems.Count > 0) return CreateRefusal(group, problems);
+        Candidate candidate = await CreateReplacementAsync(loaded, group, values, check);
+        return candidate with { Notice = isOther ? "System does not keep earlier passwords, so the present ones stay." : null };
     }
 
     /// <summary>Replaces all that this machine sets by values that it has already saved, or that somebody brings.</summary>
@@ -100,6 +107,10 @@ internal sealed partial class SettingsManager
     {
         if (Mode == SettingsMode.Rescue) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
         if (ReadObject(overrides) is not { } values) return CreateRefusal(group, [new SettingProblem(string.Empty, "This is not a JSON object with each name only once.")]);
+        if (SettingsLayers.HasSecretNumber(overrides)) return CreateRefusal(group, [new SettingProblem(string.Empty, SettingsLayers.NoNumbers)]);
+        var problems = new List<SettingProblem>();
+        SettingsLayers.RestoreSecrets(group.Schema, values, group.Overrides, NoPassword, problems);
+        if (problems.Count > 0) return CreateRefusal(group, problems);
         if (SettingsLayers.FindUnknownDifference(group.Schema.Root, group.Overrides, values) is { } unknown)
             return CreateRefusal(group, [new SettingProblem(string.Empty, $"This version of Melody does not know '{unknown}'. It can neither set it nor replace what this machine has for it.")]);
 

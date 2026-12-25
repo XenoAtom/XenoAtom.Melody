@@ -198,6 +198,7 @@ System runs the new version from memory, in place of the installed one. In the e
 - **What the old version has [kept](01-writing-a-service.md#file-descriptors)**, the new one gets, and the old one too when it comes back. So the picture stays on the screen while `melody.display` is replaced. The installed version gets only devices and files in memory from yours, because yours can [open more](../01-design/04-capabilities-and-security.md#what-development-opens).
 - **A service that the image does not know** gets what its class asks for. `melody deploy` prints the line that gives it a place in the image, as [above](#5-change-it). [Grants](02-service-manager.md#grants) explains it.
 - **It lets profilers in**, unlike an installed service. [Hot Reload and Profilers](07-hot-reload-and-profilers.md) has the details.
+- **It gets no password** of the machine, because profilers can read its memory. It sees that its [password is lost](01-writing-a-service.md#a-password). The installed version has it again.
 - **In the rescue mode**, nothing can be deployed. `melody logs` and `melody crashes` work there.
 
 ## A New System
@@ -231,7 +232,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`
 | `melody services why <service>` | Why a service runs or does not run, with its last messages and its last crash |
 | `melody services log <service>` | The messages of one service |
 | `melody services start\|stop\|restart <service>` | |
-| `melody settings`, `melody settings get\|set\|remove\|reset\|edit\|history\|undo <group>` | The [settings](09-settings.md), where each value comes from, and a change that goes back when it does not work |
+| `melody settings`, `melody settings get\|set\|remove\|reset\|edit\|history\|undo <group>` | The [settings](09-settings.md), where each value comes from, and a change that goes back when it does not work. `set` asks for a [password](09-settings.md#passwords) at the terminal |
 | `melody settings export [<group> …]`, `melody settings apply <file>` | What a machine sets, [as a file](09-settings.md#settings-as-a-file) for the same machine or another one |
 | `melody settings proposals`, `melody settings allow\|refuse <number>` | The changes that [wait for a person](09-settings.md#ask-a-person) |
 | `melody logs` | The messages of everything. `-f` goes on, `-n 500` gives more, `--level warning` leaves out the rest, and `--boot -1` shows the start before this one |

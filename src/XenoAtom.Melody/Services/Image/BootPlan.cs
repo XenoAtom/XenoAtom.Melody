@@ -162,6 +162,7 @@ public sealed record ServiceEntry
             }
             var problems = new List<SettingProblem>();
             var checkedValues = SettingsChecker.Read(schema, values, isLayer: false, problems);
+            foreach (SecretPlace place in SettingsLayers.FindSecrets(schema, checkedValues)) problems.Add(new SettingProblem(place.Path, "A password cannot come from the image, because everybody who has the image could read it."));
             if (problems.Count == 0) groups[name] = checkedValues.ToJsonString();
             foreach (string problem in problems.Select(problem => DescribeProblem(name, problem.Path.Split('/')[0], problem.Text)).Distinct()) yield return problem;
         }

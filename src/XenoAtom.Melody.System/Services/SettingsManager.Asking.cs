@@ -220,12 +220,13 @@ internal sealed partial class SettingsManager
     private static SettingDifference[] DescribeDifferences(Group group, Candidate candidate)
     {
         SettingsSchema schema = group.Schema;
+        JsonObject previous = group.Merged.PublicOverrides(group.Overrides), next = candidate.Merged.PublicOverrides(candidate.Overrides);
 
         // Without one entry, another one can count that was left out before.
         return [.. SettingsLayers.FindChanged(schema, group.Overrides, candidate.Overrides).Concat(group.Merged.FindChanged(candidate.Merged)).DistinctBy(SettingPath.Join).Select(target =>
         {
             SettingNode? type = schema.Root.Find(target[0])?.Type;
-            string? before = SettingsLayers.FindText(schema, group.Overrides, target), after = SettingsLayers.FindText(schema, candidate.Overrides, target);
+            string? before = SettingsLayers.FindText(schema, previous, target), after = SettingsLayers.FindText(schema, next, target);
             SettingEditKind action = after is null ? SettingEditKind.Reset : after == "null" && target.Length > 1 ? SettingEditKind.Remove : SettingEditKind.Set;
             return new SettingDifference(SettingPath.Join(target), type?.Description ?? string.Empty, action.ToString().ToLowerInvariant(), group.Merged.Find(target), candidate.Merged.Find(target), before, after);
         })];

@@ -138,6 +138,10 @@ public sealed record ServiceManifest
         })];
     }
 
+    /// <summary>Gets whether a setting of the service is a password.</summary>
+    /// <exception cref="InvalidDataException">See <see cref="ReadSettings"/>.</exception>
+    internal bool HasSecrets() => Settings.Count > 0 && ReadSettings().Any(static schema => SettingsSchema.HasSecret(schema.Root));
+
     /// <summary>Finds the first value that is not possible.</summary>
     internal string? FindProblem()
     {

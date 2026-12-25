@@ -20,6 +20,9 @@ internal static class SettingsChecker
     /// <summary>The greatest size of the values of a group in bytes, without white space. They travel in messages of 64 KiB, with other things.</summary>
     internal const int MaxBytes = 48 * 1024;
 
+    /// <summary>The greatest number of characters of a password.</summary>
+    internal const int MaxSecretLength = 1024;
+
     // A name that nobody declared can have any length.
     private const int MaxShownNameLength = 40;
 
@@ -97,6 +100,11 @@ internal static class SettingsChecker
                 if (result is null && problems.Count == count) Add("This must be a text.");
                 break;
 
+            case SettingShape.Secret:
+                if (SecretReference.TryRead(value, out int number, out bool isUsable)) result = number > 0 ? SecretReference.Create(number) : SecretReference.CreateMark(isUsable);
+                else Add("This is a password. Its text cannot be here: only the method for passwords accepts it, for example with 'melody settings set'.");
+                break;
+
             case SettingShape.List:
                 result = ReadList(type, value, path, problems);
                 break;
@@ -167,6 +175,25 @@ internal static class SettingsChecker
         (null, { } maximum) => $", at most {maximum.GetRawText()}",
         _ => string.Empty,
     };
+
+    /// <summary>Checks the text of a password.</summary>
+    /// <param name="type">The setting, or <see langword="null"/> when reading a file without its schema.</param>
+    /// <param name="text">The text.</param>
+    /// <returns>What is wrong, in a sentence that does not repeat the text or tell its length, or <see langword="null"/>.</returns>
+    internal static string? FindSecretProblem(SettingNode? type, ReadOnlySpan<char> text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (char.IsControl(text[i])) return "A password cannot have a control character.";
+            if (!char.IsSurrogate(text[i])) continue;
+            if (i + 1 == text.Length || !char.IsSurrogatePair(text[i], text[i + 1])) return "A password cannot have half of a character.";
+            i++;
+        }
+        if (text.Length == 0) return "A password cannot be empty. Set it to null when there is none.";
+        int length = CountCharacters(text);
+        if (type is not null && (length < type.MinLength || length > type.MaxLength)) return $"This password must have {DescribeLength(type)}.";
+        return length > MaxSecretLength ? string.Format(CultureInfo.InvariantCulture, "A password can have at most {0} characters.", MaxSecretLength) : null;
+    }
 
     private static JsonNode? ReadText(SettingNode type, string text, Action<string> add)
     {
@@ -330,7 +357,7 @@ internal static class SettingsChecker
     }
 
     /// <summary>Counts as JSON Schema does: a character outside of the first 65,536 is one, and not two as in C#.</summary>
-    private static int CountCharacters(string text)
+    private static int CountCharacters(ReadOnlySpan<char> text)
     {
         int count = text.Length;
         for (int i = 1; i < text.Length; i++)

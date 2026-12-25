@@ -135,7 +135,7 @@ internal sealed partial class SettingsManager
     /// <summary>Describes what counts for a group now.</summary>
     private SettingsState CreateState(Loaded loaded, Group group, Trial? trial)
     {
-        MergedSettings current = trial is { Operation.Step: Step.Starting or Step.Watching or Step.Confirming or Step.Saving } ? trial.Candidate.Merged : group.Merged;
+        MergedSettings current = trial is { Operation.Step: Step.Starting or Step.Using or Step.Watching or Step.Confirming or Step.Saving } ? trial.Candidate.Merged : group.Merged;
         SettingsState state = CreateState(loaded, group, group.Overrides, current);
         if (trial is { Author: var author }) state = state with { Trial = new SettingsTrial(author.By, author.For, author.Reason, GetSecondsLeft(trial.Operation.State.Value.End) ?? 0) };
         if (GetSize(state) <= MaxStateBytes) return state;
@@ -145,8 +145,9 @@ internal sealed partial class SettingsManager
     }
 
     /// <summary>Describes what would count for a group with other values.</summary>
-    private SettingsState CreateState(Loaded loaded, Group group, JsonObject overrides, MergedSettings merged) => new(group.Schema.Name, group.Stored.Current?.Revision ?? 0, group.View, overrides.ToJsonString(),
-        [.. merged.List().Select(static value => new SettingValue(value.Path, value.Value?.ToJsonString() ?? "null", value.Source))],
+    private SettingsState CreateState(Loaded loaded, Group group, JsonObject overrides, MergedSettings merged) => new(group.Schema.Name, group.Stored.Current?.Revision ?? 0, group.View,
+        merged.PublicOverrides(overrides).ToJsonString(),
+        [.. merged.List().Select(static value => new SettingValue(value.Path, SettingsLayers.HideSecrets(value.Value)?.ToJsonString() ?? "null", value.Source))],
         [.. DescribeProblems(group.Uncertainty ?? group.Stored.Problem, merged).OrderBy(static problem => problem.Key, StringComparer.Ordinal).Select(static problem => new SettingProblem(problem.Key, problem.Value))],
         Notice: string.Join(' ', DescribeState(loaded).Concat(DescribeOld(merged))) is { Length: > 0 } notice ? notice : null,
         IsUncertain: (group.Uncertainty ?? group.Stored.Problem) is not null);
@@ -217,6 +218,10 @@ internal sealed partial class SettingsManager
         ChangeAsync(request, GetEditor(), cancellationToken);
 
     /// <inheritdoc />
+    public Task<SettingProblem[]> SetPasswordsAsync(PasswordsRequest request, CancellationToken cancellationToken = default) =>
+        SetPasswordsAsync(request, GetEditor(), cancellationToken);
+
+    /// <inheritdoc />
     public Task<SettingProblem[]> UndoAsync(UndoRequest request, CancellationToken cancellationToken = default) =>
         UndoAsync(request, GetEditor(), cancellationToken);
 
@@ -269,6 +274,8 @@ internal sealed partial class SettingsManager
     /// <inheritdoc />
     public IAsyncEnumerable<SettingsChange> WatchChangeAsync(string id, CancellationToken cancellationToken = default)
     {
+        if (IsOwnChange(id)) return WatchChangeAsync(id, GetCaller(), cancellationToken);
+
         // The same permissions as for the request, and without any of them nobody has sent one.
         SettingsCaller caller = GetCaller(ReadPermission, ServiceCaller.Current.HasPermission(ProposePermission) ? ProposePermission : ChangePermission);
         _ = GetCaller(IsQuestion(id, caller) ? ProposePermission : ChangePermission);
@@ -278,7 +285,7 @@ internal sealed partial class SettingsManager
     /// <inheritdoc />
     public Task ConfirmAsync(string id, CancellationToken cancellationToken = default)
     {
-        Confirm(id, GetEditor());
+        Confirm(id, IsOwnChange(id) ? GetCaller() : GetEditor());
         return Task.CompletedTask;
     }
 

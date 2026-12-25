@@ -87,6 +87,9 @@ public sealed record ServiceRule
     /// <summary>Gets the ports on which the service can listen.</summary>
     public int[] ListenPorts { get; init => field = value ?? []; } = [];
 
+    /// <summary>Gets whether the service gets the texts of the passwords in its settings. Only the <see cref="ImageSigner">image</see> can approve one of its own services.</summary>
+    public bool Secrets { get; init; }
+
     /// <summary>Gets the kinds of scopes that the service can create.</summary>
     public string[] CreateScopes { get; init => field = value ?? []; } = [];
 
@@ -104,6 +107,7 @@ public sealed record ServiceRule
         // 0 is root, and the others belong to the system or to users. An installed package has a user of its own, or the one of the service of the image that it replaces, whose data it gets.
         bool isPackage = Signer != ImageSigner;
         if (isPackage && !Packaging.PackageSource.IsValid(Signer)) return $"{Id} has the unknown signer '{Signer}'.";
+        if (isPackage && Secrets) return $"{Id} comes from '{Signer}' and would get passwords, which only a service of the image can get.";
         if (Uid is < FirstUid or > LastUid && !(isPackage && Uid is >= Packaging.PackageEntry.FirstUser and <= Packaging.PackageEntry.LastUser))
             return isPackage ? $"{Id} has the user id {Uid}. It has to be from {Packaging.PackageEntry.FirstUser} to {Packaging.PackageEntry.LastUser}, or the one of the service of the image that it replaces." : $"{Id} has the user id {Uid}. It has to be from {FirstUid} to {LastUid}.";
         foreach (string contract in Contracts)

@@ -28,7 +28,7 @@ public sealed class SystemInstaller : IDisposable
 
     private const char FirstCopy = 'A';
     // Everybody who has the disk can read them, until its first start.
-    private static readonly string[] s_privateFiles = [SystemDiskLayout.PairingFile, SystemDiskLayout.SettingsFile];
+    private static readonly string[] s_privateFiles = [SystemDiskLayout.SecretsFile, SystemDiskLayout.PairingFile, SystemDiskLayout.SettingsFile];
 
     private const string PrepareAdvice = "'melody setup' prepares a disk";
     private static readonly TimeSpan s_maxWait = TimeSpan.FromSeconds(10);
@@ -149,7 +149,8 @@ public sealed class SystemInstaller : IDisposable
         }
 
         // Only what an interrupted installation leaves, so not the boot loader of another system either.
-        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SystemDiskLayout.DefaultFile, SystemDiskLayout.PairingFile, SystemDiskLayout.SettingsFile, SystemDiskLayout.MachineConfigFile, SystemDiskLayout.GetCopyFolder('B') };
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SystemDiskLayout.DefaultFile, SystemDiskLayout.MachineConfigFile, SystemDiskLayout.GetCopyFolder('B') };
+        known.UnionWith(s_privateFiles);
         foreach (string name in (string[])[SystemDiskLayout.NewBootConfigFileName, SystemDiskLayout.ImageInfoFileName, SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName]) known.Add($"{SystemDiskLayout.GetCopyFolder(FirstCopy)}/{name}");
         for (string? path = GetLoaderFile(); path is { Length: > 0 }; path = Path.GetDirectoryName(path)?.Replace('\\', '/')) known.Add(path);
         known.UnionWith([.. known.Select(static name => Path.GetDirectoryName(name)!.Replace('\\', '/'))]);
@@ -166,6 +167,7 @@ public sealed class SystemInstaller : IDisposable
     /// </summary>
     /// <param name="pairing">The content of <c>pairing.json</c> of the machine. The new disk has the same pairing after its first start.</param>
     /// <param name="settings">The content of <see cref="SystemDiskLayout.SettingsFile"/>, or <see langword="null"/> when this machine sets nothing. The new disk has the same settings after its first start.</param>
+    /// <param name="secrets">The content of <see cref="SystemDiskLayout.SecretsFile"/>, or <see langword="null"/> when the settings have no password.</param>
     /// <param name="onStep">What to do after each step, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">Stops between two parts of the content. The disk does not start then.</param>
     /// <returns><see langword="null"/>, or a warning for a person when the firmware does not take the entry. The disk is complete nevertheless.</returns>
@@ -174,7 +176,7 @@ public sealed class SystemInstaller : IDisposable
     /// <exception cref="InvalidDataException">The system does not fit on the disk, and nothing has changed. Or a content is damaged.</exception>
     /// <exception cref="IOException">The running system cannot be read, or the disk cannot be written.</exception>
     /// <exception cref="LinuxException">The disk cannot be written.</exception>
-    public async Task<string?> WriteAsync(byte[] pairing, byte[]? settings, Func<SystemCopyStep, Task>? onStep, CancellationToken cancellationToken = default)
+    public async Task<string?> WriteAsync(byte[] pairing, byte[]? settings, byte[]? secrets, Func<SystemCopyStep, Task>? onStep, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(pairing);
         string loader = GetLoaderFile();
@@ -185,6 +187,7 @@ public sealed class SystemInstaller : IDisposable
             (SystemDiskLayout.PairingFile, pairing),
         };
         if (settings is not null) files.Add((SystemDiskLayout.SettingsFile, settings));
+        if (secrets is not null) files.Add((SystemDiskLayout.SecretsFile, secrets));
         if (_source.ReadFile(SystemDiskLayout.MachineConfigFile) is { } parameters) files.Add((SystemDiskLayout.MachineConfigFile, parameters));
 
         var writer = new SystemCopyWriter(_esp, FirstCopy, AfterChange, cancellationToken);
@@ -249,7 +252,7 @@ public sealed class SystemInstaller : IDisposable
 
     private void ErasePrivateFiles()
     {
-        // Try both files even if one cannot be erased.
+        // Try all of them even if one cannot be erased.
         Exception? problem = null;
         foreach (string name in s_privateFiles)
         {

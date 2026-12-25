@@ -179,6 +179,23 @@ public sealed class ServiceDevelopmentTests
         }
     }
 
+    /// <summary>To find out whether the service has a password, System reads its files. A change can begin meanwhile.</summary>
+    [TestMethod]
+    public async Task RestartForDiagnostics_LooksAgainWhetherAChangeRuns()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        machine.Deployments.FindDiagnosticsProblem = async service =>
+        {
+            Assert.AreEqual(Clock, service);
+            await Task.Yield();
+            machine.Gate.Enter("The settings of sample.clock change.", DeployErrorCodes.Busy);
+            return null;
+        };
+        JsonRpcException busy = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.RestartForDiagnosticsAsync(Clock));
+        Assert.AreEqual((DeployErrorCodes.Busy, "The settings of sample.clock change."), (busy.Code, busy.Message));
+        AssertLaunches(machine, Clock, [null]);
+    }
+
     // The state changes with a call over a connection, which has a loop of its own.
     private static async Task UntilAsync(DeploymentMachine machine, ServiceState state)
     {

@@ -133,14 +133,15 @@ public sealed class VmDisk : IDisposable
     }
 
     /// <summary>
-    /// Creates a stick for a real machine, as <c>melody usb</c> does. It has <see cref="VmImage.Hardware"/>, and its first partition the pairing of the machine.
+    /// Creates a stick for a real machine, as <c>melody usb</c> does. Its first partition has the pairing of the machine.
     /// </summary>
+    /// <param name="image">An image for a stick, or <see langword="null"/> for <see cref="VmImage.Hardware"/>.</param>
     /// <returns>The stick, for <see cref="VmFirmware.Uefi"/>.</returns>
     /// <remarks><c>melody usb</c> makes sticks only for x64. On an Arm computer, this is one for a virtual machine, which starts from it and installs its system in the same way.</remarks>
-    public static async Task<VmDisk> CreateStickAsync()
+    public static async Task<VmDisk> CreateStickAsync(VmImage? image = null)
     {
         VmTestFolder folder = VmTestFolder.Current;
-        VmImageDisk origin = await (await VmImage.Hardware).Disk;
+        VmImageDisk origin = await (image ?? await VmImage.Hardware).Disk;
         PairingFile pairing = folder.Pair();
         var stick = new VmDisk(folder, QemuDiskFormat.Qcow2, origin) { Bus = QemuDiskBus.Usb, HasPairing = true, _ownArguments = [UsbStick.MachineArguments] };
         await stick.CreateOverlayAsync(origin.Path, sizeMiB: 8 << 10);
@@ -329,6 +330,58 @@ public sealed class VmDisk : IDisposable
         {
             VmTestFolder.DeleteFile(esp);
         }
+    }
+
+    /// <summary>
+    /// Finds a text on the whole disk, also in space that is free. No machine may use the disk at that time.
+    /// </summary>
+    /// <param name="text">The text, which has only ASCII characters.</param>
+    /// <param name="contextLength">How many bytes before the text belong to the result.</param>
+    /// <returns>What is before the text, for each place that has it.</returns>
+    internal async Task<string[]> FindAsync(string text, int contextLength)
+    {
+        var raw = Path + ".read";
+        try
+        {
+            await RunQemuImgAsync(["convert", "-f", Format == QemuDiskFormat.Raw ? "raw" : "qcow2", "-O", "raw", Path, raw], _folder.CancellationToken);
+            using var content = new FileStream(raw, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
+            return await FindAsync(content, text, contextLength, partLength: 64 << 20, _folder.CancellationToken);
+        }
+        finally
+        {
+            VmTestFolder.DeleteFile(raw);
+        }
+    }
+
+    /// <summary>
+    /// Finds a text in a stream, which can be larger than an array.
+    /// </summary>
+    /// <param name="content">The stream.</param>
+    /// <param name="text">The text, which has only ASCII characters.</param>
+    /// <param name="contextLength">How many bytes before the text belong to the result.</param>
+    /// <param name="partLength">How many bytes are read at once. It is more than the length of the text and of its context together.</param>
+    /// <param name="cancellationToken">Ends the search.</param>
+    internal static async Task<string[]> FindAsync(Stream content, string text, int contextLength, int partLength, CancellationToken cancellationToken)
+    {
+        byte[] searched = Encoding.ASCII.GetBytes(text), buffer = new byte[partLength];
+        var places = new List<string>();
+
+        // Each part begins with the end of the one before, for a text on the border of two parts.
+        int kept = 0, begin = 0;
+        while (await content.ReadAtLeastAsync(buffer.AsMemory(kept), partLength - kept, throwOnEndOfStream: false, cancellationToken) is > 0 and var read)
+        {
+            int length = kept + read;
+            for (; buffer.AsSpan(begin, length - begin).IndexOf(searched) is >= 0 and var next; begin += searched.Length)
+            {
+                begin += next;
+                int context = Math.Min(begin, contextLength);
+                places.Add(Encoding.Latin1.GetString(buffer, begin - context, context));
+            }
+            kept = Math.Min(length, contextLength + searched.Length - 1);
+            begin = Math.Max(begin - (length - kept), Math.Max(0, kept - searched.Length + 1));
+            buffer.AsSpan(length - kept, kept).CopyTo(buffer);
+        }
+        return [.. places];
     }
 
     /// <summary>Gets the first partition for <c>--image-opts</c> of <c>qemu-img</c>. So only this partition is copied, not the whole disk.</summary>

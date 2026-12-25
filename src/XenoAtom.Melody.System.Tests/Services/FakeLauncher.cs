@@ -130,6 +130,9 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     /// <summary>Gets whether these settings were only tried.</summary>
     internal bool IsTrial { get; private set; }
 
+    /// <summary>The service has got other settings for a change of its own, and tries them.</summary>
+    internal void TrySettings() => (IsTrial, HasSavedSettings) = (true, false);
+
     /// <summary>Gets whether the process knows that its settings are saved.</summary>
     internal bool HasSavedSettings { get; private set; }
 

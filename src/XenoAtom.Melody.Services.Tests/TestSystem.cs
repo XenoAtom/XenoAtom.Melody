@@ -103,6 +103,30 @@ internal class TestSystem : IMelodySystem, IAsyncDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>Gets the changes that the service has made in its own settings.</summary>
+    internal List<ServiceSettingsRequest> Changes { get; } = [];
+
+    /// <summary>Gets or sets what System says to them.</summary>
+    internal Func<ServiceSettingsRequest, Task<ServiceSettingsAnswer>> OnChangeSettings { get; set; } = static _ => Task.FromResult(new ServiceSettingsAnswer([]));
+
+    /// <summary>Gets what the service has said about the values that it had to use.</summary>
+    internal List<string?> Used { get; } = [];
+
+    /// <summary>Gets or sets what System says to that.</summary>
+    internal Func<Task> OnUseSettings { get; set; } = static () => Task.CompletedTask;
+
+    public Task<ServiceSettingsAnswer> ChangeSettingsAsync(ServiceSettingsRequest request, CancellationToken cancellationToken)
+    {
+        Changes.Add(request);
+        return OnChangeSettings(request);
+    }
+
+    public Task UseSettingsAsync(string? problem, CancellationToken cancellationToken)
+    {
+        Used.Add(problem);
+        return OnUseSettings();
+    }
+
     internal Task CloseAsync() => _control.CloseAsync().AsTask();
 
     public virtual async ValueTask DisposeAsync()

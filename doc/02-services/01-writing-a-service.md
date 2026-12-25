@@ -367,8 +367,8 @@ internal sealed class ClockService(ClockSettings settings, ServiceContext contex
 
 - **The initial value of a property is its default.** It is a constant, `null`, or an empty list or dictionary (`[]`). Write a formatted default in its usual spelling, such as lower case for a hardware address. So the service also starts when nobody has set anything. The [image, the machine and the kernel command line](09-settings.md#where-a-value-comes-from) can have other values.
 - **The comments are the texts that a person sees.** The build writes them into `service.json`, with the types and the limits. A property without a comment is an error.
-- **The values do not change while the service runs.** After a change, System starts the service again. It [tries the new values](09-settings.md#what-a-change-does) before it saves them, so a service must not be ready when it does not work with its settings.
-- **Never store a secret in a setting.** A client with [the permission `melody.settings/read`](09-settings.md#who-may-do-what) can read the settings of every service.
+- **The values do not change while the service runs**, unless [the service itself changes them](#the-service-changes-its-own-settings). After each other change, System starts the service again. It [tries the new values](09-settings.md#what-a-change-does) before it saves them, so a service must not be ready when it does not work with its settings.
+- **Never store a secret in an ordinary setting.** A client with [the permission `melody.settings/read`](09-settings.md#who-may-do-what) can read the settings of every service. Only the type [`Secret`](#a-password) hides its value.
 - **The risk says what a wrong value can break** outside of the service: `None`, `LosesConnection`, `LosesScreen` or `WeakensSecurity`. The last one is for values that give somebody more access to the machine. No program can change such a group alone: it [asks, and a person allows the change](09-settings.md#ask-a-person).
 - The record and its enums belong to the project of the service, because the build reads their comments and initial values from the source.
 
@@ -379,6 +379,7 @@ internal sealed class ClockService(ClockSettings settings, ServiceContext contex
 | `bool`, a number, a `string` or an enum. With a question mark, it can also be `null`. | `true`, `4.5`, `Europe/Paris` |
 | A list of these, such as `string[]` | With commas: `10.0.0.1,10.0.0.2`. An empty text is an empty list. |
 | `Dictionary<string, T>`, where `T` is another record | One text for each member of an entry. Only here, a member can be `required`. |
+| `Secret?`, a [password](#a-password) | None. A person types it at the terminal. |
 
 Limits belong to the type, so the service never gets a value outside of them:
 
@@ -391,6 +392,35 @@ Limits belong to the type, so the service never gets a value outside of them:
 | `[KeyFormat(TextFormat.HardwareAddress)]` | The keys of a dictionary |
 
 A list of objects is a dictionary, because the key of an entry keeps its meaning when others are added or removed. [`NetworkSettings`](../../src/XenoAtom.Melody.NetworkService/NetworkSettings.cs) has the network cards by their hardware address. All types and rules are in the [schemas of records](https://github.com/XenoAtom/XenoAtom.JsonRpc/blob/main/doc/schemas.md) of `XenoAtom.JsonRpc`.
+
+### A password
+
+A password has the type `Secret`. `[BelongsTo]` names the settings that say whose password it is:
+
+```csharp
+/// <summary>The server of the account.</summary>
+[TextFormat(TextFormat.HostAndPort)]
+public string? Server { get; init; }
+
+/// <summary>The name of the account.</summary>
+public string Account { get; init; } = "";
+
+/// <summary>The password of the account.</summary>
+[StringLength(64), BelongsTo(nameof(Server), nameof(Account))]
+public Secret? Password { get; init; }
+```
+
+The image has to allow it: `[assembly: Grant("sample.login", Uid = 991, Secrets = true)]`. **A package cannot have a password.**
+
+- **Name everything in `[BelongsTo]` that decides who gets the password**, such as the server, the account and the kind of encryption. System [does not let one of them change](09-settings.md#what-a-password-belongs-to) while the password stays. If you forget the server, whoever can change it can send the password to a server of their own.
+- **`Reveal()` gives the text.** Call it only where you need the text, and do not keep the result. `ToString()` and JSON give only `(secret)`. Nothing protects a text that you put into a log or into the message of an exception yourself, and System also logs why a service has failed.
+- **`null` means that there is no password. `IsLost` means that there is one, but that System cannot give it to you.** Then `Reveal()` throws an exception. Do not go on as if nobody had ever set a password: report the problem, and wait for a person who [sets it again](09-settings.md#a-lost-password). An entry of a dictionary with a lost password does not reach the service at all.
+- **`Check` never has the text**, so `Reveal()` throws an exception there too. `Check` can see whether there is a password. It has to accept a lost one, because otherwise the other values of the group do not count either.
+- **A version that you deploy from the PC gets no password.** The PC can read its memory. `IsLost` is `true` there when the installed version has a password. So test the code with the [test machine](#testing), which takes `new Secret("a text of the test")` and `Secret.Lost` in its `Settings`. With a real password, only the version in the image works.
+- **Nobody can profile a service while it has a password.** [Deploy a version](07-hot-reload-and-profilers.md#passwords) instead.
+- The default is always `null`. There is no list of passwords, but an entry of a dictionary can have one. A group with a password cannot have the risk `WeakensSecurity`, because the question for a person cannot show the password. A password [replaces nothing and cannot be replaced](#changes-of-a-setting), so a person sets it again after such a change.
+
+[Passwords](09-settings.md#passwords) says where the text can be, and what protects it there.
 
 ### What the types cannot say
 
@@ -420,6 +450,27 @@ To test a service with other values than the defaults, give the record to the [t
 var options = new TestMachineOptions { Provide = [_network], Settings = [new ClockSettings { UseNetwork = false }] };
 await using TestMachine machine = await TestMachine.StartAsync<ClockService>(options);
 ```
+
+### The service changes its own settings
+
+An app of a service can have a page for its settings. The service then changes them with `ServiceContext`, and uses the new values at once:
+
+```csharp
+public Task<SettingProblem[]> SetServersAsync(string[] servers, string changeId, CancellationToken cancellationToken) =>
+    context.ChangeSettingsAsync<ClockSettings>(new ServiceSettingsChange(SettingEdit.Set("servers", new JsonArray([.. servers]))) { Id = changeId, Reason = "Changed in the app." }, async (changed, stopping) =>
+    {
+        await ConnectAsync(changed.Servers, stopping);
+        _settings = changed;
+    });
+```
+
+- **System checks the change first**, as [each other one](09-settings.md#changes-by-the-service-itself). The method returns the problems, and then nothing has changed.
+- **The function gets the new values** and has 10 seconds to use them. When it throws an exception or needs longer, System starts the service again with the old values. The one who has asked for the change can see the message of the exception.
+- **The values are saved 3 seconds later**, when the service still works. `context.SettingsSaved` tells when. With the risk `LosesConnection` or `LosesScreen`, the change also needs a confirmation. For this, the app chooses 128 random bits as the `Id`, follows the change with `WatchChangeAsync` of `melody.settings`, and calls `ConfirmAsync` there. It needs no permission for it, only the contract. The service cannot confirm the change itself.
+- **Check what a person types before you ask.** A service can ask for 10 changes, and then for one more every 5 minutes. A change that System refuses counts too, so typing errors can use them up.
+- The service cannot set a password or change another service's settings. A version deployed from the PC cannot change any settings.
+- A running service can keep a password it already has. If the change would make a lost password usable again, System refuses it. Use `melody settings set` to make the change with a restart.
+- In a test, the [test machine](#testing) checks the change and gives the values. `SaveSettingsAsync` saves them, and `RestartAsync` without it brings the old ones back.
 
 ### Changes of a setting
 

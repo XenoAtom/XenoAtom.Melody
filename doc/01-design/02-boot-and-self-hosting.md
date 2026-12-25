@@ -372,6 +372,7 @@ A report has up to two parts, which become one file, whichever comes first:
 - **Limits:** 5 crashes per component in 60 seconds, 5 reports per component and 50 in total, and 64 Ki characters per report. The two parts of a crash count once.
 - **Disk errors:** Up to 16 reports of dumps stay in memory. The service writes them again each minute and when it stops. `AddFileAsync` and `AddExitAsync` fail instead, so that System tries again.
 - **Files:** `<number>-<component>-<pid>.txt` in the state directory of the service. The first line is what `ListAsync` shows, in JSON. They hold data of the process, so no other service can read them.
+- **Passwords:** A report has no memory of the process, so it does not have the text of a [password](../02-services/09-settings.md#where-the-text-can-be). The registers of the crashed thread can have a few characters of one. The files in `/melody/crash-early` are complete dumps of Stage 2, and System has a password in its memory during a change and at a start of its service.
 
 ### No Crash Is Lost
 
@@ -410,6 +411,7 @@ melody/default                512 bytes. The first letter is A or B.
 melody/machine.cfg            optional, one line: cmdline=…   What belongs to this machine, not to an image.
 melody/pairing.json           only until the first start of a real machine
 melody/settings.json          only until the first start of a disk that melody setup has written
+melody/secrets.json           the passwords of these settings, also only until then
 melody/report.txt             only on a stick, when no PC has connected
 melody/a/boot.cfg             kernel=, initrd=, cmdline=      Without this file the copy does not exist.
 melody/a/image.json           version, generation, architecture, kernel command line, length and SHA-256 of the image, the kernel and the initramfs
@@ -500,7 +502,7 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 | :---: | :--- | :--- |
 | 1 | Check the disk, the files of the running copy and the sizes | Does not start |
 | 2 | Delete what an interrupted installation has left | Does not start |
-| 3 | Write the image, the kernel, the initramfs, `image.json`, the boot loader, `melody/default`, `melody/pairing.json`, `melody/settings.json` and `melody/machine.cfg` | Does not start |
+| 3 | Write the image, the kernel, the initramfs, `image.json`, the boot loader, `melody/default`, `melody/pairing.json`, `melody/settings.json`, `melody/secrets.json` and `melody/machine.cfg` | Does not start |
 | 4 | Read all of it from the disk, and compare the SHA-256 | Does not start |
 | 5 | Add the entry `Melody` to the boot menu of the firmware, as its first one | Does not start: the boot loader finds no copy, and the firmware goes on with the stick |
 | 6 | Write `boot.cfg` of copy A | Starts |
@@ -512,21 +514,25 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 - **The entry of the firmware** (`EfiBootEntry`) names the partition by its GUID. It replaces the entry of an earlier installation on the same partition, and leaves all others as they are. A firmware that refuses it causes only a warning, because the boot loader is also where every firmware looks for one.
 - **The pairing** is on the first partition, because the new `/melody` is empty. The first start moves it there, as [that of a stick](#a-stick-for-a-real-machine).
 - **The settings** travel in `melody/settings.json` on the same partition. The installer copies [the saved overrides](../02-services/09-settings.md#files) for System and the services in the image. It preserves old setting names and removed entries. Package settings and history stay on the stick. If there are no overrides, the installer writes no file.
-- **Before it writes to the disk**, the installer checks that it can read each group and that its first revision will fit. Otherwise it refuses the installation and names the group. If installation fails or is cancelled before the disk can start, the installer tries to overwrite and delete both private files. If the disk refuses, retry the installation before giving anyone the disk.
+- **The passwords** travel in a file of their own, `melody/secrets.json`. The settings have only a number for each password. `melody settings apply` refuses both a file with such a number and the file with the passwords. Until the first start of the new disk, whoever has the disk can read both files.
+- **Before it writes to the disk**, the installer checks that it can read each group and all its passwords. It checks that each known password still matches the settings it belongs to, with and without the kernel parameters. The first revision of the group must fit on the new disk. If any check fails, the installer refuses the installation and names the group. If installation fails or is cancelled before the disk can start, the installer tries to overwrite and delete all private files. If the disk refuses, retry the installation before giving anyone the disk.
 - **Two disks with Melody:** the boot loader passes the GUID of the partition that it was loaded from, and PID 1 uses this disk only. So it does not matter whether the stick is still there.
 
-**The first normal start with `/melody` on disk imports the settings** (`SettingsTransfer`). System does this before starting services, including on release images. If it cannot find the boot plan, it leaves the file for the next normal start. It saves the first revision of each group that has no file yet. An existing file always wins, even an empty group saved by a reset. Once the disk confirms all the files and their directories, System overwrites the transfer file with zeros and deletes it. The power can fail at any point:
+**The first normal start with `/melody` on disk imports the settings** (`SettingsTransfer`). System does this before starting services, including on release images. If it cannot find the boot plan, it leaves the file for the next normal start. It saves the first revision of each group that has no file yet. An existing file always wins, even an empty group saved by a reset. In each group, the passwords are on the disk before the settings that name them. They get new numbers there, because an interrupted start can have used some already. Once the disk confirms all the files and their directories, System overwrites the transfer files with zeros and deletes them, the passwords first. The power can fail at any point:
 
 | The power fails | What is on the new disk | What happens next |
 | :--- | :--- | :--- |
-| Before the installer writes `boot.cfg` | No system that can start, and perhaps `melody/settings.json` | `melody setup` runs again. It erases this file first, and writes what the stick has then |
-| After `boot.cfg`, before the first start | The whole system and the file | The first start takes the settings |
+| Before the installer writes `boot.cfg` | No system that can start, and perhaps the transfer files | `melody setup` runs again. It erases these files first, and writes what the stick has then |
+| After `boot.cfg`, before the first start | The whole system and the transfer files | The first start takes the settings and the passwords |
+| After the passwords of a group, before its settings | Passwords that no group names | The next start replaces them, and takes the group |
 | Between two groups, or while one is saved | Some groups have their file | The next start takes only the others |
-| After the last group, before the file is erased | All groups have their file, and somebody may have changed them | The next start takes nothing, and erases the file |
-| While System erases the file | The file, with zeros in a part of it or everywhere | The next start takes nothing, and finishes erasing the file |
+| After the last group, before a file is erased | All groups have their file, and somebody may have changed them | The next start takes nothing, and erases the transfer files |
+| While System erases the passwords | Both transfer files, the one with the passwords with zeros in a part of it or everywhere | The next start takes nothing, and finishes erasing both |
+| After the passwords are erased, before the settings are | `melody/settings.json`, which has only the numbers of the passwords | The next start takes nothing, and erases the file |
+| While System erases the settings | The same file, with zeros in a part of it or everywhere | The next start takes nothing, and finishes erasing the file |
 
-- **When a group cannot be saved,** or the disk does not confirm it, the file stays and the log says why. The other groups count, and the next start tries it again.
-- **If a disk read fails**, the file stays for the next start. If System can read the file but it is malformed or too large, System logs the problem and erases the file. Anyone with the disk can read this partition.
+- **When a group cannot be saved,** or the disk does not confirm it, the transfer files stay and the log says why. The other groups count, and the next start tries it again.
+- **If a disk read fails**, the files stay for the next start. If System can read a file but it is malformed or too large, System logs the problem and erases the file. Anyone with the disk can read this partition. Without a usable password file, the settings still count. System reserves new numbers for [the lost passwords](../02-services/09-settings.md#a-lost-password) so that a later password cannot get one of those numbers.
 - **System does not judge the values here.** A service that does not accept one leaves it out at its start, as with [each other file](../02-services/09-settings.md#files).
 
 ### A Copy on Trial

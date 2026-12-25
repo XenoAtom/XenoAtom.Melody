@@ -33,15 +33,17 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
     private ServiceLogs _logs = null!;
     private ServiceCrashes _crashes = null!;
     private KeptDescriptors _kept = null!;
+    private SettingsManager _settings = null!;
 
     /// <summary>Tells the launcher to whom the processes talk. It must be called before the first start, and cannot be part of the constructor, because the manager needs the launcher.</summary>
-    internal void Attach(ServiceManager manager, ConnectionBroker broker, ServiceLogs logs, ServiceCrashes crashes, KeptDescriptors kept)
+    internal void Attach(ServiceManager manager, ConnectionBroker broker, ServiceLogs logs, ServiceCrashes crashes, KeptDescriptors kept, SettingsManager settings)
     {
         _manager = manager;
         _broker = broker;
         _logs = logs;
         _crashes = crashes;
         _kept = kept;
+        _settings = settings;
     }
 
     // The one of System, which an installed package runs with too.
@@ -95,7 +97,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             opened = [.. KernelRights.OpenDescriptors(rights.Kernel).Select(static item => new NamedDescriptor(item.Name, item.Descriptor))];
             log = _logs.Open(service);
             (IJsonRpcTransport own, controlEnd) = sockets.CreatePair(_manager.Loop, ServicePlatform.GetMaxAttachments(JsonRpcContract<IMelodySystem>.Info));
-            control = new ServiceControl(new BrokerClient(service.Id, rights), [.. opened.Select(static item => item.Name)], own, _manager, _broker, _kept, development is not null);
+            control = new ServiceControl(new BrokerClient(service.Id, rights), [.. opened.Select(static item => item.Name)], own, _manager, _broker, _kept, _settings, development is not null);
 
             // PID 1 waits for the log service, so that it stores the last messages of System. No other service may stay when System is gone. The number is always the same,
             // because then the start also removes what is left of the process before.
