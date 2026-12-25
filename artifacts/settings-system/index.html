@@ -12,7 +12,7 @@
 <a class="skip" href="#answers">Go to the text</a>
 
 <header class="hero">
-  <p class="status">Design of 24 December 2026. Five of its seven steps are built.</p>
+  <p class="status">Design of 24 December 2026. Six of its seven steps are built.</p>
   <div class="hero-text">
     <h1>A settings system for Melody</h1>
     <p class="lead">A service says once, in C#, which settings it has. The build documents them. System checks and keeps them. A page, a command and an agent use the same few calls, and a change that cuts the connection takes itself back.</p>
@@ -539,8 +539,8 @@ This PC reaches the machine at 192.168.1.50 with it.</code></pre>
   <p>Melody has no Wi-Fi yet. It will be the first service that needs all of this.</p>
   <ol>
     <li>The page asks <code>melody.network</code> for the networks around. This is state, so it is no setting.</li>
-    <li>A person chooses one and types the password. The page calls <code>ConnectAsync</code>, with the right <code>melody.network/connect</code> and an id.</li>
-    <li>The service gives System the new entry <code>networks/home</code>. System checks it and begins the trial. Then the service connects.</li>
+    <li>A person chooses one and types the password. The page sends the new entry <code>networks/home</code> and its password to System, as one change with an id. A service never takes a password for System.</li>
+    <li>System checks the change, begins the trial, and starts the service with the new values. Then the service connects.</li>
     <li>The page reaches the machine over the new network, and confirms the id. System saves the entry. Without the confirmation, the machine goes back to the network from before.</li>
     <li>At the next start, the service finds the network in its record. An agent sees its name, and that a password is set.</li>
     <li>To forget the network, the page removes the entry, as it would change any other setting.</li>
@@ -561,7 +561,7 @@ This PC reaches the machine at 192.168.1.50 with it.</code></pre>
       <tr><td class="letter">7</td><td><strong>Replaced settings</strong>: the old value counts for a new setting. This comes right after step 3.</td><td>A service gets a setting with another type, and nobody has to type a value again, neither after the update nor after going back</td></tr>
     </tbody>
   </table></div>
-  <p class="block">Steps 1, 2, 3, 4 and 7 are built, and step 5 is next. Wi-Fi comes after it, with a plan of its own.</p>
+  <p class="block">All steps except step 6 are built. Wi-Fi comes after step 6, with a plan of its own.</p>
 </section>
 
 <section id="decisions">

@@ -587,7 +587,7 @@ The first four were open questions of the study. For agents the owner's clarific
 
 | Decision | Choice | Why |
 | :--- | :--- | :--- |
-| Narrow rights, such as "may only join a Wi-Fi network" | In the contract of the service, not in `melody.settings` | System never has to know what a network is. The SDK finds permissions from the methods that are called, so a general setter cannot have narrow ones. |
+| Narrow rights, such as "may only join a Wi-Fi network" | In the contract of the service, not in `melody.settings` | System never has to know what a network is. The SDK finds permissions from the methods that are called, so a general setter cannot have narrow ones. A password still goes only to System, so the plan for Wi-Fi has to say who may add a network with one. |
 | May an agent change settings? | Only what its user authorizes. On the machine it gets the right to propose, and a person allows the change. With the development tools, the MCP client asks its user. | A trial shows whether a change works, not whether the person wants it. |
 | Reading | Needs a permission. Names and descriptions do not. | Values tell where somebody lives |
 | Passwords before the disk is encrypted | Are saved | A machine with only Wi-Fi would not come back after a power cut |
