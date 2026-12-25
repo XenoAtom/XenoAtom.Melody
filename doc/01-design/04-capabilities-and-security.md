@@ -167,9 +167,9 @@ Every client of `melody.services` can see [which services run and why](../02-ser
 | :--- | :--- | :--- |
 | `melody.services/control` | Start, stop or restart any service | `melody.dashboard`, which starts the demo |
 | `melody.services/power` | Switch off the machine, reboot it or start another generation | `melody.input`, for the power button |
-| `melody.settings/read` | Read all settings with their values, and their history | Nobody |
+| `melody.settings/read` | Read all settings with their values, and their history | `melody.settings-page` |
 | `melody.settings/propose` | Ask a person for a change of a setting | Nobody |
-| `melody.settings/change` | Change any setting, and answer the questions of others for a person. No package can have it | Nobody |
+| `melody.settings/change` | Change any setting, and answer the questions of others for a person. No package can have it | `melody.settings-page`, where [only a person can answer](../02-services/09-settings.md#the-settings-page) |
 
 - **The permissions are independent.** The dashboard can start a service but cannot list or change its settings.
 - **In a development image,** `melody.devlink` has all of these permissions. Each [paired PC](#access-from-the-pc) uses them through this service, which tells System which PC it is.

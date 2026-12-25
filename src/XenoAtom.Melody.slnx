@@ -80,6 +80,8 @@
   <Project Path="XenoAtom.Melody.DemoApp.Tests/XenoAtom.Melody.DemoApp.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Dashboard/XenoAtom.Melody.Dashboard.csproj" />
   <Project Path="XenoAtom.Melody.Dashboard.Tests/XenoAtom.Melody.Dashboard.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.SettingsApp/XenoAtom.Melody.SettingsApp.csproj" />
+  <Project Path="XenoAtom.Melody.SettingsApp.Tests/XenoAtom.Melody.SettingsApp.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Surfaces/XenoAtom.Melody.Surfaces.csproj" />
   <Project Path="XenoAtom.Melody.Surfaces.Tests/XenoAtom.Melody.Surfaces.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Graphics/XenoAtom.Melody.Graphics.csproj" />

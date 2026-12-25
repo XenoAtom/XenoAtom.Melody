@@ -363,6 +363,7 @@ Everybody who may open the contract `melody.settings` can list the groups, read 
 | `melody.settings/propose` | [Ask a person](#ask-a-person) for a change. It needs `read` too. |
 | `melody.settings/change` | Change all groups except those with `WeakensSecurity`, and answer the questions of others. It needs `read` too. |
 
+- **On the machine itself**, only the [settings page](#the-settings-page) has `read` and `change`.
 - **No package gets `melody.settings/change`**, because a program that has it can answer for a person.
 - **Each [paired PC](../01-design/04-capabilities-and-security.md#access-from-the-pc)** has all three. `melody.devlink` tells System which PC asks, so the history names the PC, and one PC cannot confirm the change of another one.
 - **Settings are not secrets**, except [passwords](#passwords). Whoever has `read` sees all other values. System logs the names of the settings that change, not their values or the keys of entries. The [kernel logs its command line](../01-design/04-capabilities-and-security.md#services-and-their-settings), including `melody.set`.
@@ -389,7 +390,25 @@ await foreach (SettingsChange change in settings.WatchChangeAsync(id, cancellati
 - **A question ends without a change** when somebody refuses it, after ten minutes, when a value of the group changes in the meantime, when the one who asks loses the right to do so, and when System starts again.
 - Each program and each paired key can have one question. The machine can have 16 in all, including requests it is still checking. Unpairing a PC ends its connections and expires its questions.
 
-System knows which program has answered, and not whether a person has read the question. So only a program that shows it to a person should get `melody.settings/change`.
+System knows which program has answered, and not whether a person has read the question or seen the screen. It trusts this program. So only a program that makes sure of it should get `melody.settings/change`. In the image of Melody, this is the settings page.
+
+## The Settings Page
+
+The app `melody.settings-page` shows the settings on the screen of the machine: the open questions, all groups, and the values of a group with [where they come from](#where-a-value-comes-from). A new question appears in its list, and never comes to the front by itself.
+
+It asks the same question as `melody settings allow`. **Only a person at the machine can answer it:**
+
+- **The keys and clicks of a program do nothing.** `melody.display` marks all events that come from the [calls of `melody.input`](06-display-and-input.md#the-input), which a paired PC uses too. The page ignores them, says that a program types, and takes no answer for the next second. After a program has moved the pointer, a click counts only when a person has moved it again.
+- **An answer needs a question that was on the screen.** The screen has to show it for one second, without another app in front and without a program that types. So a key that was meant for another app is no answer. To allow a change, the person also has to scroll to the end of the question.
+- **Nothing is chosen at first**, and a key that is held down chooses nothing. The page sends one answer at most, for exactly the question that it has shown. System refuses it when something has changed since.
+- **Words of others are yellow**, such as a name, a reason or a value. Characters outside of ASCII are written as `\u00E9`. When such words need another row, it begins with `| `. So they never look like words of the page.
+
+After a yes, a change with the risk `LosesScreen` or `LosesConnection` runs, and the page asks "Keep these settings?" with the seconds that are left. The page itself always reaches System, so it cannot find out whether the network works for others. The person has to say it. When nobody answers, or the page is closed, System brings the old values back. The page never ends a change by its own clock.
+
+**What it cannot protect:**
+
+- Whoever connects a keyboard to the machine counts as a person.
+- No package can have the id of the page or `melody.settings/change`. But a paired PC of a development image can deploy another version of the page, or a service with this permission. It can also answer the questions of other PCs and of services by itself, with `melody settings allow`.
 
 ## Rescue Mode and Setup
 

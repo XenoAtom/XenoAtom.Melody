@@ -1,0 +1,26 @@
+<Project>
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
+
+  <!-- The settings of the machine on its own screen: what counts and why, and the questions that only a person can answer. The generated page of the docs is made by the SettingsPage of XenoAtom.Melody.Builder instead. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>MelodyApp</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="XenoAtom.Melody.SettingsApp.Tests" />
+    <ProjectReference Include="../XenoAtom.Melody.Contracts/XenoAtom.Melody.Contracts.csproj" />
+    <ProjectReference Include="../XenoAtom.Melody.Surfaces/XenoAtom.Melody.Surfaces.csproj" />
+  </ItemGroup>
+
+  <!-- It looks like the dashboard, and asks the same question as 'melody settings allow'. -->
+  <ItemGroup>
+    <Compile Include="../XenoAtom.Melody.Dashboard/BitmapFont8x8.cs" Link="BitmapFont8x8.cs" />
+    <Compile Include="../XenoAtom.Melody.Dashboard/Canvas.cs" Link="Canvas.cs" />
+    <Compile Include="../XenoAtom.Melody.Dashboard/Palette.cs" Link="Palette.cs" />
+    <Compile Include="../XenoAtom.Melody.Tool/QuestionText.cs" Link="QuestionText.cs" />
+  </ItemGroup>
+
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.targets" />
+</Project>

@@ -26,7 +26,7 @@
   <ItemGroup>
     <!-- PublishedSettingsTests compares the schemas of their settings with those in their folder contracts. -->
     <ServiceProject Include="..\XenoAtom.Melody.*Service\XenoAtom.Melody.*Service.csproj" />
-    <ServiceProject Include="..\XenoAtom.Melody.Dashboard\XenoAtom.Melody.Dashboard.csproj;..\XenoAtom.Melody.DemoApp\XenoAtom.Melody.DemoApp.csproj" />
+    <ServiceProject Include="..\XenoAtom.Melody.Dashboard\XenoAtom.Melody.Dashboard.csproj;..\XenoAtom.Melody.DemoApp\XenoAtom.Melody.DemoApp.csproj;..\XenoAtom.Melody.SettingsApp\XenoAtom.Melody.SettingsApp.csproj" />
     <ProjectReference Include="@(ServiceProject)" ReferenceOutputAssembly="false" />
     <AssemblyMetadata Include="ServiceProjects" Value="@(ServiceProject->'%(FullPath)')" />
     <AssemblyMetadata Include="ContractsProject" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj'))" />
