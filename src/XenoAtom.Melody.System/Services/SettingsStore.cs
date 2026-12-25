@@ -229,7 +229,13 @@ internal sealed partial class SettingsStore(string root, TimeProvider time, Acti
         StoredRevision revision = Create(service, group, owner, values, author, highest + 1, time.GetUtcNow());
         byte[] content = revision.ToJson();
         if (DescribeSize(group, content) is { } tooLarge) throw new InvalidDataException(tooLarge);
-        if (secrets is { Count: > 0 }) AddSecrets(states, service, group, name, owner, GetNumbers(found.Content is { } old ? StoredRevision.Parse(old, service, group).Values : found.Current?.Values), secrets);
+        HashSet<int> numbers = GetNumbers(values);
+        if (secrets is not null && numbers.Count > 0)
+        {
+            HashSet<int> named = GetNumbers(found.Content is { } old ? StoredRevision.Parse(old, service, group).Values : found.Current?.Values);
+            // An installation also gives numbers to lost passwords. Reserve them even when none of the texts arrived.
+            if (secrets.Count > 0 || !numbers.IsSubsetOf(named)) AddSecrets(states, service, group, name, owner, named, secrets, numbers.Max());
+        }
 
         onStep?.Invoke(SettingsSaveStep.Archive);
         string file = name + ".json";
@@ -252,7 +258,7 @@ internal sealed partial class SettingsStore(string root, TimeProvider time, Acti
         }
 
         string? notice = Write(folder, group, file, content);
-        if (notice is null) ForgetSecrets(service, group, name, GetNumbers(values));
+        if (notice is null) ForgetSecrets(service, group, name, numbers);
         Prune(folder, earlier, name, service, group, owner);
         return new SavedSettings(revision, notice);
     }

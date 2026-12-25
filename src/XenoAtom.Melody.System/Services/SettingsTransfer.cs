@@ -55,7 +55,8 @@ internal sealed record TransferredSecrets(int Format, Dictionary<string, Diction
         }
         throw new InvalidDataException("The file with the passwords is not the JSON that System writes.");
 
-        static bool IsUsable(NewSecret? secret) => secret is { Path: not null, BelongsTo: not null, Text: { Length: > 0 and <= 2 * SettingsChecker.MaxSecretLength } } && JsonNode.Parse(secret.BelongsTo) is JsonObject;
+        static bool IsUsable(NewSecret? secret) => secret is { Path: not null, BelongsTo: not null, Text: not null }
+            && SettingsChecker.FindSecretProblem(null, secret.Text) is null && JsonNode.Parse(secret.BelongsTo) is JsonObject;
     }
 }
 

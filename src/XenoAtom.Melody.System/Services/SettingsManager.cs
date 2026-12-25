@@ -221,7 +221,7 @@ internal sealed partial class SettingsManager : ISettings
                     if (SettingsTransfer.FindSizeProblem(service, schema.Name, group.Overrides) is { } tooLarge)
                         throw new InvalidDataException($"{tooLarge} Reset some of them first.");
                     groups.Add(schema.Name, group.Overrides);
-                    if (ReadNewSecrets(service, group) is { Count: > 0 } own) secrets.Add(schema.Name, own);
+                    if (ReadNewSecrets(image, service, group) is { Count: > 0 } own) secrets.Add(schema.Name, own);
                 }
                 return groups.Count == 0 ? null : TransferredSettings.Create(groups, secrets);
             });
@@ -232,22 +232,37 @@ internal sealed partial class SettingsManager : ISettings
         }
     }
 
-    /// <summary>Reads the passwords of a group of the image that another disk has to get. It does not matter whether the service can have them now: the file of the group names them.</summary>
-    /// <exception cref="InvalidDataException">One is lost. Without it, the service on the other disk could not work, and nobody would know why.</exception>
-    private Dictionary<int, NewSecret> ReadNewSecrets(string service, Group group)
+    /// <summary>Reads the passwords of a group of the image that another disk has to get: all that the file of the group names, also those that this image does not know.</summary>
+    /// <exception cref="InvalidDataException">One is lost, or does not fit the settings of the image any more. Without it, the service on the other disk could not work, and nobody would know why.</exception>
+    private Dictionary<int, NewSecret> ReadNewSecrets(BootPlan image, string service, Group group)
     {
         var secrets = new Dictionary<int, NewSecret>();
         HashSet<int> numbers = SettingsStore.GetNumbers(group.Overrides);
+        if (SettingsLayers.FindSecrets(group.Schema, group.Overrides).Exists(static place => place.Number == 0))
+            throw Lost("The file with the settings has no valid number for it.");
         if (numbers.Count == 0) return secrets;
         var texts = new Dictionary<int, string>();
         StoredSecrets stored = _store.LoadSecrets(service, group.Schema.Name, ServiceRule.ImageSigner, texts);
+
+        // An older image can have no declaration for a password that the other system still needs.
         foreach (int number in numbers)
         {
-            if (stored.Find(number) is not { } secret)
-                throw new InvalidDataException($"A password of {group.Schema.Name} cannot be taken along. {stored.Problem ?? "System does not have it any more."} 'melody settings get {group.Schema.Name}' shows which one is lost. Set it again, or set it to null.");
+            if (stored.Find(number) is not { } secret) throw Lost(stored.Problem ?? "System does not have it any more.");
             secrets.Add(number, new NewSecret(secret.Path, secret.BelongsTo, texts[number]));
         }
+
+        // Check the installed image, even during a deployment or in rescue mode. The new disk needs the saved values to work both with and without the kernel parameters.
+        JsonElement defaults = image.Find(service)?.Settings.GetValueOrDefault(group.Schema.Name) ?? default;
+        SettingsLayer[] layers = ReadLayers(group.Schema, defaults, group.Overrides, []);
+        JsonObject current = SettingsLayers.Merge(group.Schema, layers);
+        foreach (SecretPlace place in SettingsLayers.FindSecrets(group.Schema, SettingsLayers.Merge(group.Schema, layers[..2])))
+        {
+            if (stored.FindProblem(place) is not null || (!place.IsInEntry && stored.FindProblem(place with { Record = current }) is not null))
+                throw Lost("The password no longer matches the settings it was saved for.");
+        }
         return secrets;
+
+        InvalidDataException Lost(string reason) => new($"A password of {group.Schema.Name} cannot be taken along. {reason} 'melody settings get {group.Schema.Name}' shows which one is lost. Set it again, or set it to null.");
     }
 
     /// <summary>Reads the files of a service, unless this has happened before.</summary>
@@ -409,14 +424,17 @@ internal sealed partial class SettingsManager : ISettings
     {
         // A deployment without an installed version has no owner. A kernel parameter for an absent service stays unused.
         if (holder.Owner.Signer is null) return [];
-        SettingsSchema schema = group.Schema;
-        JsonElement image = holder.GetImageValues(schema.Name);
+        return ReadLayers(group.Schema, holder.GetImageValues(group.Schema.Name), Mode == SettingsMode.Normal ? overrides : null, leftOut);
+    }
+
+    private SettingsLayer[] ReadLayers(SettingsSchema schema, JsonElement image, JsonObject? overrides, List<LeftOutSetting> leftOut)
+    {
         BootSetting[] commandLine = [.. _commandLine.Where(setting => setting.Group == schema.Name)];
         return
         [
             Read(SettingsLayers.Image, problems => image.ValueKind == JsonValueKind.Undefined ? [] : SettingsChecker.Read(schema, image, isLayer: true, problems),
                 name => image.ValueKind == JsonValueKind.Object && image.TryGetProperty(name, out _)),
-            Read(SettingsLayers.Machine, problems => Mode == SettingsMode.Normal ? SettingsChecker.Read(schema, SettingsLayers.ToElement(overrides), isLayer: true, problems) : [], overrides.ContainsKey),
+            Read(SettingsLayers.Machine, problems => overrides is null ? [] : SettingsChecker.Read(schema, SettingsLayers.ToElement(overrides), isLayer: true, problems), name => overrides?.ContainsKey(name) == true),
             Read(SettingsLayers.CommandLine, problems => SettingsLayers.Assemble(schema, commandLine.Select(static setting => (setting.Path, setting.Text)), problems),
                 name => Array.Exists(commandLine, setting => SettingPath.Parse(setting.Path)?[0] == name)),
         ];

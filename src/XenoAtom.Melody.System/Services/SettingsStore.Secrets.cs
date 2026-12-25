@@ -194,7 +194,8 @@ internal sealed partial class SettingsStore
     /// <param name="owner">Who vouches for the service.</param>
     /// <param name="named">The numbers that the group on the disk has now.</param>
     /// <param name="added">The new passwords.</param>
-    private void AddSecrets(SecureDirectory states, string service, string group, string name, string owner, HashSet<int> named, IReadOnlyDictionary<int, NewSecret> added)
+    /// <param name="last">The highest new number, including passwords lost during installation.</param>
+    private void AddSecrets(SecureDirectory states, string service, string group, string name, string owner, HashSet<int> named, IReadOnlyDictionary<int, NewSecret> added, int last)
     {
         onStep?.Invoke(SettingsSaveStep.Secrets);
         using SecureDirectory all = states.CreateDirectory(SecretsFolder, isPrivate: true);
@@ -213,14 +214,14 @@ internal sealed partial class SettingsStore
         {
             // The group on the disk can still name them. But nobody except the image has passwords, so another owner has none to lose.
             if (before is not null && before.Owner != owner) before.Clear();
-            if (added.Keys.Min() <= Math.Max(before?.Last ?? 0, named.Append(0).Max())) throw new InvalidDataException("The file with the passwords has changed since System read it. Read the settings again before changing them.");
+            if (added.Keys.Append(last).Min() <= Math.Max(before?.Last ?? 0, named.Append(0).Max())) throw new InvalidDataException("The file with the passwords has changed since System read it. Read the settings again before changing them.");
             var secrets = new SortedDictionary<int, SavedSecret>();
             foreach ((int number, SavedSecret secret) in before?.Secrets ?? [])
             {
                 if (named.Contains(number)) secrets.Add(number, secret);
             }
             foreach ((int number, NewSecret secret) in added) secrets.Add(number, new SavedSecret(secret.Path, secret.BelongsTo, secret.GetJson()));
-            WriteSecrets(folder, name, service, group, owner, added.Keys.Max(), secrets);
+            WriteSecrets(folder, name, service, group, owner, last, secrets);
         }
     }
 

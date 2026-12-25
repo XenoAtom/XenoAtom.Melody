@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Storage;
 using XenoAtom.Melody.SystemHost;
@@ -242,6 +243,34 @@ public sealed class SettingsTransferTests
             (await Assert.ThrowsExactlyAsync<InvalidDataException>(() => ExportAllAsync(machine))).Message);
     }
 
+    [TestMethod]
+    public async Task Export_RefusesAFormerTextSettingAtAPasswordPath()
+    {
+        await using SettingsMachine machine = new(Stick, members: Members);
+        machine.Store("""{"password":"old-value"}""");
+        InvalidDataException failure = await Assert.ThrowsExactlyAsync<InvalidDataException>(() => ExportAllAsync(machine));
+        Assert.DoesNotContain("old-value", failure.Message);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Export_RefusesAPasswordThatNoLongerFits(bool fromKernel)
+    {
+        await using (SettingsMachine before = new(Stick, image: """{"zone":"Rome"}""", members: Members))
+        {
+            await before.StartAsync();
+            await SetPasswordAsync(before, before.OpenEditor(), "password", Password);
+        }
+
+        await using SettingsMachine machine = new(Stick, image: fromKernel ? """{"zone":"Rome"}""" : """{"zone":"Paris"}""",
+            members: Members, commandLine: fromKernel ? [new BootSetting(Clock, "zone", "Paris")] : []);
+        Assert.AreEqual("""{"zone":"Paris","password":{"$secret":false}}""", await machine.StartAsync());
+        InvalidDataException failure = await Assert.ThrowsExactlyAsync<InvalidDataException>(() => ExportAllAsync(machine));
+        Assert.Contains($"A password of {Clock} cannot be taken along.", failure.Message);
+        Assert.DoesNotContain("first-7c1e", failure.Message);
+    }
+
     /// <summary>Old names and removed entries go along as they are: only the service on the new disk can convert them, and nothing is lost when that machine starts an older system.</summary>
     [TestMethod]
     [DataRow(false)]
@@ -332,6 +361,27 @@ public sealed class SettingsTransferTests
         AssertAllAreThere();
         StoredRevision revision = OpenDisk().Load(Clock, Clock, ServiceRule.ImageSigner).Current!;
         Assert.AreEqual((SystemContracts.Provider, (string?)null, "Taken along by melody setup"), (revision.By, revision.For, revision.Reason));
+    }
+
+    /// <summary>The first start has stored passwords before the power failed. A later password must not get the number of one of them.</summary>
+    [TestMethod]
+    public async Task LostPasswordsAfterAnInterruptedImport_GetNumbersOfTheirOwn()
+    {
+        TransferAll();
+        Assert.ThrowsExactly<PowerCutException>(() => Start(static step =>
+        {
+            if (step == SettingsSaveStep.Archive) throw new PowerCutException();
+        }));
+        Assert.AreEqual(2, OpenDisk().LoadSecrets(Clock, Clock, ServiceRule.ImageSigner).Last);
+        File.Delete(PasswordsOnPartition);
+        Start();
+        AssertPartitionIsClean();
+
+        // Both numbers of the first start are gone. The next two stand for lost passwords.
+        await using SettingsMachine machine = new(Disk, members: Members);
+        Assert.AreEqual("""{"zone":"CET","password":{"$secret":false}}""", await machine.StartAsync());
+        await SetPasswordAsync(machine, machine.OpenEditor(), "password", "third-08fa");
+        Assert.AreEqual(5, OpenDisk().LoadSecrets(Clock, Clock, ServiceRule.ImageSigner).Last);
     }
 
     /// <summary>The power fails at any step of any group. The next start finishes the work, with the same result.</summary>
@@ -626,6 +676,7 @@ public sealed class SettingsTransferTests
     [DataRow("""{ "format": 1, "secrets": { "sample.clock": { "14": { "path": "password", "belongsTo": "private", "text": "private" } } } }""")]
     [DataRow("""{ "format": 1, "secrets": { "sample.clock": { "14": { "path": "password", "belongsTo": "{}", "text": "" } } } }""")]
     [DataRow("""{ "format": 1, "secrets": { "sample.clock": { "14": { "path": "password", "belongsTo": "{}", "text": "\ud800private" } } } }""")]
+    [DataRow("""{ "format": 1, "secrets": { "sample.clock": { "14": { "path": "password", "belongsTo": "{}", "text": "private\n" } } } }""")]
     public async Task UnusablePasswords_AreErased_AndAreLost(string? content)
     {
         TransferAll();
