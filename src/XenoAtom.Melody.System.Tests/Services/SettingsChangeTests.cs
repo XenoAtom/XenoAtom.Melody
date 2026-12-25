@@ -640,6 +640,8 @@ public sealed class SettingsChangeTests
         SettingsState state = await ReadAsync(client);
         Assert.AreEqual((1, Rome), (state.Revision, state.Overrides));
         StringAssert.Contains(state.Problems.Single().Text, "it is not known which settings it has");
+        Assert.AreEqual((true, false), (state.IsUncertain, state.IsReadOnly), "Only a change that somebody tries finds out whether the disk works again.");
+        await RefusedAsync(JsonRpcErrorCodes.WrongState, () => BeginAsync(client, Zone("Oslo")));
 
         // A process that starts again meanwhile gets the values that worked.
         await machine.Harness.ProcessAsync(Clock, static process => process.End(signal: 9));
@@ -653,6 +655,7 @@ public sealed class SettingsChangeTests
         state = await ReadAsync(client);
         Assert.AreEqual(hasNewVersion ? (2, Paris) : (1, Rome), (state.Revision, state.Overrides));
         Assert.IsEmpty(state.Problems);
+        Assert.AreEqual((false, false), (state.IsUncertain, state.IsReadOnly));
         id = await BeginAsync(client, Zone("Oslo"));
         await UntilAsync(client, id, "watching");
         await machine.Harness.AdvanceAsync(3);
