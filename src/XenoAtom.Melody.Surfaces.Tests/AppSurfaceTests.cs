@@ -454,6 +454,33 @@ public sealed class AppSurfaceTests
     }
 
     [TestMethod]
+    public async Task Formats_AreAnotherObject_OnlyWhenTheDisplayShowsOtherImages()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        ImageFormats before = await RestartAsync(new ImageFormats(null, [], [FakeDisplay.Xr24]));
+        foreach (Func<ImageFormats> create in (Func<ImageFormats>[])[
+            () => Create("226:128", [0, 1], [2]), () => Create("226:129", [0, 1], [2]), () => Create("226:129", [0], [2]), () => Create("226:129", [0], [2, 3]), () => new ImageFormats(null, [], [FakeDisplay.Xr24])])
+        {
+            ImageFormats next = await RestartAsync(create());
+            Assert.AreNotSame(before, next);
+
+            // An ordinary crash of the display changes nothing.
+            Assert.AreSame(next, await RestartAsync(create()));
+            before = next;
+        }
+
+        async Task<ImageFormats> RestartAsync(ImageFormats formats)
+        {
+            screen.Display.Formats = formats;
+            await screen.Display.RestartAsync();
+            await AttachAsync(screen); // It waits until the app has the display.
+            return screen.Surface.Formats;
+        }
+
+        static ImageFormats Create(string node, ulong[] direct, ulong[] composed) => new(node, [new FormatModifiers(FakeDisplay.Xr24, direct, composed)], [FakeDisplay.Xr24]);
+    }
+
+    [TestMethod]
     public async Task Attach_WaitsForADisplay()
     {
         await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());

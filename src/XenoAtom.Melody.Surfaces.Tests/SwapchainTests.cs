@@ -87,6 +87,24 @@ public sealed class SwapchainTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task DisplayWithOtherFormats_GetsTheLastImage_AndThenOthersOfTheGpu(bool usesGpu)
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        using var painter = Painter.Create(screen.Surface, usesGpu);
+        await VerifyFrameAsync(screen, painter, 0x112233);
+        screen.Display.Formats = new ImageFormats(null, [], [FakeDisplay.Xr24, 0x34325241]);
+        await screen.Display.RestartAsync();
+        await VerifyScreenAsync(screen, 0x112233);
+        await VerifyFrameAsync(screen, painter, 0x445566);
+        await VerifyFrameAsync(screen, painter, 0x778899);
+
+        // Only an app of the GPU can have better images now.
+        Assert.AreEqual(usesGpu ? 2 : 1, screen.Display.Surface!.AttachCount);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task ManyRestarts_LeaveNoDescriptorAndNoMemory(bool usesGpu)
     {
         // The first one loads and creates what stays until the end of the process.

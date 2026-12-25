@@ -104,7 +104,7 @@ public sealed class AppSurface : IAsyncDisposable
         }
     }
 
-    /// <summary>Gets which images the display can show. It can be another one after a restart.</summary>
+    /// <summary>Gets which images the display can show. It is another object only when they are others than before, for example because a person has turned the GPU of the display off.</summary>
     internal ImageFormats Formats
     {
         get
@@ -376,7 +376,7 @@ public sealed class AppSurface : IAsyncDisposable
             int? first = images is null or { IsRefused: true } ? null : await TryAttachAsync(surface, images).ConfigureAwait(false);
             lock (_gate)
             {
-                _formats = formats;
+                if (!HasSame(_formats, formats)) _formats = formats;
                 _surface = surface;
 
                 // Before the image, so that the screen never shows the image with another one.
@@ -396,6 +396,9 @@ public sealed class AppSurface : IAsyncDisposable
             _attaching.Release();
         }
     }
+
+    private static bool HasSame(ImageFormats before, ImageFormats after) => before.RenderNode == after.RenderNode && before.SharedMemory.AsSpan().SequenceEqual(after.SharedMemory) && before.DmaBuf.Length == after.DmaBuf.Length
+        && before.DmaBuf.Zip(after.DmaBuf).All(static pair => pair.First.Format == pair.Second.Format && pair.First.Direct.AsSpan().SequenceEqual(pair.Second.Direct) && pair.First.Composed.AsSpan().SequenceEqual(pair.Second.Composed));
 
     /// <summary>Sends the cursor to the display. Without one, the next display gets it. The caller holds the lock.</summary>
     private void SendCursor()
