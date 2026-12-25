@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedUtc": "2026-12-21T11:13:54.5094625+00:00",
+  "updatedUtc": "2026-12-25T07:13:52.137776+00:00",
   "description": "Pinned native substrate (Alpine Linux v3.25), official Microsoft .NET 11 Linux musl SDK, and official Zig cross-compiler for XenoAtom.Melody.",
   "alpine": {
     "release": "v3.25",
@@ -12,23 +12,23 @@
           {
             "name": "main",
             "indexUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/APKINDEX.tar.gz",
-            "indexSha256": "2c177f6346b324a7901fbadd20672c16d1c1b0ac26b869b48ba04dd288ebfbc9",
-            "indexSize": 538991
+            "indexSha256": "08967caab1901336c6c3378bb9130cb275f2bcebe99ba616685adef7dfd469da",
+            "indexSize": 539247
           },
           {
             "name": "community",
             "indexUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.25/community/x86_64/APKINDEX.tar.gz",
-            "indexSha256": "268664d0da7c18df6bcda6ff1aaba6f850544ecee1c1d9e93ec8b568a3576833",
-            "indexSize": 2513464
+            "indexSha256": "3af32a62041183c239a00132ed647cc043f9616f1eb4d4b0b3f8af5931f37cfb",
+            "indexSize": 2513506
           }
         ],
         "kernelFlavors": {
           "linux-lts": {
             "packageName": "linux-lts",
-            "version": "7.3.10-r0",
+            "version": "7.3.11-r0",
             "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-lts-7.3.10-r0.apk",
-            "sha256": "e6f4f29814429faf0d42949de86476a4847effa077cf0599818691c8700ac895",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-lts-7.3.11-r0.apk",
+            "sha256": "231fcdc52d01a4ae6279cff29f18432a5725a3e7fccba5c4e2ef2bd410fd9c54",
             "license": "GPL-2.0-only",
             "features": [
               "base",
@@ -51,10 +51,10 @@
           },
           "linux-virt": {
             "packageName": "linux-virt",
-            "version": "7.3.10-r0",
+            "version": "7.3.11-r0",
             "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-virt-7.3.10-r0.apk",
-            "sha256": "986dd04e86f2d05e089a704cf365baa657777340b3b0a931dbf4e41c4f35e11f",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-virt-7.3.11-r0.apk",
+            "sha256": "f74b08817b02fba8ec093c3c56f637b40bc6e059fc4543b404e67883f63654b6",
             "license": "GPL-2.0-only",
             "features": [
               "base",
@@ -318,13 +318,13 @@
             "purpose": "Transitive native runtime dependency"
           },
           {
-            "name": "libelf",
-            "version": "0.195-r0",
+            "name": "libdisplay-info",
+            "version": "0.3.0-r1",
             "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/libelf-0.195-r0.apk",
-            "sha256": "3a4d6cc35d04d7bc671c0d95aff95d128849a2928fd437eff0d149a1ecaafe66",
-            "apkChecksum": "Q1elZSJzdvHIlPA/MwmbS0WqAGtek=",
-            "license": "GPL-3.0-or-later AND ( GPL-2.0-or-later OR LGPL-3.0-or-later )",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/libdisplay-info-0.3.0-r1.apk",
+            "sha256": "0e38540bfdbaea48979b82ece0cd16ace42e176dccc482358221b8adfaf31aa3",
+            "apkChecksum": "Q1EIgMSCokvQZQ4WeajVOW7toRVwk=",
+            "license": "MIT",
             "purpose": "Transitive native runtime dependency"
           },
           {
@@ -338,32 +338,12 @@
             "purpose": "Transitive native runtime dependency"
           },
           {
-            "name": "libxshmfence",
-            "version": "1.3.3-r0",
-            "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/libxshmfence-1.3.3-r0.apk",
-            "sha256": "225b301507c9637ee116cf1f6143f51f97f2adf5e24366f222f48cfe05e80500",
-            "apkChecksum": "Q1qWKfuSDSq0LP466dnm0K66eej\u002BY=",
-            "license": "MIT",
-            "purpose": "Transitive native runtime dependency"
-          },
-          {
-            "name": "libdisplay-info",
-            "version": "0.3.0-r1",
-            "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/libdisplay-info-0.3.0-r1.apk",
-            "sha256": "0e38540bfdbaea48979b82ece0cd16ace42e176dccc482358221b8adfaf31aa3",
-            "apkChecksum": "Q1EIgMSCokvQZQ4WeajVOW7toRVwk=",
-            "license": "MIT",
-            "purpose": "Transitive native runtime dependency"
-          },
-          {
             "name": "eudev-libs",
-            "version": "3.2.15-r0",
+            "version": "3.2.15-r1",
             "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/eudev-libs-3.2.15-r0.apk",
-            "sha256": "ed9752bd511a48aaf3d8902170b2a024af00bc8b102d8c4e53d105a28f613ab4",
-            "apkChecksum": "Q1Y2M9fBdzBzB5BQ4IWbGxkZSH6/k=",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/eudev-libs-3.2.15-r1.apk",
+            "sha256": "0c00c71e64aaa40e23729a650313c534ba1e429def925016489302b1d49af055",
+            "apkChecksum": "Q1Ffe9ud49ZNlJBlN\u002BT\u002BDjYKqPmao=",
             "license": "GPL-2.0-or-later",
             "purpose": "Transitive native runtime dependency"
           },
@@ -378,6 +358,16 @@
             "purpose": "Transitive native runtime dependency"
           },
           {
+            "name": "libxshmfence",
+            "version": "1.3.3-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/libxshmfence-1.3.3-r0.apk",
+            "sha256": "225b301507c9637ee116cf1f6143f51f97f2adf5e24366f222f48cfe05e80500",
+            "apkChecksum": "Q1qWKfuSDSq0LP466dnm0K66eej\u002BY=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
             "name": "mesa-vulkan-swrast",
             "version": "26.3.2-r0",
             "repository": "main",
@@ -386,6 +376,16 @@
             "apkChecksum": "Q1ppe\u002BhNdZ0pZASd7KvZKQ44qK\u002BaM=",
             "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
             "purpose": "Mesa Lavapipe software Vulkan ICD (cross-host V1 baseline)"
+          },
+          {
+            "name": "libelf",
+            "version": "0.195-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/libelf-0.195-r0.apk",
+            "sha256": "3a4d6cc35d04d7bc671c0d95aff95d128849a2928fd437eff0d149a1ecaafe66",
+            "apkChecksum": "Q1elZSJzdvHIlPA/MwmbS0WqAGtek=",
+            "license": "GPL-3.0-or-later AND ( GPL-2.0-or-later OR LGPL-3.0-or-later )",
+            "purpose": "Transitive native runtime dependency"
           },
           {
             "name": "mesa-vulkan-ati",
@@ -662,23 +662,23 @@
           {
             "name": "main",
             "indexUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/APKINDEX.tar.gz",
-            "indexSha256": "02f8296494f64deb7c8db5ff405caf21ed00caaffd368bf3dd4ac88749b1bd0a",
-            "indexSize": 539985
+            "indexSha256": "1929289d35876080211d46da104843cbbf095e8bd9af84b9764e3f9e190b1da5",
+            "indexSize": 540226
           },
           {
             "name": "community",
             "indexUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.25/community/aarch64/APKINDEX.tar.gz",
-            "indexSha256": "661f854750deb53e05d99e06f2d6a4bf410e769aa0439047247bd49437ffcdc2",
-            "indexSize": 2498597
+            "indexSha256": "f54d5c3a15862f56ffabae9a4c0dd53c188d035f0b7b42c2a99aa23c94ef7844",
+            "indexSize": 2498610
           }
         ],
         "kernelFlavors": {
           "linux-lts": {
             "packageName": "linux-lts",
-            "version": "7.3.10-r0",
+            "version": "7.3.11-r0",
             "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/linux-lts-7.3.10-r0.apk",
-            "sha256": "152a239421629434dffd5c9f4481381823c480a0d73d4bc63b79056c1bf0da48",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/linux-lts-7.3.11-r0.apk",
+            "sha256": "ec3fb4e40a918daa4e1e7c3054737f05bb4df5c5ee7bba7949310e39b22455fc",
             "license": "GPL-2.0-only",
             "features": [
               "base",
@@ -701,10 +701,10 @@
           },
           "linux-virt": {
             "packageName": "linux-virt",
-            "version": "7.3.10-r0",
+            "version": "7.3.11-r0",
             "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/linux-virt-7.3.10-r0.apk",
-            "sha256": "b0860e4ab2193fe3ff3e55e18d3647370dd942ec61a8733f455ee1ec0e014b5a",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/linux-virt-7.3.11-r0.apk",
+            "sha256": "4562d3208109d16b778cc01842be2c3372d4b7a9d57c34b410e130fd27ac74ee",
             "license": "GPL-2.0-only",
             "features": [
               "base",
@@ -968,13 +968,13 @@
             "purpose": "Transitive native runtime dependency"
           },
           {
-            "name": "libelf",
-            "version": "0.195-r0",
+            "name": "libdisplay-info",
+            "version": "0.3.0-r1",
             "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libelf-0.195-r0.apk",
-            "sha256": "f779928a2af51c4d93d3a0c549b55d1119a198836b6ea0cd385afc08e6471c6b",
-            "apkChecksum": "Q10bhwvDRWt/UFdWm9x90NV2kmsog=",
-            "license": "GPL-3.0-or-later AND ( GPL-2.0-or-later OR LGPL-3.0-or-later )",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libdisplay-info-0.3.0-r1.apk",
+            "sha256": "ce5dc81d468e287552e7a3f1ae8b376600b3e76edaa43ed3a13619a07f92f777",
+            "apkChecksum": "Q1oRqJmRADWrdDlvB/O7bwQCTKZ6o=",
+            "license": "MIT",
             "purpose": "Transitive native runtime dependency"
           },
           {
@@ -988,32 +988,12 @@
             "purpose": "Transitive native runtime dependency"
           },
           {
-            "name": "libxshmfence",
-            "version": "1.3.3-r0",
-            "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libxshmfence-1.3.3-r0.apk",
-            "sha256": "ca04cfa3635f7252920e89ca6122d3bc4131c5fa004d1850912e8b7e0bbb4b40",
-            "apkChecksum": "Q14atNVWHD20tz85jw9qMHhm5gGyk=",
-            "license": "MIT",
-            "purpose": "Transitive native runtime dependency"
-          },
-          {
-            "name": "libdisplay-info",
-            "version": "0.3.0-r1",
-            "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libdisplay-info-0.3.0-r1.apk",
-            "sha256": "ce5dc81d468e287552e7a3f1ae8b376600b3e76edaa43ed3a13619a07f92f777",
-            "apkChecksum": "Q1oRqJmRADWrdDlvB/O7bwQCTKZ6o=",
-            "license": "MIT",
-            "purpose": "Transitive native runtime dependency"
-          },
-          {
             "name": "eudev-libs",
-            "version": "3.2.15-r0",
+            "version": "3.2.15-r1",
             "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/eudev-libs-3.2.15-r0.apk",
-            "sha256": "1dd68ce7699df3b60fe65f756ddef50433ae17da88dcd41c793b4836439d1218",
-            "apkChecksum": "Q1B\u002B7W0FnyFfiOMPo6ETY\u002BqW3AV8w=",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/eudev-libs-3.2.15-r1.apk",
+            "sha256": "db268daadcd30475e68d51360d1a77be58148eecbcf40fd698cbc2eac385061c",
+            "apkChecksum": "Q1T4fvMG2pUAf9cjGlWgVDUXMhWZs=",
             "license": "GPL-2.0-or-later",
             "purpose": "Transitive native runtime dependency"
           },
@@ -1028,6 +1008,16 @@
             "purpose": "Transitive native runtime dependency"
           },
           {
+            "name": "libxshmfence",
+            "version": "1.3.3-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libxshmfence-1.3.3-r0.apk",
+            "sha256": "ca04cfa3635f7252920e89ca6122d3bc4131c5fa004d1850912e8b7e0bbb4b40",
+            "apkChecksum": "Q14atNVWHD20tz85jw9qMHhm5gGyk=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
             "name": "mesa-vulkan-swrast",
             "version": "26.3.2-r0",
             "repository": "main",
@@ -1036,6 +1026,16 @@
             "apkChecksum": "Q1r9e0uLZvbCGsvY9Za92nFxvqBkI=",
             "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
             "purpose": "Mesa Lavapipe software Vulkan ICD (cross-host V1 baseline)"
+          },
+          {
+            "name": "libelf",
+            "version": "0.195-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libelf-0.195-r0.apk",
+            "sha256": "f779928a2af51c4d93d3a0c549b55d1119a198836b6ea0cd385afc08e6471c6b",
+            "apkChecksum": "Q10bhwvDRWt/UFdWm9x90NV2kmsog=",
+            "license": "GPL-3.0-or-later AND ( GPL-2.0-or-later OR LGPL-3.0-or-later )",
+            "purpose": "Transitive native runtime dependency"
           },
           {
             "name": "mesa-vulkan-ati",
