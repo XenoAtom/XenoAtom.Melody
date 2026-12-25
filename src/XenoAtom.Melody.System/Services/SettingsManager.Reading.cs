@@ -150,7 +150,9 @@ internal sealed partial class SettingsManager
         [.. merged.List().Select(static value => new SettingValue(value.Path, SettingsLayers.HideSecrets(value.Value)?.ToJsonString() ?? "null", value.Source))],
         [.. DescribeProblems(group.Uncertainty ?? group.Stored.Problem, merged).OrderBy(static problem => problem.Key, StringComparer.Ordinal).Select(static problem => new SettingProblem(problem.Key, problem.Value))],
         Notice: string.Join(' ', DescribeState(loaded).Concat(DescribeOld(merged))) is { Length: > 0 } notice ? notice : null,
-        IsUncertain: (group.Uncertainty ?? group.Stored.Problem) is not null);
+        IsUncertain: (group.Uncertainty ?? group.Stored.Problem) is not null,
+        IsReadOnly: Mode != SettingsMode.Normal || loaded.Owner.IsTemporary || loaded.Owner.Signer is null || group.Uncertainty is not null,
+        NoPasswords: SettingsSchema.HasSecret(group.Schema.Root) ? loaded.Holder.FindSecretsProblem() : null);
 
     private IEnumerable<string> DescribeState(Loaded loaded)
     {

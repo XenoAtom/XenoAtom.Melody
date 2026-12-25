@@ -963,6 +963,7 @@ public sealed class SettingsChangeTests
         Assert.AreEqual("{}", await machine.StartAsync());
         SettingsState state = await ReadAsync(client);
         Assert.AreEqual((0, "{}", "\"UTC\""), (state.Revision, state.Overrides, state.Values[0].Value));
+        Assert.IsTrue(state.IsReadOnly);
         Assert.AreEqual(state.Notice, (await RefusedAsync(JsonRpcErrorCodes.WrongState, () => BeginAsync(client, Zone("Paris")))).Message);
         await RefusedAsync(JsonRpcErrorCodes.WrongState, () => BeginAsync(client, new SettingEdit("zone", SettingEditKind.Reset)));
         Assert.AreEqual((1, Rome), machine.ReadFile());

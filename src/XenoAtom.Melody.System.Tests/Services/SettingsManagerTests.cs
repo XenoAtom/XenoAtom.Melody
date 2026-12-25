@@ -541,7 +541,7 @@ public sealed class SettingsManagerTests
         SettingProblem problem = state.Problems.Single();
         Assert.AreEqual(string.Empty, problem.Path);
         Assert.IsFalse(string.IsNullOrEmpty(problem.Text));
-        Assert.IsTrue(state.IsUncertain);
+        Assert.AreEqual((true, false), (state.IsUncertain, state.IsReadOnly), "A change writes a new file.");
     }
 
     /// <summary>A version that the PC has deployed is gone after the next start, and nobody has checked whose it is.</summary>
@@ -554,6 +554,8 @@ public sealed class SettingsManagerTests
         Assert.AreEqual(("installed", "machine"), await machine.FindAsync("zone"));
         JsonRpcException exception = await RefusedAsync(JsonRpcErrorCodes.WrongState, () => machine.ChangeAsync("zone", "new"));
         Assert.StartsWith("The version of sample.clock that runs was deployed from the PC", exception.Message);
+        SettingsState state = await machine.ReadAsync();
+        Assert.AreEqual((true, exception.Message), (state.IsReadOnly, state.Notice));
 
         // Another service with the same name does not get what the first one had.
         machine.Owner = new SettingsOwner(null, IsTemporary: true);
@@ -562,6 +564,7 @@ public sealed class SettingsManagerTests
         Assert.AreEqual(("UTC", "default"), await machine.FindAsync("zone"));
         machine.Owner = new SettingsOwner("image", IsTemporary: false);
         Assert.AreEqual(("installed", "machine"), await machine.FindAsync("zone"));
+        Assert.IsFalse((await machine.ReadAsync()).IsReadOnly);
     }
 
     [TestMethod]

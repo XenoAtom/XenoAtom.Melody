@@ -607,6 +607,9 @@ public sealed class SettingsPasswordTests
         Assert.DoesNotContain("7c1e", JsonSerializer.Serialize(state, SettingsJson.Default.SettingsState));
         if (reason is not null) Assert.Contains(reason, state.Problems.Single().Text);
 
+        // A client knows it before somebody types a password.
+        Assert.AreEqual(reason ?? "The image does not allow sample.clock to have a password.", state.NoPasswords);
+        Assert.AreEqual(version == "deployed", state.IsReadOnly);
         JsonRpcException exception = await SettingsMachine.RefusedAsync(JsonRpcErrorCodes.WrongState, () => TrySetAsync(client, [], new SettingPassword("password", Second)));
         Assert.DoesNotContain(Second, exception.Message);
         Assert.AreEqual(files, Describe(), "The password of the first one stays.");
