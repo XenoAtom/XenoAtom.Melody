@@ -165,8 +165,9 @@ public sealed partial class SettingsAppTests
         await GetReadyAsync(Allow);
         Send(Button(true));
         Send(Button(false));
-        await SeeAsync("Yellow text comes from others."); // The person has done something, so the note is gone.
+        await SeeAsync("Yellow text comes from others."); // The person has done something, so the note is gone. The app has now seen all that the program did before.
         Assert.IsEmpty(_settings.Requests);
+        await GetReadyAsync(Allow);
         ClickAt(x, y);
         await ExpectRequestsAsync("allow 7 1-1");
     });
@@ -260,11 +261,11 @@ public sealed partial class SettingsAppTests
         Click(Allow);
         Press(KeyNames.PageDown);
         await SeeAsync("setting12 (set)");
+        using var timeout = new CancellationTokenSource(s_timeout);
         while (!Read().Has("setting40 (set)"))
         {
-            string before = Read().ToString();
-            Press(KeyNames.PageDown);
-            await _display.WaitForAsync(() => Read().ToString() != before);
+            Press(KeyNames.PageDown); // It does nothing before the app knows that the screen has shown the rows above.
+            await Task.Delay(20, timeout.Token);
         }
         await SeeAsync(Allow, Palette.Text);
         Assert.IsEmpty(_settings.Requests);
@@ -495,8 +496,15 @@ public sealed partial class SettingsAppTests
         using var timeout = new CancellationTokenSource(s_timeout);
         while (Read().GetColor(button) != Palette.Text)
         {
-            if (_clock.IsWaiting(SettingsApp.ReadTime)) _now.Advance(SettingsApp.ReadTime);
-            else await Task.Delay(5, timeout.Token);
+            if (!_clock.IsWaiting(SettingsApp.ReadTime))
+            {
+                await Task.Delay(5, timeout.Token);
+                continue;
+            }
+            _now.Advance(SettingsApp.ReadTime);
+
+            // The time for a confirmation passes too. So a slow computer gets time to draw before the next second.
+            for (int i = 0; i < 40 && Read().GetColor(button) != Palette.Text; i++) await Task.Delay(5, timeout.Token);
         }
     }
 

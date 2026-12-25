@@ -116,6 +116,7 @@ public sealed partial class SettingsAppTests
         await EditAsync("count");
         Press(KeyNames.Backspace);
         Write("9");
+        await SeeAsync("> 9_"); // Save counts only for a value that was on the screen.
         await GetReadyAsync(Save);
         Click(Save);
         await SeeAsync("count: It is too much for this machine.");
@@ -135,6 +136,7 @@ public sealed partial class SettingsAppTests
         await EditAsync("count");
         Press(KeyNames.Backspace);
         Write("7");
+        await SeeAsync("> 7_");
         await GetReadyAsync(Save);
         _settings.Values.Value = Samples.State with { View = "1-6", Values = [new("count", "5", "machine")] };
         await SeeAsync("Now: 5, from: machine");
