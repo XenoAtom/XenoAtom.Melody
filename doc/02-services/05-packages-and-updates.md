@@ -179,6 +179,7 @@ A package asks for its rights in `service.json`, as every service does. Each rig
 - What was accepted for the installed version still counts for a new version from the same source. A new version that asks for more asks again.
 - An owner cannot get more than the image trusts them with, also in a development image. There, a package from the paired PC can have the rights of a developer, and so a signed package that asks for more than its owner may is installed as one from the PC, unless the machine has started with `melody.strict=1`.
 - **No package gets `melody.settings/change`**, neither by itself nor with all contracts (`*`). A program with this permission can also answer for a person when another one asks for a change of the settings. A package asks with `melody.settings/propose`.
+- **No package gets a [password](09-settings.md#passwords).** System refuses a package with one among its settings, also when it replaces a service of the image and has a signature that the image trusts.
 - A package is an installed version, as a service of the image is, and not one from the PC, also while its set is tried: it starts without [Hot Reload and diagnostics](07-hot-reload-and-profilers.md), and the end of `dotnet run` or `dotnet watch` does not take it away. Only a paired PC can start it again with diagnostics, for one start.
 
 ## If a Package Takes melody.update Over
