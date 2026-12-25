@@ -60,7 +60,7 @@ public interface IMelodySystem
 
     /// <summary>
     /// Asks for a change of the settings of this service. When System accepts it, no other change can begin, and the service has 10 seconds to use the new values and to tell it with <see cref="UseSettingsAsync"/>.
-    /// Otherwise System starts it again with the old ones. <see cref="IMelodyProcess.KeepSettingsAsync"/> tells that the new values are saved.
+    /// Otherwise the old ones come back, with <see cref="IMelodyProcess.UseSettingsAsync"/> in a live group or with a new start. <see cref="IMelodyProcess.KeepSettingsAsync"/> tells that the new values are saved.
     /// </summary>
     /// <param name="request">The change.</param>
     /// <param name="cancellationToken">Not used: a change that System has accepted goes on.</param>

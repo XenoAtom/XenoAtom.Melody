@@ -68,8 +68,9 @@ public sealed class ServiceContext
     /// values without a new start, and System saves them when the service still works with them after 3 seconds.
     /// </summary>
     /// <remarks>
-    /// <para>The service has 10 seconds to use the values. When <paramref name="use"/> fails or needs longer, or when the service fails before the values are saved, System starts it again with the old ones.
-    /// <see cref="SettingsSaved"/> tells when they are saved. The task of this method ends before that, as soon as the service uses them.</para>
+    /// <para>The service has 10 seconds to use the values. When <paramref name="use"/> fails or needs longer, or when the trial fails before the values are saved, the old ones come back. A live group gets them
+    /// with <see cref="IUseSettings{T}"/>, as soon as <paramref name="use"/> has ended. Any other service starts again with them, and so does one that has failed. <see cref="SettingsSaved"/> tells when the
+    /// new ones are saved. The task of this method ends before that, as soon as the service uses them.</para>
     /// <para>A change that can cut the connection or the screen also needs a confirmation. The client that asks the service for the change chooses a <see cref="ServiceSettingsChange.Id"/>, follows the change with
     /// <c>melody.settings</c>, and confirms it there. It needs no permission for this. The service itself cannot confirm its change.</para>
     /// <para>A service cannot set a password, cannot change the settings of another service, and cannot make a change that needs a person. A version that was deployed from the PC cannot change its settings, because

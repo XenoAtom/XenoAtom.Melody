@@ -250,6 +250,31 @@ public sealed class SettingsLiveTests
         Assert.AreEqual((1, Rome), machine.ReadFile());
     }
 
+    /// <summary>The process still runs, but it does not answer to System any more. So it does not get the old values.</summary>
+    [TestMethod]
+    public async Task AProcessThatHangs_StartsAgainWithTheOldOnes()
+    {
+        await using SettingsMachine machine = await StartAsync(SettingRisk.LosesScreen);
+        FakeProcess process = Last(machine);
+        ISettings editor = machine.OpenEditor();
+        string id = await BeginAsync(editor, Zone("Paris"));
+        await UntilAsync(editor, id, "watching");
+        process.OnPing = FakeProcess.Never;
+        process.IsAbortIgnored = true;
+        await machine.Harness.AdvanceAsync(3);
+        await UntilAsync(editor, id, "confirming");
+        for (int i = 0; i < 20; i++) await machine.Harness.AdvanceAsync(1);
+        await UntilAsync(editor, id, "undoing");
+        Assert.IsFalse(process.HasEnded);
+        CollectionAssert.AreEqual(new[] { Paris }, process.LiveSettings);
+        await machine.Harness.AdvanceAsync(10);
+        SettingsChange end = await machine.EndAsync(editor, id);
+        Assert.AreEqual((SettingsResult.Undone, "sample.clock was ready with the new settings, and then failed: It has not answered for 15 seconds."), (end.Result, end.Error));
+        CollectionAssert.AreEqual(new[] { Paris }, process.LiveSettings);
+        Assert.AreEqual((2, Rome, false), (machine.Harness.Launcher.Count(Clock), Last(machine).StartSettings![Clock], Last(machine).IsTrial));
+        Assert.AreEqual((1, Rome), machine.ReadFile());
+    }
+
     /// <summary>The process has lost its connection, and System does not know yet how it has ended. The reason of the end counts.</summary>
     [TestMethod]
     public async Task AConnectionThatEnds_IsNoAnswer()

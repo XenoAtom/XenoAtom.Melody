@@ -473,9 +473,10 @@ public sealed class LampService(LampSettings settings) : IUseSettings<LampSettin
 }
 ```
 
-- **The end of the method says that the service uses the values**, so do not end it before that is true. It has 10 seconds. When it throws an exception or needs longer, System [starts the service again](09-settings.md#live-groups) with the old values. The person who made the change sees the message of the exception.
-- **The values can go back.** They are on trial like those of each other change, and the method then gets the old ones. `context.SettingsSaved` tells when they are saved.
-- **The method runs on the event loop**, after `StartAsync` has ended, and never twice at the same time. Its token ends when System no longer waits for it, or when the service stops.
+- **The end of the method says that the service uses the values**, so do not end it before that is true. It has 10 seconds. When it throws an exception, the person who made the change sees its message.
+- **The values can go back.** They are on trial like those of each other change. When the trial fails, the same method [gets the old values](09-settings.md#live-groups), also after an exception or when it has needed too long. `context.SettingsSaved` tells when the new ones are saved.
+- **So the method has to find its way back from a change that is only half done.** Do not compare the new values with those of the last call to decide what there is to do, because that call may not have finished. Compare them with what the service really uses. When the method does not use the old values within 10 seconds either, System starts the service again with them.
+- **The method runs on the event loop**, after `StartAsync` has ended, and never twice at the same time. Its token ends when System no longer waits for it, or when the service stops. End the method then, because the old values wait for that.
 - **A new start stays possible.** The constructor still gets the first values, and a change of a password always needs a new process. So both ways have to lead to the same state.
 - In a test, `UseSettingsAsync` of the [test machine](#testing) gives the service other values, and a second call brings the old ones back.
 
@@ -495,7 +496,7 @@ public Task<SettingProblem[]> SetServersAsync(string[] servers, string changeId,
 ```
 
 - **System checks the change first**, as [each other one](09-settings.md#changes-by-the-service-itself). The method returns the problems, and then nothing has changed.
-- **The function gets the new values** and has 10 seconds to use them. When it throws an exception or needs longer, System starts the service again with the old values. The one who has asked for the change can see the message of the exception. When the function has used the values and they go back later, a [live group](#live-settings) gets the old ones with `UseSettingsAsync`.
+- **The function gets the new values** and has 10 seconds to use them. When it throws an exception, the one who has asked for the change can see its message. After an exception, after more than 10 seconds or when the trial fails later, the old values come back. A [live group](#live-settings) gets them with `UseSettingsAsync` in the same process, as soon as the function has ended. Any other service starts again with them.
 - **The values are saved 3 seconds later**, when the service still works. `context.SettingsSaved` tells when. With the risk `LosesConnection` or `LosesScreen`, the change also needs a confirmation. For this, the app chooses 128 random bits as the `Id`, follows the change with `WatchChangeAsync` of `melody.settings`, and calls `ConfirmAsync` there. It needs no permission for it, only the contract. The service cannot confirm the change itself.
 - **Check what a person types before you ask.** A service can ask for 10 changes, and then for one more every 5 minutes. A change that System refuses counts too, so typing errors can use them up.
 - The service cannot set a password or change another service's settings. A version deployed from the PC cannot change any settings.

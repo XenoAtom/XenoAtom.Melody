@@ -12,6 +12,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="XenoAtom.Melody.DisplayService.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Services.Tests" />
     <ProjectReference Include="..\XenoAtom.Melody.Services\XenoAtom.Melody.Services.csproj" />
   </ItemGroup>

@@ -655,6 +655,61 @@ public sealed class DisplayServiceTests
         Assert.IsTrue(display.Card.UsesGpu);
     }
 
+    /// <summary>System has waited long enough for the new value, and gives the old one to the same process. It counts at once, whatever has become of the change before.</summary>
+    /// <param name="hasBegun">Whether the card already uses the new value, and shows no picture with it. Otherwise the picture from before is still on its way.</param>
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ChangeOfTheGpuThatDoesNotEnd_GoesBackInTheSameProcess(bool hasBegun)
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await using TestSurface app = await display.ShowSurfaceAsync(1);
+        FakeCard card = display.Card!;
+        while (card.HasNext) await card.NextAsync();
+        card.NeverShows = hasBegun;
+        card.IsSlow = !hasBegun;
+        if (!hasBegun)
+        {
+            await app.Surface.PresentAsync(1, null);
+            await card.NextAsync();
+        }
+
+        using var gaveUp = new CancellationTokenSource();
+        Task<string?> change = UseAsync(false, gaveUp.Token);
+        if (hasBegun) await TestDisplay.WaitUntilAsync(() => display.Clock.IsWaiting(TimeSpan.FromMilliseconds(100)));
+        else await display.OpenForCapture().ListSurfacesAsync();
+        Assert.AreEqual((!hasBegun, false), (card.UsesGpu, change.IsCompleted));
+        await gaveUp.CancelAsync();
+        await Assert.ThrowsAsync<Exception>(() => change);
+
+        Task<string?> back = UseAsync(true, CancellationToken.None);
+        await display.OpenForCapture().ListSurfacesAsync();
+        Assert.IsFalse(back.IsCompleted);
+        if (hasBegun)
+        {
+            card.NeverShows = false;
+            await TestDisplay.WaitUntilAsync(() =>
+            {
+                display.Time.Advance(TimeSpan.FromMilliseconds(100)); // Until the card is asked again. Then the app has its time to come back, because the GPU is there again.
+                return back.IsCompleted;
+            });
+        }
+        else
+        {
+            // The picture that was on its way does not count, although it is one with the old value.
+            card.Refresh();
+            await card.NextAsync();
+            await display.OpenForCapture().ListSurfacesAsync();
+            Assert.IsFalse(back.IsCompleted);
+            card.Refresh();
+        }
+        Assert.IsNull(await back.WaitAsync(TestSurface.Timeout));
+        Assert.IsTrue(card.UsesGpu);
+        Assert.IsNotNull((await display.OpenForCapture().GetFormatsAsync()).RenderNode);
+
+        Task<string?> UseAsync(bool usesGpu, CancellationToken cancellationToken) => display.Machine.Process.UseSettingsAsync("melody.display", $$"""{"useGpu":{{(usesGpu ? "true" : "false")}}}""", cancellationToken);
+    }
+
     /// <summary>The driver of the card can fail without the GPU too. The answer comes when the picture is there, or System takes the values back.</summary>
     [TestMethod]
     public async Task OtherUseOfTheGpu_WaitsForACardThatFails()

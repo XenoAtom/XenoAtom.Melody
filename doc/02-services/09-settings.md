@@ -186,9 +186,10 @@ A service can declare a group as live, as `melody.display` does. Then the proces
 | What happens | What System does |
 | :--- | :--- |
 | The service answers that it uses the new values | It waits 3 seconds, and for the confirmation when the risk needs one. Then it saves the values. |
-| Nobody confirms in time, or the service has a problem in these seconds | It sends the old values to the same process. Only when the process does not use them within 10 seconds does it start again. |
-| The service answers that it cannot use the new values, or does not answer in time | It starts the service again with the old values, because nobody knows what the process has done until then. A later answer changes nothing. |
-| The process ends | It starts the service again with the old values. |
+| The service answers that it cannot use the new values, or does not answer in time | It sends the old values to the same process, which has 10 seconds again. A late answer about the new values changes nothing. |
+| Nobody confirms in time, or the disk does not save the values | It sends the old values to the same process too. |
+| The service does not use the old values in time either | It starts the service again with the old values. |
+| The service fails: its process ends, or does not answer to System any more | It starts the service again with the old values at once. |
 
 A service with a live group still starts again in these cases:
 
@@ -202,9 +203,10 @@ A service can [change its own settings](01-writing-a-service.md#the-service-chan
 
 | What happens | What System does |
 | :--- | :--- |
-| The service does not say within 10 seconds that it uses the new values, or says that it cannot | It starts the service again with the old values. |
-| The service uses them | It waits 3 seconds, and for the confirmation when the risk needs one. Then it saves the values. |
-| The service fails before that, or nobody confirms in time | The old values come back: in the same process when the group is [live](#live-groups), otherwise with a new start. |
+| The service uses them, and says so within 10 seconds | It waits 3 seconds, and for the confirmation when the risk needs one. Then it saves the values. |
+| The service says that it cannot use them, or says nothing in time | The old values come back. When the group is [live](#live-groups), the same process gets them first. Otherwise the service starts again with them. |
+| Nobody confirms in time, or the disk does not save the values | The old values come back in the same way. |
+| The service fails before the values are saved | It starts the service again with the old values. |
 | The new values are the same as the present ones | It saves the change, and the service has nothing to do. |
 
 - **The service gets no more rights by this.** It can change only its own groups. It cannot set a password or confirm its own change. A group with `WeakensSecurity` still needs [a person's approval](#ask-a-person).
