@@ -102,6 +102,21 @@ public sealed class ServicesTests
         await device.ReleaseAsync(TestContext.CancellationToken);
     }
 
+    /// <summary>The claim before a change opens a connection of its own, which must not end a call that nobody can repeat.</summary>
+    [TestMethod]
+    public async Task AnOpenCall_GoesOn_AfterTheFirstChange()
+    {
+        await using PairedMachine machine = await StartAsync();
+        await using var device = new MelodyDevice(machine.Known, machine.Key);
+        _log.Add("test.good", "before");
+        await using IAsyncEnumerator<LogEntry> log = device.Open<ILog>().FollowAsync(new LogQuery(), TestContext.CancellationToken).GetAsyncEnumerator(TestContext.CancellationToken);
+        Assert.IsTrue(await log.MoveNextAsync());
+        await device.PowerOffAsync(TestContext.CancellationToken);
+        _log.Add("test.good", "after");
+        Assert.IsTrue(await log.MoveNextAsync());
+        Assert.AreEqual("after", log.Current.Text);
+    }
+
     [TestMethod]
     public async Task AChange_IsRefused_WhileSomebodyElseWorksWithTheMachine()
     {
