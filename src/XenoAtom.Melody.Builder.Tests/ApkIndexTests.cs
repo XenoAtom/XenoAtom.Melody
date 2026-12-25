@@ -142,6 +142,16 @@ public sealed class ApkIndexTests
     }
 
     [TestMethod]
+    public void Parse_ListInSeveralLines_IsOneList()
+    {
+        ApkIndexEntry entry = ApkIndexParser.Parse("P:a\nV:1\nD:b c\nD:d\np:so:liba.so=1 cmd:a=1\np:so:libb.so=1\np:so:libc.so=1\n").Single();
+        Assert.AreSequenceEqual(["b", "c", "d"], entry.Dependencies);
+        Assert.AreSequenceEqual(["so:liba.so=1", "cmd:a=1", "so:libb.so=1", "so:libc.so=1"], entry.Provides);
+        InvalidDataException exception = Assert.ThrowsExactly<InvalidDataException>(() => ApkIndexParser.Parse("P:a\nV:1\nV:2\n"));
+        Assert.Contains("'V'", exception.Message);
+    }
+
+    [TestMethod]
     public void ResolveClosure_ThrowsOnMissingDependency()
     {
         var entries = ApkIndexParser.Parse("""
