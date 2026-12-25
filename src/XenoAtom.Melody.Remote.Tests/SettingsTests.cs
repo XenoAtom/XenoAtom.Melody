@@ -135,6 +135,23 @@ public sealed class SettingsTests
         Assert.DoesNotContain("7c1e", $"{outcome} {password}");
     }
 
+    [TestMethod]
+    public async Task APasswordNeedsANewDiagnosticsCheckAfterALostAnswer()
+    {
+        (Socket service, Socket other) = await PairedMachine.CreateSocketPairAsync();
+        using Socket end = service;
+        var deploy = new FakeDeploy();
+        deploy.OpenTunnel = (_, _) => deploy.Tunnels.Count == 1
+            ? throw new JsonRpcException(DeployErrorCodes.NoDiagnostics, "It has none.")
+            : Task.FromResult(PairedMachine.CreateDescriptor(other));
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: [_settings, deploy]);
+        LoseFirstAnswer(machine);
+        SettingsOutcome outcome = await machine.Device.SetPasswordsAsync(FakeSettings.Network, "1-1", s_edits, [new SettingPassword("password", "test-value")]);
+        Assert.HasCount(2, deploy.Tunnels);
+        Assert.HasCount(1, _settings.Requests);
+        Assert.IsTrue(outcome.IsUnknown, "The first request may have been accepted.");
+    }
+
     /// <summary>The text would be in the memory of the service that ends the encryption.</summary>
     [TestMethod]
     [DataRow(true)]

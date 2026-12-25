@@ -124,13 +124,8 @@ public sealed partial class MelodyDevice
         ArgumentNullException.ThrowIfNull(edits);
         ArgumentNullException.ThrowIfNull(passwords);
 
-        // The encryption ends in this service. System refuses the request too, but only after the text was there.
-        if (await HasDiagnosticsAsync(ConnectionService, cancellationToken).ConfigureAwait(false))
-        {
-            throw new MelodyDeviceException($"Nothing was sent. The diagnostics of {ConnectionService} are open, so others can read its memory, and with it a password that goes through it.",
-                $"'melody services restart {ConnectionService}' closes them. When a version of it was deployed from a PC, remove that one.");
-        }
-        return await RunSettingsAsync(group, (settings, id) => settings.SetPasswordsAsync(new PasswordsRequest(id, group, view, edits, passwords, options?.Reason), cancellationToken), options, cancellationToken).ConfigureAwait(false);
+        return await RunSettingsAsync(group, (settings, id) => settings.SetPasswordsAsync(new PasswordsRequest(id, group, view, edits, passwords, options?.Reason), cancellationToken),
+            options, cancellationToken, hasPasswords: true).ConfigureAwait(false);
     }
 
     /// <summary>Brings all that the machine has set for a group in an earlier version back. It works as <see cref="ChangeSettingsAsync"/>.</summary>
@@ -318,7 +313,7 @@ public sealed partial class MelodyDevice
         return await new SettingsFollower(this, group, id, before: null, new SettingsChangeOptions()) { IsScreenAnswer = true }.RunAsync(way, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<SettingsOutcome> RunSettingsAsync(string group, Func<ISettings, string, Task<SettingProblem[]>> send, SettingsChangeOptions? options, CancellationToken cancellationToken)
+    private async Task<SettingsOutcome> RunSettingsAsync(string group, Func<ISettings, string, Task<SettingProblem[]>> send, SettingsChangeOptions? options, CancellationToken cancellationToken, bool hasPasswords = false)
     {
         await ClaimAsync(cancellationToken).ConfigureAwait(false);
 
@@ -329,7 +324,7 @@ public sealed partial class MelodyDevice
         bool losesConnection = declared?.Risk == nameof(SettingRisk.LosesConnection);
 
         string id = CreateSettingsId();
-        if (await way.SendSettingsAsync(settings => send(settings, id), cancellationToken).ConfigureAwait(false) is not { } problems)
+        if (await way.SendSettingsAsync(settings => send(settings, id), cancellationToken, hasPasswords).ConfigureAwait(false) is not { } problems)
             return new SettingsOutcome(id, [], null, await TryGetSettingsAsync(group, cancellationToken).ConfigureAwait(false));
         if (problems.Length > 0) return new SettingsOutcome(id, problems, null, before);
         return await new SettingsFollower(this, group, id, losesConnection ? before : null, options ?? new SettingsChangeOptions()) { ConfirmsByItself = losesConnection }.RunAsync(way, cancellationToken).ConfigureAwait(false);
@@ -348,18 +343,27 @@ public sealed partial class MelodyDevice
 
     /// <summary>Sends a request. When its answer is lost, it sends the same one again, with the same id: System knows a request that it has already.</summary>
     /// <returns>The answer, or <see langword="null"/> if a retry cannot tell what became of the first request. Never repeat the edit against a newer view.</returns>
-    private async Task<SettingProblem[]?> SendSettingsAsync(Func<ISettings, Task<SettingProblem[]>> send, CancellationToken cancellationToken)
+    private async Task<SettingProblem[]?> SendSettingsAsync(Func<ISettings, Task<SettingProblem[]>> send, CancellationToken cancellationToken, bool hasPasswords = false)
     {
         bool mayHaveRun = false;
         for (long start = TimeProvider.System.GetTimestamp(); ;)
         {
+            bool sending = false;
             try
             {
+                // A retry can reach a new process of devlink. Check each time, after the claim and just before sending the text.
+                if (hasPasswords && await HasDiagnosticsAsync(ConnectionService, cancellationToken).ConfigureAwait(false))
+                {
+                    if (mayHaveRun) return null;
+                    throw new MelodyDeviceException($"Nothing was sent. The diagnostics of {ConnectionService} are open, so others can read its memory, and with it a password that goes through it.",
+                        $"'melody services restart {ConnectionService}' closes them. When a version of it was deployed from a PC, remove that one.");
+                }
+                sending = true;
                 return await send(Open<ISettings>()).ConfigureAwait(false);
             }
             catch (JsonRpcException exception) when (IsLost(exception))
             {
-                mayHaveRun |= exception.MayHaveRun;
+                mayHaveRun |= sending && exception.MayHaveRun;
                 if (!mayHaveRun) throw Explain(exception);
                 if (TimeProvider.System.GetElapsedTime(start) > s_maxTimeWithoutSettings) throw CreateLost(exception);
             }

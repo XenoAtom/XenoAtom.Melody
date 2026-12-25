@@ -109,6 +109,6 @@ Whoever uses the diagnostics of a process can read its memory. So **no process w
 | :--- | :--- |
 | Of the image, with a password that somebody has set | `melody diagnostics` refuses to start it again. Without its password, the service could do harm: the one for the network could cut the connection of your PC. |
 | Sent from the PC | It runs, and its password is [lost](09-settings.md#a-lost-password) as long as this version runs. The installed version has it again. |
-| `melody.devlink` with open diagnostics | It can run so, but nobody can set a password meanwhile, because the text would go through it. `melody services restart melody.devlink` closes them. |
+| `melody.devlink` with open diagnostics | The PC checks before each send, including retries. If diagnostics are open, the PC sends no password. If the first reply was lost, the change may already have taken effect. `melody services restart melody.devlink` closes diagnostics. |
 
 To profile a service with a password, deploy a version of it from the PC, or set the password to `null` before. When somebody sets a password while the diagnostics of the service are open, the change starts a process without them.
