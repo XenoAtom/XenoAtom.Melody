@@ -19,6 +19,26 @@ internal static class TestSettings
     /// <summary>A password that belongs to <see cref="Zone"/>.</summary>
     internal const string Password = """ "password": { "description": "The password of the zone.", "type": ["string", "null"], "default": null, "writeOnly": true, "x-secret": true, "x-belongs-to": ["zone"] } """;
 
+    /// <summary>A dictionary whose entries can have a password, which belongs to the other two members.</summary>
+    internal const string Networks = """
+        "networks": {
+          "description": "The networks.",
+          "type": "object",
+          "additionalProperties": {
+            "description": "A network.",
+            "type": "object",
+            "properties": {
+              "ssid": { "description": "The name that it sends.", "type": "string" },
+              "isOpen": { "description": "Whether it needs no password.", "type": "boolean", "default": false },
+              "password": { "description": "The password.", "type": ["string", "null"], "default": null, "minLength": 8, "maxLength": 63, "writeOnly": true, "x-secret": true, "x-belongs-to": ["ssid", "isOpen"] }
+            },
+            "required": ["ssid"],
+            "additionalProperties": false
+          },
+          "default": {}
+        }
+        """;
+
     /// <summary>A dictionary with at most two entries by the hardware address of a card.</summary>
     internal const string Cards = """
         "cards": {

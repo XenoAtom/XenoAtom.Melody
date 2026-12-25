@@ -203,6 +203,15 @@ internal sealed class FakeSettings : ISettings
         return [];
     }
 
+    /// <summary>Gets the passwords that have arrived, with the edits beside them in <see cref="Requests"/>.</summary>
+    internal List<SettingPassword> Passwords { get; } = [];
+
+    public Task<SettingProblem[]> SetPasswordsAsync(PasswordsRequest request, CancellationToken cancellationToken)
+    {
+        lock (Requests) Passwords.AddRange(request.Passwords);
+        return ChangeAsync(new SettingsRequest(request.Id, request.Group, request.View, request.Edits, request.Reason), cancellationToken);
+    }
+
     public Task<SettingProblem[]> ProposeUndoAsync(UndoRequest request, CancellationToken cancellationToken) =>
         ProposeAsync(new SettingsRequest(request.Id, request.Group, request.View, [new SettingEdit($"{request.Earlier}", SettingEditKind.Reset)], request.Reason), cancellationToken);
 

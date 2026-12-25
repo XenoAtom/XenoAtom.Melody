@@ -77,6 +77,8 @@ internal sealed class SettingsSchema
             if (keywords.Find("x-live") is not null) throw keywords.Fail("is live, which this version of Melody does not support yet");
             SettingNode root = ReadRecord(keywords, string.Empty, level: 1);
             VerifyReplacements(root);
+            if (risk == SettingRisk.WeakensSecurity && HasSecret(root))
+                throw keywords.Fail($"has a password and the risk {nameof(SettingRisk.WeakensSecurity)}. A person has to allow each change of such a group after a question, and a question never has a password, so nobody could set it");
             return new SettingsSchema(name, risk, root);
         }
         catch (InvalidOperationException exception)

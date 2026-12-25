@@ -71,6 +71,10 @@ internal sealed partial class SettingsManager
         /// <summary>Gets whether it does not work now, and its next start can have other values.</summary>
         internal abstract bool HasFailed { get; }
 
+        /// <summary>Finds out why nobody may get the texts of the passwords now, or <see langword="null"/>. Only the version of a service that the image has gets them, when the image has allowed it.</summary>
+        /// <returns>The reason in a sentence for a person.</returns>
+        internal abstract string? FindSecretsProblem();
+
         /// <summary>Gets what the image sets for a group. It is <see cref="JsonValueKind.Undefined"/> when this is nothing.</summary>
         internal abstract JsonElement GetImageValues(string group);
 
@@ -118,6 +122,14 @@ internal sealed partial class SettingsManager
         internal override IMelodyProcess? Process => ReferenceEquals(_manager.Plan.Find(Id), service) ? _manager.GetReadyProcess(Id)?.Control : null;
 
         internal override bool HasFailed => _manager.Explain(Id, 0).Status.State is ServiceState.Failed or ServiceState.Backoff;
+
+        internal override string? FindSecretsProblem()
+        {
+            // A name proves nothing: another version of the plan, a deployed one or a package can have the same.
+            SettingsOwner owner = Owner;
+            if (owner.IsTemporary || !ReferenceEquals(_manager.Plan.Find(Id), service)) return $"The version of {Id} that runs was deployed from the PC, so it gets no password of this machine.";
+            return owner.Signer == ServiceRule.ImageSigner && _manager.Policy.Find(Id) is { Secrets: true, Signer: ServiceRule.ImageSigner } ? null : $"The image does not allow {Id} to have a password.";
+        }
 
         internal override JsonElement GetImageValues(string group) => service.Settings.GetValueOrDefault(group);
 
@@ -180,6 +192,8 @@ internal sealed partial class SettingsManager
             // During a trial, StartAgainAsync restores the checked values when the write fails.
             if (settings._trial is null) Start(values);
         }
+
+        internal override string FindSecretsProblem() => "System itself has no password.";
 
         internal override JsonElement GetImageValues(string group) => default;
 

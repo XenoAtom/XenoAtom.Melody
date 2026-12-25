@@ -14,10 +14,10 @@ using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.SystemHost;
 
-/// <summary>A password that a person has just typed. It has its text in memory until the change ends.</summary>
+/// <summary>A new password. Its text stays in the memory until the change ends.</summary>
 /// <param name="Path">The setting.</param>
 /// <param name="BelongsTo">What it is for, see <see cref="SecretPlace.GetBinding"/>.</param>
-/// <param name="Text">The text.</param>
+/// <param name="Text">The text, which a person has typed.</param>
 internal sealed record NewSecret(string Path, string BelongsTo, string Text)
 {
     /// <summary>Gets the text as a string of JSON, as the file and the message for the service have it.</summary>
@@ -51,6 +51,10 @@ internal sealed class StoredSecrets(int last, IReadOnlyDictionary<int, StoredSec
     /// <summary>Gets the numbers for which System has a text.</summary>
     internal IEnumerable<int> Numbers => secrets.Keys;
 
+    /// <summary>Gets whether System has a text for a setting, whatever number the settings name.</summary>
+    /// <param name="path">The setting.</param>
+    internal bool HasPath(string path) => secrets.Values.Any(secret => secret.Path == path);
+
     /// <summary>Adds the passwords of a change that nobody has saved yet.</summary>
     /// <param name="added">The passwords, by their new numbers.</param>
     internal StoredSecrets With(IReadOnlyDictionary<int, NewSecret> added)
@@ -69,14 +73,14 @@ internal sealed class StoredSecrets(int last, IReadOnlyDictionary<int, StoredSec
     internal int GetSize(int number) => secrets.GetValueOrDefault(number)?.Size ?? 0;
 
     /// <summary>Finds out why a password cannot be used where the settings name it.</summary>
-    /// <param name="number">Its number, or 0 when the settings name none.</param>
-    /// <param name="path">The setting.</param>
-    /// <param name="belongsTo">What the settings say now about what it is for.</param>
+    /// <param name="place">Where they name it. Its record has the values that count now.</param>
     /// <returns>The reason in sentences for a person, without a key or a value, or <see langword="null"/> when it can be used.</returns>
-    internal string? FindProblem(int number, string path, string belongsTo)
+    internal string? FindProblem(SecretPlace place)
     {
-        if (secrets.GetValueOrDefault(number) is not { } secret || secret.Path != path) return problem ?? "System does not have this password any more. Set it again.";
-        return secret.BelongsTo == belongsTo ? null : "The password was set for other values than those that count now, so it does not count. Set it again.";
+        if (secrets.GetValueOrDefault(place.Number) is not { } secret || secret.Path != place.Path) return problem ?? "System does not have this password any more. Set it again.";
+        if (secret.BelongsTo == place.GetBinding()) return null;
+        string names = string.Join(" and ", place.Member.BelongsTo.Select(static name => $"'{name}'"));
+        return $"This password was set for another {names} than now. Set it again together with {names}, or set it to null if there is none.";
     }
 
     internal static int GetSize(ReadOnlySpan<byte> json) => JsonEncodedText.Encode(json).EncodedUtf8Bytes.Length;
@@ -102,8 +106,9 @@ internal sealed partial class SettingsStore
     /// <param name="service">The id of the service.</param>
     /// <param name="group">The name of the group.</param>
     /// <param name="owner">Who vouches for the service, see <see cref="ServiceRule.Signer"/>.</param>
+    /// <param name="texts">Gets the texts of all passwords in the result, by their numbers, or is <see langword="null"/>.</param>
     /// <exception cref="ArgumentException">The group cannot belong to the service.</exception>
-    internal StoredSecrets LoadSecrets(string service, string group, string owner)
+    internal StoredSecrets LoadSecrets(string service, string group, string owner, Dictionary<int, string>? texts = null)
     {
         string name = GetFileName(service, group);
         string? problem = null;
@@ -134,31 +139,16 @@ internal sealed partial class SettingsStore
 
             // The number of a password that is gone must not come back for another one.
             int last = file?.Last ?? FindHighestNumber(service, name);
-            using (file) return new StoredSecrets(last, file?.Secrets.ToDictionary(static item => item.Key, static item => new StoredSecret(item.Value.Path, item.Value.BelongsTo, StoredSecrets.GetSize(item.Value.Text.Span))) ?? [], problem);
+            using (file)
+            {
+                foreach ((int number, SavedSecret secret) in texts is null ? [] : file?.Secrets ?? []) texts!.Add(number, secret.Read());
+                return new StoredSecrets(last, file?.Secrets.ToDictionary(static item => item.Key, static item => new StoredSecret(item.Value.Path, item.Value.BelongsTo, StoredSecrets.GetSize(item.Value.Text.Span))) ?? [], problem);
+            }
         }
         catch (Exception exception) when (IsFailure(exception))
         {
             return new StoredSecrets(SecretReference.MaxNumber, new Dictionary<int, StoredSecret>(), $"The passwords of this machine cannot be read, so they do not count: {exception.Message}");
         }
-    }
-
-    /// <summary>Reads the texts of passwords, for the start of their service.</summary>
-    /// <param name="service">The id of the service.</param>
-    /// <param name="group">The name of the group.</param>
-    /// <param name="owner">Who vouches for the service, see <see cref="ServiceRule.Signer"/>.</param>
-    /// <param name="numbers">Which ones.</param>
-    /// <returns>The passwords that are there, by their numbers.</returns>
-    /// <exception cref="ArgumentException">The group cannot belong to the service.</exception>
-    /// <exception cref="IOException">The file cannot be read, or has a newer format.</exception>
-    /// <exception cref="InvalidDataException">The file is damaged.</exception>
-    /// <exception cref="UnauthorizedAccessException">The file cannot be read.</exception>
-    internal Dictionary<int, NewSecret> ReadTexts(string service, string group, string owner, IEnumerable<int> numbers)
-    {
-        string name = GetFileName(service, group);
-        using SecureDirectory? folder = OpenSecrets(service);
-        if (folder is null || !File.Exists(Path.Combine(folder.AccessPath, name + ".json"))) return [];
-        using SecretsFile file = ReadSecrets(folder, name, service, group);
-        return file.Owner != owner ? [] : numbers.Distinct().Where(file.Secrets.ContainsKey).ToDictionary(static number => number, number => file.Secrets[number].Read());
     }
 
     /// <summary>
@@ -261,7 +251,7 @@ internal sealed partial class SettingsStore
     }
 
     /// <summary>Gets all numbers of passwords among the values of a group. The schema makes no difference: another version of the service can have more of them.</summary>
-    private static HashSet<int> GetNumbers(JsonNode? values)
+    internal static HashSet<int> GetNumbers(JsonNode? values)
     {
         var numbers = new HashSet<int>();
         Add(values);
@@ -362,11 +352,11 @@ internal sealed partial class SettingsStore
     /// <param name="Text">The text as a string of JSON. It is a part of the content of the file, and no copy.</param>
     private sealed record SavedSecret(string Path, string BelongsTo, ReadOnlyMemory<byte> Text)
     {
-        internal NewSecret Read()
+        internal string Read()
         {
             var reader = new Utf8JsonReader(Text.Span);
             reader.Read();
-            return new NewSecret(Path, BelongsTo, reader.GetString()!);
+            return reader.GetString()!;
         }
 
         // A record would write the text too.

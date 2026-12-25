@@ -145,8 +145,9 @@ internal sealed partial class SettingsManager
     }
 
     /// <summary>Describes what would count for a group with other values.</summary>
-    private SettingsState CreateState(Loaded loaded, Group group, JsonObject overrides, MergedSettings merged) => new(group.Schema.Name, group.Stored.Current?.Revision ?? 0, group.View, overrides.ToJsonString(),
-        [.. merged.List().Select(static value => new SettingValue(value.Path, value.Value?.ToJsonString() ?? "null", value.Source))],
+    private SettingsState CreateState(Loaded loaded, Group group, JsonObject overrides, MergedSettings merged) => new(group.Schema.Name, group.Stored.Current?.Revision ?? 0, group.View,
+        SettingsLayers.HideSecrets(group.Schema, overrides, place => !merged.IsLost(place.Path)).ToJsonString(),
+        [.. merged.List().Select(static value => new SettingValue(value.Path, SettingsLayers.HideSecrets(value.Value)?.ToJsonString() ?? "null", value.Source))],
         [.. DescribeProblems(group.Uncertainty ?? group.Stored.Problem, merged).OrderBy(static problem => problem.Key, StringComparer.Ordinal).Select(static problem => new SettingProblem(problem.Key, problem.Value))],
         Notice: string.Join(' ', DescribeState(loaded).Concat(DescribeOld(merged))) is { Length: > 0 } notice ? notice : null,
         IsUncertain: (group.Uncertainty ?? group.Stored.Problem) is not null);
@@ -215,6 +216,10 @@ internal sealed partial class SettingsManager
     /// <inheritdoc />
     public Task<SettingProblem[]> ChangeAsync(SettingsRequest request, CancellationToken cancellationToken = default) =>
         ChangeAsync(request, GetEditor(), cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SettingProblem[]> SetPasswordsAsync(PasswordsRequest request, CancellationToken cancellationToken = default) =>
+        SetPasswordsAsync(request, GetEditor(), cancellationToken);
 
     /// <inheritdoc />
     public Task<SettingProblem[]> UndoAsync(UndoRequest request, CancellationToken cancellationToken = default) =>

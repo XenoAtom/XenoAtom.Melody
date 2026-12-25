@@ -24,6 +24,7 @@ internal sealed class SettingsMachine : IAsyncDisposable
     private readonly TestSockets _sockets = TestSockets.Create(isReal: false);
     private readonly List<JsonRpcConnection> _connections = [];
     private readonly BrokerClient _devlink = new("melody.devlink", 908, null);
+    private readonly bool _allowsPasswords;
     private ISettings? _reader, _editor;
 
     // The services that call melody.settings, with what the image grants to them. They never run here.
@@ -50,8 +51,10 @@ internal sealed class SettingsMachine : IAsyncDisposable
     /// <param name="mode">Whether the values of this machine count.</param>
     /// <param name="id">Another id of the service, which is then the name of its group too.</param>
     /// <param name="system">Uses the settings of the machine itself, or <see langword="null"/> without them. They are the first group then.</param>
-    internal SettingsMachine(string folder, string image = "{}", bool hasDisplay = false, BootSetting[]? commandLine = null, SettingRisk risk = SettingRisk.None, string? members = null, SettingsMode mode = SettingsMode.Normal, string id = Clock, MachineService? system = null)
+    /// <param name="allowsPasswords">Whether the image allows the service to have passwords.</param>
+    internal SettingsMachine(string folder, string image = "{}", bool hasDisplay = false, BootSetting[]? commandLine = null, SettingRisk risk = SettingRisk.None, string? members = null, SettingsMode mode = SettingsMode.Normal, string id = Clock, MachineService? system = null, bool allowsPasswords = true)
     {
+        _allowsPasswords = allowsPasswords;
         Root = Path.Combine(folder, "state", "settings");
         ServiceEntry service = ManagerHarness.Service(id);
         members ??= $"{TestSettings.Zone}, {TestSettings.Place}, {TestSettings.Cards}";
@@ -112,7 +115,7 @@ internal sealed class SettingsMachine : IAsyncDisposable
                 Id = client.Key,
                 Uid = 920 + i,
                 Contracts = client.Value is [ServiceRule.AllContracts] ? client.Value : [.. client.Value.Select(static permission => $"melody.settings{ServiceRule.PermissionSeparator}{permission}")],
-            })],
+            }), new ServiceRule { Id = id, Uid = 919, Secrets = _allowsPasswords }],
         });
 
         static ServiceEntry CreateClient(string id, string[] permissions)

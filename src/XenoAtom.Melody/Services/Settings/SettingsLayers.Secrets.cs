@@ -28,10 +28,10 @@ internal sealed record SecretPlace(string Path, SettingMember Member, SettingNod
     internal int Number => SecretReference.GetNumber(Value);
 
     /// <summary>Gets what the password is for: the values beside it that <see cref="SettingMember.BelongsTo"/> names, also the defaults. The same values always give the same text.</summary>
-    /// <param name="values">The record with the values, or <see langword="null"/> for <see cref="Record"/>. An entry has all of them itself. For a setting, this has to be what counts, and not only what one source sets.</param>
+    /// <remarks>An entry has all of them itself. For a setting, <see cref="Record"/> has to be what counts, and not only what one source sets.</remarks>
     /// <returns>A JSON object.</returns>
-    internal string GetBinding(JsonObject? values = null) => new JsonObject(Member.BelongsTo.Order(StringComparer.Ordinal).Select(name =>
-        KeyValuePair.Create(name, (values ?? Record).TryGetPropertyValue(name, out JsonNode? value) ? value?.DeepClone() : SettingsLayers.ToNode(Type.Find(name)!.Default)))).ToJsonString();
+    internal string GetBinding() => new JsonObject(Member.BelongsTo.Order(StringComparer.Ordinal).Select(name =>
+        KeyValuePair.Create(name, Record.TryGetPropertyValue(name, out JsonNode? value) ? value?.DeepClone() : SettingsLayers.ToNode(Type.Find(name)!.Default)))).ToJsonString();
 }
 
 // Passwords. The values of a group have only a SecretReference, and these methods are the only ones that put something else into its place.
@@ -109,6 +109,58 @@ internal static partial class SettingsLayers
         JsonValueKind.Array => value.EnumerateArray().Any(HasSecretNumber),
         _ => false,
     };
+
+    /// <summary>Finds the setting that is a password.</summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="path">Its path as somebody has written it.</param>
+    /// <param name="problem">Why there is none, in sentences for a person.</param>
+    /// <returns>The path in its usual spelling and the setting, or <see langword="null"/>.</returns>
+    internal static (string Path, SettingNode Type)? FindSecret(SettingsSchema schema, string path, out string? problem)
+    {
+        if (FindTarget(schema, path, out problem) is not { } target) return null;
+        if (target.Types[^1].Shape == SettingShape.Secret) return (SettingPath.Join(target.Names), target.Types[^1]);
+        problem = "This is not a password, so everybody could read it later. Set it as each other setting.";
+        return null;
+    }
+
+    /// <summary>
+    /// Puts the numbers of the present passwords into values that only say where there is one: with a mark, as a client does, or with the number of an earlier version. Whether the password still fits there is another
+    /// question.
+    /// </summary>
+    /// <param name="schema">The group.</param>
+    /// <param name="values">The values. They are changed.</param>
+    /// <param name="present">What this machine sets now.</param>
+    /// <param name="missing">What to say where no password is now.</param>
+    /// <param name="problems">Gets what is wrong.</param>
+    /// <returns>Whether a number was replaced by another one.</returns>
+    internal static bool RestoreSecrets(SettingsSchema schema, JsonObject values, JsonObject present, string missing, List<SettingProblem> problems)
+    {
+        bool isOther = false;
+        Restore(schema.Root, values, present, string.Empty);
+        return isOther;
+
+        void Restore(SettingNode? type, JsonNode? value, JsonNode? before, string path)
+        {
+            if (value is not JsonObject members) return;
+            JsonObject earlier = before as JsonObject ?? [];
+            foreach ((string name, JsonNode? member) in members.ToArray())
+            {
+                // Another version of the service can have a password where this one knows nothing.
+                bool isEntry = type?.Shape == SettingShape.Dictionary;
+                SettingNode? inner = isEntry ? type!.Element : type?.Find(name)?.Type;
+                string usual = (isEntry ? SettingsChecker.NormalizeKey(type!, name) : null) ?? name, own = SettingPath.Append(path, usual);
+                JsonNode? old = (isEntry ? FindKey(earlier, type!, usual) : name) is { } key ? earlier[key] : null;
+                int number = SecretReference.GetNumber(member);
+                if ((number == 0 && !SecretReference.IsMark(member)) || inner is not (null or { Shape: SettingShape.Secret })) Restore(inner, member, old, own);
+                else if (SecretReference.GetNumber(old) is > 0 and var now)
+                {
+                    isOther |= number > 0 && number != now;
+                    members[name] = SecretReference.Create(now);
+                }
+                else if (inner is not null && !SecretReference.IsMark(old)) problems.Add(new SettingProblem(own, missing));
+            }
+        }
+    }
 
     /// <summary>Copies checked values for the start of the service, the only time when a text takes the place of its number.</summary>
     /// <param name="schema">The group.</param>

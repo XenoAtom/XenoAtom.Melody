@@ -225,7 +225,7 @@ internal sealed partial class SettingsManager
         return [.. SettingsLayers.FindChanged(schema, group.Overrides, candidate.Overrides).Concat(group.Merged.FindChanged(candidate.Merged)).DistinctBy(SettingPath.Join).Select(target =>
         {
             SettingNode? type = schema.Root.Find(target[0])?.Type;
-            string? before = SettingsLayers.FindText(schema, group.Overrides, target), after = SettingsLayers.FindText(schema, candidate.Overrides, target);
+            string? before = SettingsLayers.FindText(schema, SettingsLayers.HideSecrets(schema, group.Overrides), target), after = SettingsLayers.FindText(schema, SettingsLayers.HideSecrets(schema, candidate.Overrides), target);
             SettingEditKind action = after is null ? SettingEditKind.Reset : after == "null" && target.Length > 1 ? SettingEditKind.Remove : SettingEditKind.Set;
             return new SettingDifference(SettingPath.Join(target), type?.Description ?? string.Empty, action.ToString().ToLowerInvariant(), group.Merged.Find(target), candidate.Merged.Find(target), before, after);
         })];

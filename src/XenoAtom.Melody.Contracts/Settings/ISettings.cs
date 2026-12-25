@@ -85,6 +85,20 @@ public interface ISettings
     [RequiresPermission("change", PermissionLevel.Restricted)]
     Task<SettingProblem[]> ChangeAsync(SettingsRequest request, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Sets passwords that a person has just typed, together with other edits of the same group. No other method accepts the text of a password, and none gives it. It works and fails as <see cref="ChangeAsync"/>, and with
+    /// <see cref="JsonRpcErrorCodes.WrongState"/> when the service cannot have a password now.
+    /// </summary>
+    /// <remarks>
+    /// System saves the text, and gives it only to the service, at its start. Everybody else sees whether there is one. A program must not send a password that it has from anywhere else than from a person, and must not
+    /// repeat the text in a message, in a log or in its own files.
+    /// </remarks>
+    /// <param name="request">The change.</param>
+    /// <param name="cancellationToken">Stops to wait for the answer. The change goes on.</param>
+    /// <returns>What is wrong with the change, without the text of a password. Then nothing has happened.</returns>
+    [RequiresPermission("change", PermissionLevel.Restricted)]
+    Task<SettingProblem[]> SetPasswordsAsync(PasswordsRequest request, CancellationToken cancellationToken = default);
+
     /// <summary>Brings all that this machine has set in an earlier version back, as a new change. It works and fails as <see cref="ChangeAsync"/>.</summary>
     /// <param name="request">The version.</param>
     /// <param name="cancellationToken">Stops to wait for the answer. The change goes on.</param>
@@ -237,6 +251,25 @@ public static class SettingsResult
 /// <param name="Reason">Why, for the history: one line of at most 200 characters, or <see langword="null"/>.</param>
 public sealed record SettingsRequest(string Id, string Group, string View, SettingEdit[] Edits, string? Reason = null);
 
+/// <summary>A change of a group with passwords that a person has typed.</summary>
+/// <param name="Id">The id that the client has chosen, see <see cref="ISettings"/>. A request with another text needs another id: System does not compare the texts.</param>
+/// <param name="Group">The name of the group.</param>
+/// <param name="View"><see cref="SettingsState.View"/> of the values that the client has read.</param>
+/// <param name="Edits">What else changes, such as the other members of a new entry. It can be empty. They have no password.</param>
+/// <param name="Passwords">The passwords, at least one. They count after the edits. Together, there are at most 64.</param>
+/// <param name="Reason">Why, for the history: one line of at most 200 characters, or <see langword="null"/>.</param>
+public sealed record PasswordsRequest(string Id, string Group, string View, SettingEdit[] Edits, SettingPassword[] Passwords, string? Reason = null);
+
+/// <summary>The text of a password, on its way to System.</summary>
+/// <param name="Path">The setting, such as <c>password</c>, or <c>networks/home/password</c> for a member of an entry.</param>
+/// <param name="Text">The text, which has at least one character.</param>
+public sealed record SettingPassword(string Path, string Text)
+{
+    /// <summary>Gets the path. The text is not in the result, so a message or a log does not have it by mistake.</summary>
+    /// <returns>The path.</returns>
+    public override string ToString() => Path;
+}
+
 /// <summary>The return to an earlier version of what this machine sets.</summary>
 /// <param name="Id">The id that the client has chosen, see <see cref="ISettings"/>.</param>
 /// <param name="Group">The name of the group.</param>
@@ -249,7 +282,8 @@ public sealed record UndoRequest(string Id, string Group, string View, int Earli
 /// <param name="Id">The id that the client has chosen, see <see cref="ISettings"/>.</param>
 /// <param name="Group">The name of the group.</param>
 /// <param name="View"><see cref="SettingsState.View"/> of the values that the client has read.</param>
-/// <param name="Overrides">All that this machine sets then, as a JSON object like <see cref="SettingsState.Overrides"/>. What it does not have is reset.</param>
+/// <param name="Overrides">All that this machine sets then, as a JSON object like <see cref="SettingsState.Overrides"/>. What it does not have is reset. <c>{ "$secret": true }</c> says that the present password stays. This is
+/// only possible as long as it belongs to the same values. A new password needs <see cref="ISettings.SetPasswordsAsync"/>.</param>
 /// <param name="Reason">Why, for the history: one line of at most 200 characters, or <see langword="null"/>.</param>
 public sealed record ApplyRequest(string Id, string Group, string View, string Overrides, string? Reason = null);
 
@@ -276,7 +310,8 @@ public sealed record SettingMatch(string Group, string Path, string Description)
 /// <param name="Group">The name of the group.</param>
 /// <param name="Revision">The saved version of what this machine sets, or 0 when it has saved nothing.</param>
 /// <param name="View">The name of this state, for a change. It has another one as soon as something changes, and after a restart of System.</param>
-/// <param name="Overrides">What this machine has saved, as a JSON object. An entry that it removes is <see langword="null"/>. It can have more than what counts, such as a value of another version of the service.</param>
+/// <param name="Overrides">What this machine has saved, as a JSON object. An entry that it removes is <see langword="null"/>. It can have more than what counts, such as a value of another version of the service.
+/// A password is <c>{ "$secret": true }</c>, or <c>{ "$secret": false }</c> when it was set and cannot be used any more. Nobody can read its text.</param>
 /// <param name="Values">Each value that counts, also the defaults. An old setting is not among them. The newer one that replaces it has the converted value and the source of the old one, and is missing until the service has converted this.</param>
 /// <param name="Problems">What somebody has set and what does not count, with the reason. An empty path is about the whole group.</param>
 /// <param name="Trial">The change that is tried now, or <see langword="null"/>. <paramref name="Overrides"/> still has what is saved. <paramref name="Values"/> has the values on trial, and the saved ones again as soon as the change is undone.</param>
@@ -286,7 +321,7 @@ public sealed record SettingsState(string Group, int Revision, string View, stri
 
 /// <summary>A value of a setting.</summary>
 /// <param name="Path">The path, such as <c>nameServers</c>, or <c>cards/52:54:00:12:34:56/address</c> for a member of an entry.</param>
-/// <param name="Value">The value in JSON.</param>
+/// <param name="Value">The value in JSON. A password is there as in <see cref="SettingsState.Overrides"/>.</param>
 /// <param name="Source">
 /// Who sets it: <c>default</c> is the service itself, <c>image</c> the image, <c>machine</c> a change on this machine, and <c>command-line</c> the kernel parameter <c>melody.set</c>. The later one of
 /// these wins. Later versions can have others.
@@ -355,6 +390,7 @@ public sealed record SettingsRevision(int Revision, DateTimeOffset Time, string 
 [JsonSerializable(typeof(SettingEdit[]))]
 [JsonSerializable(typeof(SettingProblem[]))]
 [JsonSerializable(typeof(SettingsRequest))]
+[JsonSerializable(typeof(PasswordsRequest))]
 [JsonSerializable(typeof(UndoRequest))]
 [JsonSerializable(typeof(ApplyRequest))]
 [JsonSerializable(typeof(SettingsPreview))]

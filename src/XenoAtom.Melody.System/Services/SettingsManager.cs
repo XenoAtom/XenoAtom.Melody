@@ -96,6 +96,11 @@ internal sealed partial class SettingsManager : ISettings
     {
         Loaded loaded = await LoadAsync(holder);
         VerifyStart(loaded, process);
+
+        // This also finds a password that the disk could not give at an earlier start.
+        MergedSettings[] before = GetCurrent();
+        Dictionary<string, Dictionary<int, string>> texts = await ReadSecretsAsync(loaded, renews: true);
+        VerifyStart(loaded, process);
         MergedSettings[] all = MergeAll();
         if (Array.Exists(all, static settings => settings.NeedsCheck))
         {
@@ -104,16 +109,19 @@ internal sealed partial class SettingsManager : ISettings
             using var isOver = new CancellationTokenSource(CheckTimeout, _time);
             try
             {
-                MergedSettings[] before;
-                do
+                while (true)
                 {
-                    before = GetCurrent();
-                    all = MergeAll();
-
                     // A group can lose something to another one that needs more space, and has to be checked again then.
                     while (Array.Find(all, static settings => settings.NeedsCheck) is { } settings) await CheckAsync(loaded, settings, all, process, since, isOver.Token);
+                    MergedSettings[] now = GetCurrent();
+                    if (before.AsSpan().SequenceEqual(now)) break;
+
+                    // Meanwhile, somebody has saved the same values from another source, or the file has changed.
+                    before = now;
+                    texts = await ReadSecretsAsync(loaded, renews: true);
+                    VerifyStart(loaded, process);
+                    all = MergeAll();
                 }
-                while (!before.AsSpan().SequenceEqual(GetCurrent())); // Meanwhile, somebody has saved the same values from another source, or the file has changed.
             }
             catch (Exception exception) when (exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded })
             {
@@ -125,7 +133,7 @@ internal sealed partial class SettingsManager : ISettings
             Report(all[i]);
             Use(loaded.Groups[i], all[i]);
         }
-        return all.ToDictionary(static settings => settings.Schema.Name, static settings => settings.Values.ToJsonString());
+        return Reveal(loaded, all, texts);
 
         MergedSettings[] GetCurrent() => Array.ConvertAll(loaded.Groups, static group => group.Merged);
 
@@ -216,12 +224,16 @@ internal sealed partial class SettingsManager : ISettings
             : await Task.Run(() =>
             {
                 _earlier ??= EarlierSettings.Load(_earlierPath);
-                return Array.ConvertAll(schemas, schema => new Group(schema, _store.Load(holder.Id, schema.Name, signer), signer == ServiceRule.ImageSigner ? _earlier.Read(schema) : []));
+                return Array.ConvertAll(schemas, schema => new Group(schema, _store.Load(holder.Id, schema.Name, signer), signer == ServiceRule.ImageSigner ? _earlier.Read(schema) : [])
+                {
+                    Secrets = LoadSecrets(holder, schema, signer, collects: true),
+                });
             });
 
         foreach (Group group in groups)
         {
             if (group.Stored.Problem is { } problem) Log.Warn($"The settings of this machine for {group.Schema.Name}: {problem}");
+            if (group.Secrets.Problem is { } lost) Log.Warn($"The passwords of this machine for {group.Schema.Name}: {lost}");
             group.Merged = Merge(holder, group);
 
             // This machine cannot use the newer name before somebody changes the setting. The other sources are written by hand.
@@ -259,6 +271,62 @@ internal sealed partial class SettingsManager : ISettings
         return $"No service of this machine has the settings '{group}'.{(others.Length > 0 ? $" {group} has: {string.Join(", ", others)}." : string.Empty)}";
     }
 
+    /// <summary>Reads which passwords the disk has for a group. Not on the loop, and only one call at a time.</summary>
+    /// <param name="holder">Who has the group.</param>
+    /// <param name="schema">The group.</param>
+    /// <param name="signer">To whom the values belong.</param>
+    /// <param name="collects">Whether to delete what an interrupted save has left.</param>
+    /// <param name="texts">Gets the texts, by their numbers, or is <see langword="null"/>.</param>
+    private StoredSecrets LoadSecrets(Holder holder, SettingsSchema schema, string signer, bool collects, Dictionary<int, string>? texts = null)
+    {
+        if (!SettingsSchema.HasSecret(schema.Root)) return StoredSecrets.Empty;
+        if (collects && Mode == SettingsMode.Normal) _store.CollectSecrets(holder.Id, schema.Name);
+        return _store.LoadSecrets(holder.Id, schema.Name, signer, texts);
+    }
+
+    /// <summary>Reads the texts of all passwords of a service, for a process that starts.</summary>
+    /// <param name="loaded">The service.</param>
+    /// <param name="renews">Whether what the disk has now also counts for clients. A trial changes nothing for them.</param>
+    /// <returns>The texts of each group that has some, by their numbers.</returns>
+    private async Task<Dictionary<string, Dictionary<int, string>>> ReadSecretsAsync(Loaded loaded, bool renews)
+    {
+        var texts = new Dictionary<string, Dictionary<int, string>>(StringComparer.Ordinal);
+
+        // System itself gets here with the lock when it reads its own settings again. It has no password.
+        Group[] groups = Mode == SettingsMode.InMemory || loaded.Owner.Signer is null ? [] : Array.FindAll(loaded.Groups, static group => SettingsSchema.HasSecret(group.Schema.Root));
+        if (groups.Length == 0) return texts;
+        await _files.WaitAsync();
+        try
+        {
+            foreach (Group group in groups)
+            {
+                var own = new Dictionary<int, string>();
+                StoredSecrets secrets = await Task.Run(() => LoadSecrets(loaded.Holder, group.Schema, loaded.Owner.Signer!, collects: false, own));
+                texts.Add(group.Schema.Name, own);
+                if (renews) group.Secrets = secrets;
+            }
+        }
+        finally
+        {
+            _files.Release();
+        }
+        return texts;
+    }
+
+    /// <summary>Writes the values as a service gets them in the message that starts it. This is the only place where the texts of its passwords go out of System.</summary>
+    /// <param name="loaded">The service.</param>
+    /// <param name="all">The values of its groups.</param>
+    /// <param name="texts">The texts of each group, see <see cref="ReadSecretsAsync"/>.</param>
+    /// <exception cref="JsonRpcException">The service may not have them any more, or one is missing (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
+    private static Dictionary<string, string> Reveal(Loaded loaded, MergedSettings[] all, Dictionary<string, Dictionary<int, string>> texts) =>
+        all.ToDictionary(static settings => settings.Schema.Name, settings =>
+        {
+            if (!settings.Secrets.Any()) return settings.Values.ToJsonString();
+            if (loaded.Holder.FindSecretsProblem() is { } problem) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, problem);
+            return SettingsLayers.RevealSecrets(settings.Schema, settings.Values, number => texts.GetValueOrDefault(settings.Schema.Name)?.GetValueOrDefault(number)
+                ?? throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The disk does not have a password of {settings.Schema.Name} any more.")).ToJsonString();
+        });
+
     private MergedSettings Merge(Holder holder, Group group) => Merge(holder, group, group.Overrides);
 
     /// <summary>Merges the values of a group, without what its schema refuses. Whoever needs the values of a group gets them from here.</summary>
@@ -266,12 +334,20 @@ internal sealed partial class SettingsManager : ISettings
     /// <param name="group">The group.</param>
     /// <param name="overrides">What this machine sets.</param>
     /// <param name="upTo">The strongest source that counts.</param>
-    private MergedSettings Merge(Holder holder, Group group, JsonObject overrides, string upTo = SettingsLayers.CommandLine)
+    /// <param name="secrets">The passwords that System has, or <see langword="null"/> for those of the disk.</param>
+    private MergedSettings Merge(Holder holder, Group group, JsonObject overrides, string upTo = SettingsLayers.CommandLine, StoredSecrets? secrets = null)
     {
         var leftOut = new List<LeftOutSetting>();
         SettingsLayer[] layers = ReadLayers(holder, group, overrides, leftOut);
         layers = layers[..(Array.FindIndex(layers, layer => layer.Source == upTo) + 1)];
-        return new MergedSettings(group.Schema, layers, leftOut.Where(item => Array.Exists(layers, layer => layer.Source == item.Source)), group.Converted);
+        secrets ??= group.Secrets;
+        bool hasPasswords = SettingsSchema.HasSecret(group.Schema.Root);
+        return new MergedSettings(group.Schema, layers, leftOut.Where(item => Array.Exists(layers, layer => layer.Source == item.Source)), group.Converted,
+            hasPasswords && holder.FindSecretsProblem() is { } reason ? secrets.Withhold(reason) : secrets, hasPasswords && upTo != SettingsLayers.Image ? FindExpected() : []);
+
+        // When it is not certain what this machine has saved, a password that System has can be one that the lost version had.
+        IEnumerable<string> FindExpected() => group.Schema.Root.Members.Where(member => member.Type.Shape == SettingShape.Secret
+            && (overrides[member.Name] is not null || (group.Stored.Problem is not null && overrides == group.Overrides && secrets.HasPath(SettingPath.Append(string.Empty, member.Name))))).Select(static member => member.Name);
     }
 
     private SettingsLayer[] ReadLayers(Holder holder, Group group, JsonObject overrides, List<LeftOutSetting> leftOut)
@@ -302,7 +378,7 @@ internal sealed partial class SettingsManager : ISettings
     }
 
     private static int MessageSize(IEnumerable<MergedSettings> groups) =>
-        SettingsChecker.GetMessageSize(groups.Select(static settings => (settings.Schema.Name, settings.Values.ToJsonString())));
+        SettingsChecker.GetMessageSize(groups.Select(static settings => (settings.Schema.Name, settings.Values.ToJsonString()))) + groups.Sum(static settings => settings.SecretsSize);
 
     /// <summary>All groups of a service travel in one message. What comes from a conversion gives way first, because the old values did fit. Then the largest group does, until the rest fits.</summary>
     private static void FitIntoMessage(MergedSettings[] all)
@@ -312,7 +388,7 @@ internal sealed partial class SettingsManager : ISettings
         {
             MergedSettings converted = all.MaxBy(static settings => settings.ConvertedSize)!;
             if (converted.ConvertedSize > 0) converted.LeaveOutConverted(reason);
-            else all.MaxBy(static settings => SettingsChecker.GetSizeInMessage(settings.Values))!.UseDefaults(reason);
+            else all.MaxBy(static settings => settings.IsDefault ? 0 : settings.Size)!.UseDefaults(reason);
         }
     }
 
@@ -353,7 +429,7 @@ internal sealed partial class SettingsManager : ISettings
         {
             try
             {
-                return (SettingProblem[]?)await process.CheckSettingsAsync(settings.Schema.Name, settings.Values.ToJsonString(), isOver);
+                return (SettingProblem[]?)await process.CheckSettingsAsync(settings.Schema.Name, settings.PublicValues, isOver);
             }
             catch (JsonRpcException exception)
             {
@@ -374,7 +450,7 @@ internal sealed partial class SettingsManager : ISettings
                 // The new values can be larger.
                 FitIntoMessage(all);
             }
-            if (settings.Values.Count == 0) return;
+            if (settings.IsDefault) return;
 
             SettingProblem?[]? problems = await CheckAtStartAsync(loaded, settings, process, since, isOver);
             if (problems is { Length: 0 })
@@ -525,6 +601,9 @@ internal sealed partial class SettingsManager : ISettings
 
         /// <summary>Gets or sets what the disk has.</summary>
         internal StoredSettings Stored { get; set; } = stored;
+
+        /// <summary>Gets or sets which passwords the disk has. The texts are not in the memory.</summary>
+        internal StoredSecrets Secrets { get; set; } = StoredSecrets.Empty;
 
         /// <summary>Gets or sets what counts since the last start of the service or the last change.</summary>
         internal MergedSettings Merged { get; set; } = null!;

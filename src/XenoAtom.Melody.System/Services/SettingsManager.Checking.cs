@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
@@ -57,15 +58,30 @@ internal sealed partial class SettingsManager
 
         /// <summary>Gets what would count without the kernel command line, when it hides the change.</summary>
         internal MergedSettings? Later { get; init; }
+
+        /// <summary>Gets the new passwords, by the numbers that <see cref="Overrides"/> has for them.</summary>
+        internal IReadOnlyDictionary<int, NewSecret> NewSecrets { get; init; } = s_noSecrets;
+
+        /// <summary>Gets what the client has to know although nothing is wrong, or <see langword="null"/>.</summary>
+        internal string? Notice { get; init; }
     }
 
+    private static readonly Dictionary<int, NewSecret> s_noSecrets = [];
+
     /// <summary>Applies all edits together to what this machine sets.</summary>
-    /// <exception cref="JsonRpcException">There are no edits, or too many (<see cref="JsonRpcErrorCodes.InvalidParams"/>). Or the service has to convert old settings first, and cannot do so now
-    /// (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
-    private async Task<Candidate> CreateCandidateAsync(Loaded loaded, Group group, SettingEdit[] edits, ServiceCheck check)
+    /// <param name="loaded">The service.</param>
+    /// <param name="group">The group.</param>
+    /// <param name="edits">The edits, which have no password.</param>
+    /// <param name="check">Asks the process that runs.</param>
+    /// <param name="passwords">The passwords that a person has typed for the same change. They count after the edits, so the entry of a new password can be new too.</param>
+    /// <exception cref="JsonRpcException">There are no edits, or too many (<see cref="JsonRpcErrorCodes.InvalidParams"/>). Or the service has to convert old settings first, and cannot do so now, or it cannot have a
+    /// password (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
+    private async Task<Candidate> CreateCandidateAsync(Loaded loaded, Group group, SettingEdit[] edits, ServiceCheck check, params SettingPassword[] passwords)
     {
-        if (edits.Length is 0 or > MaxEdits || Array.IndexOf(edits, null) >= 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"A change has 1 to {MaxEdits} edits.");
+        if (edits.Length + passwords.Length is 0 or > MaxEdits || Array.IndexOf(edits, null) >= 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"A change has 1 to {MaxEdits} edits.");
         var problems = new List<SettingProblem>();
+        problems.AddRange(edits.Where(static edit => HasSecretNumber(edit.Value)).Select(static edit => new SettingProblem(edit.Path, NoNumbers)));
+        if (problems.Count > 0) return CreateRefusal(group, problems);
 
         // An entry can change only when its dictionary is known. Unrelated settings of a weaker source can stay hidden.
         string[] converted = [.. edits.Select(static edit => SettingPath.Parse(edit.Path)).OfType<string[]>()
@@ -81,7 +97,82 @@ internal sealed partial class SettingsManager
             if (check.Process is null && below.Pending.Concat(own.Pending).Concat(group.Merged.Pending).FirstOrDefault(conversion => converted.Contains(conversion.Name)) is { } pending)
                 throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{loaded.Holder.Id} has not converted its old settings {pending.Old} yet, so an entry of '{pending.Name}' cannot change. Start it first.");
         }
-        return SettingsLayers.Apply(group.Schema, group.Overrides, below.Values, edits, problems, own.GetConverted(SettingsLayers.Machine)) is { } overrides ? await CreateCandidateAsync(loaded, group, overrides, check) : CreateRefusal(group, problems);
+        if (SettingsLayers.Apply(group.Schema, group.Overrides, below.Values, edits, problems, own.GetConverted(SettingsLayers.Machine)) is not { } overrides) return CreateRefusal(group, problems);
+        SettingsLayers.RestoreSecrets(group.Schema, overrides, group.Overrides, NoPassword, problems);
+        IReadOnlyDictionary<int, NewSecret> secrets = s_noSecrets;
+        if (problems.Count == 0 && passwords.Length > 0) secrets = AddPasswords(loaded.Holder, group, ref overrides, below.Values, passwords, problems);
+        return problems.Count == 0 ? await CreateCandidateAsync(loaded, group, overrides, check, secrets) : CreateRefusal(group, problems);
+    }
+
+    private const string NoPassword = "There is no password here that could stay. A person can set one, for example with 'melody settings set'. Without a password, this is null.",
+        NoNumbers = "Only System uses the numbers of passwords. { \"$secret\": true } says that the present password stays.";
+
+    /// <summary>Gives each new password a number, and puts it into the values.</summary>
+    /// <param name="holder">Who has the group.</param>
+    /// <param name="group">The group.</param>
+    /// <param name="overrides">What this machine would set with the other edits of the change. It gets the numbers too.</param>
+    /// <param name="below">What the image sets.</param>
+    /// <param name="passwords">The passwords.</param>
+    /// <param name="problems">Gets what is wrong, without a text of a password.</param>
+    /// <returns>The passwords by their numbers.</returns>
+    /// <exception cref="JsonRpcException">The service cannot have a password (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
+    private Dictionary<int, NewSecret> AddPasswords(Holder holder, Group group, ref JsonObject overrides, JsonObject below, SettingPassword[] passwords, List<SettingProblem> problems)
+    {
+        if (holder.FindSecretsProblem() is { } withheld) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, withheld);
+        SettingsSchema schema = group.Schema;
+        int last = group.Secrets.Last;
+        if (last > SecretReference.MaxNumber - passwords.Length) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, group.Secrets.Problem ?? "System has no number any more for another password.");
+
+        // No password of an earlier version has one of these numbers.
+        var texts = new Dictionary<int, string>();
+        var edits = new List<SettingEdit>();
+        foreach (SettingPassword password in passwords)
+        {
+            if (SettingsLayers.FindSecret(schema, password.Path, out string? problem) is not { } secret) problems.Add(new SettingProblem(password.Path, problem!));
+            else if (SettingsChecker.FindSecretProblem(secret.Type, password.Text) is { } wrong) problems.Add(new SettingProblem(secret.Path, wrong));
+            else
+            {
+                texts.Add(++last, password.Text);
+                edits.Add(new SettingEdit(secret.Path, SettingEditKind.Set, SecretReference.Create(last).ToJsonString()));
+            }
+        }
+        if (problems.Count > 0 || SettingsLayers.Apply(schema, overrides, below, edits, problems) is not { } result) return [];
+        overrides = result;
+
+        // What a password is for are the values that count. For a setting, they can come from the image too.
+        SettingsLayer[] layers = ReadLayers(holder, group, overrides, []);
+        List<SecretPlace> places = SettingsLayers.FindSecrets(schema, SettingsLayers.Merge(schema, layers[..2]));
+        JsonObject now = SettingsLayers.Merge(schema, layers);
+        var secrets = new Dictionary<int, NewSecret>();
+        foreach ((int number, string text) in texts)
+        {
+            string path = edits[secrets.Count].Path;
+            if (places.Find(place => place.Number == number) is not { } place) problems.Add(new SettingProblem(path, "The other values that this machine sets here do not count, so a password cannot be set. Correct or reset them first."));
+            else if (!place.IsInEntry && (place with { Record = now }).GetBinding() != place.GetBinding())
+                problems.Add(new SettingProblem(path, "The kernel command line of this start sets something to which this password belongs. Set the password after a start without it."));
+            else
+            {
+                secrets.Add(number, new NewSecret(place.Path, place.GetBinding(), text));
+                continue;
+            }
+            return [];
+        }
+        return secrets;
+    }
+
+    /// <summary>Gets whether a client names a password by the number that only System uses.</summary>
+    private static bool HasSecretNumber(string? json)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(json ?? "null");
+            return SettingsLayers.HasSecretNumber(document.RootElement);
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
+        {
+            // Whoever reads the value refuses it.
+            return false;
+        }
     }
 
     /// <summary>Lets the process that runs convert the old settings of a candidate, and leaves out again what the service refuses now. Without a process, the old settings stay pending.</summary>
@@ -116,10 +207,19 @@ internal sealed partial class SettingsManager
     }
 
     /// <summary>Replaces all that this machine sets.</summary>
+    /// <param name="loaded">The service.</param>
+    /// <param name="group">The group.</param>
+    /// <param name="overrides">The new values. A password has the number that it has now, or one of <paramref name="added"/>.</param>
+    /// <param name="check">Asks the process that runs.</param>
+    /// <param name="added">The new passwords.</param>
     /// <exception cref="JsonRpcException">See <see cref="ServiceCheck.AskAsync"/>.</exception>
-    private async Task<Candidate> CreateCandidateAsync(Loaded loaded, Group group, JsonObject overrides, ServiceCheck check)
+    private async Task<Candidate> CreateCandidateAsync(Loaded loaded, Group group, JsonObject overrides, ServiceCheck check, IReadOnlyDictionary<int, NewSecret>? added = null)
     {
         Holder holder = loaded.Holder;
+        added ??= s_noSecrets;
+
+        // No other number can come from System.
+        if (SettingsStore.GetNumbers(overrides).Except(SettingsStore.GetNumbers(group.Overrides)).Except(added.Keys).Any()) return CreateRefusal(group, [new SettingProblem(string.Empty, NoNumbers)]);
 
         // The file can have changed since the service has started. Then the client has not seen what counts, and the new view tells it.
         await CompleteAsync(loaded, group, settings => ConvertAsync(group, settings, check));
@@ -128,7 +228,7 @@ internal sealed partial class SettingsManager
         var problems = new List<SettingProblem>(FindNew(after, before));
 
         // A change that makes it smaller helps, also when it is still too large.
-        if (SettingsChecker.GetSizeInMessage(after.Values) > SettingsChecker.GetSizeInMessage(before.Values)
+        if (after.Size > before.Size
             && MessageSize(loaded.Groups.Select(other => other == group ? after : other.Merged)) > SettingsChecker.MaxBytes)
             problems.Add(new SettingProblem(string.Empty, $"With this change, the settings of {holder.Id} would not fit into the {SettingsChecker.MaxBytes} bytes that a service can get at its start."));
         else if (GetSize(CreateState(loaded, group, overrides, after)) is var size and > MaxStateBytes && size > GetSize(CreateState(loaded, group, group.Overrides, before)))
@@ -170,11 +270,12 @@ internal sealed partial class SettingsManager
         {
             Hidden = hidden.Length == 0 ? null : $"The kernel command line of this start sets {string.Join(" and ", hidden)}, so the change counts only after a start without it.",
             Later = later,
+            NewSecrets = added,
         };
 
         async Task<MergedSettings> MergeAgainAsync(JsonObject values, string upTo, string[]? names = null)
         {
-            MergedSettings merged = Merge(holder, group, values, upTo);
+            MergedSettings merged = Merge(holder, group, values, upTo, group.Secrets.With(added));
             await ConvertAsync(group, merged, check, names);
             return merged;
         }
@@ -191,7 +292,7 @@ internal sealed partial class SettingsManager
         foreach (MergedSettings settings in candidate.Later is { } later ? (MergedSettings[])[candidate.Merged, later] : [candidate.Merged])
         {
             // Nobody sets anything, and the service knows its defaults.
-            if (settings.Values.Count == 0) continue;
+            if (settings.IsDefault) continue;
             SettingProblem[] problems = ReadAnswer(settings.Schema, await check.AskAsync(process => AskAsync(check.Loaded.Holder, process, settings)));
             if (problems.Length > 0) return problems;
         }
@@ -203,7 +304,7 @@ internal sealed partial class SettingsManager
         SettingProblem[] problems;
         try
         {
-            problems = await process.CheckSettingsAsync(settings.Schema.Name, settings.Values.ToJsonString(), CancellationToken.None);
+            problems = await process.CheckSettingsAsync(settings.Schema.Name, settings.PublicValues, CancellationToken.None);
         }
         catch (JsonRpcException exception) when (exception.Code is not (JsonRpcErrorCodes.DeadlineExceeded or JsonRpcErrorCodes.Unavailable))
         {

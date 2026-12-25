@@ -114,6 +114,21 @@ internal sealed partial class SettingsManager
         BeginAsync(request.Id, caller, GetHash(request, SettingsJson.Default.SettingsRequest), request.Reason,
             operation => AcceptAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason), CreateFrom(request)), cancellationToken);
 
+    /// <summary>Sets passwords, see <see cref="ISettings.SetPasswordsAsync"/>. A question to a person can never have one, so there is no such request for a proposal.</summary>
+    internal Task<SettingProblem[]> SetPasswordsAsync(PasswordsRequest request, SettingsCaller caller, CancellationToken cancellationToken)
+    {
+        if (request.Passwords.Length == 0 || Array.Exists(request.Passwords, static password => password is null or { Path: null } or { Text: null })) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "This needs one or more passwords.");
+
+        // The hash stays in the memory for as long as somebody can ask for the change, so it has only the paths.
+        PasswordsRequest known = request with { Passwords = Array.ConvertAll(request.Passwords, static password => password with { Text = string.Empty }) };
+        return BeginAsync(request.Id, caller, GetHash(known, SettingsJson.Default.PasswordsRequest), request.Reason,
+            operation => AcceptAsync(operation, request.Group, request.View, CreateAuthor(caller, request.Reason), (loaded, group, check) =>
+            {
+                if (Mode == SettingsMode.Rescue) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeMode());
+                return CreateCandidateAsync(loaded, group, request.Edits, check, request.Passwords);
+            }), cancellationToken);
+    }
+
     /// <summary>Applies the edits of a request when it is checked.</summary>
     private Func<Loaded, Group, ServiceCheck, Task<Candidate>> CreateFrom(SettingsRequest request) => (loaded, group, check) =>
     {
@@ -498,7 +513,7 @@ internal sealed partial class SettingsManager
         long since = _time.GetTimestamp();
         using var isOver = new CancellationTokenSource(CheckTimeout, _time);
         await ConvertForTrialAsync(trial, all, process, since, isOver.Token);
-        foreach (MergedSettings settings in all.Where(static settings => settings.Values.Count > 0))
+        foreach (MergedSettings settings in all.Where(static settings => !settings.IsDefault))
         {
             SettingProblem[] problems;
             try
@@ -516,7 +531,20 @@ internal sealed partial class SettingsManager
                 problem.Path.Contains('/') ? $"{GetFirstName(problem.Path)}: The service refuses an entry." : problem.ToString()))}";
             throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"It refuses the settings of {settings.Schema.Name}.");
         }
-        return all.ToDictionary(static settings => settings.Schema.Name, static settings => settings.Values.ToJsonString());
+
+        // The new passwords are only in the memory. They go to the disk when the service works with them.
+        Dictionary<string, Dictionary<int, string>> texts = await ReadSecretsAsync(trial.Loaded, renews: false);
+        foreach ((int number, NewSecret secret) in trial.Candidate.NewSecrets) texts[trial.Group.Schema.Name][number] = secret.Text;
+        VerifyStart(trial.Loaded, process);
+        try
+        {
+            return Reveal(trial.Loaded, all, texts);
+        }
+        catch (JsonRpcException exception)
+        {
+            trial.Refusal = $"{trial.Loaded.Holder.Id} cannot use the new settings: {exception.Message}";
+            throw;
+        }
     }
 
     /// <summary>Converts the old settings that no process has converted yet: the service has failed before the change, so nothing could check it.</summary>
@@ -525,7 +553,7 @@ internal sealed partial class SettingsManager
     private async Task ConvertForTrialAsync(Trial trial, MergedSettings[] all, IMelodyProcess process, long since, CancellationToken isOver)
     {
         if (!Array.Exists(all, static settings => settings.Pending.Count > 0)) return;
-        int before = trial.Candidate.Merged.LeftOut.Count;
+        LeftOutSetting[] before = [.. trial.Candidate.Merged.LeftOut];
         for (int i = 0; i < all.Length; i++)
         {
             Group group = trial.Loaded.Groups[i];
@@ -546,7 +574,7 @@ internal sealed partial class SettingsManager
             await CompleteAsync(trial.Loaded, group, settings => ConvertAtStartAsync(trial.Loaded, settings, process, isTrial: true, since, isOver));
             all[i] = group.Merged;
         }
-        if (trial.Candidate.Merged.LeftOut.Skip(before).FirstOrDefault() is { } problem)
+        if (trial.Candidate.Merged.LeftOut.Except(before).FirstOrDefault() is { } problem)
             trial.Refusal = $"{trial.Loaded.Holder.Id} cannot use the new settings: {GetFirstName(problem.Path)}: {problem.Text}";
         else if (MessageSize(all) > SettingsChecker.MaxBytes)
             trial.Refusal = $"{trial.Loaded.Holder.Id} cannot use the new settings: after the conversion of old ones, they have more than the {SettingsChecker.MaxBytes} bytes that a service can get at its start.";
@@ -583,7 +611,8 @@ internal sealed partial class SettingsManager
                 }
 
                 // A disk can need longer than the loop may stand still.
-                SavedSettings saved = await Task.Run(() => _store.Save(service, name, signer, overrides, trial.Author, group.Earlier, before));
+                (SavedSettings saved, group.Secrets) = await Task.Run(() =>
+                    (_store.Save(service, name, signer, overrides, trial.Author, group.Earlier, before, trial.Candidate.NewSecrets), LoadSecrets(loaded.Holder, group.Schema, signer, collects: false)));
                 if (saved.Notice is { } notice) Log.Warn($"The settings of this machine for {name}: {notice}");
                 trial.Notice = saved.Notice;
                 Keep(saved.Revision, saved.Notice);
@@ -592,7 +621,7 @@ internal sealed partial class SettingsManager
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or LinuxException)
             {
                 Log.Error(exception, $"The settings of this machine for {name} cannot be written.");
-                StoredSettings stored = await Task.Run(() => _store.Load(service, name, signer));
+                (StoredSettings stored, group.Secrets) = await Task.Run(() => (_store.Load(service, name, signer), LoadSecrets(loaded.Holder, group.Schema, signer, collects: true)));
                 string error = $"The new settings cannot be saved: {exception.Message}";
                 if (before.Matches(stored.Current, stored.Problem)) return error;
 
@@ -638,10 +667,11 @@ internal sealed partial class SettingsManager
         await _files.WaitAsync();
         try
         {
-            StoredSettings stored = await Task.Run(() => _store.Load(service, name, loaded.Owner.Signer!));
+            (StoredSettings stored, StoredSecrets secrets) = await Task.Run(() => (_store.Load(service, name, loaded.Owner.Signer!), LoadSecrets(loaded.Holder, group.Schema, loaded.Owner.Signer!, collects: false)));
             if (stored.Current is null && (stored.Problem is not null || group.Stored.Current is not null)) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{group.Uncertainty} {stored.Problem ?? "The file is gone."}");
             bool isOld = StoredSettings.SameValues(stored.Current?.Values ?? group.Earlier, group.Overrides);
             group.Stored = stored;
+            group.Secrets = secrets;
             group.Uncertainty = null;
             if (!isOld)
             {
@@ -662,7 +692,7 @@ internal sealed partial class SettingsManager
 
     private static SettingsChange CreateSaved(Trial trial, string? more = null)
     {
-        string notice = string.Join(' ', new[] { trial.Candidate.Hidden, trial.Notice, more }.Where(static text => text is not null));
+        string notice = string.Join(' ', new[] { trial.Candidate.Hidden, trial.Candidate.Notice, trial.Notice, more }.Where(static text => text is not null));
         return new SettingsChange(SettingsResult.Saved, "saved", Revision: trial.Group.Stored.Current?.Revision ?? 0, Notice: notice.Length == 0 ? null : notice);
     }
 

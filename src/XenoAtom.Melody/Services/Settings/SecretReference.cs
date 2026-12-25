@@ -61,6 +61,12 @@ internal static class SecretReference
         return content.ValueKind is JsonValueKind.True or JsonValueKind.False || (content.ValueKind == JsonValueKind.Number && content.TryGetInt32(out number) && number is > 0 and <= MaxNumber);
     }
 
+    /// <summary>Gets whether a value is the mark of a password that was set and cannot be used any more.</summary>
+    internal static bool IsLost(JsonNode? value) => IsMark(value) && value![Name]!.GetValueKind() == JsonValueKind.False;
+
+    /// <summary>Gets whether a value only says that there is a password, without its number.</summary>
+    internal static bool IsMark(JsonNode? value) => value is JsonObject { Count: 1 } reference && reference[Name] is JsonValue content && content.GetValueKind() is JsonValueKind.True or JsonValueKind.False;
+
     /// <summary>Gets the number of a checked value in the form of the file.</summary>
     /// <returns>The number, or 0 when the value is a mark or no reference.</returns>
     internal static int GetNumber(JsonNode? value) => value is JsonObject { Count: 1 } reference && reference[Name] is JsonValue content && content.GetValueKind() == JsonValueKind.Number && content.TryGetValue(out int number)

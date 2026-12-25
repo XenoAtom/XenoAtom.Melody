@@ -15,7 +15,8 @@ namespace XenoAtom.Melody.SystemHost;
 /// <param name="Source">Who has set it, such as <see cref="SettingsLayers.Machine"/>.</param>
 /// <param name="IsFromService">Whether the service has written the text. Nobody knows whether it repeats a value, so it does not go to the log.</param>
 /// <param name="Conversion">The conversion that has failed, or that has made the refused value from old settings. Otherwise <see langword="null"/>.</param>
-internal sealed record LeftOutSetting(string Path, string Text, string Source, bool IsFromService, SettingConversion? Conversion = null);
+/// <param name="IsLostPassword">Whether this is a password that was set, and that System cannot give to the service.</param>
+internal sealed record LeftOutSetting(string Path, string Text, string Source, bool IsFromService, SettingConversion? Conversion = null, bool IsLostPassword = false);
 
 /// <summary>
 /// The values of a group that count. What is wrong is left out: a whole setting, or a whole entry of a dictionary. Then the value of the source below counts, and at the end the default of the service.
@@ -23,6 +24,8 @@ internal sealed record LeftOutSetting(string Path, string Text, string Source, b
 /// <remarks>
 /// A newer setting can replace old ones. Each source that has only the old ones needs a conversion, which only the service can do. Until its result is known, <see cref="Pending"/> has the conversion, and
 /// nobody knows the value of the newer setting. After the conversion, the newer setting counts as if the source had set it.
+/// <para>A password never becomes "none" by itself, because the service would go on as if a person had chosen that. When System has no text for it, a setting gets the mark of <see cref="SecretReference.IsLost"/>,
+/// and an entry does not count. The one of the image with the same key does not count either, because it has no password.</para>
 /// </remarks>
 internal sealed class MergedSettings
 {
@@ -39,6 +42,11 @@ internal sealed class MergedSettings
     private readonly List<(SettingConversion Conversion, JsonNode? Value)> _converted = [];
     private readonly List<SettingConversion> _pending = [];
 
+    // The passwords that System can give to the service, the settings that have to have one, and those of them that System does not have.
+    private readonly StoredSecrets _secrets;
+    private readonly string[] _expected;
+    private readonly List<LeftOutSetting> _lost = [];
+
     // Entries of a converted dictionary that do not count. The source does not have them, so they cannot be removed there.
     private readonly HashSet<(string Source, string Name, string Key)> _refused = [];
 
@@ -50,10 +58,14 @@ internal sealed class MergedSettings
     /// <param name="layers">The values of the sources, the weakest first. They are not changed.</param>
     /// <param name="leftOut">What was already wrong in them.</param>
     /// <param name="results">The conversions that the service has done.</param>
-    internal MergedSettings(SettingsSchema schema, IEnumerable<SettingsLayer> layers, IEnumerable<LeftOutSetting> leftOut, ConvertedSettings results)
+    /// <param name="secrets">The passwords that the service can get.</param>
+    /// <param name="expected">The settings that are passwords and that this machine has set, although <paramref name="layers"/> can be without them.</param>
+    internal MergedSettings(SettingsSchema schema, IEnumerable<SettingsLayer> layers, IEnumerable<LeftOutSetting> leftOut, ConvertedSettings results, StoredSecrets secrets, IEnumerable<string> expected)
     {
         Schema = schema;
         _results = results;
+        _secrets = secrets;
+        _expected = [.. expected];
         _sources = [.. layers];
         _layers = [.. _sources.Select(static layer => layer with { Values = layer.Values.DeepClone().AsObject() })];
         _leftOut = [.. leftOut];
@@ -66,6 +78,8 @@ internal sealed class MergedSettings
     {
         Schema = other.Schema;
         _results = other._results;
+        _secrets = other._secrets;
+        _expected = other._expected;
         _sources = other._sources;
         _layers = [.. other._layers.Select(static layer => layer with { Values = layer.Values.DeepClone().AsObject() })];
         _leftOut = [.. other._leftOut];
@@ -76,14 +90,29 @@ internal sealed class MergedSettings
     /// <summary>Gets the group.</summary>
     internal SettingsSchema Schema { get; }
 
-    /// <summary>Gets the values that count. A default is not among them, because the service has it.</summary>
+    /// <summary>Gets the values that count. A default is not among them, because the service has it. A password is only a <see cref="SecretReference"/> with its number, which nobody outside of System gets.</summary>
     internal JsonObject Values { get; private set; } = [];
+
+    /// <summary>Gets <see cref="Values"/> for everybody outside of System, also for the service while it checks them. They tell only whether there is a password.</summary>
+    internal string PublicValues => SettingsLayers.HideSecrets(Schema, Values).ToJsonString();
+
+    /// <summary>Gets whether nobody sets anything, so that the service has only its defaults, which it knows. It can also get the mark of a lost password, which it cannot refuse.</summary>
+    internal bool IsDefault => Values.All(static item => SecretReference.IsLost(item.Value));
+
+    /// <summary>Gets the numbers of the passwords that count.</summary>
+    internal IEnumerable<int> Secrets => SettingsLayers.FindSecrets(Schema, Values).Select(static place => place.Number).Where(static number => number > 0);
+
+    /// <summary>Gets the bytes that the texts of the passwords need in the message for the service.</summary>
+    internal int SecretsSize => Secrets.Sum(_secrets.GetSize);
+
+    /// <summary>Gets the bytes that all values need there.</summary>
+    internal int Size => SettingsChecker.GetSizeInMessage(Values) + SecretsSize;
 
     /// <summary>Gets whether the service has accepted the values as they are now.</summary>
     internal bool IsAccepted { get; private set; }
 
     /// <summary>Gets what does not count although somebody has set it.</summary>
-    internal IReadOnlyList<LeftOutSetting> LeftOut => _leftOut;
+    internal IReadOnlyList<LeftOutSetting> LeftOut => _lost.Count == 0 ? _leftOut : [.. _leftOut, .. _lost];
 
     /// <summary>Gets the conversions that the service has to do before the values are complete.</summary>
     internal IReadOnlyList<SettingConversion> Pending => _pending;
@@ -99,7 +128,7 @@ internal sealed class MergedSettings
         _sources.SelectMany(layer => Schema.Root.Members.Where(member => member.ReplacedBy is not null && (layer.Values.ContainsKey(member.Name) || layer.Ignored.Contains(member.Name))), static (layer, member) => (member, layer.Source));
 
     /// <summary>Gets whether the service has something to convert or to check. It knows its defaults.</summary>
-    internal bool NeedsCheck => !IsAccepted && (Values.Count > 0 || _pending.Count > 0);
+    internal bool NeedsCheck => !IsAccepted && (!IsDefault || _pending.Count > 0);
 
     /// <summary>The service has checked the values, and nothing is wrong.</summary>
     internal void Accept() => IsAccepted = true;
@@ -113,7 +142,7 @@ internal sealed class MergedSettings
         return true;
     }
 
-    /// <summary>Lists each value that counts, also the defaults. A setting that still needs a conversion is not among them.</summary>
+    /// <summary>Lists each value that counts, also the defaults. A setting that still needs a conversion is not among them. A password is there with its number, see <see cref="Values"/>.</summary>
     internal List<LayeredValue> List()
     {
         List<LayeredValue> values = SettingsLayers.List(Schema, _current);
@@ -121,10 +150,15 @@ internal sealed class MergedSettings
         return values;
     }
 
-    /// <summary>Gets what counts for a setting, or for an entry as a whole.</summary>
+    /// <summary>Gets what counts for a setting, or for an entry as a whole, for everybody outside of System.</summary>
     /// <param name="target">The name of the setting, and the key of the entry if it is only about this one.</param>
     /// <returns>The value, or <see langword="null"/> when there is no such entry, or when it is not known yet.</returns>
-    internal SettingValue? Find(string[] target) => !IsPending(target[0]) && SettingsLayers.FindValue(Schema, target, _current) is { } value ? new SettingValue(value.Path, value.Value?.ToJsonString() ?? "null", value.Source) : null;
+    internal SettingValue? Find(string[] target) => !IsPending(target[0]) && SettingsLayers.FindValue(Schema, target, _current) is { } value
+        ? new SettingValue(value.Path, SettingsLayers.HideSecrets(value.Value)?.ToJsonString() ?? "null", value.Source) : null;
+
+    /// <summary>Gets whether System cannot give the password of a setting to the service, although this machine has set it.</summary>
+    /// <param name="path">The setting.</param>
+    internal bool IsLost(string path) => LeftOut.Any(item => item.IsLostPassword && item.Path == path);
 
     /// <summary>Finds the settings and the entries that count with another value, or because of another source.</summary>
     /// <param name="other">The same group with other values.</param>
@@ -219,7 +253,7 @@ internal sealed class MergedSettings
 
     /// <summary>Gets whether a client sees the same: the same values from the same sources, with the same problems.</summary>
     internal bool IsSameAs(MergedSettings other) =>
-        _leftOut.SequenceEqual(other._leftOut) && _pending.SequenceEqual(other._pending) && _layers.Select(Describe).SequenceEqual(other._layers.Select(Describe)) && _current.Select(Describe).SequenceEqual(other._current.Select(Describe));
+        LeftOut.SequenceEqual(other.LeftOut) && _pending.SequenceEqual(other._pending) && _layers.Select(Describe).SequenceEqual(other._layers.Select(Describe)) && _current.Select(Describe).SequenceEqual(other._current.Select(Describe));
 
     /// <summary>Gets whether the service gets the same, whoever sets it. A value that is equal to the default is the same as none.</summary>
     internal bool HasSameValues(MergedSettings other)
@@ -273,12 +307,62 @@ internal sealed class MergedSettings
             foreach (SettingConversion conversion in _pending) values.Remove(conversion.Name);
             var problems = new List<SettingProblem>();
             SettingsChecker.Read(Schema, SettingsLayers.ToElement(values), isLayer: false, problems);
-            if (problems.Count == 0) return values;
+            if (problems.Count == 0)
+            {
+                if (LeaveOutPasswords(values)) continue;
+                return values;
+            }
 
             // No path means that all values together are too large.
             if (_converted.Count > 0 && problems.Find(static problem => problem.Path.Length == 0) is { } size) LeaveOut(_converted.MaxBy(static item => GetSize(item.Value)).Conversion, size.Text);
             else LeaveOut(problems, isFromService: false);
         }
+    }
+
+    /// <summary>Looks for each password that the values name. What System does not have is left out in a way that the service can see, see the remarks of this class.</summary>
+    /// <param name="values">The values that count. A setting gets its mark here.</param>
+    /// <returns>Whether something else counts now, so that the values have to be merged again.</returns>
+    private bool LeaveOutPasswords(JsonObject values)
+    {
+        _lost.Clear();
+        bool isDifferent = false;
+        var problems = new List<SettingProblem>();
+        foreach (SecretPlace place in SettingsLayers.FindSecrets(Schema, values))
+        {
+            string[] target = FindTarget(place.Path)!;
+            if (Array.FindLast(_current, layer => Contains(layer, target))?.Source != SettingsLayers.Machine)
+            {
+                problems.Add(new SettingProblem(place.Path, "Only a person can set a password on the machine, with the method for passwords."));
+                continue;
+            }
+            if (_secrets.FindProblem(place) is not { } reason) continue;
+            var lost = new LeftOutSetting(place.Path, reason, SettingsLayers.Machine, IsFromService: false, IsLostPassword: true);
+            if (place.IsInEntry)
+            {
+                _leftOut.Add(lost);
+                _layers.Find(static layer => layer.Source == SettingsLayers.Machine)!.Values[target[0]]![target[1]] = null;
+                isDifferent = true;
+            }
+            else
+            {
+                _lost.Add(lost);
+                place.Value = null;
+            }
+        }
+        if (problems.Count > 0) LeaveOut(problems, isFromService: false);
+        if (isDifferent || problems.Count > 0) return true;
+
+        // Also those that were left out for another reason, for example because the settings of this machine do not count at all in the rescue mode.
+        string[] marked = [.. _expected.Concat(_lost.Select(static item => SettingPath.Parse(item.Path)![0])).Distinct().Where(name => values[name] is null)];
+        if (marked.Length == 0) return false;
+        JsonObject machine = Array.Find(_current, static layer => layer.Source == SettingsLayers.Machine)?.Values.DeepClone().AsObject() ?? [];
+        foreach (string name in marked)
+        {
+            values[name] = SecretReference.CreateMark(isUsable: false);
+            machine[name] = SecretReference.CreateMark(isUsable: false);
+        }
+        _current = [.. _current.Where(static layer => layer.Source == SettingsLayers.Image), new SettingsLayer(SettingsLayers.Machine, machine), .. _current.Where(static layer => layer.Source == SettingsLayers.CommandLine)];
+        return false;
     }
 
     /// <summary>Uses the results that are known. What cannot be converted is left out, and then the source below can need a conversion.</summary>

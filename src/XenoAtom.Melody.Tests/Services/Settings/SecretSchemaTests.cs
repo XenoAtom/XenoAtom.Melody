@@ -190,4 +190,69 @@ public sealed class SecretSchemaTests
         Assert.AreEqual("null", SettingsLayers.CreateEdit(Schema, "password", "", problems)!.Value);
         Assert.HasCount(3, problems);
     }
+
+    [TestMethod]
+    public void AGroupThatNeedsAQuestionForEachChange_HasNoPassword()
+    {
+        string schema = TestSchemas.Group(Password + "}").Replace("\"LosesConnection\"", "\"WeakensSecurity\"");
+        StringAssert.StartsWith(Assert.ThrowsExactly<InvalidDataException>(() => SettingsSchema.Parse(TestSchemas.Json(schema))).Message, "the group has a password and the risk WeakensSecurity. ");
+        Assert.AreEqual(SettingRisk.WeakensSecurity, SettingsSchema.Parse(TestSchemas.Json(TestSchemas.Group(Name + "}").Replace("\"LosesConnection\"", "\"WeakensSecurity\""))).Risk);
+    }
+
+    [TestMethod]
+    [DataRow("password", "password", null)]
+    [DataRow("networks/home/password", "networks/home/password", null)]
+    [DataRow("account", null, "This is not a password, so everybody could read it later. Set it as each other setting.")]
+    [DataRow("networks/home", null, "This is not a password, so everybody could read it later. Set it as each other setting.")]
+    [DataRow("networks/home/ssid", null, "This is not a password, so everybody could read it later. Set it as each other setting.")]
+    public void FindsThePassword_ThatAPathNames(string path, string? expected, string? message)
+    {
+        (string Path, SettingNode Type)? found = SettingsLayers.FindSecret(Schema, path, out string? problem);
+        Assert.AreEqual((expected, message), (found?.Path, problem));
+        Assert.AreEqual(expected is null ? null : SettingShape.Secret, found?.Type.Shape);
+    }
+
+    [TestMethod]
+    [DataRow("passwords")]
+    [DataRow("password/text")]
+    [DataRow("networks/home/psk")]
+    [DataRow("")]
+    [DataRow("/")]
+    public void APathWithoutASetting_HasAProblem(string path)
+    {
+        Assert.IsNull(SettingsLayers.FindSecret(Schema, path, out string? problem));
+        Assert.IsFalse(string.IsNullOrEmpty(problem));
+    }
+
+    private const string Present = """{"password":{"$secret":3},"networks":{"home":{"ssid":"a","password":{"$secret":7}},"open":{"ssid":"b"}},"old":{"token":{"$secret":9}}}""";
+
+    [TestMethod]
+    [DataRow("""{"password":{"$secret":true}}""", """{"password":{"$secret":3}}""", false, DisplayName = "The mark of a client")]
+    [DataRow("""{"password":{"$secret":false}}""", """{"password":{"$secret":3}}""", false, DisplayName = "The mark of a lost one")]
+    [DataRow("""{"password":{"$secret":3}}""", """{"password":{"$secret":3}}""", false, DisplayName = "The same number")]
+    [DataRow("""{"password":{"$secret":2}}""", """{"password":{"$secret":3}}""", true, DisplayName = "The number of an earlier version")]
+    [DataRow("""{"password":null}""", """{"password":null}""", false, DisplayName = "None")]
+    [DataRow("""{"networks":{"home":{"ssid":"c","password":{"$secret":true}}}}""", """{"networks":{"home":{"ssid":"c","password":{"$secret":7}}}}""", false, DisplayName = "In an entry")]
+    [DataRow("""{"old":{"token":{"$secret":4}}}""", """{"old":{"token":{"$secret":9}}}""", true, DisplayName = "Of another version of the service")]
+    [DataRow("""{"older":{"$secret":4}}""", """{"older":{"$secret":4}}""", false, DisplayName = "Of another version of the service, and not there now")]
+    public void PutsThePresentNumbers_WhereAPasswordWas(string values, string expected, bool isOther)
+    {
+        var problems = new List<SettingProblem>();
+        JsonObject restored = JsonNode.Parse(values)!.AsObject();
+        Assert.AreEqual(isOther, SettingsLayers.RestoreSecrets(Schema, restored, JsonNode.Parse(Present)!.AsObject(), "Nothing is there.", problems));
+        Assert.AreEqual(expected, restored.ToJsonString());
+        Assert.IsEmpty(problems);
+    }
+
+    [TestMethod]
+    [DataRow("true")]
+    [DataRow("false")]
+    [DataRow("5")]
+    public void WithoutAPresentPassword_ItSaysWhere(string mark)
+    {
+        var problems = new List<SettingProblem>();
+        JsonObject values = JsonNode.Parse("{\"networks\":{\"open\":{\"ssid\":\"b\",\"password\":{\"$secret\":" + mark + "}},\"new\":{\"ssid\":\"d\",\"password\":{\"$secret\":" + mark + "}}}}")!.AsObject();
+        Assert.IsFalse(SettingsLayers.RestoreSecrets(Schema, values, JsonNode.Parse(Present)!.AsObject(), "Nothing is there.", problems));
+        CollectionAssert.AreEqual(new SettingProblem[] { new("networks/open/password", "Nothing is there."), new("networks/new/password", "Nothing is there.") }, problems);
+    }
 }

@@ -19,6 +19,8 @@ public sealed class SettingsStoreSecretsTests
     // A text that is nowhere else, so a search in all files finds each copy of it.
     private const string First = "first-7c1e \"é\\\" 😀", Second = "second-93ab", Third = "third-5d20";
 
+    private static readonly SettingsSchema s_schema = SettingsSchema.Parse(TestSettings.Json(TestSettings.Schema(Clock, $"{TestSettings.Zone}, {TestSettings.Password}")));
+
     private string _folder = null!;
     private Action<SettingsSaveStep>? _onStep;
 
@@ -44,19 +46,18 @@ public sealed class SettingsStoreSecretsTests
 
         StoredSecrets secrets = CreateStore().LoadSecrets(Clock, Clock, Image);
         Assert.AreEqual((1, null, "1"), (secrets.Last, secrets.Problem, string.Join(' ', secrets.Numbers)));
-        Assert.IsNull(secrets.FindProblem(1, "/password", Zone));
-        Assert.AreEqual("System does not have this password any more. Set it again.", secrets.FindProblem(1, "/other", Zone));
-        Assert.AreEqual("System does not have this password any more. Set it again.", secrets.FindProblem(2, "/password", Zone));
-        Assert.AreEqual("The password was set for other values than those that count now, so it does not count. Set it again.", secrets.FindProblem(1, "/password", """{"zone":"Asia/Tokyo"}"""));
-        NewSecret text = CreateStore().ReadTexts(Clock, Clock, Image, [1, 1, 2])[1];
-        Assert.AreEqual((First, "/password", Zone), (text.Text, text.Path, text.BelongsTo));
+        Assert.IsNull(FindProblem(secrets, 1, "password", Zone));
+        Assert.AreEqual("System does not have this password any more. Set it again.", FindProblem(secrets, 1, "other", Zone));
+        Assert.AreEqual("System does not have this password any more. Set it again.", FindProblem(secrets, 2, "password", Zone));
+        Assert.AreEqual("This password was set for another 'zone' than now. Set it again together with 'zone', or set it to null if there is none.", FindProblem(secrets, 1, "password", """{"zone":"Asia/Tokyo"}"""));
+        Assert.AreEqual(First, ReadText(CreateStore(), 1));
 
         // The settings of a service are a text in its start message, so everything in them is written as JSON twice.
         Assert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(JsonSerializer.Serialize(First)).Length - 2, secrets.GetSize(1));
         Assert.AreEqual("""{"password":{"$secret":1}}""", StoredRevision.Parse(File.ReadAllBytes(GroupFile), Clock, Clock).Values.ToJsonString());
 
         // Neither the description for the log nor a file with settings has the text.
-        Assert.AreEqual("/password", text.ToString());
+        Assert.AreEqual("password", new NewSecret("password", Zone, First).ToString());
         Assert.DoesNotContain("first-7c1e", secrets.ToString()!);
         Assert.IsTrue(HasText("first-7c1e", "secrets"));
         Assert.IsFalse(HasText("first-7c1e", "settings"));
@@ -64,7 +65,6 @@ public sealed class SettingsStoreSecretsTests
         // Each group has a file of its own.
         Assert.IsEmpty(store.LoadSecrets(Clock, Display, Image).Numbers);
         Assert.IsEmpty(store.LoadSecrets("sample.zone", "sample.zone", Image).Numbers);
-        Assert.IsEmpty(store.ReadTexts("sample.zone", "sample.zone", Image, [1]));
     }
 
     [TestMethod]
@@ -104,7 +104,7 @@ public sealed class SettingsStoreSecretsTests
             bool isNew = step >= SettingsSaveStep.Written;
             store = CreateStore(folder);
             Assert.AreEqual(isNew ? 2 : 1, SecretReference.GetNumber(store.Load(Clock, Clock, Image).Current!.Values["password"]), $"{step}");
-            Assert.AreEqual(isNew ? Second : First, store.ReadTexts(Clock, Clock, Image, [1, 2])[isNew ? 2 : 1].Text, $"{step}");
+            Assert.AreEqual(isNew ? Second : First, ReadText(store, isNew ? 2 : 1), $"{step}");
 
             // The next start of the service deletes the other one.
             store.CollectSecrets(Clock, Clock);
@@ -127,7 +127,7 @@ public sealed class SettingsStoreSecretsTests
         Fail(step);
         Assert.ThrowsExactly<IOException>(() => Save(store, 2, Second));
         _onStep = null;
-        Assert.AreEqual(First, store.ReadTexts(Clock, Clock, Image, [1])[1].Text);
+        Assert.AreEqual(First, ReadText(store, 1));
 
         store.CollectSecrets(Clock, Clock);
         StoredSecrets secrets = store.LoadSecrets(Clock, Clock, Image);
@@ -135,7 +135,7 @@ public sealed class SettingsStoreSecretsTests
         Assert.AreEqual(step == SettingsSaveStep.Secrets ? 1 : 2, secrets.Last);
         Assert.IsFalse(HasText(Second, ""));
         Save(store, secrets.Last + 1, Third);
-        Assert.AreEqual(Third, store.ReadTexts(Clock, Clock, Image, [secrets.Last + 1])[secrets.Last + 1].Text);
+        Assert.AreEqual(Third, ReadText(store, secrets.Last + 1));
         Assert.IsFalse(HasText("first-7c1e", ""));
     }
 
@@ -173,7 +173,7 @@ public sealed class SettingsStoreSecretsTests
         Assert.IsTrue(HasText("first-7c1e", "secrets"));
         CreateStore().CollectSecrets(Clock, Clock);
         Assert.IsFalse(HasText("first-7c1e", ""));
-        Assert.AreEqual(Second, store.ReadTexts(Clock, Clock, Image, [2])[2].Text);
+        Assert.AreEqual(Second, ReadText(store, 2));
     }
 
     [TestMethod]
@@ -203,7 +203,7 @@ public sealed class SettingsStoreSecretsTests
         // The earlier version still names it, so another password must never get its number.
         Assert.ThrowsExactly<InvalidDataException>(() => Save(store, 1, Second));
         Save(store, 2, Second);
-        Assert.AreEqual("System does not have this password any more. Set it again.", store.LoadSecrets(Clock, Clock, Image).FindProblem(1, "/password", Zone));
+        Assert.AreEqual("System does not have this password any more. Set it again.", FindProblem(store.LoadSecrets(Clock, Clock, Image), 1, "password", Zone));
     }
 
     [TestMethod]
@@ -212,13 +212,13 @@ public sealed class SettingsStoreSecretsTests
         SettingsStore store = CreateStore();
         Save(store, 1, First);
         store.Save(Clock, Clock, Image, Parse("""{ "password": { "$secret": 1 }, "of-a-newer-version": [{ "key": { "$secret": 3 } }] }"""), new SettingsAuthor("test"), [],
-            secrets: new Dictionary<int, NewSecret> { [3] = new("/of-a-newer-version", "{}", Third) });
+            secrets: new Dictionary<int, NewSecret> { [3] = new("of-a-newer-version", "{}", Third) });
         Assert.AreEqual("1 3", string.Join(' ', store.LoadSecrets(Clock, Clock, Image).Numbers));
 
         // Also when a change has nothing to do with them, and when this version of the service does not know the setting.
         store.Save(Clock, Clock, Image, Parse("""{ "password": { "$secret": 1 }, "greeting": "x", "of-a-newer-version": [{ "key": { "$secret": 3 } }] }"""), new SettingsAuthor("test"), []);
         store.CollectSecrets(Clock, Clock);
-        Assert.AreEqual((First, Third), (store.ReadTexts(Clock, Clock, Image, [1])[1].Text, store.ReadTexts(Clock, Clock, Image, [3])[3].Text));
+        Assert.AreEqual((First, Third), (ReadText(store, 1), ReadText(store, 3)));
     }
 
     [TestMethod]
@@ -229,11 +229,11 @@ public sealed class SettingsStoreSecretsTests
     [DataRow("""{ "format": 1, "service": "sample.zone", "group": "sample.clock", "owner": "image", "last": 1, "secrets": {} }""")]
     [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock.display", "owner": "image", "last": 1, "secrets": {} }""")]
     [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 0, "secrets": {} }""")]
-    [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "2": { "path": "/password", "belongsTo": {}, "text": "first-7c1e" } } }""")]
-    [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": { "path": "/password", "belongsTo": {}, "text": 7 } } }""")]
-    [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": { "path": "/password", "text": "first-7c1e" } } }""")]
+    [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "2": { "path": "password", "belongsTo": {}, "text": "first-7c1e" } } }""")]
+    [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": { "path": "password", "belongsTo": {}, "text": 7 } } }""")]
+    [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": { "path": "password", "text": "first-7c1e" } } }""")]
     [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": "first-7c1e" } }""")]
-    [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": { "path": "/password", "belongsTo": {}, "text": "a" }, "1": { "path": "/password", "belongsTo": {}, "text": "b" } } }""")]
+    [DataRow("""{ "format": 1, "service": "sample.clock", "group": "sample.clock", "owner": "image", "last": 1, "secrets": { "1": { "path": "password", "belongsTo": {}, "text": "a" }, "1": { "path": "password", "belongsTo": {}, "text": "b" } } }""")]
     [DataRow("too long")]
     public void ADamagedFile_LosesItsPasswords_AndNothingElse(string content)
     {
@@ -247,7 +247,7 @@ public sealed class SettingsStoreSecretsTests
         Assert.AreEqual(7, secrets.Last, "The number is in the file with the settings too.");
         Assert.StartsWith("The file with the passwords cannot be used, so they are lost: It ", secrets.Problem);
         Assert.DoesNotContain("7c1e", secrets.Problem!);
-        Assert.AreEqual(secrets.Problem, secrets.FindProblem(7, "/password", Zone));
+        Assert.AreEqual(secrets.Problem, FindProblem(secrets, 7, "password", Zone));
         Assert.IsNull(store.Load(Clock, Clock, Image).Problem);
 
         // Nothing deletes it before somebody sets a password again.
@@ -256,7 +256,7 @@ public sealed class SettingsStoreSecretsTests
         Assert.ThrowsExactly<InvalidDataException>(() => Save(store, 7, Second));
         Save(store, 8, Second);
         Assert.IsNull(store.LoadSecrets(Clock, Clock, Image).Problem);
-        Assert.AreEqual(Second, store.ReadTexts(Clock, Clock, Image, [8])[8].Text);
+        Assert.AreEqual(Second, ReadText(store, 8));
         Assert.IsFalse(HasText("7c1e", ""));
     }
 
@@ -272,8 +272,8 @@ public sealed class SettingsStoreSecretsTests
         // The earlier versions have the highest number.
         StoredSecrets secrets = store.LoadSecrets(Clock, Clock, Image);
         Assert.AreEqual((8, null), (secrets.Last, secrets.Problem));
-        Assert.AreEqual("System does not have this password any more. Set it again.", secrets.FindProblem(8, "/password", Zone));
-        Assert.IsEmpty(store.ReadTexts(Clock, Clock, Image, [7, 8]));
+        Assert.AreEqual("System does not have this password any more. Set it again.", FindProblem(secrets, 8, "password", Zone));
+        Assert.IsNull(ReadText(store, 8));
         store.CollectSecrets(Clock, Clock);
     }
 
@@ -303,11 +303,11 @@ public sealed class SettingsStoreSecretsTests
         StoredSecrets secrets = store.LoadSecrets(Clock, Clock, Other);
         Assert.IsEmpty(secrets.Numbers);
         Assert.AreEqual("The passwords that this machine has under this name belong to a service from 'image'.", secrets.Problem);
-        Assert.IsEmpty(store.ReadTexts(Clock, Clock, Other, [1]));
+        Assert.IsNull(ReadText(store, 1, owner: Other));
 
         // They stay as long as the file with the settings is that of the first owner. The first change by the new owner replaces both.
         store.CollectSecrets(Clock, Clock);
-        Assert.AreEqual(First, store.ReadTexts(Clock, Clock, Image, [1])[1].Text);
+        Assert.AreEqual(First, ReadText(store, 1));
         store.Save(Clock, Clock, Other, [], new SettingsAuthor("test"), []);
         Assert.IsFalse(HasText("first-7c1e", ""));
     }
@@ -321,7 +321,7 @@ public sealed class SettingsStoreSecretsTests
         {
             File.WriteAllText(GroupFile, content);
             store.CollectSecrets(Clock, Clock);
-            Assert.AreEqual(First, store.ReadTexts(Clock, Clock, Image, [1])[1].Text);
+            Assert.AreEqual(First, ReadText(store, 1));
         }
         File.Delete(GroupFile);
         Assert.IsNull(store.Load(Clock, Clock, Image).Problem, "Only the version 0 is left, so nothing was ever saved.");
@@ -339,7 +339,7 @@ public sealed class SettingsStoreSecretsTests
         File.Move(SecretsFile, other);
         File.CreateSymbolicLink(SecretsFile, other);
         Assert.IsNotNull(store.LoadSecrets(Clock, Clock, Image).Problem);
-        Assert.Throws<Exception>(() => store.ReadTexts(Clock, Clock, Image, [1]));
+        Assert.IsNull(ReadText(store, 1));
 
         string folder = Path.GetDirectoryName(SecretsFile)!, moved = Path.Combine(_folder, "moved");
         Directory.Move(folder, moved);
@@ -356,13 +356,13 @@ public sealed class SettingsStoreSecretsTests
     {
         SettingsStore store = CreateStore();
         Save(store, 1, First);
-        store.Save("sample.zone", "sample.zone", Image, Parse("""{ "password": { "$secret": 1 } }"""), new SettingsAuthor("test"), [], secrets: new Dictionary<int, NewSecret> { [1] = new("/password", "{}", Second) });
+        store.Save("sample.zone", "sample.zone", Image, Parse("""{ "password": { "$secret": 1 } }"""), new SettingsAuthor("test"), [], secrets: new Dictionary<int, NewSecret> { [1] = new("password", "{}", Second) });
         Directory.CreateDirectory(Path.Combine(State, "secrets", ".deleting-sample.gone-0123"));
         File.WriteAllText(Path.Combine(State, "secrets", ".deleting-sample.gone-0123", "main.json"), Third);
         Assert.IsTrue(store.Delete(Clock));
         Assert.IsFalse(HasText("first-7c1e", ""));
         Assert.IsFalse(HasText(Third, ""));
-        Assert.AreEqual(Second, store.ReadTexts("sample.zone", "sample.zone", Image, [1])[1].Text);
+        Assert.AreEqual(Second, ReadText(store, 1, "sample.zone"));
         Assert.AreEqual(0, store.LoadSecrets(Clock, Clock, Image).Last);
 
         // What a power cut has left of the passwords goes at the next attempt.
@@ -380,7 +380,23 @@ public sealed class SettingsStoreSecretsTests
     };
 
     private static SavedSettings Save(SettingsStore store, int number, string text) => store.Save(Clock, Clock, Image, new JsonObject { ["password"] = SecretReference.Create(number) }, new SettingsAuthor("test"), [],
-        secrets: new Dictionary<int, NewSecret> { [number] = new("/password", Zone, text) });
+        secrets: new Dictionary<int, NewSecret> { [number] = new("password", Zone, text) });
+
+    private static string? ReadText(SettingsStore store, int number, string group = Clock, string owner = Image)
+    {
+        var texts = new Dictionary<int, string>();
+        CollectionAssert.AreEquivalent(store.LoadSecrets(group, group, owner, texts).Numbers.ToArray(), texts.Keys);
+        return texts.GetValueOrDefault(number);
+    }
+
+    /// <summary>Asks for a password that belongs to a zone.</summary>
+    private static string? FindProblem(StoredSecrets secrets, int number, string path, string zone)
+    {
+        JsonObject record = Parse(zone);
+        SettingNode type = s_schema.Root;
+        record["password"] = SecretReference.Create(number);
+        return secrets.FindProblem(new SecretPlace(path, type.Find("password")!, type, record));
+    }
 
     private static JsonObject Parse(string json) => JsonNode.Parse(json)!.AsObject();
 
