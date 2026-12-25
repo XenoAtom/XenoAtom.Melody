@@ -26,6 +26,7 @@ internal sealed class ServiceControl : IMelodySystem, IDisposable
     private readonly ServiceManager _manager;
     private readonly ConnectionBroker _broker;
     private readonly KeptDescriptors _kept;
+    private readonly SettingsManager _settings;
     private readonly bool _isDevelopment;
     private readonly JsonRpcConnection _connection;
     private string? _violation;
@@ -39,14 +40,16 @@ internal sealed class ServiceControl : IMelodySystem, IDisposable
     /// <param name="manager">Gets the conditions that the service sets.</param>
     /// <param name="broker">Gets the connections that the service opens.</param>
     /// <param name="kept">Gets the descriptors that the service keeps.</param>
+    /// <param name="settings">Gets the changes that the service makes in its own settings.</param>
     /// <param name="isDevelopment">Whether the process was started for development.</param>
-    internal ServiceControl(BrokerClient client, string[] reservedNames, IJsonRpcTransport transport, ServiceManager manager, ConnectionBroker broker, KeptDescriptors kept, bool isDevelopment = false)
+    internal ServiceControl(BrokerClient client, string[] reservedNames, IJsonRpcTransport transport, ServiceManager manager, ConnectionBroker broker, KeptDescriptors kept, SettingsManager settings, bool isDevelopment = false)
     {
         _client = client;
         _reservedNames = reservedNames;
         _manager = manager;
         _broker = broker;
         _kept = kept;
+        _settings = settings;
         _isDevelopment = isDevelopment;
         _connection = new JsonRpcConnection(transport, new JsonRpcOptions
         {
@@ -113,6 +116,21 @@ internal sealed class ServiceControl : IMelodySystem, IDisposable
         else _kept.Keep(_client.Id, _reservedNames, name, descriptor, _isDevelopment);
         return Task.CompletedTask;
     }
+
+    Task<ServiceSettingsAnswer> IMelodySystem.ChangeSettingsAsync(ServiceSettingsRequest request, CancellationToken cancellationToken)
+    {
+        if (_isDisposed) throw CreateEnded();
+        return _settings.ChangeOwnAsync(request, _client.Id, Process);
+    }
+
+    Task IMelodySystem.UseSettingsAsync(string? problem, CancellationToken cancellationToken)
+    {
+        if (_isDisposed) throw CreateEnded();
+        _settings.UseOwn(_client.Id, Process, problem);
+        return Task.CompletedTask;
+    }
+
+    private JsonRpcException CreateEnded() => new(JsonRpcErrorCodes.WrongState, $"This process of {_client.Id} has ended.");
 
     /// <summary>A call has failed, and the process does not get the reason.</summary>
     private void OnFailure(JsonRpcFailure failure)

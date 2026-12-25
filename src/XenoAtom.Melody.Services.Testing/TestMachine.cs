@@ -57,6 +57,7 @@ public sealed class TestMachine : IAsyncDisposable
     private readonly List<Waiter> _waiters = [];
     private readonly Dictionary<string, OwnedFd> _kept = [];
     private TestProcess _process;
+    private SettingsTrial? _change;
     private bool _isTrial;
     private bool _isDisposed;
 
@@ -286,7 +287,7 @@ public sealed class TestMachine : IAsyncDisposable
 
     /// <summary>
     /// Ends the service as a crash does, in the middle of what it does and without <see cref="IServiceStop"/>, and starts it again. Its state directory and the descriptors of
-    /// <see cref="ServiceContext.KeepAsync"/> stay. Its conditions become <see langword="false"/>.
+    /// <see cref="ServiceContext.KeepAsync"/> stay. Its conditions become <see langword="false"/>. A change of <see cref="ServiceContext.ChangeSettingsAsync"/> that is not saved goes back.
     /// </summary>
     /// <returns>A task that ends when the new process is ready.</returns>
     /// <exception cref="InvalidOperationException">The service cannot start again.</exception>
@@ -300,19 +301,32 @@ public sealed class TestMachine : IAsyncDisposable
             // First, so that a call that the crash interrupts already waits for the new process.
             previous = _process;
             _process = next = CreateProcess();
+            _change = null;
         }
         await previous.CrashAsync().ConfigureAwait(false);
         ResetConditions(next);
         await StartProcessAsync(next).ConfigureAwait(false);
     }
 
-    /// <summary>Tells the service that the settings which it tries are saved, see <see cref="TestMachineOptions.IsTrial"/>.</summary>
+    /// <summary>
+    /// Saves the settings which the service tries, and tells it that: those of <see cref="TestMachineOptions.IsTrial"/>, or those of <see cref="ServiceContext.ChangeSettingsAsync"/>. A machine saves a change of the
+    /// service by itself after 3 seconds or after the confirmation. Here, the test decides: until it calls this method, <see cref="RestartAsync"/> brings the old values back.
+    /// </summary>
     /// <returns>A task that ends when the service knows it.</returns>
-    /// <exception cref="InvalidOperationException">The service has ended.</exception>
+    /// <exception cref="InvalidOperationException">The service has ended, or it does not use the settings of its own change.</exception>
     public async Task SaveSettingsAsync()
     {
         TestProcess process;
-        lock (_gate) process = _process;
+        lock (_gate)
+        {
+            process = _process;
+            if (_change is { } change)
+            {
+                if (!change.IsUsed) throw new InvalidOperationException($"The service '{_service.Id}' does not use the settings that it has asked for, so a machine would not save them.");
+                _settings[change.Group] = change.Values;
+                _change = null;
+            }
+        }
         try
         {
             await process.Contract.KeepSettingsAsync(CancellationToken.None).ConfigureAwait(false);
@@ -589,6 +603,59 @@ public sealed class TestMachine : IAsyncDisposable
         if (!isUsed) throw new ArgumentException($"{service.GetType().Name} implements no interface with a [MelodyContract].", "provide");
     }
 
+    /// <summary>Checks a change that the service makes in its own settings, as System does.</summary>
+    /// <exception cref="JsonRpcException">The service does not have the group, or the change before this one is not saved.</exception>
+    private async Task<ServiceSettingsAnswer> ChangeSettingsAsync(ServiceSettingsRequest request)
+    {
+        TestProcess process;
+        string saved;
+        lock (_gate)
+        {
+            if (!_schemas.ContainsKey(request.Group)) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"{_service.Id} has no settings '{request.Group}'. A service can change only its own ones.");
+            if (_change is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The change before this one is not saved yet. A test saves it with {nameof(SaveSettingsAsync)}.");
+            process = _process;
+            saved = _settings[request.Group];
+        }
+
+        SettingsSchema schema = _schemas[request.Group];
+        MelodySettingsInfo group = _service.Settings.First(settings => settings.Name == request.Group);
+        JsonObject before = JsonNode.Parse(await process.ConvertAsync(group, schema, saved).ConfigureAwait(true))!.AsObject();
+        var problems = new List<SettingProblem>();
+        JsonObject? values = SettingsLayers.Apply(schema, before, [], request.Edits, problems);
+        if (values is not null)
+        {
+            SettingsLayers.RestoreSecrets(schema, values, before, "There is no password here that could stay, and a service cannot set one.", problems);
+
+            // An entry that is removed is still there as null.
+            values = SettingsLayers.Merge(schema, new SettingsLayer(SettingsLayers.Machine, values));
+            List<SecretPlace> known = SettingsLayers.FindSecrets(schema, before);
+            problems.AddRange(SettingsLayers.FindSecrets(schema, values).Where(place => place.Number > 0 && known.Find(other => other.Path == place.Path)?.GetBinding() != place.GetBinding())
+                .Select(static place => new SettingProblem(place.Path, place.DescribeOtherBinding())));
+        }
+        if (values is null || problems.Count > 0) return new ServiceSettingsAnswer([.. problems]);
+        if (JsonNode.DeepEquals(before, values)) return new ServiceSettingsAnswer([]);
+
+        string marked = SettingsLayers.HideSecrets(schema, values).ToJsonString();
+        SettingProblem[] refused = await process.Contract.CheckSettingsAsync(request.Group, marked, CancellationToken.None).ConfigureAwait(true);
+        if (refused.Length > 0) return new ServiceSettingsAnswer(refused);
+        lock (_gate) _change = new SettingsTrial(request.Group, values.ToJsonString());
+        return new ServiceSettingsAnswer([], marked);
+    }
+
+    private void UseSettings(string? problem)
+    {
+        lock (_gate)
+        {
+            if (_change is not { IsUsed: false } change) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The machine does not wait for the service to use other settings.");
+
+            // A machine starts the service again now. In a test, the caller sees the exception first.
+            _change = problem is null ? change with { IsUsed = true } : null;
+        }
+    }
+
+    /// <summary>A change of the service itself that is not saved.</summary>
+    private sealed record SettingsTrial(string Group, string Values, bool IsUsed = false);
+
     /// <summary>What System does for the service. It runs on the loop of the machine.</summary>
     private sealed class MachineSystem(TestMachine machine) : IMelodySystem
     {
@@ -613,6 +680,14 @@ public sealed class TestMachine : IAsyncDisposable
         public Task KeepAsync(string name, OwnedFd descriptor, CancellationToken cancellationToken)
         {
             machine.Keep(name, descriptor);
+            return Task.CompletedTask;
+        }
+
+        public Task<ServiceSettingsAnswer> ChangeSettingsAsync(ServiceSettingsRequest request, CancellationToken cancellationToken) => machine.ChangeSettingsAsync(request);
+
+        public Task UseSettingsAsync(string? problem, CancellationToken cancellationToken)
+        {
+            machine.UseSettings(problem);
             return Task.CompletedTask;
         }
     }
@@ -647,6 +722,10 @@ public sealed class TestMachine : IAsyncDisposable
             descriptor.Dispose();
             throw new JsonRpcException(JsonRpcErrorCodes.Denied, "An app keeps nothing.");
         }
+
+        public Task<ServiceSettingsAnswer> ChangeSettingsAsync(ServiceSettingsRequest request, CancellationToken cancellationToken) => throw new JsonRpcException(JsonRpcErrorCodes.Denied, "An app has no settings.");
+
+        public Task UseSettingsAsync(string? problem, CancellationToken cancellationToken) => throw new JsonRpcException(JsonRpcErrorCodes.Denied, "An app has no settings.");
     }
 
     /// <summary>The service of a machine that only has an app.</summary>

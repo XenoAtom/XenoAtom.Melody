@@ -35,10 +35,25 @@ public sealed record StartInfo(string Id, string Version, bool IsDevelopment, st
 /// <param name="Descriptor">The descriptor.</param>
 public sealed record NamedDescriptor(string Name, OwnedFd Descriptor);
 
+/// <summary>A change of its settings that a service asks for.</summary>
+/// <param name="Group">The name of the group.</param>
+/// <param name="Edits">The edits, which count together.</param>
+/// <param name="Id">The id that a client of the service has chosen, to follow the change with <c>melody.settings</c> and to confirm it, or <see langword="null"/> when there is none.</param>
+/// <param name="Reason">Why, in one line, for the history of the machine, or <see langword="null"/>.</param>
+public sealed record ServiceSettingsRequest(string Group, SettingEdit[] Edits, string? Id = null, string? Reason = null);
+
+/// <summary>What System says to a <see cref="ServiceSettingsRequest"/>.</summary>
+/// <param name="Problems">What is wrong with the change. Then nothing has happened.</param>
+/// <param name="Values">The values that the service has to use now, as in <see cref="StartInfo.Settings"/>, but only with a mark in the place of each password, which has not changed. It is <see langword="null"/> when there
+/// are problems, and also when the change is saved already, because the service has the same values as before.</param>
+public sealed record ServiceSettingsAnswer(SettingProblem[] Problems, string? Values = null);
+
 /// <summary>The types of the contracts between System and the process of a service.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(StartInfo))]
 [JsonSerializable(typeof(ServiceCaller))]
 [JsonSerializable(typeof(RelayedPc))]
 [JsonSerializable(typeof(SettingProblem[]))]
+[JsonSerializable(typeof(ServiceSettingsRequest))]
+[JsonSerializable(typeof(ServiceSettingsAnswer))]
 public sealed partial class ControlJson : JsonSerializerContext;

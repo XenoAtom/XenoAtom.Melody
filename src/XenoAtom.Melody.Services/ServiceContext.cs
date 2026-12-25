@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text.Json.Nodes;
+using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Services.Control;
@@ -15,10 +17,14 @@ public sealed class ServiceContext
     private readonly ServiceHost _host;
     private readonly StartInfo _info;
 
+    // Any thread can read it. A change replaces it as a whole.
+    private volatile Dictionary<string, string> _settings;
+
     internal ServiceContext(ServiceHost host, StartInfo info)
     {
         _host = host;
         _info = info;
+        _settings = info.Settings;
     }
 
     /// <summary>Gets the id of the service.</summary>
@@ -38,20 +44,85 @@ public sealed class ServiceContext
     public string StateDirectory => _info.StateDirectory
         ?? throw new InvalidOperationException($"The service '{Id}' has no state directory. Add [UseStateDirectory] to its class.");
 
-    /// <summary>Gets a group of settings, as a parameter of the constructor does. It does not change while the service runs: after a change, the service starts again.</summary>
+    /// <summary>
+    /// Gets a group of settings, as a parameter of the constructor does. It does not change while the service runs, because the service starts again after a change. Only <see cref="ChangeSettingsAsync"/> gives this
+    /// process other values.
+    /// </summary>
     /// <typeparam name="T">A record with a <see cref="MelodySettingsAttribute"/> that is a parameter of the constructor of the service.</typeparam>
     /// <returns>The record. What nobody has set has its default.</returns>
     /// <exception cref="InvalidOperationException">The constructor has no such parameter.</exception>
     public T GetSettings<T>() where T : class
     {
-        MelodySettingsInfo<T> group = _host.Service.Settings.OfType<MelodySettingsInfo<T>>().FirstOrDefault()
-            ?? throw new InvalidOperationException($"The service '{Id}' does not get the settings {typeof(T).Name}. Add them to the parameters of its constructor.");
-        return group.Read(_info.Settings.GetValueOrDefault(group.Name, "{}"));
+        MelodySettingsInfo<T> group = FindSettings<T>();
+        return group.Read(_settings.GetValueOrDefault(group.Name, "{}"));
+    }
+
+    private MelodySettingsInfo<T> FindSettings<T>() where T : class => _host.Service.Settings.OfType<MelodySettingsInfo<T>>().FirstOrDefault()
+        ?? throw new InvalidOperationException($"The service '{Id}' does not get the settings {typeof(T).Name}. Add them to the parameters of its constructor.");
+
+    /// <summary>
+    /// Changes settings of this service while it runs, for example because an app asks it to. System checks the change as one of a person, also with <see cref="ICheckSettings.Check"/>. Then the service uses the new
+    /// values without a new start, and System saves them when the service still works with them after 3 seconds.
+    /// </summary>
+    /// <remarks>
+    /// <para>The service has 10 seconds to use the values. When <paramref name="use"/> fails or needs longer, or when the service fails before the values are saved, System starts it again with the old ones.
+    /// <see cref="SettingsSaved"/> tells when they are saved. The task of this method ends before that, as soon as the service uses them.</para>
+    /// <para>A change that can cut the connection or the screen also needs a confirmation. The client that asks the service for the change chooses a <see cref="ServiceSettingsChange.Id"/>, follows the change with
+    /// <c>melody.settings</c>, and confirms it there. It needs no permission for this. The service itself cannot confirm its change.</para>
+    /// <para>A service cannot set a password, cannot change the settings of another service, and cannot make a change that needs a person. After 10 changes, it can make one more every 5 minutes. A version that was
+    /// deployed from the PC cannot change its settings, because nothing of it is saved.</para>
+    /// </remarks>
+    /// <typeparam name="T">A record with a <see cref="MelodySettingsAttribute"/> that is a parameter of the constructor of the service.</typeparam>
+    /// <param name="change">The change.</param>
+    /// <param name="use">Uses the new values. It runs on the <see cref="Loop"/>, and gets <see cref="Stopping"/>. When it throws an exception, whoever follows the change sees the message, and so does the log. It must
+    /// not have a password.</param>
+    /// <returns>What is wrong with the change. Then nothing has happened. Without a problem, the service uses the new values now. When they are the same as before, <paramref name="use"/> was not called.</returns>
+    /// <exception cref="InvalidOperationException">The constructor has no such parameter.</exception>
+    /// <exception cref="JsonRpcException">System cannot make this change now. Its <see cref="JsonRpcException.Code"/> is one of <c>melody.settings</c>, or <see cref="JsonRpcErrorCodes.Exhausted"/> after too many
+    /// changes. Or the service has needed too long (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
+    public async Task<SettingProblem[]> ChangeSettingsAsync<T>(ServiceSettingsChange change, Func<T, CancellationToken, Task> use) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        ArgumentNullException.ThrowIfNull(use);
+        MelodySettingsInfo<T> group = FindSettings<T>();
+        SettingProblem[] problems = [];
+        await _host.Loop.InvokeAsync(async () => problems = await ChangeAsync(group, change, use)).ConfigureAwait(false);
+        return problems;
+    }
+
+    private async Task<SettingProblem[]> ChangeAsync<T>(MelodySettingsInfo<T> group, ServiceSettingsChange change, Func<T, CancellationToken, Task> use) where T : class
+    {
+        // It cannot be cancelled: after a change that System has accepted, the service has to use the values.
+        ServiceSettingsAnswer answer = await _host.System.ChangeSettingsAsync(new ServiceSettingsRequest(group.Name, [.. change.Edits], change.Id, change.Reason), CancellationToken.None);
+        if (answer.Values is not { } marked) return answer.Problems;
+        _host.TrySettings();
+        try
+        {
+            // System sends no password again. Those that count now are the ones from before, at the same places.
+            string values = SecretReference.RestoreTexts(JsonNode.Parse(marked), JsonNode.Parse(_settings.GetValueOrDefault(group.Name, "{}")))!.ToJsonString();
+            T settings = group.Read(values);
+            _settings = new Dictionary<string, string>(_settings) { [group.Name] = values };
+            await use(settings, Stopping);
+        }
+        catch (Exception exception) when (!Stopping.IsCancellationRequested)
+        {
+            try
+            {
+                await _host.System.UseSettingsAsync(exception.Message, CancellationToken.None);
+            }
+            catch (JsonRpcException)
+            {
+                // It was too late, or System is gone. The old values come back in each case.
+            }
+            throw;
+        }
+        await _host.System.UseSettingsAsync(null, CancellationToken.None);
+        return [];
     }
 
     /// <summary>
     /// Gets a task that ends when the settings of this process are saved. At an ordinary start it has already ended. After a change, the service first tries the new values: until the task ends, they can go back.
-    /// The process stops then, and the next one gets the old values.
+    /// The process stops then, and the next one gets the old values. After <see cref="ChangeSettingsAsync"/>, this is another task than before.
     /// </summary>
     /// <remarks>
     /// Most services do not need it. It is for one whose settings leave something behind that outlives the process, such as the address of a network card. Such a service should not be ready before the new values

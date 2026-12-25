@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -66,6 +67,19 @@ internal static class SecretReference
 
     /// <summary>Gets whether a value only says that there is a password, without its number.</summary>
     internal static bool IsMark(JsonNode? value) => value is JsonObject { Count: 1 } reference && reference[Name] is JsonValue content && content.GetValueKind() is JsonValueKind.True or JsonValueKind.False;
+
+    /// <summary>Puts the texts of passwords back where a value has only marks for them. No password has another place than before.</summary>
+    /// <param name="value">The value with marks.</param>
+    /// <param name="known">The same value from before, with the texts.</param>
+    /// <returns>The value with the texts. A mark without a text stays.</returns>
+    internal static JsonNode? RestoreTexts(JsonNode? value, JsonNode? known)
+    {
+        if (IsMark(value)) return !IsLost(value) && known?.GetValueKind() == JsonValueKind.String ? known.DeepClone() : value!.DeepClone();
+        if (value is not JsonObject record) return value?.DeepClone();
+        var result = new JsonObject();
+        foreach (KeyValuePair<string, JsonNode?> member in record) result.Add(member.Key, RestoreTexts(member.Value, (known as JsonObject)?[member.Key]));
+        return result;
+    }
 
     /// <summary>Gets the number of a checked value in the form of the file.</summary>
     /// <returns>The number, or 0 when the value is a mark or no reference.</returns>

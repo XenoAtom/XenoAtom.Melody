@@ -99,7 +99,7 @@ internal sealed class TestProcess
     /// <summary>Lets the service convert its old settings, by the rule of System.</summary>
     /// <returns>The values without old settings.</returns>
     /// <exception cref="ArgumentException">The service cannot convert them.</exception>
-    private async Task<string> ConvertAsync(MelodySettingsInfo group, SettingsSchema schema, string values)
+    internal async Task<string> ConvertAsync(MelodySettingsInfo group, SettingsSchema schema, string values)
     {
         var layer = new SettingsLayer(SettingsLayers.Machine, JsonNode.Parse(values)!.AsObject());
         var converted = new List<(SettingConversion Conversion, JsonNode? Value)>();

@@ -57,4 +57,19 @@ public interface IMelodySystem
     /// <param name="cancellationToken">Stops to wait.</param>
     /// <returns>A task that ends when System has it.</returns>
     Task KeepAsync(string name, OwnedFd descriptor, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Asks for a change of the settings of this service. When System accepts it, no other change can begin, and the service has 10 seconds to use the new values and to tell it with <see cref="UseSettingsAsync"/>.
+    /// Otherwise System starts it again with the old ones. <see cref="IMelodyProcess.KeepSettingsAsync"/> tells that the new values are saved.
+    /// </summary>
+    /// <param name="request">The change.</param>
+    /// <param name="cancellationToken">Not used: a change that System has accepted goes on.</param>
+    /// <returns>What is wrong with the change, or the new values.</returns>
+    Task<ServiceSettingsAnswer> ChangeSettingsAsync(ServiceSettingsRequest request, CancellationToken cancellationToken);
+
+    /// <summary>Tells what the service has done with the values of <see cref="ChangeSettingsAsync"/>. It fails with <see cref="JsonRpcErrorCodes.WrongState"/> when System does not wait for it any more.</summary>
+    /// <param name="problem">Why it cannot use them, or <see langword="null"/> when it does so now.</param>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    /// <returns>A task that ends when System knows it.</returns>
+    Task UseSettingsAsync(string? problem, CancellationToken cancellationToken);
 }

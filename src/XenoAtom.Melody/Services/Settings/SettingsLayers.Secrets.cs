@@ -32,6 +32,14 @@ internal sealed record SecretPlace(string Path, SettingMember Member, SettingNod
     /// <returns>A JSON object.</returns>
     internal string GetBinding() => new JsonObject(Member.BelongsTo.Order(StringComparer.Ordinal).Select(name =>
         KeyValuePair.Create(name, Record.TryGetPropertyValue(name, out JsonNode? value) ? value?.DeepClone() : SettingsLayers.ToNode(Type.Find(name)!.Default)))).ToJsonString();
+
+    /// <summary>Says that the password was set for something else than <see cref="GetBinding"/>.</summary>
+    /// <returns>Sentences for a person, without a key or a value.</returns>
+    internal string DescribeOtherBinding()
+    {
+        string names = string.Join(" and ", Member.BelongsTo.Select(static name => $"'{name}'"));
+        return $"This password was set for another {names} than now. Set it again together with {names}, or set it to null if there is none.";
+    }
 }
 
 // Passwords. The values of a group have only a SecretReference, and these methods are the only ones that put something else into its place.

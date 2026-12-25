@@ -9,6 +9,7 @@ using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Control;
 using XenoAtom.Melody.SystemHost;
 
 namespace XenoAtom.Melody.System.Tests;
@@ -237,7 +238,7 @@ internal sealed class SettingsMachine : IAsyncDisposable
         SettingsChange end = await UntilAsync(client, id);
         Assert.AreNotEqual(SettingsResult.Running, end.Result);
         Assert.IsNull(await Harness.RunAsync(_ => Gate.Busy), "The gate is open.");
-        Assert.IsNull((await ReadAsync(client, (await client.ListAsync()).First().Name)).Trial);
+        Assert.IsNull((await ReadAsync((await client.ListAsync()).First().Name)).Trial);
         return end;
     }
 
@@ -305,6 +306,26 @@ internal sealed class SettingsMachine : IAsyncDisposable
             if (change.Step == "watching") await Harness.AdvanceAsync(3);
         }
         return await EndAsync(_editor, id);
+    }
+
+    /// <summary>Changes the first group as the service itself does, from its last process.</summary>
+    /// <param name="edits">The change.</param>
+    /// <param name="id">The id that a client has given to the service, or <see langword="null"/>.</param>
+    /// <param name="reason">The reason.</param>
+    /// <returns>What the service has to use now, or what is wrong.</returns>
+    internal async Task<ServiceSettingsAnswer> ChangeOwnAsync(SettingEdit[] edits, string? id = null, string? reason = null)
+    {
+        FakeProcess process = Harness.Launcher.Last(Service);
+        ServiceSettingsAnswer answer = await RunAsync(settings => settings.ChangeOwnAsync(new ServiceSettingsRequest(Service, edits, id, reason), Service, process));
+        if (answer.Values is not null) process.TrySettings();
+        return answer;
+    }
+
+    /// <summary>The last process of the service says what it has done with the values of its change.</summary>
+    internal async Task UseOwnAsync(string? problem = null)
+    {
+        FakeProcess process = Harness.Launcher.Last(Service);
+        await Harness.RunAsync(_ => Settings.UseOwn(Service, process, problem));
     }
 
     /// <summary>Starts the service, and gets the values of its first group.</summary>

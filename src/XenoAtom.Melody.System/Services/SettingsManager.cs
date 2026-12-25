@@ -132,6 +132,7 @@ internal sealed partial class SettingsManager : ISettings
         {
             Report(all[i]);
             Use(loaded.Groups[i], all[i]);
+            loaded.Groups[i].Given = (process, all[i]);
         }
         return Reveal(loaded, all, texts);
 
@@ -607,6 +608,9 @@ internal sealed partial class SettingsManager : ISettings
 
         /// <summary>Gets or sets what counts since the last start of the service or the last change.</summary>
         internal MergedSettings Merged { get; set; } = null!;
+
+        /// <summary>Gets or sets the last process that has got values, and which ones. It does not know what has changed on the disk since.</summary>
+        internal (IMelodyProcess Process, MergedSettings Values)? Given { get; set; }
 
         /// <summary>Gets or sets the name of this state, see <see cref="SettingsState.View"/>.</summary>
         internal string View { get; set; } = null!;

@@ -78,9 +78,7 @@ internal sealed class StoredSecrets(int last, IReadOnlyDictionary<int, StoredSec
     internal string? FindProblem(SecretPlace place)
     {
         if (secrets.GetValueOrDefault(place.Number) is not { } secret || secret.Path != place.Path) return problem ?? "System does not have this password any more. Set it again.";
-        if (secret.BelongsTo == place.GetBinding()) return null;
-        string names = string.Join(" and ", place.Member.BelongsTo.Select(static name => $"'{name}'"));
-        return $"This password was set for another {names} than now. Set it again together with {names}, or set it to null if there is none.";
+        return secret.BelongsTo == place.GetBinding() ? null : place.DescribeOtherBinding();
     }
 
     internal static int GetSize(ReadOnlySpan<byte> json) => JsonEncodedText.Encode(json).EncodedUtf8Bytes.Length;

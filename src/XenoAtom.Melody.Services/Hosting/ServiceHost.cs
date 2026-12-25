@@ -20,7 +20,9 @@ internal sealed class ServiceHost : ProcessHost
     private static readonly TimeSpan s_stopTimeout = TimeSpan.FromSeconds(2);
 
     private readonly Dictionary<JsonRpcConnection, Task> _clients = [];
-    private readonly TaskCompletionSource _settingsSaved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // Any thread can read it. Each change of the service itself replaces it.
+    private volatile TaskCompletionSource _settingsSaved = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // One for each user that has ever called, and these are only the services and apps of the machine.
     private readonly Dictionary<uint, LoopShare> _shares = [];
@@ -49,6 +51,9 @@ internal sealed class ServiceHost : ProcessHost
 
     /// <summary>Gets a task that ends when the settings of the process are saved.</summary>
     internal Task SettingsSaved => _settingsSaved.Task;
+
+    /// <summary>The process uses settings from now on that are not saved.</summary>
+    internal void TrySettings() => _settingsSaved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private protected override bool HasStopped => _stopped is { IsCompletedSuccessfully: true };
 

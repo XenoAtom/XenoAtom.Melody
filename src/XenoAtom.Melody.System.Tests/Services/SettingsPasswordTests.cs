@@ -9,6 +9,7 @@ using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Control;
 using XenoAtom.Melody.SystemHost;
 using static XenoAtom.Melody.System.Tests.SettingsMachine;
 
@@ -76,6 +77,46 @@ public sealed class SettingsPasswordTests
 
     private bool DiskHas(string text, string below = "") => Directory.EnumerateFiles(Path.Combine(_folder, "state", below), "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
         .Any(file => File.ReadAllBytes(file).AsSpan().IndexOf(Encoding.UTF8.GetBytes(text)) >= 0);
+
+    /// <summary>System gives the text only at the start. The service has it already, so a change of its own only says that it stays.</summary>
+    [TestMethod]
+    public async Task AChangeOfTheServiceItself_NeverHasTheText()
+    {
+        await using SettingsMachine machine = Create();
+        ISettings client = machine.OpenEditor();
+        await machine.StartAsync();
+        await SetAsync(machine, client, "password", First);
+
+        // It cannot set one, and cannot take the one that is there to another zone.
+        foreach (SettingEdit edit in (SettingEdit[])[Edit("password", "\"another-52d8\""), Edit("password", """{"$secret":1}"""), Edit("zone", "\"Paris\"")])
+        {
+            ServiceSettingsAnswer refusal = await machine.ChangeOwnAsync([edit]);
+            Assert.AreEqual(("password", null), (refusal.Problems.Single().Path, refusal.Values));
+            Assert.DoesNotContain("another-52d8", refusal.Problems.Single().Text);
+        }
+
+        machine.Checks.Clear();
+        ServiceSettingsAnswer answer = await machine.ChangeOwnAsync([Edit("place", "\"Desk\"")]);
+        Assert.AreEqual("""{"place":"Desk","password":{"$secret":true}}""", answer.Values);
+        Assert.IsTrue(machine.Checks.TrueForAll(static values => !values.Contains("first")));
+        await SaveOwnAsync();
+        Assert.AreEqual("""{"password":{"$secret":1},"place":"Desk"}""", machine.ReadFile()!.Value.Values);
+
+        // It can remove it. Then nobody has the text any more.
+        answer = await machine.ChangeOwnAsync([Edit("password", "null")]);
+        Assert.AreEqual("""{"place":"Desk","password":null}""", answer.Values);
+        await SaveOwnAsync();
+        Assert.AreEqual("""{"password":null,"place":"Desk"}""", machine.ReadFile()!.Value.Values);
+        Assert.IsFalse(DiskHas("first-7c1e"));
+        Assert.AreEqual(2, machine.Harness.Launcher.Count(Clock), "Only the password has needed a new start.");
+
+        async Task SaveOwnAsync()
+        {
+            await machine.UseOwnAsync();
+            await machine.Harness.AdvanceAsync(3);
+            while (await machine.Harness.RunAsync(_ => machine.Gate.Busy) is not null) await Task.Delay(1);
+        }
+    }
 
     [TestMethod]
     public async Task OnlyTheServiceGetsTheText_AndOnlyAtItsStart()

@@ -135,7 +135,7 @@ internal sealed partial class SettingsManager
     /// <summary>Describes what counts for a group now.</summary>
     private SettingsState CreateState(Loaded loaded, Group group, Trial? trial)
     {
-        MergedSettings current = trial is { Operation.Step: Step.Starting or Step.Watching or Step.Confirming or Step.Saving } ? trial.Candidate.Merged : group.Merged;
+        MergedSettings current = trial is { Operation.Step: Step.Starting or Step.Using or Step.Watching or Step.Confirming or Step.Saving } ? trial.Candidate.Merged : group.Merged;
         SettingsState state = CreateState(loaded, group, group.Overrides, current);
         if (trial is { Author: var author }) state = state with { Trial = new SettingsTrial(author.By, author.For, author.Reason, GetSecondsLeft(trial.Operation.State.Value.End) ?? 0) };
         if (GetSize(state) <= MaxStateBytes) return state;
@@ -274,6 +274,8 @@ internal sealed partial class SettingsManager
     /// <inheritdoc />
     public IAsyncEnumerable<SettingsChange> WatchChangeAsync(string id, CancellationToken cancellationToken = default)
     {
+        if (IsOwnChange(id)) return WatchChangeAsync(id, GetCaller(), cancellationToken);
+
         // The same permissions as for the request, and without any of them nobody has sent one.
         SettingsCaller caller = GetCaller(ReadPermission, ServiceCaller.Current.HasPermission(ProposePermission) ? ProposePermission : ChangePermission);
         _ = GetCaller(IsQuestion(id, caller) ? ProposePermission : ChangePermission);
@@ -283,7 +285,7 @@ internal sealed partial class SettingsManager
     /// <inheritdoc />
     public Task ConfirmAsync(string id, CancellationToken cancellationToken = default)
     {
-        Confirm(id, GetEditor());
+        Confirm(id, IsOwnChange(id) ? GetCaller() : GetEditor());
         return Task.CompletedTask;
     }
 

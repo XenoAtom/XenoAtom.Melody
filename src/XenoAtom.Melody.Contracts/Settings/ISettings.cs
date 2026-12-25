@@ -187,6 +187,7 @@ public interface ISettings
     /// <summary>
     /// Gives the state of a change or of a question now, then each time it changes, and ends with it. It can be called again after a lost connection, also after the end. Only the client that has sent the
     /// request can follow it, with the permissions that the request needed. For everybody else, and when System does not know the id, the stream fails with <see cref="JsonRpcErrorCodes.NotFound"/>.
+    /// A change that a service makes in its own settings is the only exception: whoever knows its id can follow and confirm it, without a permission.
     /// </summary>
     /// <param name="id">The id of the request.</param>
     /// <param name="cancellationToken">Ends the stream. The change goes on.</param>

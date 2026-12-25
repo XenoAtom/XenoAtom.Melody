@@ -40,7 +40,7 @@ public sealed class SettingsStoreSecretsTests
     public void TheGroupHasTheNumber_AndAnotherFileHasTheText()
     {
         SettingsStore store = CreateStore();
-        Assert.AreSame(store.LoadSecrets(Clock, Clock, Image).Problem, null);
+        Assert.IsNull(store.LoadSecrets(Clock, Clock, Image).Problem);
         Assert.AreEqual(0, store.LoadSecrets(Clock, Clock, Image).Last);
         Save(store, 1, First);
 

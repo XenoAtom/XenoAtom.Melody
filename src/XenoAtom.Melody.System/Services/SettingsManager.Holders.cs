@@ -106,7 +106,7 @@ internal sealed partial class SettingsManager
         internal abstract Task<string?> StartAgainAsync(Trial trial);
     }
 
-    /// <summary>A service of the plan. It gets its values at the start of its process, so each change starts it again.</summary>
+    /// <summary>A service of the plan. It gets its values at the start of its process, so each change starts it again, except one that it has asked for itself.</summary>
     private sealed class ServiceHolder(SettingsManager settings, ServiceEntry service) : Holder
     {
         private readonly ServiceManager _manager = settings._manager;
@@ -139,7 +139,7 @@ internal sealed partial class SettingsManager
 
         internal override Task<string?> TryAsync(Trial trial)
         {
-            trial.Launch = new ServiceTrial((_, process) => settings.GetForTrialAsync(trial, process));
+            trial.Launch = trial.Own is null ? new ServiceTrial((_, process) => settings.GetForTrialAsync(trial, process)) : new ServiceTrial();
             return settings.WaitUntilItWorksAsync(trial, trial.Launch);
         }
 
@@ -148,6 +148,7 @@ internal sealed partial class SettingsManager
         internal override bool Keep(Trial trial)
         {
             if (_manager.EndTrial(Id, trial.Launch!) is not { } process) return false;
+            trial.Group.Given = (process.Control, trial.Candidate.Merged);
             _ = TellAsync(process.Control);
             return true;
         }

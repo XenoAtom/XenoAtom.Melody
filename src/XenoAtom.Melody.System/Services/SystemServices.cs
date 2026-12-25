@@ -71,7 +71,6 @@ internal sealed class SystemServices
         _logs = new ServiceLogs(plan, _manager, _broker, sockets, time);
         _system = new SystemClient(_manager, _broker, sockets, time);
         _crashes = new ServiceCrashes(plan, _manager, _system, new LinuxCrashFiles(), time);
-        launcher.Attach(_manager, _broker, _logs, _crashes, _kept);
 
         // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
         var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
@@ -83,6 +82,7 @@ internal sealed class SystemServices
             Mode = GetSettingsMode(target, isStored),
         };
         _manager.GetSettings = _settings.GetForStartAsync;
+        launcher.Attach(_manager, _broker, _logs, _crashes, _kept, _settings);
         _broker.PcRemoved += _settings.ExpireQuestionsOf;
         if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, _gate, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
         _packages = new PackagesService(_deployments, _gate, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),

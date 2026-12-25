@@ -75,6 +75,24 @@ public sealed class ServiceControlTests
         }
     }
 
+    /// <summary>System takes the service from the connection. The tests of the settings have everything after that.</summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Service_ReachesOnlyItsOwnSettings(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        IMelodySystem system = machine.StartProcess();
+        foreach (string group in new[] { "a", "b", "melody.machine", "" })
+        {
+            JsonRpcException refusal = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => system.ChangeSettingsAsync(new ServiceSettingsRequest(group, [SettingEdit.Set("name", "text")]), default));
+            Assert.AreEqual((JsonRpcErrorCodes.NotFound, $"a has no settings '{group}'. A service can change only its own ones."), (refusal.Code, refusal.Message));
+        }
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => system.UseSettingsAsync(null, default));
+        Assert.AreEqual((JsonRpcErrorCodes.WrongState, "System does not wait for a to use other settings. It has 10 seconds for that, and then the old ones come back."), (exception.Code, exception.Message));
+        Assert.IsFalse(machine.Control.Disconnected.IsCompleted);
+    }
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
@@ -295,6 +313,7 @@ public sealed class ServiceControlTests
     {
         private readonly ServiceLoop _processLoop;
         private readonly ConnectionBroker _broker;
+        private readonly string _folder = Directory.CreateTempSubdirectory("melody-control-").FullName;
         private readonly List<IJsonRpcTransport> _clients = [];
         private JsonRpcConnection? _process;
 
@@ -308,7 +327,9 @@ public sealed class ServiceControlTests
             _broker = new ConnectionBroker(Harness.Manager, Sockets, Harness.Time);
             Harness.ConnectAsync("a").GetAwaiter().GetResult();
             (IJsonRpcTransport system, Process) = Sockets.CreateControlPair(Harness.Manager.Loop, _processLoop, ServicePlatform.GetMaxAttachments(JsonRpcContract<IMelodySystem>.Info));
-            Control = RunAsync(() => new ServiceControl(Client, ["kernel-log"], system, Harness.Manager, _broker, Kept)).GetAwaiter().GetResult();
+            Settings = new SettingsManager(Harness.Manager, new ChangeGate(Harness.Manager.Loop), static _ => new SettingsOwner(ServiceRule.ImageSigner, IsTemporary: false), [], new SettingsStore(Path.Combine(_folder, "state", "settings"), Harness.Time),
+                Path.Combine(_folder, "state", "settings.json"), Harness.Time);
+            Control = RunAsync(() => new ServiceControl(Client, ["kernel-log"], system, Harness.Manager, _broker, Kept, Settings)).GetAwaiter().GetResult();
         }
 
         internal TestSockets Sockets { get; }
@@ -316,6 +337,8 @@ public sealed class ServiceControlTests
         internal ManagerHarness Harness { get; }
 
         internal KeptDescriptors Kept { get; } = new();
+
+        internal SettingsManager Settings { get; }
 
         internal ServiceControl Control { get; }
 
@@ -401,6 +424,7 @@ public sealed class ServiceControlTests
             await Harness.DisposeAsync();
             _processLoop.Stop();
             await _processLoop.Ended;
+            Directory.Delete(_folder, recursive: true);
         }
 
         public Task StartAsync(StartInfo info, CancellationToken cancellationToken) => throw new NotSupportedException();

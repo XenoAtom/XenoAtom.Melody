@@ -97,6 +97,9 @@ internal sealed partial class SettingsStore(string root, TimeProvider time, Acti
     /// <summary>How many earlier versions of a group stay.</summary>
     internal const int MaxEarlier = 10;
 
+    /// <summary>How many of them can be from the service itself when others need the place. Otherwise a service that often changes its own settings would push out what a person has set.</summary>
+    internal const int MaxOwnEarlier = MaxEarlier / 2;
+
     /// <summary>The most bytes of a file.</summary>
     internal const int MaxLength = SettingsChecker.MaxBytes;
 
@@ -250,7 +253,7 @@ internal sealed partial class SettingsStore(string root, TimeProvider time, Acti
 
         string? notice = Write(folder, group, file, content);
         if (notice is null) ForgetSecrets(service, group, name, GetNumbers(values));
-        Prune(folder, earlier, name);
+        Prune(folder, earlier, name, service, group, owner);
         return new SavedSettings(revision, notice);
     }
 
@@ -366,7 +369,7 @@ internal sealed partial class SettingsStore(string root, TimeProvider time, Acti
     }
 
     /// <summary>Deletes the oldest versions, and what a power cut has left. The new version is saved, so a failure is only a message in the log.</summary>
-    private void Prune(SecureDirectory folder, SecureDirectory earlier, string name)
+    private void Prune(SecureDirectory folder, SecureDirectory earlier, string name, string service, string group, string owner)
     {
         try
         {
@@ -375,9 +378,11 @@ internal sealed partial class SettingsStore(string root, TimeProvider time, Acti
             int[] numbers = [.. versions.Select(static version => version.Number).Distinct().OrderDescending()];
             if (numbers.Length > MaxEarlier)
             {
+                IEnumerable<int> own = versions.Select(version => TryReadEarlier(earlier, version, service, group, owner)).OfType<StoredRevision>().Where(version => version.By == service && version.For is null).Select(static version => version.Revision);
+                int[] deleted = [.. own.OrderDescending().Skip(MaxOwnEarlier).Reverse().Concat(numbers.Reverse()).Distinct().Take(numbers.Length - MaxEarlier)];
                 foreach ((int number, string file) in versions)
                 {
-                    if (number < numbers[MaxEarlier - 1]) File.Delete(Path.Combine(earlier.AccessPath, file));
+                    if (deleted.Contains(number)) File.Delete(Path.Combine(earlier.AccessPath, file));
                 }
             }
             foreach (SecureDirectory directory in (SecureDirectory[])[folder, earlier])
