@@ -394,6 +394,38 @@ public sealed class AppSurfaceTests
         Assert.AreEqual("Move", screen.Display.Surface!.Cursors[0]);
     }
 
+    /// <summary>An app that asks a person something has to know when the question is on the screen, and not only on its way.</summary>
+    [TestMethod]
+    public async Task WaitUntilShown_EndsWhenTheScreenHasTheImage()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        SurfaceImages images = await AttachAsync(screen);
+        await PresentAsync(screen, images);
+        Task first = screen.Surface.WaitUntilShownAsync();
+        await PresentAsync(screen, images);
+        Task second = screen.Surface.WaitUntilShownAsync();
+        FakeSurface surface = screen.Display.Surface!;
+        await screen.Display.WaitForAsync(() => surface.Waiting.Count == 2);
+        surface.Show();
+        await first.WaitAsync(s_timeout);
+        Assert.IsFalse(second.IsCompleted);
+
+        // The display ends before it has shown the second one. The next one gets it.
+        await screen.Display.RestartAsync();
+        surface = screen.Display.Surface!;
+        await screen.Display.WaitForAsync(() => surface.Waiting.Count == 1);
+        Assert.IsFalse(second.IsCompleted);
+        surface.Show();
+        await second.WaitAsync(s_timeout);
+        await screen.Surface.WaitUntilShownAsync().WaitAsync(s_timeout);
+
+        // It is not on the screen, and the surface ends.
+        await PresentAsync(screen, images);
+        Task last = screen.Surface.WaitUntilShownAsync();
+        await screen.Surface.DisposeAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => last.WaitAsync(s_timeout));
+    }
+
     [TestMethod]
     public async Task Restart_DuringAFrame_ShowsTheFrameInTheNewDisplay()
     {

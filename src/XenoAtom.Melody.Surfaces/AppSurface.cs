@@ -47,6 +47,8 @@ public sealed class AppSurface : IAsyncDisposable
     private ImageFormats _formats = new(null, [], []);
     private bool _hasShown;
     private long _shownCount;
+    private long _lastPresented; // The number of the last image, counted from 1, and of the last one on the screen.
+    private long _lastOnScreen;
     private TimeSpan _firstShown;
     private TimeSpan _lastShown;
     private TimeSpan _delays;
@@ -301,8 +303,26 @@ public sealed class AppSurface : IAsyncDisposable
                 rendered?.Dispose();
                 return;
             }
-            images.SetLast(image, rendered);
+            images.SetLast(image, rendered, ++_lastPresented);
             if (_surface is not null && !images.IsRefused) images.SendLast(_surface);
+        }
+    }
+
+    /// <summary>Waits until the screen shows the last image that was presented until now, or a later one. This can take as long as another app is in front.</summary>
+    /// <returns>A task that ends then, or is canceled with the surface.</returns>
+    internal async Task WaitUntilShownAsync()
+    {
+        long number;
+        lock (_gate) number = _lastPresented;
+        while (true)
+        {
+            Task changed;
+            lock (_gate)
+            {
+                if (_lastOnScreen >= number) return;
+                changed = GetChange();
+            }
+            await changed.WaitAsync(_stopping).ConfigureAwait(false);
         }
     }
 
@@ -475,11 +495,12 @@ public sealed class AppSurface : IAsyncDisposable
     /// <summary>An image is on the screen. The caller holds the lock.</summary>
     private void OnShown(ShownImage shown)
     {
-        if (_images?.Show(shown.Image) is not { } presented) return;
+        if (_images?.Show(shown.Image) is not var (presented, number)) return;
         _hasShown = true;
         if (_shownCount++ == 0) _firstShown = shown.Time;
         _lastShown = shown.Time;
         _delays += shown.Time - presented;
+        _lastOnScreen = number;
     }
 
     /// <summary>Waits for a display, or for another one than before.</summary>

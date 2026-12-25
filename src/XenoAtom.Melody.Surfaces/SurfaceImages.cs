@@ -21,6 +21,7 @@ internal sealed class SurfaceImages : IDisposable
 
     private readonly Use[] _uses;
     private readonly long[] _presented;
+    private readonly long[] _numbers;
     private int _first;
     private int _last = -1;
     private OwnedFd? _rendered;
@@ -32,6 +33,7 @@ internal sealed class SurfaceImages : IDisposable
         Images = images;
         _uses = new Use[images.Length];
         _presented = new long[images.Length];
+        _numbers = new long[images.Length];
     }
 
     internal SurfaceImage[] Images { get; }
@@ -56,8 +58,10 @@ internal sealed class SurfaceImages : IDisposable
     /// <summary>Makes an image the last one.</summary>
     /// <param name="image">The image that was drawn.</param>
     /// <param name="rendered">The sync file of the GPU, which now belongs to this object.</param>
-    internal void SetLast(int image, OwnedFd? rendered)
+    /// <param name="number">How many images the app has presented until then.</param>
+    internal void SetLast(int image, OwnedFd? rendered, long number)
     {
+        _numbers[image] = number;
         SetRendered(rendered);
         _uses[image] = Use.Display;
         _last = image;
@@ -91,15 +95,15 @@ internal sealed class SurfaceImages : IDisposable
     }
 
     /// <summary>An image is on the screen.</summary>
-    /// <returns>When it was sent to the display, since the start of the kernel, or <see langword="null"/> if it is none of these.</returns>
-    internal TimeSpan? Show(int number)
+    /// <returns>When it was sent to the display, since the start of the kernel, and its number of <see cref="SetLast"/>, or <see langword="null"/> if it is none of these.</returns>
+    internal (TimeSpan Presented, long Number)? Show(int number)
     {
         int image = number - _first;
         if ((uint)image >= (uint)_uses.Length) return null;
 
         // The GPU has finished with it, so a new display does not have to wait for that.
         if (image == _last) SetRendered(null);
-        return Stopwatch.GetElapsedTime(0, _presented[image]);
+        return (Stopwatch.GetElapsedTime(0, _presented[image]), _numbers[image]);
     }
 
     public void Dispose()
