@@ -1,6 +1,6 @@
 ---
 title: "Settings: declared once, tried before they are saved"
-status: in-progress
+status: done
 created: 2026-12-24
 summary: A service declares its settings as one C# record. The build describes and checks them, System tries a change before it saves it, and pages, commands and agents use the same contract. Seven phases, each useful alone.
 ---
