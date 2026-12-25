@@ -10,7 +10,7 @@ There is no debugger yet: Hot Reload with one more line in [the log](04-from-the
 | :--- | :--- |
 | Of the image | Off. Whoever reaches them can load code into the process |
 | [Sent from the PC](04-from-the-pc.md) | On, until it is removed or the machine starts again |
-| Of the image, started again with `IDeploy.RestartForDiagnosticsAsync` | On for this one process. After a crash or another restart, the service runs without them again |
+| Of the image, started again with `IDeploy.RestartForDiagnosticsAsync` | On for this one process. After a crash or another restart, the service runs without them again. A service with a [password](#passwords) refuses |
 
 **The sandbox is the one of later.** Your service has the same rights, files and network as when it is installed, so you notice a missing right while you write the service. [What Development Opens](../01-design/04-capabilities-and-security.md#what-development-opens) lists the three exceptions. Nobody can ask for them in a manifest or with a variable of the environment: only a paired PC gets them, and only from System.
 
@@ -100,3 +100,15 @@ A thread that waits counts as well. So let the service work while you record it,
 **An agent** does all this with the tool `service_trace` of [`melody mcp`](04-from-the-pc.md#for-an-agent). It uses the `dotnet-trace` of your PC, and never installs it. `MELODY_DOTNET_TRACE` names the program, or its `dotnet-trace.dll`, when it is not in your `PATH`. The traces are in the folder `traces` beside [the key of your PC](04-from-the-pc.md#who-gets-in), and stay there until you delete them.
 
 **From a test or a program**, `MelodyDevice` has the same: `EnsureDiagnosticsAsync` starts a service again when it has to, and `OpenDiagnosticPort` opens the port until you dispose it.
+
+### Passwords
+
+Whoever uses the diagnostics of a process can read its memory. So **no process with open diagnostics gets a [password](09-settings.md#passwords)** of the machine:
+
+| Service | What happens |
+| :--- | :--- |
+| Of the image, with a password that somebody has set | `melody diagnostics` refuses to start it again. Without its password, the service could do harm: the one for the network could cut the connection of your PC. |
+| Sent from the PC | It runs, and its password is [lost](09-settings.md#a-lost-password) as long as this version runs. The installed version has it again. |
+| `melody.devlink` with open diagnostics | It can run so, but nobody can set a password meanwhile, because the text would go through it. `melody services restart melody.devlink` closes them. |
+
+To profile a service with a password, deploy a version of it from the PC, or set the password to `null` before. When somebody sets a password while the diagnostics of the service are open, the change starts a process without them.

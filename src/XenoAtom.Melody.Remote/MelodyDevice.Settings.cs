@@ -46,6 +46,9 @@ public sealed record SettingsOutcome(string Id, SettingProblem[] Problems, Setti
 
 public sealed partial class MelodyDevice
 {
+    /// <summary>The service of the machine at the other end of the encrypted connection.</summary>
+    private const string ConnectionService = "melody.devlink";
+
     /// <summary>How long a change can go on without a word from the machine. System needs two minutes at most, and then the network has to come back.</summary>
     private static readonly TimeSpan s_maxTimeWithoutSettings = TimeSpan.FromSeconds(150);
 
@@ -112,14 +115,22 @@ public sealed partial class MelodyDevice
     /// <remarks>System saves the text on the disk of the machine, which is not encrypted, and gives it only to the service. The text must not come from an argument, a file or an agent, where others can read it.</remarks>
     /// <exception cref="JsonRpcException">The machine refuses the change with a code of <see cref="SettingsErrorCodes"/>, the service cannot have a password now (<see cref="JsonRpcErrorCodes.WrongState"/>), or the
     /// machine does not answer. Nothing has changed.</exception>
-    /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine, or it has not come back after the change.</exception>
-    public Task<SettingsOutcome> SetPasswordsAsync(string group, string view, SettingEdit[] edits, SettingPassword[] passwords, SettingsChangeOptions? options = null, CancellationToken cancellationToken = default)
+    /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine, or it has not come back after the change. Or others can read the memory of the service with the connection of this PC now, so
+    /// nothing was sent.</exception>
+    public async Task<SettingsOutcome> SetPasswordsAsync(string group, string view, SettingEdit[] edits, SettingPassword[] passwords, SettingsChangeOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(group);
         ArgumentNullException.ThrowIfNull(view);
         ArgumentNullException.ThrowIfNull(edits);
         ArgumentNullException.ThrowIfNull(passwords);
-        return RunSettingsAsync(group, (settings, id) => settings.SetPasswordsAsync(new PasswordsRequest(id, group, view, edits, passwords, options?.Reason), cancellationToken), options, cancellationToken);
+
+        // The encryption ends in this service. System refuses the request too, but only after the text was there.
+        if (await HasDiagnosticsAsync(ConnectionService, cancellationToken).ConfigureAwait(false))
+        {
+            throw new MelodyDeviceException($"Nothing was sent. The diagnostics of {ConnectionService} are open, so others can read its memory, and with it a password that goes through it.",
+                $"'melody services restart {ConnectionService}' closes them. When a version of it was deployed from a PC, remove that one.");
+        }
+        return await RunSettingsAsync(group, (settings, id) => settings.SetPasswordsAsync(new PasswordsRequest(id, group, view, edits, passwords, options?.Reason), cancellationToken), options, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Brings all that the machine has set for a group in an earlier version back. It works as <see cref="ChangeSettingsAsync"/>.</summary>

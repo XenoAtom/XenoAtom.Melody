@@ -87,7 +87,7 @@ public interface ISettings
 
     /// <summary>
     /// Sets passwords that a person has just typed, together with other edits of the same group. No other method accepts the text of a password, and none gives it. It works and fails as <see cref="ChangeAsync"/>, and with
-    /// <see cref="JsonRpcErrorCodes.WrongState"/> when the service cannot have a password now.
+    /// <see cref="JsonRpcErrorCodes.WrongState"/> when the service cannot have a password now, or the caller runs with the diagnostics of .NET, so that others can read its memory.
     /// </summary>
     /// <remarks>
     /// System saves the text, and gives it only to the service, at its start. Everybody else sees whether there is one. A program must not send a password that it has from anywhere else than from a person, and must not

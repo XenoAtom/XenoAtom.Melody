@@ -123,6 +123,7 @@ internal sealed partial class SettingsManager
     internal Task<SettingProblem[]> SetPasswordsAsync(PasswordsRequest request, SettingsCaller caller, CancellationToken cancellationToken)
     {
         if (request.Passwords.Length == 0 || Array.Exists(request.Passwords, static password => password is null or { Path: null } or { Text: null })) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "This needs one or more passwords.");
+        ThrowIfObserved(caller.Component);
 
         // The hash stays in the memory for as long as somebody can ask for the change, so it has only the paths.
         PasswordsRequest known = request with { Passwords = Array.ConvertAll(request.Passwords, static password => password with { Text = string.Empty }) };

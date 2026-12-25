@@ -38,11 +38,16 @@ internal sealed partial class DeploymentManager
     }
 
     /// <inheritdoc />
-    public Task RestartForDiagnosticsAsync(string service, CancellationToken cancellationToken = default)
+    public async Task RestartForDiagnosticsAsync(string service, CancellationToken cancellationToken = default)
     {
         if (Refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, Refusal);
+        string by = ServiceCaller.Current.Component;
         _gate.ThrowIfBusy(DeployErrorCodes.Busy);
-        return _development.RestartAsync(service, ServiceCaller.Current.Component, cancellationToken);
+        if (await FindDiagnosticsProblem(service) is { } problem) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, problem);
+
+        // A change can have begun meanwhile.
+        _gate.ThrowIfBusy(DeployErrorCodes.Busy);
+        await _development.RestartAsync(service, by, cancellationToken);
     }
 
     /// <inheritdoc />

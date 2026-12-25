@@ -73,7 +73,7 @@ public interface IDeploy
     /// Starts a service again with the diagnostics of .NET, so that a profiler can connect, and waits until it is ready. It is for a service of the image, which runs without them; one that was
     /// deployed always has them. The next start of a service of the image is a normal one again, whatever the reason for it is. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the
     /// machine has no such service, with <see cref="DeployErrorCodes.StartFailed"/> and the reason when it does not start, with <see cref="JsonRpcErrorCodes.WrongState"/> outside of the normal
-    /// system, and with <see cref="DeployErrorCodes.Busy"/> while a deployment runs. A service that carries the connection of the caller also ends this call. It starts again anyway.
+    /// system and for a service with a password of this machine, whose memory others could read then, and with <see cref="DeployErrorCodes.Busy"/> while a deployment runs. A service that carries the connection of the caller also ends this call. It starts again anyway.
     /// </summary>
     /// <param name="service">The id of the service.</param>
     /// <param name="cancellationToken">Stops to wait. The service still starts again.</param>

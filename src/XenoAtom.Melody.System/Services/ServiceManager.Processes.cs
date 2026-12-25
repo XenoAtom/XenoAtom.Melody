@@ -252,6 +252,9 @@ internal sealed partial class ServiceManager
         !IsStopping && _byId.GetValueOrDefault(service.Id) is { State: ServiceState.Starting, Instance: { } instance } found
         && ReferenceEquals(found.Entry, service) && instance.Process.Control == process;
 
+    /// <summary>Gets whether the process of a service has the diagnostics of .NET, so that others can read its memory. On the loop.</summary>
+    internal bool HasDiagnostics(string service) => _byId.GetValueOrDefault(service)?.Instance?.Process.Development is not null;
+
     /// <summary>Registers a conversion until its call ends. The process can end first, before System hears about the lost connection.</summary>
     internal void WatchConversion(string service, IMelodyProcess process, Action? lost)
     {

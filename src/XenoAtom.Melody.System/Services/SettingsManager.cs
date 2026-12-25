@@ -146,6 +146,37 @@ internal sealed partial class SettingsManager : ISettings
         }
     }
 
+    /// <summary>
+    /// Finds out why a service cannot start with the diagnostics of .NET. It would get no password, see <see cref="Reveal"/>, and a service that works without its password can do harm: the one of the network could cut the
+    /// connection of the PC that asks. So a person decides whether it goes on without one.
+    /// </summary>
+    /// <param name="service">The id of the service.</param>
+    /// <returns>The reason and what to do, for a person, or <see langword="null"/>.</returns>
+    internal async Task<string?> FindDiagnosticsProblemAsync(string service)
+    {
+        if (_manager.Plan.Find(service) is not { } entry) return null;
+        Holder holder = GetHolder(entry);
+        if (holder.FindSecretsProblem() is not null || !Array.Exists(holder.Schemas, static schema => SettingsSchema.HasSecret(schema.Root))) return null;
+        Loaded loaded = await LoadAsync(holder);
+
+        // Also one that is lost: its file can be there again at the next start.
+        return Array.Find(loaded.Groups, static group => SettingsLayers.FindSecrets(group.Schema, group.Overrides).Count > 0) is not { } group ? null
+            : $"{DescribeDiagnostics(service)} Deploy a version from the PC to look into it, which gets no password, or set the passwords of {group.Schema.Name} to null before.";
+    }
+
+    private static string DescribeDiagnostics(string service) => $"The memory of {service} would have a password of this machine, and whoever uses the diagnostics of .NET can read it.";
+
+    /// <summary>Refuses a request with a password when the service that brings it has diagnostics: the text is in its memory too. A PC asks for this before it sends one, so this is for other clients.</summary>
+    /// <exception cref="JsonRpcException">It has them (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
+    private void ThrowIfObserved(string service)
+    {
+        if (_manager.HasDiagnostics(service))
+        {
+            throw new JsonRpcException(JsonRpcErrorCodes.WrongState,
+                $"The diagnostics of {service} are open, so others can read its memory, and with it a password that goes through it. 'melody services restart {service}' closes them. Use another password then.");
+        }
+    }
+
     /// <summary>Deletes what this machine sets for a service that is gone, also the earlier versions.</summary>
     /// <param name="service">The id of the service.</param>
     /// <returns><see langword="false"/> if there was nothing.</returns>
@@ -338,12 +369,15 @@ internal sealed partial class SettingsManager : ISettings
     /// <param name="loaded">The service.</param>
     /// <param name="all">The values of its groups.</param>
     /// <param name="texts">The texts of each group, see <see cref="ReadSecretsAsync"/>.</param>
-    /// <exception cref="JsonRpcException">The service may not have them any more, or one is missing (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
-    private static Dictionary<string, string> Reveal(Loaded loaded, MergedSettings[] all, Dictionary<string, Dictionary<int, string>> texts) =>
+    /// <exception cref="JsonRpcException">The service may not have them any more, its process has the diagnostics of .NET, or one is missing (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
+    private Dictionary<string, string> Reveal(Loaded loaded, MergedSettings[] all, Dictionary<string, Dictionary<int, string>> texts) =>
         all.ToDictionary(static settings => settings.Schema.Name, settings =>
         {
             if (!settings.Secrets.Any()) return settings.Values.ToJsonString();
             if (loaded.Holder.FindSecretsProblem() is { } problem) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, problem);
+
+            // Whatever has opened them. This start fails, and the next one is a normal one.
+            if (_manager.HasDiagnostics(loaded.Holder.Id)) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, DescribeDiagnostics(loaded.Holder.Id));
             return SettingsLayers.RevealSecrets(settings.Schema, settings.Values, number => texts.GetValueOrDefault(settings.Schema.Name)?.GetValueOrDefault(number)
                 ?? throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The disk does not have a password of {settings.Schema.Name} any more.")).ToJsonString();
         });

@@ -39,8 +39,8 @@ internal sealed class FakeDeploy : IDeploy
 
     internal List<TunnelRequest> Tunnels { get; } = [];
 
-    /// <summary>Gets or sets the answer to <see cref="OpenTunnelAsync"/>.</summary>
-    internal Func<TunnelRequest, CancellationToken, Task<OwnedFd>> OpenTunnel { get; set; } = static (_, _) => throw new NotSupportedException();
+    /// <summary>Gets or sets the answer to <see cref="OpenTunnelAsync"/>. By default, no service has diagnostics.</summary>
+    internal Func<TunnelRequest, CancellationToken, Task<OwnedFd>> OpenTunnel { get; set; } = static (_, _) => throw new JsonRpcException(DeployErrorCodes.NoDiagnostics, "It has none.");
 
     internal TaskCompletionSource Confirmed { get; } = new();
 

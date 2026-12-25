@@ -101,6 +101,9 @@ internal sealed partial class DeploymentManager : IDeploy
     /// <summary>Gets why nothing can be deployed, or <see langword="null"/>. What was deployed before is still known then.</summary>
     internal string? Refusal { get; init; }
 
+    /// <summary>Gets or sets what tells why a service cannot start with diagnostics now, or <see langword="null"/>, see <see cref="SettingsManager.FindDiagnosticsProblemAsync"/>. On the loop.</summary>
+    internal Func<string, Task<string?>> FindDiagnosticsProblem { get; set; } = static _ => Task.FromResult<string?>(null);
+
     /// <summary>Gets the plan that runs: the image, the installed packages and the services deployed from the PC.</summary>
     internal DeploymentPlan Current => new(_manager.Plan, _manager.Policy, null);
 

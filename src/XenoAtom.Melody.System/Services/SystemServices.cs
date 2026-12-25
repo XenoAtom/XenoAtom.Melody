@@ -82,6 +82,7 @@ internal sealed class SystemServices
             Mode = GetSettingsMode(target, isStored),
         };
         _manager.GetSettings = _settings.GetForStartAsync;
+        _deployments.FindDiagnosticsProblem = _settings.FindDiagnosticsProblemAsync;
         launcher.Attach(_manager, _broker, _logs, _crashes, _kept, _settings);
         _broker.PcRemoved += _settings.ExpireQuestionsOf;
         if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, _gate, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));

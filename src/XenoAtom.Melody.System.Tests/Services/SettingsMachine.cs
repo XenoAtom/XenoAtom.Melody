@@ -174,6 +174,14 @@ internal sealed class SettingsMachine : IAsyncDisposable
     /// <summary>Opens <c>melody.settings</c> for a service that can only ask for a change.</summary>
     internal ISettings OpenAsker() => Open("sample.asker", "read", "propose");
 
+    /// <summary>Lets a developer start services with diagnostics, as System does. Nothing can be deployed.</summary>
+    /// <param name="folders">The folders of the deployments.</param>
+    internal async Task<IDeploy> StartDeploymentsAsync(DeploymentFolders folders)
+    {
+        await Harness.RunAsync(manager => Broker.Provide<IDeploy>(new DeploymentManager(manager, folders.CreateStorage(), new NoDeployments(), Gate, "image", folders.Run, Harness.Time) { FindDiagnosticsProblem = Settings.FindDiagnosticsProblemAsync }));
+        return Connect(_devlink, contract: "melody.deploy").GetClient<IDeploy>();
+    }
+
     /// <summary>Tells System that a PC is not paired any more, as <c>melody.devlink</c> does.</summary>
     internal Task RemovePcAsync(RelayedPc pc) => Harness.RunAsync(_ => Broker.RemovePc(_devlink, pc.Key));
 
@@ -345,6 +353,17 @@ internal sealed class SettingsMachine : IAsyncDisposable
         await Harness.DisposeAsync();
         _clients.Stop();
         await _clients.Ended;
+    }
+
+    private sealed class NoDeployments : IDeploymentMachine
+    {
+        public Task<Stream> OpenFileAsync(string sha256, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<LogEntry[]> GetMessagesAsync(string component, TimeSpan since, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<string?> FindCrashReportAsync(string component, TimeSpan since, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task StartGenerationAsync(string generation) => throw new NotSupportedException();
     }
 }
 

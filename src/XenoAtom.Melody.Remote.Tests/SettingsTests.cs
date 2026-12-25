@@ -4,6 +4,7 @@
 
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using XenoAtom.Melody.Contracts;
 
 namespace XenoAtom.Melody.Remote.Tests;
@@ -117,7 +118,7 @@ public sealed class SettingsTests
     [TestMethod]
     public async Task APassword_GoesOnlyIntoTheMethodForPasswords()
     {
-        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _settings);
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: [_settings, new FakeDeploy()]);
         LoseFirstAnswer(machine);
         SettingPassword password = new("password", "secret-7c1e");
         SettingsOutcome outcome = await machine.Device.SetPasswordsAsync(FakeSettings.Network, "1-1", s_edits, [password], new SettingsChangeOptions { Reason = "A test" });
@@ -132,6 +133,23 @@ public sealed class SettingsTests
             Assert.AreEqual(s_edits.Single(), request.Edits.Single());
         }
         Assert.DoesNotContain("7c1e", $"{outcome} {password}");
+    }
+
+    /// <summary>The text would be in the memory of the service that ends the encryption.</summary>
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task APassword_IsNotSentWhenOthersCanReadIt(bool hasAnswer)
+    {
+        (Socket service, Socket other) = await PairedMachine.CreateSocketPairAsync();
+        using Socket end = service;
+        var deploy = new FakeDeploy { OpenTunnel = (_, _) => hasAnswer ? Task.FromResult(PairedMachine.CreateDescriptor(other)) : throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "It has just started.") };
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: [_settings, deploy]);
+        Exception exception = await Assert.ThrowsAsync<Exception>(() => machine.Device.SetPasswordsAsync(FakeSettings.Network, "1-1", s_edits, [new SettingPassword("password", "secret-7c1e")]));
+        Assert.Contains(hasAnswer ? "Nothing was sent. The diagnostics of melody.devlink are open" : "It has just started.", exception.Message);
+        Assert.AreEqual(new TunnelRequest(TunnelKind.Diagnostics, "melody.devlink"), deploy.Tunnels.Single());
+        Assert.IsEmpty(_settings.Requests);
+        Assert.IsEmpty(_settings.Passwords);
     }
 
     [TestMethod]
