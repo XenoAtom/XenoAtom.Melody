@@ -196,7 +196,7 @@ A service can [change its own settings](01-writing-a-service.md#the-service-chan
 
 ## Passwords
 
-A setting can be a password. Everybody can see whether there is one, and only the service gets its text. No service in the image of Melody has a password yet. [All Settings](10-all-settings.md) says of each setting whether it is one.
+A setting can be a password. Anyone who can read the settings can see whether a password is set. Only the service gets its text. No service in the image of Melody has a password yet. [All Settings](10-all-settings.md) says of each setting whether it is one.
 
 `melody settings set` takes only the path of a password, also together with other settings. The terminal then asks for the text twice, and does not show it:
 
@@ -227,7 +227,7 @@ A password is only for the account or the network that it was typed for. The ser
 
 A password can be set, but not usable: its file is missing or damaged, or a kernel parameter changes what it belongs to. This is not the same as no password, so System does not hide it. `melody settings get` shows `(password that cannot be used any more)`, and in JSON it is `{ "$secret": false }`. The service learns that [its password is lost](01-writing-a-service.md#a-password). System leaves out an entry of a dictionary whose password is lost, also when the image has the same entry.
 
-Set the password again to repair it. System also refuses to install Melody on another disk until then.
+A lost password still belongs to the same settings. To change them, set the password again in the same change or explicitly clear it. System refuses to install Melody on another disk while a password is lost.
 
 ### Where the text can be
 

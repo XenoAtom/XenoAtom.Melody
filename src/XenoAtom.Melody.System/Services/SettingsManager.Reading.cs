@@ -146,7 +146,7 @@ internal sealed partial class SettingsManager
 
     /// <summary>Describes what would count for a group with other values.</summary>
     private SettingsState CreateState(Loaded loaded, Group group, JsonObject overrides, MergedSettings merged) => new(group.Schema.Name, group.Stored.Current?.Revision ?? 0, group.View,
-        SettingsLayers.HideSecrets(group.Schema, overrides, place => !merged.IsLost(place.Path)).ToJsonString(),
+        merged.PublicOverrides(overrides).ToJsonString(),
         [.. merged.List().Select(static value => new SettingValue(value.Path, SettingsLayers.HideSecrets(value.Value)?.ToJsonString() ?? "null", value.Source))],
         [.. DescribeProblems(group.Uncertainty ?? group.Stored.Problem, merged).OrderBy(static problem => problem.Key, StringComparer.Ordinal).Select(static problem => new SettingProblem(problem.Key, problem.Value))],
         Notice: string.Join(' ', DescribeState(loaded).Concat(DescribeOld(merged))) is { Length: > 0 } notice ? notice : null,

@@ -15,8 +15,8 @@ namespace XenoAtom.Melody.SystemHost;
 /// <param name="Source">Who has set it, such as <see cref="SettingsLayers.Machine"/>.</param>
 /// <param name="IsFromService">Whether the service has written the text. Nobody knows whether it repeats a value, so it does not go to the log.</param>
 /// <param name="Conversion">The conversion that has failed, or that has made the refused value from old settings. Otherwise <see langword="null"/>.</param>
-/// <param name="IsLostPassword">Whether this is a password that was set, and that System cannot give to the service.</param>
-internal sealed record LeftOutSetting(string Path, string Text, string Source, bool IsFromService, SettingConversion? Conversion = null, bool IsLostPassword = false);
+/// <param name="LostBinding">For a lost password, what it belongs to now. A change to that is a new problem, even when the reason stays the same.</param>
+internal sealed record LeftOutSetting(string Path, string Text, string Source, bool IsFromService, SettingConversion? Conversion = null, string? LostBinding = null);
 
 /// <summary>
 /// The values of a group that count. What is wrong is left out: a whole setting, or a whole entry of a dictionary. Then the value of the source below counts, and at the end the default of the service.
@@ -158,7 +158,10 @@ internal sealed class MergedSettings
 
     /// <summary>Gets whether System cannot give the password of a setting to the service, although this machine has set it.</summary>
     /// <param name="path">The setting.</param>
-    internal bool IsLost(string path) => LeftOut.Any(item => item.IsLostPassword && item.Path == path);
+    private bool IsLost(string path) => LeftOut.Any(item => item.LostBinding is not null && item.Path == path);
+
+    /// <summary>Gets the overrides as a client sees them, including the marks of lost passwords.</summary>
+    internal JsonObject PublicOverrides(JsonObject overrides) => SettingsLayers.HideSecrets(Schema, overrides, place => !IsLost(place.Path));
 
     /// <summary>Finds the settings and the entries that count with another value, or because of another source.</summary>
     /// <param name="other">The same group with other values.</param>
@@ -336,7 +339,7 @@ internal sealed class MergedSettings
                 continue;
             }
             if (_secrets.FindProblem(place) is not { } reason) continue;
-            var lost = new LeftOutSetting(place.Path, reason, SettingsLayers.Machine, IsFromService: false, IsLostPassword: true);
+            var lost = new LeftOutSetting(place.Path, reason, SettingsLayers.Machine, IsFromService: false, LostBinding: place.GetBinding());
             if (place.IsInEntry)
             {
                 _leftOut.Add(lost);

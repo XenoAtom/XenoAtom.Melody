@@ -449,6 +449,53 @@ public sealed class SettingsPasswordTests
     }
 
     [TestMethod]
+    public async Task AChangeCannotMoveALostPasswordToOtherValues()
+    {
+        await using (SettingsMachine before = Create())
+        {
+            await before.StartAsync();
+            await SetAsync(before, before.OpenEditor(), "password", First, Edit("zone", "\"Rome\""));
+            await SetAsync(before, before.OpenEditor(), "networks/home/password", Second, Edit("networks/home", """{"ssid":"Home"}"""));
+        }
+        File.Delete(SecretsFile);
+        await using SettingsMachine machine = Create();
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        SettingsState state = await ReadAsync(client);
+        Assert.AreEqual("networks/home/password", Assert.ContainsSingle((await client.PreviewAsync(Clock, state.Overrides.Replace("Home", "Guest"))).Problems).Path);
+        Assert.StartsWith("password:", await RefusedAsync(client, Reset("zone")));
+        await ChangeAsync(machine, client, Reset("zone"), Edit("password", "null"));
+    }
+
+    [TestMethod]
+    public async Task APreviewShowsTheSameLostPasswordAsTheGroup()
+    {
+        await using (SettingsMachine before = Create())
+        {
+            await before.StartAsync();
+            await SetAsync(before, before.OpenEditor(), "password", First);
+        }
+        File.Delete(SecretsFile);
+        await using SettingsMachine machine = Create();
+        await machine.StartAsync();
+        ISettings client = machine.OpenEditor();
+        SettingsPreview preview = await client.PreviewAsync(Clock, "{}");
+        Assert.AreEqual(Lost, Assert.ContainsSingle(preview.Changes).OverrideBefore);
+    }
+
+    [TestMethod]
+    public async Task AFormerTextSettingIsNotShownAsAPassword()
+    {
+        await using SettingsMachine machine = Create();
+        machine.Store("""{"password":"old-value"}""");
+        Assert.AreEqual($$"""{"password":{{Lost}}}""", await machine.StartAsync());
+        ISettings client = machine.OpenEditor();
+        SettingsState state = await ReadAsync(client);
+        Assert.AreEqual($$"""{"password":{{Lost}}}""", state.Overrides);
+        Assert.AreEqual(Lost, Assert.ContainsSingle((await client.PreviewAsync(Clock, "{}")).Changes).OverrideBefore);
+    }
+
+    [TestMethod]
     public async Task ALostPassword_IsNotTheSameAsNone()
     {
         const string Problem = "What this machine sets does not count: System does not have this password any more. Set it again.";

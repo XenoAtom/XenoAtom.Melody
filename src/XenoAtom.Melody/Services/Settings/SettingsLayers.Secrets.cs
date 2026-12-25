@@ -79,7 +79,9 @@ internal static partial class SettingsLayers
         JsonObject result = values.DeepClone().AsObject();
         foreach (SecretPlace place in FindSecrets(schema, result))
         {
+            // Even a value from a version that had a plain text here is not for a client.
             if (place.Number > 0) place.Value = SecretReference.CreateMark(isUsable?.Invoke(place) ?? true);
+            else if (!SecretReference.IsMark(place.Value)) place.Value = SecretReference.CreateMark(isUsable: false);
         }
 
         // Another version of the service can have more of them.
